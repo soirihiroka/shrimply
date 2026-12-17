@@ -501,7 +501,6 @@ mod native {
     const PROJECT_READING: &str = "Loading project…";
     const PROJECT_WRITING: &str = "Writing Shrimply project…";
     const IMPORT_READING: &str = "Reading and converting timeline…";
-    const IMPORT_SAVING: &str = "Import Timeline as Shrimply Project";
 
     impl Drop for EditorSession {
         fn drop(&mut self) {
@@ -582,8 +581,11 @@ mod native {
     pub enum LoadEvent {
         ConfirmTrust(shrimply_trust_core::Review),
         ConfirmVersion(Box<VersionPrompt>),
-        ConfirmKdenlive,
-        ChooseOtioSettings,
+        ConfigureImport {
+            name: String,
+            tags: Vec<String>,
+            settings: Option<(CanvasSize, Fraction)>,
+        },
         Progress(&'static str),
         ConfirmFrameGridRepair,
         ChooseDestination {
@@ -613,6 +615,12 @@ mod native {
         Import(Vec<String>),
     }
 
+    struct ImportTarget {
+        path: PathBuf,
+        name: String,
+        tags: Vec<String>,
+    }
+
     struct SaveRequest {
         project: Project,
         error_heading: &'static str,
@@ -623,7 +631,6 @@ mod native {
         Load(Result<Option<ProjectValidationOutcome>, OpenError>),
         Import {
             kind: ImportKind,
-            source: PathBuf,
             result: Result<(ProjectValidationOutcome, Vec<String>), String>,
         },
         Save {
@@ -639,14 +646,10 @@ mod native {
             project: Project,
             review: shrimply_trust_core::Review,
         },
-        WaitingForKdenlive,
         WaitingForOtioSettings,
         WaitingForVersion(Box<VersionPrompt>),
         Working(Receiver<Pending>),
-        WaitingForRepair {
-            source: PathBuf,
-            request: SaveRequest,
-        },
+        WaitingForRepair(SaveRequest),
         WaitingForDestination(SaveRequest),
         WaitingForWarnings(PathBuf),
         Finished,
@@ -657,6 +660,7 @@ mod native {
         owner: Arc<std::sync::OnceLock<shrimply_editing_runtime::embedded::Lease>>,
         path: PathBuf,
         state: State,
+        import_target: Option<ImportTarget>,
         cancellation: CancelToken,
         forced_versions: Vec<VersionMismatch>,
     }
@@ -674,6 +678,7 @@ mod native {
                 #[cfg(target_os = "android")]
                 owner: Arc::default(),
                 state: State::Idle,
+                import_target: None,
                 cancellation: CancelToken::default(),
                 forced_versions: Vec::new(),
             }
@@ -685,13 +690,20 @@ mod native {
                 "project loader already started"
             );
             match ImportKind::for_path(&self.path) {
-                Some(ImportKind::Kdenlive) => {
-                    self.state = State::WaitingForKdenlive;
-                    LoadEvent::ConfirmKdenlive
-                }
+                Some(kind @ ImportKind::Kdenlive) => self.start_import(kind, |source| {
+                    shrimply_kdenlive_parser::from_file(source).map_err(|error| error.to_string())
+                }),
                 Some(ImportKind::Otio) => {
                     self.state = State::WaitingForOtioSettings;
-                    LoadEvent::ChooseOtioSettings
+                    LoadEvent::ConfigureImport {
+                        name: shrimply_media_import::interchange::project_name(
+                            None,
+                            &self.path,
+                            "Imported OTIO",
+                        ),
+                        tags: Vec::new(),
+                        settings: None,
+                    }
                 }
                 Some(kind @ ImportKind::Premiere) => {
                     self.start_import(kind, shrimply_premiere_parser::from_file)
@@ -725,69 +737,85 @@ mod native {
             self.finish_native_load(Ok(Some(ProjectValidationOutcome::Valid(project))))
         }
 
-        pub fn confirm_kdenlive(&mut self, convert: bool) -> LoadEvent {
-            assert!(
-                matches!(self.state, State::WaitingForKdenlive),
-                "Kdenlive response without a pending confirmation"
-            );
-            if !convert {
-                self.state = State::Finished;
-                return LoadEvent::Canceled;
-            }
-            self.start_import(ImportKind::Kdenlive, |source| {
-                shrimply_kdenlive_parser::from_file(source).map_err(|error| error.to_string())
-            })
-        }
-
-        pub fn choose_otio_settings(
+        pub fn configure_import(
             &mut self,
-            settings: Option<(CanvasSize, Fraction)>,
+            path: PathBuf,
+            name: String,
+            tags: Vec<String>,
+            (canvas, fps): (CanvasSize, Fraction),
         ) -> LoadEvent {
-            assert!(
-                matches!(self.state, State::WaitingForOtioSettings),
-                "OTIO settings without a pending request"
-            );
-            let Some((canvas_size, fps)) = settings else {
-                self.state = State::Finished;
-                return LoadEvent::Canceled;
-            };
-            self.start_import(ImportKind::Otio, move |source| {
-                shrimply_otio_parser::from_file(source, canvas_size, fps)
-            })
+            self.import_target = Some(ImportTarget { path, name, tags });
+            match std::mem::replace(&mut self.state, State::Finished) {
+                State::WaitingForOtioSettings => self
+                    .start_import(ImportKind::Otio, move |source| {
+                        shrimply_otio_parser::from_file(source, canvas, fps)
+                    }),
+                State::WaitingForDestination(mut request) => {
+                    let project = &mut request.project;
+                    let changed_rate = project.fps != fps;
+                    if let Err(error) = project.set_video_settings(canvas, fps) {
+                        return self.fail(request.error_heading, error);
+                    }
+                    if changed_rate && project.repair_frame_grid() {
+                        self.state = State::WaitingForRepair(request);
+                        return LoadEvent::ConfirmFrameGridRepair;
+                    }
+                    self.prepare_destination(request)
+                }
+                _ => panic!("import settings without a pending import"),
+            }
         }
 
-        pub fn confirm_frame_grid_repair(&mut self, repair: bool) -> LoadEvent {
-            let State::WaitingForRepair { source, request } =
+        pub fn confirm_frame_grid_repair(&mut self) -> LoadEvent {
+            let State::WaitingForRepair(request) =
                 std::mem::replace(&mut self.state, State::Finished)
             else {
                 panic!("repair response without a pending confirmation");
             };
-            if !repair {
-                return LoadEvent::Canceled;
-            }
-            let (title, suggested_name) = match &request.save_kind {
-                SaveKind::Repair => ("Save Fixed Project", fixed_project_filename(&source)),
-                SaveKind::Import(_) => (IMPORT_SAVING, imported_project_filename(&source)),
+            self.prepare_destination(request)
+        }
+
+        fn prepare_destination(&mut self, mut request: SaveRequest) -> LoadEvent {
+            let event = match &request.save_kind {
+                SaveKind::Repair => LoadEvent::ChooseDestination {
+                    title: "Save Fixed Project",
+                    suggested_name: fixed_project_filename(&self.path),
+                },
+                SaveKind::Import(_) => {
+                    if let Some(target) = self.import_target.take() {
+                        request.project.name = target.name;
+                        request.project.tags = target.tags;
+                        return self.save(request, target.path);
+                    }
+                    LoadEvent::ConfigureImport {
+                        name: request.project.name.clone(),
+                        tags: request.project.tags.clone(),
+                        settings: Some((request.project.canvas_size, request.project.fps)),
+                    }
+                }
             };
             self.state = State::WaitingForDestination(request);
-            LoadEvent::ChooseDestination {
-                title,
-                suggested_name,
-            }
+            event
         }
 
         pub fn choose_destination(&mut self, destination: Option<PathBuf>) -> LoadEvent {
-            let State::WaitingForDestination(SaveRequest {
-                project,
-                error_heading,
-                save_kind,
-            }) = std::mem::replace(&mut self.state, State::Finished)
+            let State::WaitingForDestination(request) =
+                std::mem::replace(&mut self.state, State::Finished)
             else {
                 panic!("destination response without a pending request");
             };
-            let Some(destination) = destination else {
-                return LoadEvent::Canceled;
-            };
+            match destination {
+                Some(path) => self.save(request, path),
+                None => LoadEvent::Canceled,
+            }
+        }
+
+        fn save(&mut self, request: SaveRequest, destination: PathBuf) -> LoadEvent {
+            let SaveRequest {
+                project,
+                error_heading,
+                save_kind,
+            } = request;
             let destination = project::with_project_extension(destination);
             let cancellation = self.cancellation.clone();
             self.start_worker(move || {
@@ -854,11 +882,7 @@ mod native {
             };
             Some(match result {
                 Pending::Load(result) => self.finish_native_load(result),
-                Pending::Import {
-                    kind,
-                    source,
-                    result,
-                } => self.finish_import(kind, source, result),
+                Pending::Import { kind, result } => self.finish_import(kind, result),
                 Pending::Save {
                     result,
                     error_heading,
@@ -887,11 +911,7 @@ mod native {
                     let project = project::from_json_value_with_frame_grid_repair(import.project)?;
                     Ok((project, import.warnings))
                 })();
-                Pending::Import {
-                    kind,
-                    source,
-                    result,
-                }
+                Pending::Import { kind, result }
             });
             LoadEvent::Progress(IMPORT_READING)
         }
@@ -939,11 +959,15 @@ mod native {
         ) -> LoadEvent {
             match result {
                 Ok(Some(ProjectValidationOutcome::Valid(project))) => {
-                    let review =
-                        match shrimply_trust_core::Review::new(project.executable_sources()) {
-                            Ok(review) => review,
-                            Err(body) => return self.fail("Could not check source trust", body),
-                        };
+                    let review = match shrimply_trust_core::Review::new(
+                        project
+                            .executable_sources()
+                            .into_iter()
+                            .filter(|path| path.is_file()),
+                    ) {
+                        Ok(review) => review,
+                        Err(body) => return self.fail("Could not check source trust", body),
+                    };
                     if !review.files.is_empty() {
                         self.state = State::WaitingForTrust {
                             project,
@@ -960,14 +984,11 @@ mod native {
                     }
                 }
                 Ok(Some(ProjectValidationOutcome::FrameGridRepair(project))) => {
-                    self.state = State::WaitingForRepair {
-                        source: self.path.clone(),
-                        request: SaveRequest {
-                            project,
-                            error_heading: "Could not fix project",
-                            save_kind: SaveKind::Repair,
-                        },
-                    };
+                    self.state = State::WaitingForRepair(SaveRequest {
+                        project,
+                        error_heading: "Could not fix project",
+                        save_kind: SaveKind::Repair,
+                    });
                     LoadEvent::ConfirmFrameGridRepair
                 }
                 Ok(None) => {
@@ -985,7 +1006,6 @@ mod native {
         fn finish_import(
             &mut self,
             kind: ImportKind,
-            source: PathBuf,
             result: Result<(ProjectValidationOutcome, Vec<String>), String>,
         ) -> LoadEvent {
             let error_heading = kind.error_heading();
@@ -993,28 +1013,17 @@ mod native {
                 Ok(result) => result,
                 Err(body) => return self.fail(error_heading, body),
             };
-            let save_kind = SaveKind::Import(warnings);
+            let request = |project| SaveRequest {
+                project,
+                error_heading,
+                save_kind: SaveKind::Import(warnings),
+            };
             match outcome {
                 ProjectValidationOutcome::Valid(project) => {
-                    self.state = State::WaitingForDestination(SaveRequest {
-                        project,
-                        error_heading,
-                        save_kind,
-                    });
-                    LoadEvent::ChooseDestination {
-                        title: IMPORT_SAVING,
-                        suggested_name: imported_project_filename(&source),
-                    }
+                    self.prepare_destination(request(project))
                 }
                 ProjectValidationOutcome::FrameGridRepair(project) => {
-                    self.state = State::WaitingForRepair {
-                        source,
-                        request: SaveRequest {
-                            project,
-                            error_heading,
-                            save_kind,
-                        },
-                    };
+                    self.state = State::WaitingForRepair(request(project));
                     LoadEvent::ConfirmFrameGridRepair
                 }
             }
@@ -1058,13 +1067,6 @@ mod native {
             "xmeml" => shrimply_premiere_parser::from_xmeml_document(path, &xml),
             _ => Err("Choose an FCPXML or Final Cut Pro 7 XML timeline.".into()),
         }
-    }
-
-    fn imported_project_filename(source: &Path) -> String {
-        source
-            .file_stem()
-            .map(|name| format!("{}.shrimp", name.to_string_lossy()))
-            .unwrap_or_else(|| "imported.shrimp".to_string())
     }
 
     fn fixed_project_filename(source: &Path) -> String {

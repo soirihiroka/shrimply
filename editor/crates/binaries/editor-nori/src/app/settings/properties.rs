@@ -86,7 +86,10 @@ impl Properties {
 }
 
 impl Row {
-    fn buttons(choices: &mut Vec<Choice>, actions: impl IntoIterator<Item = Choice>) -> Self {
+    pub(in crate::app) fn buttons(
+        choices: &mut Vec<Choice>,
+        actions: impl IntoIterator<Item = Choice>,
+    ) -> Self {
         Self::Setting {
             title: String::new(),
             subtitle: String::new(),

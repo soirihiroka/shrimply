@@ -39,6 +39,7 @@ actions! {
     Save, "save", "Save";
     SaveAs, "save-as", "Save As…";
     Import, "import", "Import";
+    MissingMedia, "missing-media", "Find Missing Media…";
     Undo, "undo", "Undo";
     Redo, "redo", "Redo";
     Preferences, "preferences", "Settings";
@@ -143,6 +144,7 @@ pub fn sections(mut host_supports: impl FnMut(Action) -> bool) -> Vec<Vec<Entry>
                 ],
             ),
             Item(Import),
+            Item(MissingMedia),
             Item(Save),
             Item(SaveAs),
         ],

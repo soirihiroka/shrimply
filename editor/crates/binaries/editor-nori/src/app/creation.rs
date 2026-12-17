@@ -47,19 +47,36 @@ impl Draft {
 
 impl Dialog {
     pub(super) fn create_project(locations: Vec<String>) -> Self {
-        let mut dialog = Self::new(text("Create Project"), Vec::new());
+        Self::project_form(
+            locations,
+            Request {
+                name: text("Untitled Project").into_owned(),
+                #[cfg(target_arch = "wasm32")]
+                in_browser: true,
+                settings: ProjectSettings::default(),
+                tags: Vec::new(),
+            },
+        )
+    }
+
+    pub(super) fn project_form(locations: Vec<String>, request: Request) -> Self {
+        let mut dialog = Self::new(
+            text(if locations.is_empty() {
+                "Import Timeline"
+            } else {
+                "Create Project"
+            }),
+            Vec::new(),
+        );
         dialog.creation = Some(Box::new(Draft {
             locations,
             location: 0,
             locked: false,
-            settings: ProjectSettings::default(),
-            tags: Vec::new(),
+            settings: request.settings,
+            tags: request.tags,
         }));
         dialog.panel = Some(Panel {
-            fields: vec![
-                TextField::new(text("Untitled Project").into_owned()),
-                TextField::new(String::new()),
-            ],
+            fields: vec![TextField::new(request.name), TextField::new(String::new())],
             ..Panel::standalone(Page::CreateProject)
         });
         dialog.mount_creation();
@@ -98,13 +115,15 @@ impl Dialog {
                     .push_to(choices);
                 Row::combo(text(title), "", choice)
             };
-        let location = combo(
-            "Location",
-            OptionField::Location,
-            draft.location,
-            draft.locations.clone(),
-            "location",
-        );
+        let location = (!draft.locations.is_empty()).then(|| {
+            combo(
+                "Location",
+                OptionField::Location,
+                draft.location,
+                draft.locations.clone(),
+                "location",
+            )
+        });
         let preset = combo(
             "Preset",
             OptionField::Preset,
@@ -124,6 +143,7 @@ impl Dialog {
             COMMON_FRAME_RATES
                 .iter()
                 .map(|r| r.label.to_owned())
+                .chain(settings.custom_frame_rate.map(|fps| fps.to_string()))
                 .collect(),
             "fps",
         );
@@ -140,12 +160,17 @@ impl Dialog {
         );
         let name = Row::entry(text("Project Name"), NAME);
         let tags = Row::tags(&draft.tags, TAG, choices);
-        let submit = Choice::new(&self.title, Command::CreateProject)
+        let label = if location.is_none() {
+            text("Save As…")
+        } else {
+            (&self.title[..]).into()
+        };
+        let submit = Choice::new(label, Command::CreateProject)
             .primary()
             .selector("create")
             .push_to(choices);
         panel.groups = vec![
-            Group::rows(vec![location, name, tags]),
+            Group::rows(location.into_iter().chain([name, tags]).collect()),
             Group::new(text("Project Settings"), vec![preset, resolution, rate]),
             Group::rows(vec![Row::Footer(submit)]),
         ];
@@ -187,6 +212,21 @@ impl App {
             settings: draft.settings,
             tags: edit_tags(&draft.tags, TagEdit::Add(fields[TAG].text())),
         });
+        #[cfg(not(target_arch = "wasm32"))]
+        if draft.locations.is_empty() {
+            let stem = shrimply_project_document::project::creation::filename_stem(&request.name);
+            let path = self
+                .path
+                .as_ref()
+                .expect("import source")
+                .with_file_name(format!("{stem}.shrimp"));
+            self.choose_project_destination(
+                PathAction::ImportProject(Some(request)),
+                "Import Timeline as Shrimply Project",
+                &path,
+            );
+            return Ok(());
+        }
         #[cfg(not(target_arch = "wasm32"))]
         let server = (draft.location != 0).then(|| draft.locations[draft.location].clone());
         #[cfg(not(target_arch = "wasm32"))]

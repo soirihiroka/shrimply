@@ -111,6 +111,7 @@ impl Choice {
 pub enum Page {
     Category(PreferencePage),
     CreateProject,
+    MissingMedia,
     CaptionSpeech,
     Export,
     Shortcuts(&'static str),
@@ -138,6 +139,7 @@ impl Page {
             Self::ColorScheme => "color-scheme",
             Self::Search => "search-settings",
             Self::CreateProject => "create-project",
+            Self::MissingMedia => "missing-media",
             Self::Export => "export",
             Self::CaptionSpeech => "caption-speech",
         }
@@ -529,7 +531,7 @@ impl App {
                 self.open_settings_dropdown(page, choices);
                 return;
             }
-            Page::CreateProject | Page::CaptionSpeech | Page::Export => {
+            Page::CreateProject | Page::MissingMedia | Page::CaptionSpeech | Page::Export => {
                 unreachable!("standalone panel has no sidebar")
             }
             Page::Search => {

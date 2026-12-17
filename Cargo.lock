@@ -8474,6 +8474,7 @@ dependencies = [
  "tracing",
  "url",
  "uuid",
+ "walkdir",
  "wasm-bindgen",
  "wasm-bindgen-futures",
  "web-sys",

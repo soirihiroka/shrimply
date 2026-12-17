@@ -170,6 +170,11 @@ impl App {
             action("New Project", Command(Shortcut::NEW_PROJECT), true),
             action("Open Project…", Command(Shortcut::OPEN_PROJECT), true),
             action("Import…", Command(Shortcut::IMPORT), editing),
+            action(
+                ProjectAction::MissingMedia.label(),
+                Project(ProjectAction::MissingMedia),
+                editing,
+            ),
             NativeMenuItem::Separator,
             new_track,
             NativeMenuItem::Separator,

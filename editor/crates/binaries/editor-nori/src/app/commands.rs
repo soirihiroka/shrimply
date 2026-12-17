@@ -11,8 +11,6 @@ use shrimply_export_core::job::{Outcome, Update};
 use shrimply_inspector_core::InspectorTarget;
 use shrimply_keyframe_graph_nori::FrameGraphKey as Graph;
 use shrimply_project_document::project::BinItem;
-#[cfg(not(target_arch = "wasm32"))]
-use shrimply_project_types::{DEFAULT_CANVAS_SIZE, DEFAULT_PROJECT_FPS};
 use shrimply_timeline_nori::{
     self as timeline, ContextMenuAction as Clip, ContextMenuRequest, TrackAddMenuEntry,
     TrackAddOutcome,
@@ -692,6 +690,8 @@ impl App {
             .is_some_and(|session| !session.valid || session.sampling());
         match command {
             Command::CreateProject => self.submit_creation(),
+            #[cfg(not(target_arch = "wasm32"))]
+            Command::RecoverMedia(action) => self.recover_media(action, event_loop),
             Command::Caption(edit) => self.edit_caption(edit),
             Command::ChooseExport if has_export => self.choose_export(),
             Command::ExportSet(key, value) if has_export => {
@@ -829,6 +829,14 @@ impl App {
 
     pub(super) fn dismiss(&mut self, event_loop: &ActiveEventLoop) {
         #[cfg(not(target_arch = "wasm32"))]
+        if let Some(request) = self.pending_trust.take() {
+            self.ui.dialog = None;
+            let _ = request
+                .response
+                .send(Err("Trust approval was canceled".into()));
+            return;
+        }
+        #[cfg(not(target_arch = "wasm32"))]
         if self.pending_file_op {
             return;
         }
@@ -905,16 +913,8 @@ impl App {
             event_loop.exit();
             return;
         }
-        {
-            let closing = self.ui.dialog.take();
-            self.animate_closed_dialog(closing);
-            #[cfg(not(target_arch = "wasm32"))]
-            if let Some(request) = self.pending_trust.take() {
-                let _ = request
-                    .response
-                    .send(Err("Trust approval was canceled".into()));
-            }
-        }
+        let closing = self.ui.dialog.take();
+        self.animate_closed_dialog(closing);
     }
 
     pub(super) fn pop_modal(&mut self) {
@@ -967,11 +967,11 @@ impl App {
             PathAction::ImportBin | PathAction::ImportTrack => "Import media file",
             _ => unreachable!("opens through its own dialog"),
         };
+        if matches!(action, PathAction::New(_) | PathAction::SaveAs) {
+            return self.choose_project_destination(action, title, &suggested);
+        }
         let mut dialog = nori_sys::FileDialog::new().set_title(title);
-        let save = matches!(action, PathAction::New(_) | PathAction::SaveAs);
-        if save {
-            dialog = dialog.add_filter("Shrimply", &["shrimp"]);
-        } else if matches!(action, PathAction::Open) {
+        if matches!(action, PathAction::Open) {
             dialog = dialog
                 .add_filter(
                     "Projects and timelines",
@@ -979,12 +979,24 @@ impl App {
                 )
                 .add_filter("All files", &["*"]);
         }
-        let mode = if save {
-            nori_sys::Selection::Save
-        } else {
-            nori_sys::Selection::Open
-        };
-        self.choose_file(action, dialog, mode, save.then_some(suggested.as_path()));
+        self.choose_file(action, dialog, nori_sys::Selection::Open, None);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn choose_project_destination(
+        &mut self,
+        action: PathAction,
+        title: &str,
+        path: &Path,
+    ) {
+        self.choose_file(
+            action,
+            nori_sys::FileDialog::new()
+                .set_title(title)
+                .add_filter("Shrimply", &["shrimp"]),
+            nori_sys::Selection::Save,
+            Some(path),
+        );
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -1046,7 +1058,7 @@ impl App {
             return self.apply_settings_command(command, path.as_deref());
         }
         let Some(path) = path else {
-            if let PathAction::ImportProject = action
+            if let PathAction::ImportProject(None) = action
                 && let Screen::Loading(loading) = &mut self.screen
             {
                 let event = loading.loader.choose_destination(None);
@@ -1056,7 +1068,7 @@ impl App {
         };
         // A native overwrite prompt covers only the exact path it returned.
         let destination = match action {
-            PathAction::New(_) | PathAction::SaveAs | PathAction::ImportProject => {
+            PathAction::New(_) | PathAction::SaveAs | PathAction::ImportProject(_) => {
                 shrimply_project_document::project::with_project_extension(path.clone())
             }
             PathAction::ShortcutFile(shortcuts::FileAction::Export) => {
@@ -1144,6 +1156,8 @@ impl App {
             Project::NewProject => self.activate_checked(Action::NewProject, event_loop)?,
             #[cfg(target_arch = "wasm32")]
             Project::OpenProject => self.open_path(PathAction::Open),
+            #[cfg(not(target_arch = "wasm32"))]
+            Project::MissingMedia => self.show_missing_media(true),
             Project::Save => self.run_pending(Self::save_project)?,
             Project::SaveAs => self.open_path(PathAction::SaveAs),
             Project::Preferences => self.activate_checked(Action::Settings, event_loop)?,
@@ -1169,6 +1183,9 @@ impl App {
         input: Option<&str>,
         event_loop: &ActiveEventLoop,
     ) -> Result<(), String> {
+        if let Command::SetProjectOption(field, index) = command {
+            return self.set_project_option(field, index);
+        }
         #[cfg(not(target_arch = "wasm32"))]
         if let Command::ReplaceFile(action, path) = command {
             return self.path_action(action, path, event_loop);
@@ -1180,11 +1197,7 @@ impl App {
                 Command::Trust(kind) => loader.confirm_trust(Some(kind)),
                 Command::VersionForce => loader.confirm_version(VersionChoice::Force),
                 Command::VersionMatch => loader.confirm_version(VersionChoice::Match),
-                Command::ImportKdenlive => loader.confirm_kdenlive(true),
-                Command::ImportOtio => {
-                    loader.choose_otio_settings(Some((DEFAULT_CANVAS_SIZE, DEFAULT_PROJECT_FPS)))
-                }
-                Command::Repair => loader.confirm_frame_grid_repair(true),
+                Command::Repair => loader.confirm_frame_grid_repair(),
                 Command::ImportWarnings => loader.acknowledge_warnings(),
                 _ => return Err("Wait for the project to load".into()),
             };
@@ -1221,7 +1234,6 @@ impl App {
                 }
             }
             Command::Caption(edit) => self.edit_caption(edit)?,
-            Command::SetProjectOption(field, index) => self.set_project_option(field, index)?,
             Command::BinAction(shrimply_inspector_core::InspectorControlAction::AddBinFile) => {
                 self.open_path(PathAction::ImportBin)
             }
@@ -1573,11 +1585,21 @@ impl App {
                 }
                 self.begin_export(path)?;
             }
-            PathAction::ImportProject => {
+            PathAction::LocateMedia(index) => self.locate_media(index, path)?,
+            PathAction::ImportProject(request) => {
                 let Screen::Loading(loading) = &mut self.screen else {
                     return Err("Import has closed".into());
                 };
-                let event = loading.loader.choose_destination(Some(path));
+                self.ui.modal_parents.clear();
+                let event = match request {
+                    Some(request) => loading.loader.configure_import(
+                        path,
+                        request.name,
+                        request.tags,
+                        request.settings.settings().expect("valid frame rate"),
+                    ),
+                    None => loading.loader.choose_destination(Some(path)),
+                };
                 self.load_event(event, event_loop);
             }
             PathAction::MediaSync(sync, MediaSyncAction::Download) => {

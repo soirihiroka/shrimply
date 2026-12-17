@@ -28,6 +28,8 @@ mod input;
 mod launcher_screen;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) mod location;
+#[cfg(not(target_arch = "wasm32"))]
+mod media_recovery;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 mod menu_bar;
 pub(crate) mod picker;
@@ -249,6 +251,8 @@ pub enum Event {
     #[cfg(not(target_arch = "wasm32"))]
     MediaDownloaded(Result<(), String>),
     #[cfg(not(target_arch = "wasm32"))]
+    MediaRelinked(u64, Result<Box<shrimply_project_document::Project>, String>),
+    #[cfg(not(target_arch = "wasm32"))]
     ProjectDeleted(Result<(), String>),
     #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
     EditorClosed(Result<launcher::EditorExit, String>),
@@ -301,8 +305,6 @@ enum Command {
     Trust(shrimply_trust_core::Kind),
     VersionForce,
     VersionMatch,
-    ImportKdenlive,
-    ImportOtio,
     #[cfg(not(target_arch = "wasm32"))]
     Repair,
     #[cfg(target_arch = "wasm32")]
@@ -320,6 +322,8 @@ enum Command {
     ShowDump(PathBuf),
     #[cfg(not(target_arch = "wasm32"))]
     MediaFileSync(Arc<MediaFileSync>, MediaSyncAction),
+    #[cfg(not(target_arch = "wasm32"))]
+    RecoverMedia(media_recovery::Action),
     Timeline(ContextMenuAction),
     Add(TrackAddAction),
     History(Option<u64>),
@@ -353,7 +357,9 @@ enum PathAction {
     Open,
     SaveAs,
     #[cfg(not(target_arch = "wasm32"))]
-    ImportProject,
+    ImportProject(Option<Box<creation::Request>>),
+    #[cfg(not(target_arch = "wasm32"))]
+    LocateMedia(Option<usize>),
     #[cfg(target_arch = "wasm32")]
     Relink(String),
     ImportBin,
@@ -511,6 +517,8 @@ pub struct Dialog {
     pub(crate) navigation: nori_ui::NavigationPage,
     pub(crate) slide: nori_ui::NavigationSlide,
     pub(crate) creation: Option<Box<creation::Draft>>,
+    #[cfg(not(target_arch = "wasm32"))]
+    recovery: Option<Box<media_recovery::Recovery>>,
     export_page: Option<Box<export::Page>>,
     caption: Option<Box<caption::Page>>,
     speech_job: Option<caption::Job>,
@@ -566,6 +574,8 @@ impl Dialog {
             navigation: Default::default(),
             slide: Default::default(),
             creation: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            recovery: None,
             export_page: None,
             caption: None,
             speech_job: None,
@@ -1453,6 +1463,8 @@ impl App {
             self.prefs.clone(),
             self.window_host().surface_handle(),
         )));
+        #[cfg(not(target_arch = "wasm32"))]
+        self.show_missing_media(false);
     }
     fn report(&mut self, error: impl Into<String>) {
         let error = error.into();
@@ -2055,12 +2067,14 @@ impl App {
         #[cfg(not(target_arch = "wasm32"))]
         {
             redraw |= self.poll_capture();
+            redraw |= self.poll_media_search();
         }
         redraw |= self.poll_settings();
         redraw |= self.poll_fonts();
         redraw |= self.poll_form();
         #[cfg(not(target_arch = "wasm32"))]
-        if self.ui.dialog.is_none()
+        if (self.ui.dialog.is_none()
+            || self.pending_file_op && self.ui.dialog.as_ref().is_some_and(|d| d.busy))
             && let Some(request) = self
                 .trust_requests
                 .as_ref()
@@ -2547,6 +2561,16 @@ impl ApplicationHandler<Event> for App {
                         .finish_save_as(path, candidate)
                 });
                 self.report_err(res);
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            Event::MediaRelinked(revision, result) => {
+                self.finish_file_op();
+                let result = result.and_then(|project| self.finish_relink(revision, *project));
+                let recovery = self.ui.modal_parents.pop();
+                if let Err(error) = result {
+                    self.ui.dialog = recovery;
+                    self.report(error);
+                }
             }
             #[cfg(not(target_arch = "wasm32"))]
             Event::MediaDownloaded(result) => {
@@ -3059,16 +3083,24 @@ impl App {
                     .warning()
                     .message(prompt.to_string())
             }
-            LoadEvent::ConfirmKdenlive => Dialog::single(
-                "Import Kdenlive project?",
-                "Convert",
-                Command::ImportKdenlive,
-            ),
-            LoadEvent::ChooseOtioSettings => Dialog::single(
-                "Import OTIO",
-                "Import at 1080p, 30 fps",
-                Command::ImportOtio,
-            ),
+            LoadEvent::ConfigureImport {
+                name,
+                tags,
+                settings,
+            } => {
+                use shrimply_components_nori::project_settings::ProjectSettings;
+                self.status.clear();
+                Dialog::project_form(
+                    Vec::new(),
+                    creation::Request {
+                        name,
+                        tags,
+                        settings: settings
+                            .map(|(canvas, fps)| ProjectSettings::from_values(canvas, fps))
+                            .unwrap_or_default(),
+                    },
+                )
+            }
             LoadEvent::ConfirmFrameGridRepair => Dialog::repair(Command::Repair),
             LoadEvent::ChooseDestination {
                 title,
@@ -3080,14 +3112,7 @@ impl App {
                     .unwrap_or(std::path::Path::new("."))
                     .with_file_name(suggested_name);
                 self.ui.dialog = None;
-                self.choose_file(
-                    PathAction::ImportProject,
-                    nori_sys::FileDialog::new()
-                        .set_title(title)
-                        .add_filter("Shrimply", &["shrimp"]),
-                    nori_sys::Selection::Save,
-                    Some(&path),
-                );
+                self.choose_project_destination(PathAction::ImportProject(None), title, &path);
                 return;
             }
             LoadEvent::ImportWarnings(warnings) => {

@@ -318,6 +318,10 @@ impl Asset {
         len
     }
 
+    pub fn is_available(&self) -> bool {
+        self.is_bound() || self.path.is_file()
+    }
+
     pub fn is_bound(&self) -> bool {
         self.bound_length().is_some()
     }
@@ -341,8 +345,11 @@ impl Asset {
     }
 
     pub fn watch(&self) -> Result<(), String> {
-        if self.reader.is_none() {
-            self.entry()?;
+        if self.reader.is_none()
+            && let Err(error) = self.entry()
+            && self.path.is_file()
+        {
+            return Err(error);
         }
         Ok(())
     }
@@ -761,17 +768,12 @@ impl Registry {
             return Ok(entry);
         }
         let fp = fingerprint(&path)?;
+        // An offline volume might have only the filesystem root as an
+        // existing ancestor. Never recursively watch it for a missing folder.
         let directory = path
             .parent()
-            .ok_or_else(|| format!("asset has no containing directory: {}", path.display()))?
-            .ancestors()
-            .find(|dir| dir.is_dir())
-            .ok_or_else(|| {
-                format!(
-                    "asset has no existing ancestor directory: {}",
-                    path.display()
-                )
-            })?
+            .filter(|dir| dir.is_dir())
+            .ok_or_else(|| format!("asset directory is missing: {}", path.display()))?
             .to_path_buf();
         if let Some(count) = self.watched_directories.get_mut(&directory) {
             *count += 1;

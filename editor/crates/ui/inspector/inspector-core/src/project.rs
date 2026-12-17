@@ -65,7 +65,7 @@ pub fn media_bin(project: &Project) -> InspectorSection {
             Some(FileKind::Audio | FileKind::Vtt | FileKind::Visual(_)) => asset.is_some(),
             _ => false,
         };
-        let available = asset.is_none_or(|a| a.is_bound() || a.path().is_file());
+        let available = asset.is_none_or(project::Asset::is_available);
         let (icon, origin) = match project.asset_origin(path) {
             AssetOrigin::Recording => ("audio-input-microphone-symbolic", t("Recording")),
             AssetOrigin::Internet { url } => ("cloud-symbolic", url.clone()),
