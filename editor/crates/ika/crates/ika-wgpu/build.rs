@@ -96,7 +96,7 @@ fn compile() {
         .collect::<Vec<_>>()
         .join(", ");
     modules.push_str(&format!(
-        "    pub const COUNT: usize = {};\n    pub static ALL: [&'static &'static str; COUNT] = [{list}];\n}}\n",
+        "    pub const COUNT: usize = {};\n    pub static ALL: [&&str; COUNT] = [{list}];\n}}\n",
         builtins.len()
     ));
     shader_adapter::write(&output);

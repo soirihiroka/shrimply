@@ -432,15 +432,8 @@ fn get_builtin<'a>(
 ) -> &'a Arc<wgpu::RenderPipeline> {
     table[builtin_slot(index, output)].get_or_init(|| {
         Arc::new(
-            compile_pipeline(
-                device,
-                layout,
-                format,
-                *BUILTIN_SHADERS[index],
-                output,
-                true,
-            )
-            .expect("built-in Ika surface shader"),
+            compile_pipeline(device, layout, format, BUILTIN_SHADERS[index], output, true)
+                .expect("built-in Ika surface shader"),
         )
     })
 }
@@ -2208,11 +2201,9 @@ pub(super) fn reorder_backdrop_draws(draws: &mut [Draw]) {
             targets.push((best, pos));
         }
         if all_clear {
-            let mut inserted = 0usize;
-            for (best, pos) in targets {
+            for (inserted, (best, pos)) in targets.into_iter().enumerate() {
                 let dst = best + inserted;
                 draws[dst..=pos].rotate_right(1);
-                inserted += 1;
             }
         }
     }
