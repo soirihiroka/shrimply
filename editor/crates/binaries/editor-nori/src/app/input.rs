@@ -696,7 +696,7 @@ impl App {
                     || (cfg!(target_os = "macos") && primary && native && self.ui.modifiers.ctrl))
                 && let Some(Action::DropdownOption(index)) = self.ui.controls.hit(position)
                 && let Some(choice) = popup.choices.get(index)
-                && let Command::PropertyValue(_, Some(val)) = &choice.action
+                && let super::Command::PropertyValue(_, Some(val)) = &choice.action
                 && let Some(id_str) = val.strip_prefix("__preset__:")
                 && let Ok(id) = uuid::Uuid::parse_str(id_str)
             {

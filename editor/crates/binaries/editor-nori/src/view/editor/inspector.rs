@@ -1341,7 +1341,7 @@ fn draw_parametric_eq_curve(
     bounds: Rect,
     control: &InspectorControl,
 ) {
-    use nori_ui::{ButtonState, Role, canvas::Stroke};
+    use nori_ui::{Role, canvas::Stroke};
     use panko_media::audio::{FilterResponse, svf_magnitude_db};
     let vals: [f32; 14] = if let Some((drag_idx, _, live)) = ctx.state.eq_drag
         && drag_idx == index
@@ -1449,11 +1449,12 @@ fn draw_parametric_eq_curve(
             Stroke::new(2.0, colors.accent_bg),
         );
         ctx.state.eq_plots.insert(index, ui.surface_bounds(plot));
+        let plot_state = ui.control_state(Action::EqPlot(index), plot, false, false);
         ui.register_control(
             Action::EqPlot(index),
             "Parametric EQ Frequency Response",
             plot,
-            ButtonState::default(),
+            plot_state,
             Role::Slider,
         );
         let nodes = [
