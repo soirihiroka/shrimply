@@ -211,6 +211,76 @@ pub(super) fn mix_project_selected_into(
     )
 }
 
+pub(crate) struct InterruptibleSessions<F> {
+    sessions: HashMap<AudioSourceKey, AudioRenderSession>,
+    cancelled: F,
+}
+
+impl<F> InterruptibleSessions<F> {
+    pub(crate) fn new(cancelled: F) -> Self {
+        Self {
+            sessions: HashMap::new(),
+            cancelled,
+        }
+    }
+}
+
+fn render_session_with_interrupt(
+    sessions: &mut HashMap<AudioSourceKey, AudioRenderSession>,
+    item: &AudioItem,
+    overlap_start: u64,
+    needed: usize,
+    sample_rate: u32,
+    item_buf: &mut Vec<f32>,
+    cancelled: impl FnMut() -> bool + Clone + Send + 'static,
+) -> Result<std::ops::Range<usize>, String> {
+    let session = match sessions.entry(AudioSourceKey::new(item)) {
+        Entry::Occupied(entry) => {
+            shrimply_profiling::increment("Volume decoder cache / Hit");
+            entry.into_mut()
+        }
+        Entry::Vacant(entry) => {
+            shrimply_profiling::increment("Volume decoder cache / Miss");
+            let _m = shrimply_profiling::measure("Volume sampling / Open decoder");
+            let session = AudioRenderSession::new_with_interrupt(item, sample_rate, cancelled)
+                .map_err(|e| format!("could not open audio item {}: {e}", item.id))?;
+            entry.insert(session)
+        }
+    };
+
+    let _m = shrimply_profiling::measure("Volume sampling / Decode item");
+    let rendered = session
+        .render_processed_item_frames(item, overlap_start, needed, item_buf)
+        .map_err(|e| format!("could not render audio item {}: {e}", item.id));
+    if shrimply_dependency_queue::pending() {
+        // Discard a decoder that observed WouldBlock, including its EOF flag.
+        sessions.remove(&AudioSourceKey::new(item));
+        return Err(crate::spectrogram::LOADING_ERROR.into());
+    }
+    rendered
+}
+
+impl<F: Fn() -> bool + Clone + Send + 'static> Sources for InterruptibleSessions<F> {
+    fn render(
+        &mut self,
+        item: &AudioItem,
+        overlap_start: u64,
+        needed: usize,
+        sample_rate: u32,
+        item_buf: &mut Vec<f32>,
+    ) -> Result<std::ops::Range<usize>, String> {
+        render_session_with_interrupt(
+            &mut self.sessions,
+            item,
+            overlap_start,
+            needed,
+            sample_rate,
+            item_buf,
+            self.cancelled.clone(),
+        )
+    }
+}
+
 impl Sources for HashMap<AudioSourceKey, AudioRenderSession> {
     fn render(
         &mut self,
@@ -220,30 +290,15 @@ impl Sources for HashMap<AudioSourceKey, AudioRenderSession> {
         sample_rate: u32,
         item_buf: &mut Vec<f32>,
     ) -> Result<std::ops::Range<usize>, String> {
-        let session = match self.entry(AudioSourceKey::new(item)) {
-            Entry::Occupied(entry) => {
-                shrimply_profiling::increment("Volume decoder cache / Hit");
-                entry.into_mut()
-            }
-            Entry::Vacant(entry) => {
-                shrimply_profiling::increment("Volume decoder cache / Miss");
-                let _m = shrimply_profiling::measure("Volume sampling / Open decoder");
-                let session = AudioRenderSession::new_with_interrupt(item, sample_rate, || false)
-                    .map_err(|e| format!("could not open audio item {}: {e}", item.id))?;
-                entry.insert(session)
-            }
-        };
-
-        let _m = shrimply_profiling::measure("Volume sampling / Decode item");
-        let rendered = session
-            .render_processed_item_frames(item, overlap_start, needed, item_buf)
-            .map_err(|e| format!("could not render audio item {}: {e}", item.id));
-        if shrimply_dependency_queue::pending() {
-            // Discard a decoder that observed WouldBlock, including its EOF flag.
-            self.remove(&AudioSourceKey::new(item));
-            return Err("Audio source is loading".into());
-        }
-        rendered
+        render_session_with_interrupt(
+            self,
+            item,
+            overlap_start,
+            needed,
+            sample_rate,
+            item_buf,
+            || false,
+        )
     }
 }
 

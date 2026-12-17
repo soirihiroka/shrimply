@@ -383,6 +383,7 @@ impl App {
             Action::SelectElement(i) => format!("scopes.element.{i}"),
             Action::FoldElement(i) => format!("scopes.fold.{i}"),
             Action::InspectNode(i) => format!("inspector.tree.{i}"),
+            Action::SelectInspectNode(i) => format!("inspector.tree.select.{i}"),
             Action::ExpandSection(i) => format!("inspector.section.{i}"),
             Action::Section(i, command) => {
                 use shrimply_inspector_core::HeaderCommand::*;

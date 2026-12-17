@@ -26,6 +26,8 @@ pub(super) struct Clip<'a> {
     pub scale: f32,
     pub player: player_state::Snapshot,
     pub info: bool,
+    pub markers: &'a [f32],
+    pub active_range: Option<[f32; 2]>,
 }
 
 impl Clip<'_> {
@@ -65,6 +67,8 @@ impl Clip<'_> {
                         transport::Mode::Inspect {
                             range: self.inspection.range,
                             info: self.info,
+                            markers: self.markers,
+                            active_range: self.active_range,
                         },
                     );
                 } else if self.info {

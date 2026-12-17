@@ -14,6 +14,8 @@ pub struct Scale<'a, A> {
     fraction: f32,
     axis: Axis,
     disabled: bool,
+    markers: &'a [f32],
+    active_range: Option<[f32; 2]>,
 }
 
 impl<'a, A> Scale<'a, A> {
@@ -24,10 +26,17 @@ impl<'a, A> Scale<'a, A> {
             fraction,
             axis: Axis::Horizontal,
             disabled: false,
+            markers: &[],
+            active_range: None,
         }
     }
 
-    crate::setters!(axis: Axis, disabled: bool);
+    crate::setters!(
+        axis: Axis,
+        disabled: bool,
+        markers: &'a [f32],
+        active_range: Option<[f32; 2]>,
+    );
 }
 
 /// Place a vertical popover beside the trigger, keeping the track on screen.
@@ -297,17 +306,7 @@ impl<A: Copy + Eq + Hash> Scale<'_, A> {
             if end - stop * 0.5 > extent + gap {
                 painter.circle_filled(at(end), stop * 0.5, style.highlight);
             }
-        } else if !matches!(style.detail, ThumbDetail::Glass(_)) {
-            bar(style.track_inset, length - style.track_inset, style.track);
-            bar(style.track_inset, extent, style.highlight);
-        }
-        let size = orient(raw_size.x, raw_size.y).min(bounds.size());
-        let thumb = Rect::from_center_size(center, size);
-        let radius = size.min_element() * 0.5;
-        if let ThumbDetail::Glass(glass) = style.detail {
-            let handle = GlassHandle::new(glass, style.thumb, press)
-                .growth(growth)
-                .theme(&frame.theme);
+        } else if matches!(style.detail, ThumbDetail::Glass(_)) {
             let canvas = painter.canvas();
             canvas.continuous_capsule(
                 ika_rect(bar_rect(style.track_inset, length - style.track_inset)),
@@ -323,7 +322,87 @@ impl<A: Copy + Eq + Hash> Scale<'_, A> {
                     rail,
                 );
             }
-            handle.paint(canvas, thumb, 1.);
+        } else {
+            bar(style.track_inset, length - style.track_inset, style.track);
+            bar(style.track_inset, extent, style.highlight);
+        }
+        let travel = (length - 2. * inset).max(0.);
+        let cross = if vertical {
+            bounds.width()
+        } else {
+            bounds.height()
+        };
+        let point_at = |t: f32| inset + travel * t.clamp(0., 1.);
+        let thumb_gap = match style.detail {
+            ThumbDetail::Gap { spacing, .. } => {
+                let half = style.size.x * 0.5 + spacing;
+                Some((extent - half, extent + half))
+            }
+            _ => None,
+        };
+        let in_gap = |x: f32| thumb_gap.is_some_and(|(lo, hi)| x > lo && x < hi);
+        let palette = frame.colors();
+        if !self.markers.is_empty() {
+            let tick_h = (thickness.min(12.0) + 2.0).min(cross);
+            let tick = orient(2.0, tick_h);
+            let active_ink = palette.on_primary.alpha_multiply(0.65);
+            let idle_ink = palette.on_surface.alpha_multiply(0.45);
+            for &marker in self.markers {
+                let x = point_at(marker);
+                if in_gap(x) {
+                    continue;
+                }
+                let ink = if x <= extent { active_ink } else { idle_ink };
+                let rect = Rect::from_center_size(at(x), tick);
+                painter.rect_filled(rect, 1.0, ink);
+            }
+        }
+        if let Some([start, end]) = self.active_range {
+            let x0 = point_at(start.min(end));
+            let x1 = point_at(start.max(end));
+            let band_h = (thickness + 2.0).min(cross);
+            let paint_band = |from: f32, to: f32| {
+                if to <= from {
+                    return;
+                }
+                let band = Rect::from_center_size(
+                    at((from + to) * 0.5),
+                    orient((to - from).max(2.0), band_h),
+                );
+                let fill = if matches!(style.detail, ThumbDetail::Gap { .. }) && to <= extent {
+                    palette.on_primary.alpha_multiply(0.28)
+                } else {
+                    style.highlight.alpha_multiply(0.32)
+                };
+                painter.rect_filled(band, band_h * 0.5, fill);
+            };
+            if let Some((lo, hi)) = thumb_gap {
+                paint_band(x0, x1.min(lo));
+                paint_band(x0.max(hi), x1);
+            } else {
+                paint_band(x0, x1);
+            }
+            let outer = (thickness * 0.5 + 1.5).clamp(3.0, 5.0).min(cross * 0.5);
+            let inner = (outer - 1.25).max(1.5);
+            for x in [x0, x1] {
+                if !in_gap(x) {
+                    let p = at(x);
+                    painter.circle_filled(p, outer, palette.surface);
+                    painter.circle_filled(p, inner, style.highlight);
+                }
+                if (x1 - x0).abs() <= 1.5 {
+                    break;
+                }
+            }
+        }
+        let size = orient(raw_size.x, raw_size.y).min(bounds.size());
+        let thumb = Rect::from_center_size(center, size);
+        let radius = size.min_element() * 0.5;
+        if let ThumbDetail::Glass(glass) = style.detail {
+            let handle = GlassHandle::new(glass, style.thumb, press)
+                .growth(growth)
+                .theme(&frame.theme);
+            handle.paint(painter.canvas(), thumb, 1.);
         } else {
             let canvas = painter.canvas();
             canvas.offset_shadow(ika_rect(thumb), radius, vec2(0., 2.), 0., 4., style.shadow);

@@ -719,9 +719,14 @@ impl Context {
                 (media::Kind::Video, _) => "Video",
             },
         };
+        let text = match element.geometry.as_ref() {
+            Geometry::Text { text, .. } if !text.is_empty() => Some(Arc::clone(text)),
+            _ => None,
+        };
         Arc::new(crate::Hit {
             id: element.id.clone(),
             kind,
+            text,
             opacity: to_f64(element.opacity).expect("validated element opacity") as f32,
             ancestors: self.ancestors.clone(),
             quad: corners(bounds).map(|p| {

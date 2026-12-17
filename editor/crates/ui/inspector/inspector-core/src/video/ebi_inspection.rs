@@ -1,15 +1,12 @@
 use ebi_lang::{
     self, Prepared,
-    core::{Element, Geometry, plan},
+    core::{Element, Fraction, Geometry, plan},
 };
 use shrimply_asset::Asset;
 use shrimply_editor_state::player_state::ProjectChange;
+use shrimply_project_document::Time;
 use shrimply_project_document::project::{ItemAddress, VideoItemContent, text_digest};
-use std::{
-    collections::{HashMap, HashSet},
-    path::Path,
-    sync::Arc,
-};
+use std::{path::Path, sync::Arc};
 
 use crate::{InspectorController, InspectorTarget, list::InspectorListState};
 
@@ -119,7 +116,7 @@ impl InspectorController {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Inspection {
     pub source: Source,
-    pub duration: Option<shrimply_project_document::Time>,
+    pub duration: Option<Time>,
     pub tree: Option<Arc<Node>>,
     pub diagnostic: Option<String>,
 }
@@ -128,6 +125,7 @@ pub struct Inspection {
 pub struct Node {
     pub label: String,
     pub detail: Option<String>,
+    pub range: Option<[Time; 2]>,
     pub children: Vec<Arc<Node>>,
 }
 
@@ -138,162 +136,122 @@ pub struct Row {
     pub expanded: bool,
 }
 
-impl Row {
-    pub fn label(&self) -> String {
-        match &self.node.detail {
-            Some(detail) => format!("{}  {detail}", self.node.label),
-            None => self.node.label.clone(),
-        }
-    }
-
-    pub fn rebuild(
-        rows: &mut Vec<Self>,
-        root: &Arc<Node>,
-        state: &InspectorListState,
-        target: &InspectorTarget,
-    ) {
-        fn append(
-            rows: &mut Vec<Row>,
-            node: &Arc<Node>,
-            key: String,
-            depth: usize,
-            state: &InspectorListState,
-            target: &InspectorTarget,
-        ) {
-            let expanded = !node.children.is_empty()
-                && state.expanded_or(target, &key, depth < 2 || key == "ebi-tree/1/0");
-            rows.push(Row {
-                node: node.clone(),
-                key: key.clone(),
-                depth,
-                expanded,
-            });
-            if expanded {
-                for (i, child) in node.children.iter().enumerate() {
-                    append(rows, child, format!("{key}/{i}"), depth + 1, state, target);
-                }
-            }
-        }
-        rows.clear();
-        append(rows, root, "ebi-tree".into(), 0, state, target);
-    }
-
-    pub fn toggle(&self, state: &mut InspectorListState, target: &InspectorTarget) -> bool {
-        if self.node.children.is_empty() {
-            return false;
-        }
-        state.set_expanded(target, &self.key, !self.expanded);
-        true
-    }
+fn format_seconds(time: Time) -> String {
+    let raw = format!("{:.2}", time.as_secs_f64());
+    let trimmed = raw.trim_end_matches('0').trim_end_matches('.');
+    format!("{trimmed}s")
 }
 
 impl Node {
-    pub(crate) fn from_prepared(prepared: &Prepared) -> Arc<Self> {
-        let animation = &prepared.animation;
-        let mut reachable = HashMap::<&str, Vec<&Element>>::new();
-        let mut nested = HashSet::new();
-        if !animation.list_views.is_empty() {
-            animation.list_views.visit_reachable(
-                animation.layers.iter().map(|l| (&l.element, l.birth)),
-                |entry| {
-                    if let Some(children) = entry.element.geometry.children() {
-                        nested.extend(children.iter().map(|c| c.id.as_str()));
-                    }
-                    if let Some(parent) = entry.parent {
-                        reachable
-                            .entry(parent.id.as_str())
-                            .or_default()
-                            .push(entry.element);
-                    }
-                },
-            );
-        }
-        for children in reachable.values_mut() {
-            children.retain(|c| !nested.contains(c.id.as_str()));
-        }
-        let visuals = animation
-            .layers
-            .iter()
-            .map(|l| Self::visual(&l.element, &mut reachable))
-            .collect();
-        Self::new(
-            "Animation",
-            None,
-            vec![
-                Self::new("Visual elements", None, visuals),
-                Self::new("Timeline", None, vec![Self::animation(&prepared.plan)]),
-            ],
-        )
+    pub fn range_label(&self) -> Option<String> {
+        let [start, end] = self.range?;
+        Some(if start == end {
+            format_seconds(start)
+        } else {
+            format!("{} – {}", format_seconds(start), format_seconds(end))
+        })
     }
 
-    fn animation(animation: &plan::Animation) -> Arc<Self> {
+    /// Sorted unique keypoint fractions in `[0, 1]` for all animation boundaries in this tree.
+    pub fn keypoints(&self, duration: Time) -> Vec<f32> {
+        if duration <= Time::ZERO {
+            return Vec::new();
+        }
+        let mut points = Vec::new();
+        fn collect(node: &Node, duration: Time, points: &mut Vec<f32>) {
+            if let Some([start, end]) = node.range {
+                for time in [start, end] {
+                    points.push(panko_core::time_ratio_f64(time, duration).clamp(0.0, 1.0) as f32);
+                }
+            }
+            for child in &node.children {
+                collect(child, duration, points);
+            }
+        }
+        collect(self, duration, &mut points);
+        points.sort_by(f32::total_cmp);
+        points.dedup_by(|a, b| (*a - *b).abs() < 1e-4);
+        points
+    }
+
+    pub(crate) fn from_prepared(prepared: &Prepared) -> Arc<Self> {
+        let available = prepared.temporal_layout.first().and_then(|r| r.parent);
+        if let Ok(layout) = prepared.plan.layout(available, plan::MAX_PLAN_NODES)
+            && !layout.placements.is_empty()
+        {
+            let horizon = prepared.animation.duration.max(layout.finite_prefix);
+            return Self::placed(&layout, horizon, 0);
+        }
+        Self::animation(&prepared.plan, None)
+    }
+
+    fn placed(layout: &plan::Layout, horizon: Fraction, index: usize) -> Arc<Self> {
+        let placement = &layout.placements[index];
+        let range = layout.receipts[index]
+            .active_interval(horizon)
+            .ok()
+            .flatten()
+            .map(|(start, end)| [Time { seconds: start }, Time { seconds: end }]);
+        let mut children = Vec::new();
+        let mut cursor = index + 1;
+        while cursor < placement.end {
+            children.push(Self::placed(layout, horizon, cursor));
+            cursor = layout.placements[cursor].end;
+        }
+        Self::describe(&placement.animation, range, children)
+    }
+
+    fn animation(animation: &plan::Animation, range: Option<[Time; 2]>) -> Arc<Self> {
+        let children = match animation.node.as_ref() {
+            plan::Node::Container(cs)
+            | plan::Node::Effect { children: cs, .. }
+            | plan::Node::Scope { children: cs, .. } => {
+                cs.iter().map(|c| Self::animation(c, None)).collect()
+            }
+            plan::Node::Repeat { animation, .. } => vec![Self::animation(animation, None)],
+            _ => Vec::new(),
+        };
+        Self::describe(animation, range, children)
+    }
+
+    fn describe(
+        animation: &plan::Animation,
+        range: Option<[Time; 2]>,
+        children: Vec<Arc<Node>>,
+    ) -> Arc<Self> {
         let binding = animation
             .origin
             .as_ref()
             .and_then(|o| o.binding.as_deref())
             .map(str::to_owned);
-        fn actions<'a>(
-            children: impl IntoIterator<Item = &'a Arc<plan::Animation>>,
-        ) -> impl Iterator<Item = Arc<Node>> {
-            children.into_iter().map(|c| Node::animation(c))
-        }
-        let (label, detail, children) = match animation.node.as_ref() {
-            plan::Node::Hold(duration) => ("Wait", duration.map(|t| format!("{t}s")), Vec::new()),
-            plan::Node::WaitUntil(at) => ("Wait until", Some(format!("{at}s")), Vec::new()),
-            plan::Node::Element(el) => return Self::element(el, Vec::new()),
-            plan::Node::Container(cs) => ("Sequence", None, actions(cs).collect()),
-            plan::Node::Effect { effect, children } => (
-                "Effect",
-                Some(format!("{} · {}s", effect.operation, effect.duration)),
-                effect
-                    .elements()
-                    .map(|e| Self::element(e, Vec::new()))
-                    .chain(actions(children))
-                    .collect(),
-            ),
-            plan::Node::Scope { elements, children } => (
-                "Scope",
+        let (label, detail) = match animation.node.as_ref() {
+            plan::Node::Hold(duration) => ("Wait", duration.map(|t| format!("{t}s"))),
+            plan::Node::WaitUntil(at) => ("Wait until", Some(format!("{at}s"))),
+            plan::Node::Element(el) => return Self::element(el, range, children),
+            plan::Node::Container(_) => (
+                match animation.style.flow {
+                    plan::Flow::Sequence => "Sequence",
+                    plan::Flow::Parallel => "Parallel",
+                },
                 None,
-                elements
-                    .iter()
-                    .map(|e| Self::element(e, Vec::new()))
-                    .chain(actions(children))
-                    .collect(),
             ),
-            plan::Node::Cell { duration, .. } => {
-                ("Animate", Some(format!("{duration}s")), Vec::new())
-            }
-            plan::Node::Repeat { animation, count } => (
+            plan::Node::Effect { effect, .. } => ("Effect", Some(effect.operation.to_string())),
+            plan::Node::Scope { .. } => ("Scope", None),
+            plan::Node::Cell { .. } => ("Animate", None),
+            plan::Node::Repeat { count, .. } => (
                 "Repeat",
-                count.map(|c| c.to_string()),
-                vec![Self::animation(animation)],
+                Some(count.map_or_else(|| "∞".into(), |c| format!("×{c}"))),
             ),
-            plan::Node::Page => ("Page", None, Vec::new()),
+            plan::Node::Page => ("Page", None),
         };
         let detail = match (binding, detail) {
             (Some(b), Some(d)) => Some(format!("{b} · {d}")),
             (b, d) => b.or(d),
         };
-        Self::new(label, detail, children)
+        Self::new(label, detail, range, children)
     }
 
-    fn visual<'a>(
-        element: &'a Element,
-        reachable: &mut HashMap<&'a str, Vec<&'a Element>>,
-    ) -> Arc<Self> {
-        let live = reachable.remove(element.id.as_str()).unwrap_or_default();
-        let children = element
-            .geometry
-            .children()
-            .into_iter()
-            .flatten()
-            .chain(live)
-            .map(|c| Self::visual(c, reachable))
-            .collect();
-        Self::element(element, children)
-    }
-
-    fn element(element: &Element, children: Vec<Arc<Node>>) -> Arc<Self> {
+    fn element(element: &Element, range: Option<[Time; 2]>, children: Vec<Arc<Node>>) -> Arc<Self> {
         let (tag, detail) = match element.geometry.as_ref() {
             Geometry::Media { asset, .. } => match asset.kind {
                 ebi_lang::core::media::Kind::Video => ("Video", None),
@@ -321,6 +279,7 @@ impl Node {
                 || element.id.clone(),
                 |t: String| format!("{} · {t}", element.id),
             )),
+            range,
             children,
         )
     }
@@ -328,12 +287,86 @@ impl Node {
     fn new(
         label: impl Into<String>,
         detail: Option<String>,
+        range: Option<[Time; 2]>,
         children: Vec<Arc<Node>>,
     ) -> Arc<Self> {
         Arc::new(Self {
             label: label.into(),
             detail,
+            range,
             children,
         })
+    }
+}
+
+impl Row {
+    pub fn key(&self) -> &str {
+        &self.key
+    }
+
+    pub fn title(&self) -> String {
+        match &self.node.detail {
+            Some(detail) => format!("{}  {detail}", self.node.label),
+            None => self.node.label.clone(),
+        }
+    }
+
+    pub fn label(&self) -> String {
+        let mut text = self.title();
+        if let Some(range) = self.node.range_label() {
+            text.push_str("  ");
+            text.push_str(&range);
+        }
+        text
+    }
+
+    pub fn normalized_range(&self, duration: Time) -> Option<[f32; 2]> {
+        if duration <= Time::ZERO {
+            return None;
+        }
+        let [start, end] = self.node.range?;
+        Some([
+            panko_core::time_ratio_f64(start, duration).clamp(0.0, 1.0) as f32,
+            panko_core::time_ratio_f64(end, duration).clamp(0.0, 1.0) as f32,
+        ])
+    }
+
+    pub fn rebuild(
+        rows: &mut Vec<Self>,
+        root: &Arc<Node>,
+        state: &InspectorListState,
+        target: &InspectorTarget,
+    ) {
+        fn append(
+            rows: &mut Vec<Row>,
+            node: &Arc<Node>,
+            key: String,
+            depth: usize,
+            state: &InspectorListState,
+            target: &InspectorTarget,
+        ) {
+            let expanded = !node.children.is_empty() && state.expanded_or(target, &key, depth < 2);
+            rows.push(Row {
+                node: node.clone(),
+                key: key.clone(),
+                depth,
+                expanded,
+            });
+            if expanded {
+                for (i, child) in node.children.iter().enumerate() {
+                    append(rows, child, format!("{key}/{i}"), depth + 1, state, target);
+                }
+            }
+        }
+        rows.clear();
+        append(rows, root, "ebi-tree".into(), 0, state, target);
+    }
+
+    pub fn toggle(&self, state: &mut InspectorListState, target: &InspectorTarget) -> bool {
+        if self.node.children.is_empty() {
+            return false;
+        }
+        state.set_expanded(target, &self.key, !self.expanded);
+        true
     }
 }

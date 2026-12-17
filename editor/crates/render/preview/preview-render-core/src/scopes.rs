@@ -15,7 +15,7 @@ use shrimply_components_nori::{
 use shrimply_editor_state::player_state::Snapshot;
 use shrimply_i18n::text;
 use shrimply_project_document::{
-    project::{AudioItem, ItemAddress, Project, VideoItemContent},
+    project::{AudioItem, AudioSource, AudioTrack, ItemAddress, Project, VideoItemContent},
     time_format::playback_time,
 };
 use shrimply_timeline_edit::selection_state::{self, SharedSelectionState};
@@ -38,19 +38,11 @@ pub enum Context {
     Ebi,
 }
 
-impl Context {
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Audio => "Spectrogram",
-            Self::Ebi => "Ebi Element Tree",
-        }
-    }
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[repr(i32)]
 pub enum Mode {
     Selection,
+    Spectrogram,
     Waveform,
     Parade,
     Spectrum,
@@ -59,9 +51,10 @@ pub enum Mode {
 }
 
 impl Mode {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::Selection,
         Self::Console,
+        Self::Spectrogram,
         Self::Spectrum,
         Self::StereoWaveform,
         Self::Waveform,
@@ -70,9 +63,10 @@ impl Mode {
 
     pub fn label(self, context: Option<Context>) -> Option<&'static str> {
         match self {
-            Self::Selection => context.map(Context::label),
-            Self::Spectrum => (context == Some(Context::Audio)).then_some("Frequency Spectrum"),
-            Self::StereoWaveform => (context == Some(Context::Audio)).then_some("Stereo Waveform"),
+            Self::Selection => (context == Some(Context::Ebi)).then_some("Ebi Element Tree"),
+            Self::Spectrogram => Some("Spectrogram"),
+            Self::Spectrum => Some("Frequency Spectrum"),
+            Self::StereoWaveform => Some("Stereo Waveform"),
             Self::Waveform => Some("Waveform"),
             Self::Parade => Some("RGB Parade"),
             Self::Console => Some("Console"),
@@ -91,9 +85,13 @@ impl Mode {
         }
     }
 
+    pub fn is_audio(self) -> bool {
+        self.audio().is_some()
+    }
+
     fn audio(self) -> Option<Plot> {
         match self {
-            Self::Selection => Some(Plot::Spectrogram),
+            Self::Spectrogram => Some(Plot::Spectrogram),
             Self::Spectrum => Some(Plot::Spectrum),
             Self::StereoWaveform => Some(Plot::Waveform),
             _ => None,
@@ -142,14 +140,14 @@ impl Pane {
     }
 
     pub fn menu(&self) -> (Option<Context>, Mode) {
-        (
-            self.context,
-            if self.mode.label(self.context).is_some() {
-                self.mode
-            } else {
-                self.rgb
-            },
-        )
+        let active = if self.mode.label(self.context).is_some() {
+            self.mode
+        } else if self.context == Some(Context::Audio) {
+            Mode::Spectrogram
+        } else {
+            self.rgb
+        };
+        (self.context, active)
     }
 
     pub fn select(&mut self, mode: Mode) {
@@ -172,7 +170,10 @@ impl Pane {
             &ItemAddress,
         )
             -> Option<(Arc<FrameSource>, ElementTree)>,
-        #[cfg(target_arch = "wasm32")] samples: impl FnOnce(&AudioItem, Window) -> spectrogram::Samples,
+        #[cfg(target_arch = "wasm32")] samples: impl FnOnce(
+            Option<&AudioItem>,
+            Window,
+        ) -> spectrogram::Samples,
     ) -> bool {
         let focus = selection_state::focused_item_address(selection, project);
         let audio = focus.as_ref().and_then(|a| project.audio_item(a));
@@ -186,29 +187,62 @@ impl Pane {
         let selection_changed = (self.focus.as_ref(), self.context) != (focus.as_ref(), context);
         if selection_changed {
             if !self.is_console() {
-                self.mode = Mode::Selection;
+                match context {
+                    Some(Context::Ebi) => self.mode = Mode::Selection,
+                    Some(Context::Audio) if !self.mode.is_audio() => {
+                        self.mode = Mode::Spectrogram;
+                    }
+                    _ => {}
+                }
             }
             self.tree = Tree::default();
         }
         self.focus = focus;
         self.context = context;
-        let audio_mode = self.menu().1.audio().is_some();
+        let audio_mode = self.menu().1.is_audio();
         let mut changed = selection_changed;
-        if let Some(item) = audio.filter(|_| audio_mode) {
-            let track = self.focus.as_ref().expect("focused audio clip").track();
+        if audio_mode {
             let frame = player.position.as_frame(player.frame_rate);
-            let position = project
-                .timeline_time_to_sequence(&track, player.position)
-                .unwrap_or(item.start);
-            let interval = [frame.saturating_sub(1), frame.saturating_add(2)].map(|f| {
-                time_from_frame(f, player.frame_rate)
-                    .and_then(|t| project.timeline_time_to_sequence(&track, t))
-                    .unwrap_or(position)
-            });
+            let (window, position, source_key) = if let Some(item) = audio {
+                let track = self.focus.as_ref().expect("focused audio clip").track();
+                let position = project
+                    .timeline_time_to_sequence(&track, player.position)
+                    .unwrap_or(item.start);
+                let interval = [frame.saturating_sub(1), frame.saturating_add(2)].map(|f| {
+                    time_from_frame(f, player.frame_rate)
+                        .and_then(|t| project.timeline_time_to_sequence(&track, t))
+                        .unwrap_or(position)
+                });
+                let window = Window::in_clip(item, interval);
+                let window = if matches!(item.source, AudioSource::FoldedSequence(_)) {
+                    Window {
+                        start: item.start.saturating_add(window.start),
+                        end: item.start.saturating_add(window.end),
+                    }
+                } else {
+                    window
+                };
+                let display_position = if matches!(item.source, AudioSource::FoldedSequence(_)) {
+                    position.clamp(item.start, item.end)
+                } else {
+                    position.saturating_sub(item.start)
+                };
+                (window, display_position, Some(item.id))
+            } else {
+                let interval = [frame.saturating_sub(1), frame.saturating_add(2)]
+                    .map(|f| time_from_frame(f, player.frame_rate).unwrap_or(player.position));
+                (
+                    Window::in_project(project, interval),
+                    player.position.min(project.duration()),
+                    None,
+                )
+            };
             changed |= self.audio.update(
-                item,
-                Window::in_clip(item, interval),
-                position.saturating_sub(item.start),
+                project,
+                audio,
+                source_key,
+                window,
+                position,
                 player.revision,
                 #[cfg(target_arch = "wasm32")]
                 samples,
@@ -239,9 +273,7 @@ impl Pane {
 
     #[cfg(not(target_arch = "wasm32"))]
     pub fn pending(&self) -> bool {
-        self.audio.pending()
-            && self.context == Some(Context::Audio)
-            && self.menu().1.audio().is_some()
+        self.audio.pending() && self.menu().1.is_audio()
     }
 
     pub fn canvas(
@@ -257,39 +289,34 @@ impl Pane {
         let [width, height] = viewport.size.map(|s| s as f32 / scale);
         let painter = Painter::new(&canvas);
         let bounds = Rect::from_xywh(0.0, 0.0, width, height);
-        match self.context {
-            Some(Context::Ebi) => unreachable!("Ebi elements use interactive rows"),
-            Some(Context::Audio) => {
-                let mode = self.menu().1;
-                let texture = self
-                    .audio
-                    .plot
-                    .as_ref()
-                    .and_then(|(_, r)| r.as_ref().ok()?.as_ref())
-                    .zip(mode.audio())
-                    .map(|(input, plot)| {
-                        gpu_audio
-                            .get_or_insert_with(|| AudioScope::new(device))
-                            .update(
-                                device,
-                                queue,
-                                input.id,
-                                &input.samples,
-                                spectrogram::SAMPLE_RATE,
-                                plot,
-                            )
-                    })
-                    .transpose()?;
-                self.audio.draw(
-                    &painter,
-                    bounds,
-                    viewport.foreground,
-                    viewport.accent,
-                    mode,
-                    texture,
-                );
-            }
-            None => {}
+        let mode = self.menu().1;
+        if let Some(plot) = mode.audio() {
+            let texture = self
+                .audio
+                .plot
+                .as_ref()
+                .and_then(|(_, r)| r.as_ref().ok()?.as_ref())
+                .map(|input| {
+                    gpu_audio
+                        .get_or_insert_with(|| AudioScope::new(device))
+                        .update(
+                            device,
+                            queue,
+                            input.id,
+                            &input.samples,
+                            spectrogram::SAMPLE_RATE,
+                            plot,
+                        )
+                })
+                .transpose()?;
+            self.audio.draw(
+                &painter,
+                bounds,
+                viewport.foreground,
+                viewport.accent,
+                mode,
+                texture,
+            );
         }
         Ok(canvas)
     }
@@ -475,7 +502,7 @@ impl Drop for AudioWork {
 
 #[derive(Default)]
 struct Audio {
-    key: Option<(uuid::Uuid, u64)>,
+    key: Option<(Option<uuid::Uuid>, u64)>,
     #[cfg(not(target_arch = "wasm32"))]
     running: Option<AudioWork>,
     #[cfg(not(target_arch = "wasm32"))]
@@ -508,16 +535,23 @@ impl Audio {
     #[cfg(target_arch = "wasm32")]
     fn update(
         &mut self,
-        item: &AudioItem,
+        _project: &Project,
+        item: Option<&AudioItem>,
+        source_key: Option<uuid::Uuid>,
         window: Window,
         position: Time,
         revision: u64,
-        samples: impl FnOnce(&AudioItem, Window) -> spectrogram::Samples,
+        samples: impl FnOnce(Option<&AudioItem>, Window) -> spectrogram::Samples,
     ) -> bool {
-        let key = (item.id, revision);
+        let key = (source_key, revision);
         let moved = self.position != position;
         self.position = position;
-        if self.key == Some(key) && self.plot.as_ref().is_some_and(|(last, _)| *last == window) {
+        if self.key == Some(key)
+            && self
+                .plot
+                .as_ref()
+                .is_some_and(|(last, res)| *last == window && matches!(res, Ok(Some(_))))
+        {
             return moved;
         }
         self.key = Some(key);
@@ -526,33 +560,66 @@ impl Audio {
     }
 
     #[cfg(not(target_arch = "wasm32"))]
-    fn update(&mut self, item: &AudioItem, window: Window, position: Time, revision: u64) -> bool {
-        let key = (item.id, revision);
+    fn update(
+        &mut self,
+        project: &Project,
+        item: Option<&AudioItem>,
+        source_key: Option<uuid::Uuid>,
+        window: Window,
+        position: Time,
+        revision: u64,
+    ) -> bool {
+        let key = (source_key, revision);
         let mut changed = false;
         if self.key != Some(key) {
             self.clear();
             self.key = Some(key);
             changed = true;
-            let (request, windows) = mpsc::sync_channel(1);
-            let (send, result) = mpsc::channel();
-            let cancel = Arc::new(AtomicBool::new(false));
-            let stop = cancel.clone();
-            let item = item.clone();
-            match std::thread::Builder::new()
-                .name("clip-spectrogram".into())
-                .spawn(move || {
-                    spectrogram::render_windows(&item, windows, send, move || {
-                        stop.load(Ordering::Relaxed)
-                    })
-                }) {
-                Ok(_) => {
-                    self.running = Some(AudioWork {
-                        cancel,
-                        request,
-                        result,
+            let source = match item {
+                Some(item) if matches!(item.source, AudioSource::FoldedSequence(_)) => {
+                    let mut isolated = shrimply_audio_engine::mixer::audio_snapshot(project);
+                    isolated.audio_tracks = vec![AudioTrack {
+                        items: vec![item.clone()].into(),
+                        ..Default::default()
+                    }];
+                    Some(spectrogram::Source::Master(isolated))
+                }
+                Some(item) => Some(spectrogram::Source::Clip(item.clone())),
+                None => {
+                    let has_audio = project
+                        .audio_tracks
+                        .iter()
+                        .any(|track| track.enabled && track.items.iter().any(|item| item.enabled));
+                    has_audio.then(|| {
+                        spectrogram::Source::Master(shrimply_audio_engine::mixer::audio_snapshot(
+                            project,
+                        ))
                     })
                 }
-                Err(error) => self.plot = Some((window, Err(error.to_string()))),
+            };
+            if let Some(source) = source {
+                let (request, windows) = mpsc::sync_channel(1);
+                let (send, result) = mpsc::channel();
+                let cancel = Arc::new(AtomicBool::new(false));
+                let stop = cancel.clone();
+                match std::thread::Builder::new()
+                    .name("clip-spectrogram".into())
+                    .spawn(move || {
+                        spectrogram::render_windows(source, windows, send, move || {
+                            stop.load(Ordering::Relaxed)
+                        })
+                    }) {
+                    Ok(_) => {
+                        self.running = Some(AudioWork {
+                            cancel,
+                            request,
+                            result,
+                        })
+                    }
+                    Err(error) => self.plot = Some((window, Err(error.to_string()))),
+                }
+            } else {
+                self.plot = Some((window, Ok(None)));
             }
         }
         changed |= self.position != position && self.plot.is_some();
@@ -562,8 +629,12 @@ impl Audio {
                 self.requested = Some(window);
             }
             if let Some((window, samples)) = work.result.try_iter().last() {
-                self.set_plot(window, samples);
-                changed = true;
+                if matches!(&samples, Err(error) if error == spectrogram::LOADING_ERROR) {
+                    self.requested = None;
+                } else {
+                    self.set_plot(window, samples);
+                    changed = true;
+                }
             }
         }
         changed

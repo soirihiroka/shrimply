@@ -28,6 +28,6 @@ pub mod cursor;
 pub mod font_grid;
 pub mod live_performance;
 pub use nori_ui::spinner;
-pub mod tree;
+pub use nori_ui::tree_view as tree;
 
 pub mod theme;

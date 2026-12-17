@@ -11,6 +11,7 @@ use std::{borrow::Cow, collections::HashMap, sync::Arc};
 pub struct Hit {
     pub id: String,
     pub kind: &'static str,
+    pub text: Option<Arc<str>>,
     pub opacity: f32,
     /// Outer to inner container identities, excluding this element.
     pub ancestors: Vec<String>,
@@ -20,7 +21,9 @@ pub struct Hit {
 
 impl Hit {
     pub(crate) fn bytes(&self) -> usize {
-        self.id.len() + self.ancestors.iter().map(String::len).sum::<usize>()
+        self.id.len()
+            + self.text.as_deref().map_or(0, str::len)
+            + self.ancestors.iter().map(String::len).sum::<usize>()
     }
 }
 
@@ -28,6 +31,7 @@ impl Hit {
 pub struct RenderedElement {
     pub id: String,
     pub kind: Option<&'static str>,
+    pub text: Option<Arc<str>>,
     pub depth: usize,
     pub opacity: Option<f32>,
     /// Unpremultiplied sRGB stops (RGBA and offset) from the painted geometry.
@@ -51,6 +55,7 @@ fn marker(
     RenderedElement {
         id: format!("{root}/point/{}", disc.index),
         kind: Some("Circle"),
+        text: None,
         depth,
         opacity: None,
         fill: Box::new([[
@@ -75,6 +80,7 @@ impl Recording {
                 struct Node<'a> {
                     id: &'a str,
                     kind: Option<&'static str>,
+                    text: Option<&'a Arc<str>>,
                     children: Vec<usize>,
                     markers: Option<(panko::Affine2, &'a [ika::draw::Disc])>,
                     bounds: Option<[Vec2; 2]>,
@@ -92,20 +98,34 @@ impl Recording {
                 ) {
                     for &index in &nodes[parent].children {
                         let node = &nodes[index];
+                        let quad = node.quad.unwrap_or_else(|| {
+                            let [min, max] = node.bounds.expect("rendered element bounds");
+                            crate::geometry::corners(crate::geometry::rect([
+                                min.x, min.y, max.x, max.y,
+                            ]))
+                        });
                         out.push(RenderedElement {
                             id: node.id.to_owned(),
                             kind: node.kind,
+                            text: None,
                             depth,
                             opacity: node.opacity,
                             fill: node.fill.into(),
                             stroke: node.stroke.into(),
-                            quad: node.quad.unwrap_or_else(|| {
-                                let [min, max] = node.bounds.expect("rendered element bounds");
-                                crate::geometry::corners(crate::geometry::rect([
-                                    min.x, min.y, max.x, max.y,
-                                ]))
-                            }),
+                            quad,
                         });
+                        if let Some(text) = node.text {
+                            out.push(RenderedElement {
+                                id: format!("{}/text", node.id),
+                                kind: None,
+                                text: Some(Arc::clone(text)),
+                                depth: depth + 1,
+                                opacity: node.opacity,
+                                fill: node.fill.into(),
+                                stroke: node.stroke.into(),
+                                quad,
+                            });
+                        }
                         flatten(nodes, index, depth + 1, out);
                         if let Some((transform, discs)) = node.markers {
                             out.extend(
@@ -162,6 +182,9 @@ impl Recording {
                         }
                     }
                     node.kind = Some(hit.kind);
+                    if hit.text.is_some() {
+                        node.text = hit.text.as_ref();
+                    }
                     node.quad.get_or_insert(hit.quad);
                 });
                 let mut elements = Vec::with_capacity(nodes.len() - 1);
@@ -254,6 +277,7 @@ fn pick_primitive(
             Cow::Owned(Hit {
                 id: item.id,
                 kind: "Circle",
+                text: None,
                 opacity: hit.opacity,
                 ancestors,
                 quad: item.quad,

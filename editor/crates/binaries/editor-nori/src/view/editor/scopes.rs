@@ -1,10 +1,11 @@
 use super::*;
 use crate::editor::layout::{GAP, scope_body};
-use nori_ui::{Paragraph, Role, ScrollView, canvas::Stroke};
-use shrimply_components_nori::{
-    color::color_hex,
-    tree::{ROW_HEIGHT, Row},
+use nori_ui::{
+    Paragraph, ScrollView,
+    canvas::Stroke,
+    tree_view::{ROW_HEIGHT, TreeRow, TreeView},
 };
+use shrimply_components_nori::color::color_hex;
 use shrimply_i18n::text;
 use shrimply_preview_render_core::scopes::{Context as ScopeContext, Mode, Tree};
 
@@ -217,81 +218,82 @@ fn elements(tree: &mut Tree, ui: &mut Ui<'_>, bounds: Rect) {
         );
         return;
     }
-    ScrollView::new(bounds)
-        .scrolled(&tree.list)
-        .clip(ui, |ui, content| {
-            for (row, rect) in tree
-                .list
-                .cells(content, tree.visible.len(), ROW_HEIGHT, 0., 0.)
-            {
-                let index = tree.visible[row];
-                let element = &tree.elements[index];
-                let kind = element.kind.unwrap_or("Group");
-                let class = tree
-                    .source
-                    .as_ref()
-                    .and_then(|s| s.element_utilities(&element.id));
-                let label = match class {
-                    Some(class) => format!("<{kind} class=\"{class}\">"),
-                    None => format!("<{kind}>"),
-                };
-                let row = Row {
-                    label: &label,
-                    depth: element.depth,
-                    expanded: tree.expanded(index),
-                };
-                let mut target = rect;
-                let mut hovered = false;
-                if let Some(open) = row.expanded {
-                    target.min.x = row.label_left(rect).min(rect.right());
-                    let arrow = Rect::from_min_max(rect.min, vec2(target.left(), rect.bottom()));
-                    let action = Action::FoldElement(index);
-                    let state = ui.control_state(action, arrow, open, false);
-                    ui.register_control(action, &label, arrow, state, Role::DisclosureTriangle);
-                    hovered = state.hovered || state.focused;
-                }
-                let selected = tree.selected == Some(index);
-                let action = Action::SelectElement(index);
-                let state = ui.control_state(action, target, selected, false);
-                ui.register_control(action, &label, target, state, Role::ListBoxOption);
-                hovered |= state.hovered || state.focused;
-                if hovered && !tree.picking {
-                    tree.hover = Some(index);
-                }
-                if selected {
-                    ui.painter.rect_filled(
-                        rect,
-                        0.,
-                        ui.theme.colors.accent_bg.alpha_multiply(0.24),
-                    );
-                }
-                let colors = ui.theme.colors;
-                let mut area = row.draw_disclosure(
-                    &ui.painter,
-                    rect,
-                    colors.view_fg,
-                    hovered || tree.hover == Some(index),
-                );
-                let font = FontId::monospace();
-                if let Some((tag, value)) = label.split_once(" class=") {
-                    for (part, color) in [
-                        (tag, colors.accent_blue_standalone),
-                        (" class=", colors.accent_teal_standalone),
-                        (value, colors.accent_green_standalone),
-                    ] {
-                        ui.painter.text_ellipsized(area, part, font, color);
-                        area.min.x += font.width(part);
-                        if area.width() <= 0. {
-                            break;
-                        }
+    let count = tree.visible.len();
+    let picking = tree.picking;
+    let current_hover = tree.hover;
+    let selected_index = tree.selected;
+    let mut hovered = None;
+    let Tree {
+        source,
+        elements,
+        visible,
+        list,
+        ..
+    } = tree;
+    TreeView::new().show(ui, bounds, list, count, |ui, row, slot| {
+        let index = visible[row];
+        let element = &elements[index];
+        let is_text = element.text.is_some();
+        let label = if let Some(text) = &element.text {
+            let preview = text.replace(['\r', '\n'], " ");
+            format!("\"{preview}\"")
+        } else {
+            let kind = element.kind.unwrap_or("Group");
+            let class = source
+                .as_ref()
+                .and_then(|s| s.element_utilities(&element.id));
+            match class {
+                Some(class) => format!("<{kind} class=\"{class}\">"),
+                None => format!("<{kind}>"),
+            }
+        };
+        let has_children = elements
+            .get(index + 1)
+            .is_some_and(|next| next.depth > element.depth);
+        let expanded = has_children.then(|| {
+            visible
+                .get(row + 1)
+                .is_some_and(|&next| elements[next].depth > element.depth)
+        });
+        let selected = selected_index == Some(index);
+        let mut item = TreeRow::new(&label, element.depth)
+            .expanded(expanded)
+            .selected(selected)
+            .highlighted(current_hover == Some(index))
+            .select(Action::SelectElement(index));
+        if expanded.is_some() {
+            item = item.toggle(Action::FoldElement(index));
+        }
+        let state = slot.draw_with(ui, item, |ui, mut area, _| {
+            let colors = ui.theme.colors;
+            let font = FontId::monospace();
+            if is_text {
+                ui.painter
+                    .text_ellipsized(area, &label, font, colors.accent_green_standalone);
+            } else if let Some((tag, value)) = label.split_once(" class=") {
+                for (part, color) in [
+                    (tag, colors.accent_blue_standalone),
+                    (" class=", colors.accent_teal_standalone),
+                    (value, colors.accent_green_standalone),
+                ] {
+                    ui.painter.text_ellipsized(area, part, font, color);
+                    area.min.x += font.width(part);
+                    if area.width() <= 0. {
+                        break;
                     }
-                } else {
-                    ui.painter
-                        .text_ellipsized(area, &label, font, colors.accent_blue_standalone);
                 }
+            } else {
+                ui.painter
+                    .text_ellipsized(area, &label, font, colors.accent_blue_standalone);
             }
         });
-    ScrollView::new(bounds).overlay(ui, &mut tree.list);
+        if (state.hovered || state.focused) && !picking {
+            hovered = Some(index);
+        }
+    });
+    if !tree.picking {
+        tree.hover = hovered;
+    }
 }
 
 fn properties(tree: &mut Tree, ui: &mut Ui<'_>, bounds: Rect) {
@@ -303,7 +305,11 @@ fn properties(tree: &mut Tree, ui: &mut Ui<'_>, bounds: Rect) {
     let mut header = bounds;
     header.max.y = (bounds.top() + ROW_HEIGHT).min(bounds.bottom());
     ui.painter.rect_filled(header, 0., colors.sidebar_bg);
-    let kind = element.kind.unwrap_or("Group");
+    let kind = if element.text.is_some() {
+        "Text"
+    } else {
+        element.kind.unwrap_or("Group")
+    };
     let mut selector = header.outset(vec2(-GAP, 0.));
     let font = FontId::monospace();
     ui.painter.text_ellipsized(
@@ -322,6 +328,9 @@ fn properties(tree: &mut Tree, ui: &mut Ui<'_>, bounds: Rect) {
         );
     }
     let mut rows = Vec::new();
+    if let Some(text) = &element.text {
+        rows.push(("text", text.to_string(), None));
+    }
     for (key, stops) in [("fill", &element.fill), ("stroke", &element.stroke)] {
         for &[r, g, b, a, offset] in stops.iter() {
             let color = Color::<u8>::from_srgba([r, g, b, a]);
@@ -348,7 +357,8 @@ fn properties(tree: &mut Tree, ui: &mut Ui<'_>, bounds: Rect) {
         if let Some(class) = source.element_utilities(&element.id) {
             rows.push(("class", class.to_owned(), None));
         }
-        if let Some((path, line, column)) = source.element_location(&element.id) {
+        let source_id = element.id.strip_suffix("/text").unwrap_or(&element.id);
+        if let Some((path, line, column)) = source.element_location(source_id) {
             rows.push(("source", format!("{path}:{line}:{column}"), None));
         }
     }
@@ -373,7 +383,7 @@ fn properties(tree: &mut Tree, ui: &mut Ui<'_>, bounds: Rect) {
         if *key == "source" {
             painter.text_ellipsized_start(rect, value, font, colors.accent_slate_standalone);
         } else {
-            let color = if *key == "class" {
+            let color = if matches!(*key, "class" | "text") {
                 colors.accent_green_standalone
             } else {
                 colors.accent_orange_standalone

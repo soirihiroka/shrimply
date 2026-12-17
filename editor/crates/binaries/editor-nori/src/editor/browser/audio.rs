@@ -1586,6 +1586,35 @@ pub(super) fn analysis(
     // TrackItems is shared. Keep the snapshot read-only so normal playback
     // never deep-copies clips just to create the lazy expression resolver.
     let snapshot = engine::mixer::audio_snapshot(project);
+    let resident = resident_buffers(&snapshot, sources, decoded);
+    let volume = panko_media::FrameVolumeMixer::resolving_values(count, move |indices| {
+        let buffers = Buffers::Resident(&resident);
+        let mut mixed = vec![0.; 2 * (end - start) as usize];
+        let mut inputs = Inputs::default();
+        match engine::mixer::mix_tracks_into(
+            &snapshot,
+            indices.iter().map(|&i| &snapshot.audio_tracks[i]),
+            &mut Decoder(&mut inputs, buffers),
+            &mut mixed,
+            start,
+            rate,
+            &mut Default::default(),
+        ) {
+            Ok(()) => VolumeValue::Ready(panko_media::peak_amplitude(&mixed)),
+            Err(e) => VolumeValue::Failed(e),
+        }
+    });
+    Ok(shrimply_project_evaluation::FrameAudioAnalysis {
+        volume,
+        mouth: shrimply_project_evaluation::FrameMouthMixer::silent(count),
+    })
+}
+
+fn resident_buffers(
+    snapshot: &Project,
+    sources: &SourceMap,
+    decoded: Option<&js_sys::Map>,
+) -> Vec<(uuid::Uuid, web_sys::AudioBuffer, Option<Time>)> {
     let mut resident = Vec::new();
     let decoded = decoded.filter(|map| map.size() != 0);
     let prepared = decoded.or(sources.prepared.as_ref());
@@ -1614,59 +1643,90 @@ pub(super) fn analysis(
             }
         }
     }
-    let volume = panko_media::FrameVolumeMixer::resolving_values(count, move |indices| {
-        let buffers = Buffers::Resident(&resident);
-        let mut mixed = vec![0.; 2 * (end - start) as usize];
-        let mut inputs = Inputs::default();
-        match engine::mixer::mix_tracks_into(
-            &snapshot,
-            indices.iter().map(|&i| &snapshot.audio_tracks[i]),
-            &mut Decoder(&mut inputs, buffers),
-            &mut mixed,
-            start,
-            rate,
-            &mut Default::default(),
-        ) {
-            Ok(()) => VolumeValue::Ready(panko_media::peak_amplitude(&mixed)),
-            Err(e) => VolumeValue::Failed(e),
-        }
-    });
-    Ok(shrimply_project_evaluation::FrameAudioAnalysis {
-        volume,
-        mouth: shrimply_project_evaluation::FrameMouthMixer::silent(count),
-    })
+    resident
 }
 
 impl Media {
     pub(in crate::editor) fn scope_samples(
         &self,
-        item: &project::AudioItem,
+        project: &Project,
+        item: Option<&project::AudioItem>,
         window: spectrogram::Window,
     ) -> spectrogram::Samples {
         let sources = self.sources.borrow();
-        let Some(source) = sources.sound(item) else {
-            return Ok(None);
-        };
-        let Some(buffer) = &source.audio else {
-            return Ok(None);
-        };
-        let start = item.start.saturating_add(window.start);
         let rate = spectrogram::SAMPLE_RATE;
-        let frames = item
-            .start
-            .saturating_add(window.end)
-            .as_sample_frame(rate)
-            .saturating_sub(start.as_sample_frame(rate)) as usize;
+        if let Some(item) = item
+            && !matches!(item.source, project::AudioSource::FoldedSequence(_))
+        {
+            let Some(source) = sources.sound(item) else {
+                return Ok(None);
+            };
+            let Some(buffer) = &source.audio else {
+                return Ok(None);
+            };
+            let start = item.start.saturating_add(window.start);
+            let frames = item
+                .start
+                .saturating_add(window.end)
+                .as_sample_frame(rate)
+                .saturating_sub(start.as_sample_frame(rate)) as usize;
+            if frames == 0 {
+                return Ok(None);
+            }
+            let spans = math::spans(start, frames, rate, source_speed(item), |time| {
+                Some((source_time(item, time)?, item_gain(item, time)))
+            });
+            let mut samples = vec![[0.; 2]; frames];
+            let mut channel = Vec::new();
+            math::mix_window(&mut samples, &mut channel, buffer, &spans, rate);
+            return Ok(Some(samples.into()));
+        }
+        let start = window.start.as_sample_frame(rate);
+        let frames = window.end.as_sample_frame(rate).saturating_sub(start) as usize;
         if frames == 0 {
             return Ok(None);
         }
-        let spans = math::spans(start, frames, rate, source_speed(item), |time| {
-            Some((source_time(item, time)?, item_gain(item, time)))
-        });
-        let mut samples = vec![[0.; 2]; frames];
-        let mut channel = Vec::new();
-        math::mix_window(&mut samples, &mut channel, buffer, &spans, rate);
-        Ok(Some(samples.into()))
+        let mut snapshot = engine::mixer::audio_snapshot(project);
+        if let Some(item) = item {
+            snapshot.audio_tracks = vec![project::AudioTrack {
+                items: vec![item.clone()].into(),
+                ..Default::default()
+            }];
+        } else if !snapshot
+            .audio_tracks
+            .iter()
+            .any(|track| track.enabled && track.items.iter().any(|item| item.enabled))
+        {
+            return Ok(None);
+        }
+        let resident = resident_buffers(&snapshot, &sources, None);
+        let missing_file = snapshot
+            .audio_tracks
+            .iter()
+            .filter(|track| track.enabled)
+            .flat_map(|track| track.items.iter())
+            .any(|clip| {
+                clip.enabled
+                    && clip.end > window.start
+                    && clip.start < window.end
+                    && clip.uses_file_asset()
+                    && !resident.iter().any(|(id, _, _)| *id == clip.id)
+            });
+        if missing_file {
+            return Ok(None);
+        }
+        let mut mixed = vec![0.; frames * 2];
+        let mut inputs = Inputs::default();
+        engine::mixer::mix_tracks_into(
+            &snapshot,
+            snapshot.audio_tracks.iter(),
+            &mut Decoder(&mut inputs, Buffers::Resident(&resident)),
+            &mut mixed,
+            start,
+            rate,
+            &mut Default::default(),
+        )?;
+        Ok(Some(mixed.as_chunks::<2>().0.into()))
     }
 }
 

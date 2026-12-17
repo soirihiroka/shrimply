@@ -154,6 +154,7 @@ pub enum Action {
     Graph(usize),
     GraphCommand(usize, crate::framegraph::FrameGraphCommand),
     InspectNode(usize),
+    SelectInspectNode(usize),
     ExpandSection(usize),
     Section(usize, shrimply_inspector_core::HeaderCommand),
     LockComponents(usize),

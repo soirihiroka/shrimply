@@ -241,6 +241,33 @@ pub(super) fn draw(
             (lead, rest)
         };
         let player = player_state::snapshot(&inspection.state);
+        let duration = inspection
+            .range
+            .map_or(player.duration, |[start, end]| end.saturating_sub(start));
+        let (markers, active_range) = if ebi
+            && !code
+            && let Some(data) = &doc.ebi
+            && let Some(tree) = &data.tree
+        {
+            sync_ebi_tree(&mut editor.inspector_state, &doc.target, tree, duration);
+            let active = editor
+                .inspector_state
+                .tree_hovered
+                .and_then(|i| editor.inspector_state.tree.get(i))
+                .or_else(|| {
+                    let selected = editor.inspector_state.tree_selected.as_deref()?;
+                    editor
+                        .inspector_state
+                        .tree
+                        .iter()
+                        .find(|row| row.key() == selected)
+                })
+                .and_then(|row| row.normalized_range(duration));
+            (editor.inspector_state.tree_keypoints.as_slice(), active)
+        } else {
+            editor.inspector_state.tree_hovered = None;
+            (&[][..], None)
+        };
         let clip = preview::Clip {
             inspection,
             #[cfg(not(target_arch = "wasm32"))]
@@ -255,6 +282,8 @@ pub(super) fn draw(
             gpu: ctx.gpu,
             player,
             info: !ebi,
+            markers,
+            active_range,
         };
         clip.draw(ui, lead, &mut editor.layers.playback.inspect);
         rows = rest;
@@ -288,8 +317,13 @@ pub(super) fn draw(
 
             if code {
                 ctx.inspector_scroll.set_extent(0., 0.);
+                ctx.state.tree_hovered = None;
                 editor.code.draw(ui, bounds);
+            } else if ebi && let Some(data) = &doc.ebi {
+                let padding = vec2(inset, 4.);
+                inspect(ui, ctx, &doc.target, data, bounds, padding);
             } else {
+                ctx.state.tree_hovered = None;
                 let focus =
                     shrimply_editor_state::preview_focus::snapshot(&editor.session.preview_focus);
                 let padding = vec2(inset, 4.);
@@ -316,69 +350,144 @@ struct List<'a> {
     edit: Option<&'a mut property::Edit>,
     inspector_scroll: &'a mut nori::virtual_list::VirtualList,
 }
+fn sync_ebi_tree(
+    state: &mut property::State,
+    target: &shrimply_inspector_core::InspectorTarget,
+    tree: &Arc<shrimply_inspector_core::video::ebi_inspection::Node>,
+    duration: panko_core::Time,
+) {
+    use shrimply_inspector_core::video::ebi_inspection::Row as Entry;
+    if state.tree_target.as_ref() != Some(target) {
+        state.tree_target = Some(target.clone());
+        state.tree_selected = None;
+        state.tree_hovered = None;
+        state.tree_root = None;
+        state.tree_duration = panko_core::Time::ZERO;
+        state.tree.clear();
+    }
+    let root_changed = state
+        .tree_root
+        .as_ref()
+        .is_none_or(|prev| !Arc::ptr_eq(prev, tree));
+    if root_changed
+        || state
+            .tree
+            .first()
+            .is_none_or(|row| !Arc::ptr_eq(&row.node, tree))
+    {
+        Entry::rebuild(&mut state.tree, tree, &state.list, target);
+        state.tree_hovered = None;
+    }
+    if root_changed || state.tree_duration != duration {
+        state.tree_root = Some(tree.clone());
+        state.tree_keypoints = tree.keypoints(duration);
+        state.tree_duration = duration;
+    }
+}
+
 fn inspect(
     ui: &mut Ui<'_>,
     ctx: &mut List<'_>,
     target: &shrimply_inspector_core::InspectorTarget,
     data: &shrimply_inspector_core::video::ebi_inspection::Inspection,
     mut bounds: Rect,
+    padding: Vec2,
 ) {
-    use shrimply_components_nori::tree::{ROW_HEIGHT, Row};
-    use shrimply_inspector_core::video::ebi_inspection::Row as Entry;
+    use nori_ui::tree_view::{ROW_HEIGHT, TreeRow, TreeView};
     let path = data.source.path().to_string_lossy();
     let message = data
         .diagnostic
         .as_deref()
         .or_else(|| data.tree.is_none().then_some("Preparing animation…"));
+    let mut header_y = bounds.top() + padding.y;
+    let header_w = (bounds.width() - 2.0 * padding.x).max(0.0);
     for label in std::iter::once(path.as_ref()).chain(message) {
-        ui.label(
-            Rect::from_xywh(bounds.left(), bounds.top(), bounds.width(), ROW_HEIGHT),
-            label,
-            13.,
-        );
-        bounds.min.y += ROW_HEIGHT;
+        if header_y + ROW_HEIGHT <= bounds.bottom() {
+            ui.label(
+                Rect::from_xywh(bounds.left() + padding.x, header_y, header_w, ROW_HEIGHT),
+                label,
+                13.,
+            );
+        }
+        header_y += ROW_HEIGHT;
     }
+    bounds.min.y = header_y.min(bounds.bottom());
     let Some(tree) = &data.tree else {
         ctx.inspector_scroll.set_extent(0., 0.);
+        ctx.state.tree_hovered = None;
         return;
     };
-    if ctx
-        .state
-        .tree
-        .first()
-        .is_none_or(|row| !Arc::ptr_eq(&row.node, tree))
-    {
-        Entry::rebuild(&mut ctx.state.tree, tree, &ctx.state.list, target);
+    let duration = if ctx.state.tree_duration > panko_core::Time::ZERO {
+        ctx.state.tree_duration
+    } else {
+        data.duration.unwrap_or(panko_core::Time::ZERO)
+    };
+    sync_ebi_tree(ctx.state, target, tree, duration);
+    let mut hovered = None;
+    let selected_key = ctx.state.tree_selected.clone();
+    let count = ctx.state.tree.len();
+    nori_ui::ScrollView::new(bounds)
+        .padding(vec2(padding.x, 0.0))
+        .scrolled(ctx.inspector_scroll)
+        .clip(ui, |ui, content| {
+            TreeView::new().row_gap(2.0).embedded().show(
+                ui,
+                content,
+                ctx.inspector_scroll,
+                count,
+                |ui, index, slot| {
+                    let entry = &ctx.state.tree[index];
+                    let title = entry.title();
+                    let range = entry.node.range_label();
+                    let accessible = match &range {
+                        Some(range) => format!("{title}  {range}"),
+                        None => title.clone(),
+                    };
+                    let expanded = (!entry.node.children.is_empty()).then_some(entry.expanded);
+                    let selected = selected_key.as_deref() == Some(entry.key());
+                    let mut row = TreeRow::new(&accessible, entry.depth)
+                        .expanded(expanded)
+                        .selected(selected)
+                        .select(Action::SelectInspectNode(index));
+                    if expanded.is_some() {
+                        row = row.toggle(Action::InspectNode(index));
+                    }
+                    let state = slot.draw_with(ui, row, |ui, mut area, state| {
+                        let colors = ui.theme.colors;
+                        let font = FontId::proportional(12.0);
+                        if let Some(range) = &range {
+                            let badge_font = FontId::monospace();
+                            let badge_w =
+                                badge_font.width(range).min((area.width() * 0.48).max(0.0));
+                            if badge_w > 0.0 {
+                                let badge = Rect::from_xywh(
+                                    area.right() - badge_w,
+                                    area.top(),
+                                    badge_w,
+                                    area.height(),
+                                );
+                                ui.painter.text_ellipsized(
+                                    badge,
+                                    range,
+                                    badge_font,
+                                    colors.accent_slate_standalone,
+                                );
+                                area.max.x = (badge.left() - 6.0).max(area.left());
+                            }
+                        }
+                        ui.painter
+                            .text_ellipsized(area, &title, font, state.foreground);
+                    });
+                    if state.hovered || state.focused {
+                        hovered = Some(index);
+                    }
+                },
+            );
+        });
+    if ctx.state.tree_hovered != hovered {
+        ctx.state.tree_hovered = hovered;
+        ui.controls.animating = true;
     }
-    let cells = ctx
-        .inspector_scroll
-        .cells(bounds, ctx.state.tree.len(), ROW_HEIGHT, 2., 0.);
-    ui.with_clip(bounds, |ui| {
-        for (index, rect) in cells {
-            let entry = &ctx.state.tree[index];
-            let label = entry.label();
-            let expanded = (!entry.node.children.is_empty()).then_some(entry.expanded);
-            let mut hovered = false;
-            if let Some(open) = expanded {
-                let action = Action::InspectNode(index);
-                let state = ui.control_state(action, rect, open, false);
-                ui.register_control(
-                    action,
-                    &label,
-                    rect,
-                    state,
-                    nori_ui::Role::DisclosureTriangle,
-                );
-                hovered = state.hovered || state.focused;
-            }
-            Row {
-                label: &label,
-                depth: entry.depth,
-                expanded,
-            }
-            .draw(&ui.painter, rect, ui.theme.colors.view_fg, hovered);
-        }
-    });
 }
 
 fn performance(ui: &mut Ui<'_>, ctx: &mut List<'_>, bounds: Rect) {
@@ -430,12 +539,6 @@ fn document(
     };
     if category.icon == CategoryIcon::Performance {
         performance(ui, ctx, bounds);
-        return;
-    }
-    if category.icon == CategoryIcon::Preview
-        && let Some(data) = &doc.ebi
-    {
-        inspect(ui, ctx, &doc.target, data, bounds);
         return;
     }
     let switch_size = Switch::<Action>::preferred_size(&ui.theme);

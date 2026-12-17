@@ -61,10 +61,12 @@ pub use toggle_group::ToggleGroup;
 mod tool_rail;
 pub use tool_rail::ToolRail;
 pub mod tree;
+pub mod tree_view;
 mod value_row;
 pub use value_row::ValueRow;
 mod window_header;
 pub use tree::Tree;
+pub use tree_view::{TreeRow, TreeRowSlot, TreeView};
 pub use window_header::{Caption, WindowButtons, WindowHeader, leading_close_button};
 
 pub use button::{Button, ButtonChild, ButtonColor, ButtonStyle, ButtonVariant};

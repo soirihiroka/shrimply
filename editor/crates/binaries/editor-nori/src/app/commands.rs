@@ -518,7 +518,26 @@ impl App {
                     && row.toggle(&mut state.list, &editor.document.target)
                 {
                     state.tree.clear();
+                    state.tree_hovered = None;
                     editor.layers.inspector.invalidate();
+                }
+            }
+            Action::SelectInspectNode(index) => {
+                let editor = self.active_editor()?;
+                let state = &mut editor.inspector_state;
+                if let Some(row) = state.tree.get(index) {
+                    let key = row.key().to_owned();
+                    let start = row.node.range.map(|[start, _]| start);
+                    if state.tree_selected.as_deref() != Some(key.as_str()) {
+                        state.tree_selected = Some(key);
+                        editor.layers.inspector.invalidate();
+                    }
+                    if let (Some(start), Some(inspection)) = (start, &editor.inspection) {
+                        let time = inspection
+                            .range
+                            .map_or(start, |[lo, hi]| start.clamp(lo, hi));
+                        player_state::seek_step(&inspection.state, time);
+                    }
                 }
             }
             Action::ExpandExpression(index) => {

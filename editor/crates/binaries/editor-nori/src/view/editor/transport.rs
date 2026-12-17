@@ -361,13 +361,15 @@ fn rail(mount: &Mount, prefs: SharedPreferences, guides: Memo<bool>) -> View<Act
 }
 
 #[derive(Clone, Copy, PartialEq)]
-pub(super) enum Mode {
+pub(super) enum Mode<'a> {
     Editor {
         fullscreen: bool,
     },
     Inspect {
         range: Option<[panko_core::Time; 2]>,
         info: bool,
+        markers: &'a [f32],
+        active_range: Option<[f32; 2]>,
     },
     #[cfg(not(target_arch = "wasm32"))]
     Revision,
@@ -492,7 +494,7 @@ impl Playbar {
         ui: &mut Ui<'_>,
         bounds: Rect,
         player: player_state::Snapshot,
-        mode: Mode,
+        mode: Mode<'_>,
     ) {
         if matches!(mode, Mode::Editor { fullscreen: true }) {
             let overlay = ui.theme.on_screen_display();
@@ -514,7 +516,7 @@ impl Playbar {
         ui: &mut Ui<'_>,
         bounds: Rect,
         player: player_state::Snapshot,
-        mode: Mode,
+        mode: Mode<'_>,
     ) {
         let (source, range, trailing) = match mode {
             Mode::Editor { fullscreen: false } => (
@@ -531,7 +533,7 @@ impl Playbar {
                 None,
                 Some((Action::Fullscreen, "Restore preview", toolbar::RESTORE_ICON)),
             ),
-            Mode::Inspect { range, info } => (Player::Inspect, range, info.then_some(INFO)),
+            Mode::Inspect { range, info, .. } => (Player::Inspect, range, info.then_some(INFO)),
             #[cfg(not(target_arch = "wasm32"))]
             Mode::Revision => (Player::Main, None, None),
         };
@@ -652,9 +654,19 @@ impl Playbar {
             BUTTON,
         );
         let fraction = panko_core::time_ratio_f64(position, duration.max(position)) as f32;
+        let (markers, active_range) = match mode {
+            Mode::Inspect {
+                markers,
+                active_range,
+                ..
+            } => (markers, active_range),
+            _ => (&[][..], None),
+        };
         ui.draw(
             nori_ui::scale::Scale::new(&self.playback_label, Action::Seek(source), fraction)
-                .disabled(disabled),
+                .disabled(disabled)
+                .markers(markers)
+                .active_range(active_range),
             seek,
         );
         ui.draw(

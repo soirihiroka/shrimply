@@ -3,8 +3,9 @@ use nori_ui::canvas::ika_rect;
 
 impl Editor {
     fn sync_scope(&mut self) -> bool {
+        let project = self.session.project.borrow();
         self.scope.sync(
-            &self.session.project.borrow(),
+            &project,
             &self.session.selection_state,
             player_state::snapshot(&self.session.player_state),
             #[cfg(not(target_arch = "wasm32"))]
@@ -12,7 +13,7 @@ impl Editor {
             #[cfg(target_arch = "wasm32")]
             |address| self.media.video.elements(address),
             #[cfg(target_arch = "wasm32")]
-            |item, window| self.media.scope_samples(item, window),
+            |item, window| self.media.scope_samples(&project, item, window),
         )
     }
 
@@ -73,10 +74,9 @@ impl Editor {
             background: ui.theme.colors.view_bg,
             accent: ui.theme.colors.accent_bg,
         };
-        let (context, selection) = self.scope.menu();
+        let (_, selection) = self.scope.menu();
         let mode = selection.rgb();
-        let key = (context == Some(scopes::Context::Audio) && mode.is_none())
-            .then_some((viewport, selection));
+        let key = selection.is_audio().then_some((viewport, selection));
         if key.is_some() && self.audio_plot == key {
             self.scope_surface
                 .paint(canvas, bounds.min, Vec2::splat(scale));

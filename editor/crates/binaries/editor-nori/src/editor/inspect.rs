@@ -288,10 +288,16 @@ impl Inspection {
         self.extent = size;
         let source = if let Some(video) = self.video.as_mut().filter(|_| !self.shared) {
             video.parts().0
-        } else {
+        } else if self.shared {
             VideoSource {
                 media: None,
                 frame: main,
+                stream: None,
+            }
+        } else {
+            VideoSource {
+                media: None,
+                frame: None,
                 stream: None,
             }
         };
@@ -321,6 +327,13 @@ impl Editor {
             .map(|i| (&i.target, i.revision, i.ebi_duration))
             != target.map(|t| (t, state.revision, duration))
         {
+            let previous = self
+                .inspection
+                .as_ref()
+                .filter(|i| {
+                    target == Some(&i.target) && !matches!(i.target, InspectorTarget::Track(_))
+                })
+                .map(|i| player_state::current_time(&i.state));
             #[cfg(not(target_arch = "wasm32"))]
             {
                 self.timeline.inspect_waveform(None);
@@ -338,6 +351,11 @@ impl Editor {
                     &self.media.sources,
                 )
             });
+            if let (Some(position), Some(inspection)) = (previous, &self.inspection)
+                && let Some([start, end]) = inspection.range
+            {
+                player_state::seek_step(&inspection.state, position.clamp(start, end));
+            }
             self.layers.inspector.invalidate();
         }
         #[cfg(not(target_arch = "wasm32"))]
