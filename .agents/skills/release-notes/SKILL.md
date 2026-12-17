@@ -1,0 +1,56 @@
+---
+name: release-notes
+description: >-
+  Write consistent user-facing release notes for pull requests promoting dev to
+  main (Shrimply Tumbleweed). Use when opening, updating, or reviewing a PR
+  targeting main or drafting Tumbleweed release notes.
+---
+
+# Tumbleweed Release Notes
+
+Pull requests targeting `main` require user-facing release notes in the PR description. CI validates this automatically, and the notes are published as the GitHub Release body when `main` builds.
+
+## Format
+
+Add a `## Release Notes` section to the PR description. Anything outside that section (implementation details, test plans, checklists) is excluded from the published release. If no `## Release Notes` heading is present, the full PR description is published.
+
+Include only the subsections that apply:
+
+```markdown
+## Release Notes
+
+Optional one-sentence summary of the release.
+
+### Highlights
+- **Feature name:** Short user-facing summary of a major addition.
+
+### Added
+- Support for ...
+
+### Changed
+- Improved ...
+
+### Fixed
+- Fixed an issue where ...
+
+### Breaking Changes
+- Describe the breaking change and any required user action.
+```
+
+## Style
+
+- **Write for users, not Git history:** Describe visible features, fixes, and packaging changes—not internal refactors, file paths, symbol names, or commit hashes.
+- **Keep bullets concise:** One bullet per user-visible change; group related fixes together.
+- **Call out platform-specific changes** with a bold prefix (e.g., `**macOS:** ...`, `**Android:** ...`).
+- **Skip non-user noise:** Omit CI/cache changes, formatting, lint fixes, and dead-code cleanup.
+- **No placeholders:** Never leave empty sections, `TBD`, `TODO`, or `N/A`.
+
+## Validation
+
+Verify the PR description passes the CI check locally:
+
+```sh
+python3 .github/scripts/release-notes.py check <<'EOF'
+<paste PR description>
+EOF
+```

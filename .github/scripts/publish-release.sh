@@ -44,8 +44,20 @@ timestamp="$(TZ=UTC git show -s --format=%cd --date=format-local:%Y%m%dT%H%M%SZ 
 release_date="$(TZ=UTC git show -s --format=%cd --date='format-local:%Y-%m-%d %H:%M:%S UTC' "${GITHUB_SHA}")"
 version="$(python3 -c 'import sys, tomllib; print(tomllib.load(open(sys.argv[1], "rb"))["workspace"]["package"]["version"])' "${GITHUB_WORKSPACE}/Cargo.toml")"
 tag="${channel}-${timestamp}-${version}-${short_sha}"
-release_notes="${RUNNER_TEMP}/release-notes.md"
-cat > "${release_notes}" <<EOF
+release_api="repos/${GITHUB_REPOSITORY}/releases/tags/${tag}"
+if ! gh api "${release_api}" >/dev/null 2>&1; then
+  latest="$(gh api "repos/${GITHUB_REPOSITORY}/git/ref/heads/${branch}" --jq '.object.sha')"
+  if [[ "${GITHUB_SHA}" != "${latest}" ]]; then
+    echo "::notice::Using published build artifacts for superseded commit ${GITHUB_SHA}"
+    exit 0
+  fi
+  release_notes="${RUNNER_TEMP}/release-notes.md"
+  {
+    if [[ "${channel}" == "tumbleweed" ]]; then
+      python3 "${GITHUB_WORKSPACE}/.github/scripts/release-notes.py" for-commit "${GITHUB_SHA}"
+      printf '\n---\n\n'
+    fi
+    cat <<EOF
 Automated ${label} build of commit [\`${short_sha}\`](${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/commit/${GITHUB_SHA}), committed ${release_date}.
 
 Platform assets are added as their builds finish. GitHub displays the SHA-256 checksum beside each download.
@@ -55,14 +67,7 @@ Platform assets are added as their builds finish. GitHub displays the SHA-256 ch
 - **Android ARM64:** Unzip \`${prefix}-android-arm64.zip\` and install the enclosed APK or [use Obtainium](${docs_url}/docs/editor/android).
 - **Linux Flatpak:** [Install ${label} with updates](https://soirihiroka.github.io/shrimply/${flatpak_ref}) or download the bundle and run \`flatpak install --user ./${prefix}-x86_64.flatpak\`.
 EOF
-
-release_api="repos/${GITHUB_REPOSITORY}/releases/tags/${tag}"
-if ! gh api "${release_api}" >/dev/null 2>&1; then
-  latest="$(gh api "repos/${GITHUB_REPOSITORY}/git/ref/heads/${branch}" --jq '.object.sha')"
-  if [[ "${GITHUB_SHA}" != "${latest}" ]]; then
-    echo "::notice::Using published build artifacts for superseded commit ${GITHUB_SHA}"
-    exit 0
-  fi
+  } > "${release_notes}"
   existing="$(git ls-remote "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}" "refs/tags/${tag}" | cut -f1)"
   [[ -z "${existing}" || "${existing}" == "${GITHUB_SHA}" ]]
   if ! gh release create "${tag}" \

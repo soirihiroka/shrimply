@@ -9,7 +9,7 @@ on:
       - ".github/actions/cache-cargo/**"
       - ".github/actions/release-cache/**"
       - ".github/actions/setup-windows/**"
-      - ".github/scripts/publish-release.sh"
+      - ".github/scripts/**"
       - "packaging/windows/**"
       - "packaging/windows-ffmpeg.py"
       - "packaging/native_sources.py"
@@ -117,6 +117,7 @@ jobs:
     uses: ./.github/workflows/publish-zip.yml
     permissions:
       contents: write
+      pull-requests: read
     with:
       artifact: ${{ github.ref == 'refs/heads/main' && 'shrimply-windows-x86_64' || 'shrimply-dev-windows-x86_64' }}
       channel: ${{ github.ref == 'refs/heads/main' && 'tumbleweed' || 'dev' }}

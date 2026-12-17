@@ -9,7 +9,7 @@ on:
       - ".github/actions/cache-cargo/**"
       - ".github/actions/release-cache/**"
       - ".github/actions/setup-android/**"
-      - ".github/scripts/publish-release.sh"
+      - ".github/scripts/**"
       - "packaging/android/**"
       - "packaging/android-*.py"
       - "packaging/native_sources.py"
@@ -121,6 +121,7 @@ jobs:
     uses: ./.github/workflows/publish-zip.yml
     permissions:
       contents: write
+      pull-requests: read
     with:
       artifact: ${{ github.ref == 'refs/heads/main' && 'shrimply-android-arm64' || 'shrimply-dev-android-arm64' }}
       channel: ${{ github.ref == 'refs/heads/main' && 'tumbleweed' || 'dev' }}

@@ -227,6 +227,7 @@ jobs:
     permissions:
       actions: read
       contents: write
+      pull-requests: read
       pages: write
       id-token: write
     environment:

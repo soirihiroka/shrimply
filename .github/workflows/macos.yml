@@ -85,6 +85,7 @@ jobs:
     uses: ./.github/workflows/publish-zip.yml
     permissions:
       contents: write
+      pull-requests: read
     with:
       artifact: ${{ github.ref == 'refs/heads/main' && 'shrimply-macos-arm64' || 'shrimply-dev-macos-arm64' }}
       channel: ${{ github.ref == 'refs/heads/main' && 'tumbleweed' || 'dev' }}
