@@ -18,7 +18,7 @@ use super::VideoReset;
 pub(crate) fn card(item: &VideoItem) -> InspectorItem {
     let (mut section, mut fractions, mut values) =
         (InspectorSection::default(), Vec::new(), Vec::new());
-    if !(item.is_static_visual_media() || item.is_generated()) {
+    if item.supports_playback_speed() {
         let value =
             shrimply_project_document::project::playback_speed_or_default(item.playback_speed);
         section.add(speed_control(value).live_commit("video-speed"));
@@ -70,7 +70,9 @@ pub(super) fn set_fraction(
                 return Ok(false);
             }
             let neg = shrimply_project_document::project::playback_speed_is_negative;
-            if neg(item.playback_speed) != neg(value) {
+            let zero = shrimply_project_document::project::playback_speed_is_zero;
+            if !zero(item.playback_speed) && !zero(value) && neg(item.playback_speed) != neg(value)
+            {
                 item.time_offset =
                     shrimply_project_document::project::video_source_time_at(item, item.end)
                         .unwrap_or(if neg(value) {

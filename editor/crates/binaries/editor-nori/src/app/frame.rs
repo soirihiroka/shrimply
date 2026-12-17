@@ -102,7 +102,7 @@ impl App {
                     return Err("Frame capture cancelled".into());
                 }
                 if let Some(path) = &path {
-                    shrimply_export_core::output::save_frame(path, &png, &cancelled)?;
+                    shrimply_export_core::output::save_bytes(path, &png, &cancelled)?;
                 } else if let Some(sender) = sender {
                     sender
                         .try_send(png)

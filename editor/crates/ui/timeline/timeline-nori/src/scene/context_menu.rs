@@ -64,7 +64,7 @@ impl MenuSections {
     fn add_tracks(&mut self, project: &Project) {
         use ContextMenuAction as A;
         if project.active_sequence().is_some() {
-            self.actions(&[A::AddVideoTrack, A::AddAudioTrack]);
+            self.actions(&[A::AddCommentTrack, A::AddVideoTrack, A::AddAudioTrack]);
             return;
         }
         self.actions(&[
@@ -378,11 +378,7 @@ impl Scene {
                 if items::sequence_id(&project, &address).is_some() {
                     seq.push(A::OpenSequence);
                 }
-                if !selected.is_empty()
-                    && selected
-                        .iter()
-                        .all(|i| matches!(i.kind(), ItemKind::Video | ItemKind::Audio))
-                {
+                if items::can_fold_selection(&selected) {
                     seq.push(A::FoldSequence);
                 }
                 if selected.len() >= 2 {
@@ -399,7 +395,19 @@ impl Scene {
                     .iter()
                     .any(|a| matches!(a.kind(), ItemKind::Audio | ItemKind::Video))
                 {
-                    sections.actions(&[A::AdjustClipSpeed]);
+                    let mut speed = vec![(A::AdjustClipSpeed, true)];
+                    if selected.iter().any(|a| {
+                        project
+                            .video_item(a)
+                            .is_some_and(crate::project::VideoItem::supports_playback_speed)
+                    }) {
+                        let position = player_state::current_time(&self.player);
+                        speed.push((
+                            A::FreezeFrame,
+                            items::can_freeze_frame(&project, &selected, position, true),
+                        ));
+                    }
+                    sections.enabled(&speed);
                 }
                 let beat = if selected
                     .iter()
@@ -619,6 +627,10 @@ impl Scene {
             }
             A::Paste => Some(R::PasteFromClipboard),
             A::AdjustClipSpeed => Some(R::AdjustClipSpeed),
+            A::FreezeFrame => {
+                self.freeze_frame_context_items()?;
+                None
+            }
             A::ShowInFolder => Some(R::ShowInFolder),
             A::CopyFrame | A::SaveFrame => {
                 let sel = if self.context.track.is_some() {
@@ -653,13 +665,7 @@ impl Scene {
                 None
             }
             A::FoldSequence => {
-                if self.context.selected.is_empty()
-                    || !self
-                        .context
-                        .selected
-                        .iter()
-                        .all(|i| matches!(i.kind(), ItemKind::Video | ItemKind::Audio))
-                {
+                if !items::can_fold_selection(&self.context.selected) {
                     return Err("Select video or audio clips to create a sequence".into());
                 }
                 Some(R::CreateSequence)

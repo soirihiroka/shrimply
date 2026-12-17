@@ -4,6 +4,17 @@ Cliquez sur **Exporter** (<kbd>Ctrl+E</kbd> / <kbd>⌘E</kbd>) dans la barre
 d’en-tête pour effectuer le rendu de la timeline en fichiers vidéo, animation,
 audio ou sous-titres.
 
+## Timelines modifiables
+
+Sur ordinateur, choisissez un format de timeline dans **Exporter → Type de fichier**. Conservez les fichiers sources avec la timeline et rétablissez les liens si vous les déplacez.
+
+Exporte les coupes et les liens vers les médias locaux. Les effets, titres, sous-titres et séquences imbriquées sont omis.
+
+- **Final Cut Pro 7 XML** (`.xml`) — Adobe Premiere Pro, DaVinci Resolve
+- **Final Cut Pro XML** (`.fcpxml`) — Final Cut Pro
+- **OpenTimelineIO** (`.otio`) — DaVinci Resolve, Kdenlive
+- **CMX 3600 EDL** (`.edl`) — Coupes vidéo uniquement. Activez une seule piste vidéo. Le son et les effets sont omis.
+
 <span id="export-types"></span>
 
 ## Vidéo et animation

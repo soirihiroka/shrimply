@@ -2,6 +2,17 @@
 
 헤더 막대에서 **내보내기**(<kbd>Ctrl+E</kbd> / <kbd>⌘E</kbd>)를 클릭해 타임라인을 비디오, 애니메이션, 오디오 또는 자막 파일로 렌더링하세요.
 
+## 편집 가능한 타임라인
+
+데스크톱에서 **내보내기 → 파일 형식**을 열고 타임라인 형식을 선택하세요. 원본 파일을 타임라인과 함께 보관하고 파일을 이동하면 다시 연결하세요.
+
+컷과 로컬 미디어 링크를 내보냅니다. 효과, 제목, 자막, 중첩 시퀀스는 제외됩니다.
+
+- **Final Cut Pro 7 XML** (`.xml`) — Adobe Premiere Pro, DaVinci Resolve
+- **Final Cut Pro XML** (`.fcpxml`) — Final Cut Pro
+- **OpenTimelineIO** (`.otio`) — DaVinci Resolve, Kdenlive
+- **CMX 3600 EDL** (`.edl`) — 영상 컷만 내보냅니다. 비디오 트랙 하나만 활성화하세요. 오디오와 효과는 제외됩니다.
+
 <span id="export-types"></span>
 
 ## 비디오 및 애니메이션

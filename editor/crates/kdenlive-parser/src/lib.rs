@@ -111,6 +111,7 @@ pub fn from_file(path: impl AsRef<Path>) -> Result<ImportResult, ImportError> {
                 .unwrap_or_default()
                 .into(),
             id,
+            comment_tracks: Vec::new(),
             video_tracks,
             audio_tracks,
         });

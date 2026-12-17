@@ -337,7 +337,7 @@ pub fn draw(
             Screen::Loading(loading) => {
                 loading
                     .image
-                    .draw(&mut ui, body, &app.status, &loading.filename);
+                    .draw(&mut ui, body, &loading.status, &loading.filename);
             }
             #[cfg(not(target_arch = "wasm32"))]
             Screen::Revision(_) => unreachable!("Revisions have an independent presenter"),
@@ -356,7 +356,7 @@ pub fn draw(
                         chrome: (leading, trailing),
                         gpu,
                         nodes: &mut app.ui.nodes,
-                        status: &mut app.status,
+                        toasts: &mut app.ui.toasts,
                         expression_expanded: app
                             .ui
                             .dialog
@@ -615,6 +615,23 @@ pub fn draw(
         &mut ui,
         content_bounds,
     );
+    if app.ui.toasts.current().is_some()
+        && app.ui.dropdown.is_none()
+        && app
+            .ui
+            .dialog
+            .as_ref()
+            .is_none_or(|d| d.status_icon != crate::app::Dialog::ERROR_ICON)
+    {
+        ui.pointer = app.ui.pointer;
+        app.ui.toasts.show(
+            &mut ui,
+            content_bounds,
+            Action::Toast,
+            (Action::DismissToast, &shrimply_i18n::text("Close")),
+            launcher::logo,
+        );
+    }
     ui.finish(content_bounds);
     if let Some(drag) = app.ui.drag.active()
         && let Source::File { path, icon, .. } = &drag.source

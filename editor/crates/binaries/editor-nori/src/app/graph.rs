@@ -405,7 +405,7 @@ impl App {
                                 time,
                             )?;
                             if let Some(text) = graph::confirmation(count, true) {
-                                app.status = text;
+                                app.ui.toasts.push(text);
                             }
                             Ok(())
                         })));
@@ -436,7 +436,7 @@ impl App {
             self.submit_clipboard(request);
         }
         if let Some(text) = confirmation {
-            self.status = text;
+            self.ui.toasts.push(text);
         }
         Ok(())
     }

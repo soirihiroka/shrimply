@@ -136,7 +136,10 @@ impl App {
                     "software_cursor": match &self.screen {Screen::Editor(editor)=>editor.timeline.software_cursor_position().map(|p|p.to_array()), _=>None},
                     "window_inset": self.window_host().inset(),
                     "frame_size": self.ui.last_canvas.as_ref().map(|(canvas, _)| canvas.size()),
-                    "dialog": self.ui.dialog.as_ref().map(Dialog::visible_title), "dialog_message": dialog_message, "status": self.status,
+                    "dialog": self.ui.dialog.as_ref().map(Dialog::visible_title), "dialog_message": dialog_message, "status": match &self.screen {
+                        Screen::Loading(loading) => loading.status.as_str(),
+                        _ => self.ui.toasts.current().unwrap_or_default(),
+                    },
                     "player": player, "preview_focus":preview_focus, "nodes": nodes, "text_entry": text_entry,
                 }))
             }
@@ -372,6 +375,9 @@ impl App {
                     |c| format!("graph.{}.{part}", c.path),
                 )
             }
+            Action::Scope(mode) => format!("scopes.tab.{mode:?}"),
+            Action::CopyConsole => "scopes.console.copy".into(),
+            Action::ClearConsole => "scopes.console.clear".into(),
             Action::ScopeMenu => "scopes.mode".into(),
             Action::PickElement => "scopes.pick".into(),
             Action::SelectElement(i) => format!("scopes.element.{i}"),

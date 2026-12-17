@@ -553,6 +553,10 @@ pub trait Theme {
         EntryStyle::from_palette(self.palette())
     }
 
+    fn toast_style(&self) -> Style {
+        Style::Adwaita
+    }
+
     /// Background, text and outline of a transient tooltip.
     fn tooltip_colors(&self) -> (Color, Color, Color) {
         let colors = self.palette();
@@ -693,6 +697,7 @@ impl<T: Theme + ?Sized> Theme for &T {
         fn row_group_style(&self) -> RowGroupStyle;
         fn cursor_blink(&self, settings: CursorBlink) -> CursorBlink;
         fn entry_style(&self, search: bool) -> EntryStyle;
+        fn toast_style(&self) -> Style;
         fn tooltip_colors(&self) -> (Color, Color, Color);
         fn toggle_group_style(&self) -> Option<ToggleGroupStyle>;
         fn continuous_corners(&self) -> bool;

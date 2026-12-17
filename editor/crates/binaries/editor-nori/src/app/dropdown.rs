@@ -169,6 +169,7 @@ impl App {
                     Item::SplitAll => Some(Shortcut::SPLIT),
                     Item::SplitSelected => Some(Shortcut::SPLIT_SELECTED),
                     Item::AdjustClipSpeed => Some(Shortcut::SPEED),
+                    Item::FreezeFrame => Some(Shortcut::FREEZE_FRAME),
                     Item::CopyFrame => Some(Shortcut::COPY_FRAME),
                     Item::SaveFrame => Some(Shortcut::SAVE_FRAME),
                     Item::PasteModifiers => Some(Shortcut::PASTE_MODIFIERS),

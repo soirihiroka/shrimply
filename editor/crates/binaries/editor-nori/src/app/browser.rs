@@ -181,9 +181,6 @@ impl App {
         self.poll_capture();
         if self.can_capture() && self.browser.revision != project::history_revision() {
             self.browser.revision = project::history_revision();
-            if self.status.starts_with("Offline media: ") {
-                self.refresh_offline_media();
-            }
             if let Err(e) = self.attach_generated_audio(false) {
                 self.report(e);
             }
@@ -207,6 +204,20 @@ impl App {
                 app.browser.busy = false;
                 finish(app, result?)
             }));
+        });
+    }
+
+    fn write_task<T: 'static>(
+        &mut self,
+        task: impl Future<Output = Result<T, String>> + 'static,
+        finish: impl FnOnce(&mut App, T) -> Result<(), String> + 'static,
+    ) {
+        self.file_task(async move { Ok(task.await) }, |app, result| {
+            let result = result.and_then(|value| finish(app, value));
+            if !matches!(&result, Err(error) if error.is_empty()) {
+                app.save_result(result);
+            }
+            Ok(())
         });
     }
 
@@ -276,13 +287,12 @@ impl App {
         );
     }
 
-    fn refresh_offline_media(&mut self) -> Vec<String> {
+    fn offline_media(&self) -> Vec<String> {
         let Screen::Editor(editor) = &self.screen else {
             return Vec::new();
         };
         let doc = editor.session.project.borrow();
-        let missing: Vec<_> = doc
-            .asset_files
+        doc.asset_files
             .iter()
             .filter(|(_, asset)| {
                 asset.browser_media::<Vec<u8>>().is_none()
@@ -295,16 +305,7 @@ impl App {
                         .contains_key(asset.path())
             })
             .map(|(name, _)| name.clone())
-            .collect();
-        if !missing.is_empty() {
-            self.status = format!(
-                "Offline media: {}. Relink using File Properties.",
-                missing.join(", ")
-            );
-        } else if self.status.starts_with("Offline media: ") {
-            self.status.clear();
-        }
-        missing
+            .collect()
     }
 
     pub(super) fn populate_missing_media(&mut self, dialog: &mut Dialog) -> bool {
@@ -313,7 +314,7 @@ impl App {
             model::{Group, Row},
         };
 
-        let missing = self.refresh_offline_media();
+        let missing = self.offline_media();
         if missing.is_empty() {
             return false;
         }
@@ -482,7 +483,7 @@ impl App {
                 let name = self.browser.current.as_ref().unwrap().name();
                 let old = self.browser.key.clone();
                 let current = self.browser.current.clone().unwrap();
-                self.file_task(
+                self.write_task(
                     async move {
                         let handle = pick_handle(&name, true).await?;
                         if same_entry(&handle, &current).await? {
@@ -527,11 +528,12 @@ impl App {
             self.report("Stop recording before closing the project.");
             return;
         }
-        self.file_task(save_if_dirty(), |app, ()| {
+        self.write_task(save_if_dirty(), |app, ()| {
             if project::has_unpublished_edits() {
                 return Err("Project changed during save. Close again to save new changes.".into());
             }
             app.browser.current = None;
+            app.ui.toasts = Default::default();
             app.ui.dialog = None;
             app.ui.controls.focus(None);
             let proxy = app.proxy.clone();
@@ -1018,7 +1020,7 @@ impl App {
         drop(project);
         if pending.is_empty() {
             if save {
-                self.file_task(project::save(), |_, ()| Ok(()));
+                self.write_task(project::save(), |_, ()| Ok(()));
             }
             return Ok(());
         }
@@ -1042,7 +1044,7 @@ impl App {
             move |app, sources| {
                 app.active_editor()?.add_sources(sources);
                 if save {
-                    app.file_task(project::save(), |_, ()| Ok(()));
+                    app.write_task(project::save(), |_, ()| Ok(()));
                 }
                 Ok(())
             },
@@ -1468,7 +1470,13 @@ impl App {
                     app.ui.dialog = None;
                     app.show_missing_media(false);
                 } else if !refresh_media {
-                    app.refresh_offline_media();
+                    let missing = app.offline_media();
+                    if !missing.is_empty() {
+                        app.ui.toasts.push(format!(
+                            "Offline media: {}. Relink using File Properties.",
+                            missing.join(", ")
+                        ));
+                    }
                 }
                 if let Some(reason) = notice {
                     app.report(format!(

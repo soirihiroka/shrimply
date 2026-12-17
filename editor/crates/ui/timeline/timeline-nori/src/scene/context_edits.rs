@@ -15,7 +15,7 @@ pub struct ClipSpeedAdjustment {
 }
 
 impl ClipSpeedAdjustment {
-    pub const MINIMUM: f64 = 25.0;
+    pub const MINIMUM: f64 = 0.0;
     pub const MAXIMUM: f64 = 400.0;
 }
 
@@ -114,6 +114,37 @@ impl Scene {
             return Ok(());
         }
         self.commit_context_edit(edited, "split-timeline-item", Some(selected))?;
+        selection_state::set_selected_gap(&self.selection, None);
+        Ok(())
+    }
+
+    pub(super) fn freeze_frame_context_items(&mut self) -> Result<(), String> {
+        let position = self
+            .context
+            .split_time
+            .unwrap_or_else(|| player_state::current_time(&self.player));
+        let scope = SequenceTimeline::new(self.context.scope.clone());
+        let mut edited = self.project.borrow().clone();
+        let (candidates, allow_end) = if self.context.selected.is_empty() {
+            (scope.items(&edited), false)
+        } else {
+            (
+                items::expand_grouped_item_addresses(&scope, &edited, &self.context.selected),
+                true,
+            )
+        };
+        let inserted = items::freeze_frame_addresses(
+            &scope,
+            &mut edited,
+            &candidates,
+            position,
+            self.default_visual_duration(),
+            allow_end,
+        );
+        if inserted.is_empty() {
+            return Ok(());
+        }
+        self.commit_context_edit(edited, "insert-freeze-frame", Some(inserted))?;
         selection_state::set_selected_gap(&self.selection, None);
         Ok(())
     }

@@ -133,7 +133,7 @@ impl App {
         let inputs = self.export_inputs(&page.project);
         if let Request::Subtitles(settings) = request {
             let outputs = captions::prepare_export(&page.project, Path::new(&filename), settings)?;
-            self.file_task(
+            self.write_task(
                 async move {
                     let separate = outputs.len() > 1;
                     for output in outputs {
@@ -384,7 +384,7 @@ impl App {
             editor.media.stop_audio();
         }
         self.ui.dialog = None;
-        self.file_task(
+        self.write_task(
             async move {
                 match export.output {
                     Output::Media { job, .. } => finish(job, save).await.map_err(error),
@@ -425,7 +425,7 @@ impl App {
             }
             Err(e) => {
                 self.cancel_export();
-                self.report(e);
+                self.alert("Export failed", e);
             }
         }
         true

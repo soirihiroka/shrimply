@@ -34,6 +34,8 @@ pub enum Request {
     Video(Configuration),
     Audio(audio::ExportSettings),
     Subtitles(captions::ExportSettings),
+    #[cfg(not(any(target_os = "android", target_arch = "wasm32")))]
+    Timeline(crate::timeline::Format),
 }
 
 fn parse_field<T: DeserializeOwned>(values: &Value, key: &str, err: &str) -> Result<T, String> {
@@ -80,6 +82,12 @@ impl Request {
                     )?,
                 }))
             }
+            #[cfg(not(any(target_os = "android", target_arch = "wasm32")))]
+            "timeline" => crate::timeline::Format::ALL
+                .into_iter()
+                .find(|f| values["file_type"] == f.extension())
+                .map(Self::Timeline)
+                .ok_or_else(|| "Unknown timeline format".into()),
             "captions" => {
                 if captions::exportable_tracks(project).next().is_none() {
                     return Err(
@@ -105,6 +113,8 @@ impl Request {
         match self {
             Self::Video(c) => video::extension_for_container(c.common.container),
             Self::Audio(s) => s.format.extension(),
+            #[cfg(not(any(target_os = "android", target_arch = "wasm32")))]
+            Self::Timeline(format) => format.extension(),
             Self::Subtitles(s) => s.format.extension(),
         }
     }
@@ -113,6 +123,8 @@ impl Request {
         match self {
             Self::Video(_) => "Export Video",
             Self::Audio(_) => "Export Audio",
+            #[cfg(not(any(target_os = "android", target_arch = "wasm32")))]
+            Self::Timeline(_) => "Export Timeline",
             Self::Subtitles(_) => "Export Subtitles",
         }
     }
@@ -138,7 +150,7 @@ impl Request {
         let include_audio = match &self {
             Self::Video(cfg) => cfg.common.include_audio,
             Self::Audio(_) => true,
-            Self::Subtitles(_) => false,
+            _ => false,
         };
         let audio_only = matches!(self, Self::Audio(_));
         Job::spawn_after(
@@ -183,6 +195,16 @@ impl Request {
                         (
                             vec![path],
                             shrimply_i18n::text("Audio exported").into_owned(),
+                        )
+                    }
+                    #[cfg(not(any(target_os = "android", target_arch = "wasm32")))]
+                    Self::Timeline(format) => {
+                        let content = format.export(&project)?;
+                        progress(ExportProgress::Finalizing);
+                        output::save_bytes(&path, content.as_bytes(), &cancelled)?;
+                        (
+                            vec![path],
+                            shrimply_i18n::text("Timeline exported").into_owned(),
                         )
                     }
                     Self::Subtitles(settings) => {

@@ -1088,20 +1088,7 @@ fn audio_categories(
     tts: Option<Vec<InspectorControl>>,
     audio_gen: Option<InspectorItem>,
 ) -> Vec<InspectorCategory> {
-    let mut output = InspectorSection::default();
-    output.add(crate::present::toggle(
-        "/enabled",
-        "Enabled",
-        audio.enabled,
-        "",
-    ));
-    let mut items = vec![
-        InspectorItem::new("output", "Output", output)
-            .reset(BasicInspectorAction::ResetFields {
-                values: vec![("/enabled".into(), Value::Bool(true))],
-            })
-            .boxed(),
-    ];
+    let mut items = vec![audio_playback_item(audio).boxed()];
     if let Some(card) = crate::live::audio_card(address, audio, runtime) {
         items.insert(0, card.boxed());
     }
@@ -1120,24 +1107,8 @@ fn audio_categories(
     if let Some(card) = audio_gen {
         items.push(card.boxed());
     }
-    items.push(if let AudioSource::Generator(generator) = &audio.source {
-        audio_generator_item(generator, runtime).boxed()
-    } else {
-        audio_playback_item(audio)
-    });
-    if audio.uses_file_asset() && !audio.file.as_os_str().is_empty() {
-        items.push(InspectorListItem::Flat(InspectorSection {
-            controls: vec![
-                InspectorControl::new(
-                    ControlKind::BeatDetection,
-                    "/beat_detection",
-                    "Beat Detection",
-                )
-                .target(audio.id)
-                .subtitle("Analyze this clip for beat-grid snapping")
-                .value(audio.beat_detection.to_string()),
-            ],
-        }));
+    if let AudioSource::Generator(generator) = &audio.source {
+        items.push(audio_generator_item(generator, runtime).boxed());
     }
     items.extend(audio.modifiers.iter().enumerate().map(|(index, modifier)| {
         modifier_item(
@@ -1220,8 +1191,19 @@ fn audio_generator_item(generator: &AudioGenerator, runtime: InspectorRuntime) -
     )
 }
 
-fn audio_playback_item(audio: &AudioItem) -> InspectorListItem {
+fn audio_playback_item(audio: &AudioItem) -> InspectorItem {
     let mut section = InspectorSection::default();
+    section.add(crate::present::toggle(
+        "/enabled",
+        "Enabled",
+        audio.enabled,
+        "",
+    ));
+    let mut values = vec![("/enabled".into(), Value::Bool(true))];
+    if matches!(audio.source, AudioSource::Generator(_)) {
+        return InspectorItem::new("output", "Output", section)
+            .reset(BasicInspectorAction::ResetFields { values });
+    }
     section.add(speed_control(audio.playback_speed));
     section.add(crate::present::choice(
         "/speed_method",
@@ -1231,22 +1213,32 @@ fn audio_playback_item(audio: &AudioItem) -> InspectorListItem {
         "",
     ));
     section.add(repeat_control(audio.repeat_strategy));
+    values.extend([
+        (
+            "/playback_speed".into(),
+            panko_core::serialize_fraction(
+                &default_playback_speed(),
+                serde_json::value::Serializer,
+            )
+            .expect("default playback speed must serialize"),
+        ),
+        ("/speed_method".into(), json!(AudioSpeedMethod::default())),
+        ("/repeat_strategy".into(), json!(RepeatStrategy::default())),
+    ]);
+    if audio.uses_file_asset() && !audio.file.as_os_str().is_empty() {
+        section.add(
+            InspectorControl::new(
+                ControlKind::BeatDetection,
+                "/beat_detection",
+                "Beat Detection",
+            )
+            .target(audio.id)
+            .value(audio.beat_detection.to_string()),
+        );
+        values.push(("/beat_detection".into(), Value::Bool(false)));
+    }
     InspectorItem::new("playback", "Playback", section)
-        .reset(BasicInspectorAction::ResetFields {
-            values: vec![
-                (
-                    "/playback_speed".into(),
-                    panko_core::serialize_fraction(
-                        &default_playback_speed(),
-                        serde_json::value::Serializer,
-                    )
-                    .expect("default playback speed must serialize"),
-                ),
-                ("/speed_method".into(), json!(AudioSpeedMethod::default())),
-                ("/repeat_strategy".into(), json!(RepeatStrategy::default())),
-            ],
-        })
-        .boxed()
+        .reset(BasicInspectorAction::ResetFields { values })
 }
 
 pub(crate) fn modifier_item(

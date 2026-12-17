@@ -62,6 +62,8 @@ pub struct Editor {
     guides: Memo<bool>,
     pub meter: AudioMeter,
     pub scope: scopes::Pane,
+    pub console: shrimply_process_reporting::diagnostics::Log,
+    pub console_scroll: nori_ui::VirtualList,
     scope_surface: nori_ui::Surface,
     audio_plot: Option<(scopes::Viewport, scopes::Mode)>,
     scope_audio: Option<ika::gpu::audio_scope::AudioScope>,
@@ -361,6 +363,8 @@ impl Editor {
             #[cfg(not(target_arch = "wasm32"))]
             rgb_plot: None,
             scope: scopes::Pane::default(),
+            console: Default::default(),
+            console_scroll: Default::default(),
             scopes_visible: false,
             scope_width: 0.,
             tree_fraction: 0.5,
@@ -414,7 +418,11 @@ impl Editor {
             || self.inspector_state.performance.is_some()
     }
 
-    pub fn poll(&mut self, bounds: &Layout) -> (bool, Option<String>) {
+    pub fn poll(
+        &mut self,
+        bounds: &Layout,
+        toasts: &mut nori_ui::ToastOverlay,
+    ) -> (bool, Option<String>) {
         let update = self.session.poll(true);
         let mut redraw = update.title.is_some();
         if let Some(title) = update.title {
@@ -424,6 +432,9 @@ impl Editor {
         let now = Instant::now();
         let (platform_redraw, platform_error) = self.poll_platform(bounds, state, now);
         redraw |= platform_redraw;
+        if bounds.scopes.is_some() && self.scope.is_console() {
+            redraw |= self.console.refresh();
+        }
         if self
             .inspector_state
             .performance
@@ -453,16 +464,22 @@ impl Editor {
             });
         redraw |= inspector_redraw;
         redraw |= self.timeline.poll(bounds.tracks.map(Rect::size));
-        (
-            redraw,
-            update
-                .audio_playback_stopped
-                .or(update.recording_error)
-                .or(update.version_notice)
-                .or(platform_error)
-                .or(inspector_error)
-                .or_else(|| self.timeline.take_error()),
-        )
+        if let Some(notice) = update.version_notice {
+            toasts.push(notice);
+            redraw = true;
+        }
+        for error in update
+            .audio_playback_stopped
+            .into_iter()
+            .chain(platform_error)
+            .chain(inspector_error)
+            .chain(self.timeline.take_error())
+        {
+            tracing::warn!(%error, "Nori session");
+            toasts.push(error);
+            redraw = true;
+        }
+        (redraw, update.recording_error)
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -471,7 +488,7 @@ impl Editor {
         bounds: &Layout,
         state: player_state::Snapshot,
         now: Instant,
-    ) -> (bool, Option<String>) {
+    ) -> (bool, Vec<String>) {
         self.retiring.retain(|worker| !worker.poll_stopped());
         let media = self.media.poll(&mut self.surface);
         let mut redraw = media.toolbar_changed;
@@ -507,12 +524,9 @@ impl Editor {
         let imported = self.inspector.poll_bin_import();
         redraw |= imported.is_some() || state.playing || self.surface.frame_pending();
         redraw |= self.timeline.poll_external_content();
-        (
-            redraw,
-            imported
-                .and_then(Result::err)
-                .or_else(|| media.errors.into_iter().next()),
-        )
+        let mut errors = media.errors;
+        errors.extend(imported.and_then(Result::err));
+        (redraw, errors)
     }
 
     #[cfg(target_arch = "wasm32")]

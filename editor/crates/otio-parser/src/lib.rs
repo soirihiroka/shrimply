@@ -96,6 +96,7 @@ impl Importer<'_> {
                 .unwrap_or_default()
                 .into(),
             id: Uuid::new_v4(),
+            comment_tracks: Vec::new(),
             video_tracks: Vec::new(),
             audio_tracks: Vec::new(),
         };

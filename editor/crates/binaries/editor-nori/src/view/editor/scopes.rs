@@ -1,12 +1,12 @@
 use super::*;
 use crate::editor::layout::{GAP, scope_body};
-use nori_ui::{Role, ScrollView, canvas::Stroke};
+use nori_ui::{ButtonColor, Paragraph, Role, ScrollView, canvas::Stroke};
 use shrimply_components_nori::{
     color::color_hex,
     tree::{ROW_HEIGHT, Row},
 };
 use shrimply_i18n::text;
-use shrimply_preview_render_core::scopes::Tree;
+use shrimply_preview_render_core::scopes::{Context as ScopeContext, Mode, Pane, Tree};
 
 pub(super) fn draw(
     editor: &mut Editor,
@@ -19,46 +19,19 @@ pub(super) fn draw(
         return;
     }
     ui.painter.rect_filled(bounds, 0., ui.theme.colors.view_bg);
-    if let Err(error) = editor.draw_scope(ctx.gpu, ui, scope_body(bounds), ctx.scale) {
-        *ctx.status = error;
-    }
-    let (context, mode) = editor.scope.menu();
-    let ebi = editor.scope.is_ebi();
-    let tree = &mut editor.scope.tree;
-    ui.with_clip(bounds, |ui| {
-        let mut bar = Rect::from_xywh(
-            bounds.left() + GAP,
-            bounds.top() + GAP / 2.,
-            (bounds.width() - 2. * GAP).max(0.),
-            BUTTON,
-        );
-        if ebi {
-            let label = text("Select element in preview");
-            ui.draw(
-                Button::new(&label, Action::PickElement)
-                    .style(ButtonStyle::TEXT)
-                    .tooltip(&label)
-                    .selected(tree.picking)
-                    .disabled(tree.elements.is_empty())
-                    .child(Icon::new("pointer-left-symbolic")),
-                Rect::from_xywh(bar.left(), bar.top(), BUTTON, BUTTON),
-            );
-            bar.min.x += BUTTON + GAP / 2.;
-        }
-        if bar.width() >= BUTTON {
-            let label = mode.menu_label(context).expect("active scope mode");
-            ui.draw(
-                Button::new(&label, Action::ScopeMenu)
-                    .style(ButtonStyle::SURFACE)
-                    .tooltip(&label)
-                    .trailing(Icon::new("pan-down-symbolic")),
-                bar,
-            );
-        }
-    });
-    if !ebi {
+    let body = scope_body(bounds);
+    let scope = editor.draw_scope(ctx.gpu, ui, body, ctx.scale);
+    report_draw_error(ctx.toasts, &mut editor.layers.scope_error, scope.err());
+    let header = Rect::from_min_max(bounds.min, vec2(bounds.right(), body.top()));
+    ui.with_clip(header, |ui| tabs(&editor.scope, ui, header));
+    if editor.scope.is_console() {
+        ui.with_clip(body, |ui| console(editor, ui, body));
         return;
     }
+    if !editor.scope.is_ebi() {
+        return;
+    }
+    let tree = &mut editor.scope.tree;
     let Some(split) = &layout.elements else {
         // The selected clip changed while synchronizing this frame.
         ui.controls.animating = true;
@@ -87,6 +60,197 @@ pub(super) fn draw(
                 Stroke::new(1.5, color),
             );
     }
+}
+
+fn tabs(scope: &Pane, ui: &mut Ui<'_>, header: Rect) {
+    let (context, active) = scope.menu();
+    let colors = ui.theme.colors;
+    ui.painter.rect_filled(header, 0., colors.headerbar_bg);
+    ui.painter.rect_filled(
+        Rect::from_xywh(header.left(), header.bottom() - 1., header.width(), 1.),
+        0.,
+        colors.border,
+    );
+    let mut bar = header.outset(Vec2::splat(-GAP / 2.));
+    if bar.width() < BUTTON {
+        return;
+    }
+    if context == Some(ScopeContext::Ebi) && bar.width() >= BUTTON * 2. {
+        let label = text("Select element in preview");
+        ui.draw(
+            Button::new(&label, Action::PickElement)
+                .style(ButtonStyle::TEXT)
+                .tooltip(&label)
+                .selected(scope.tree.picking)
+                .disabled(scope.is_ebi() && scope.tree.elements.is_empty() && !scope.tree.picking)
+                .child(Icon::new("pointer-left-symbolic")),
+            Rect::from_xywh(bar.left(), bar.top(), BUTTON, BUTTON),
+        );
+        bar.min.x += BUTTON;
+    }
+
+    let mut total = 0.;
+    let mut active_width = 0.;
+    let tabs = Mode::ALL.map(|mode| {
+        let label = if mode == Mode::Selection && context == Some(ScopeContext::Ebi) {
+            text("Elements")
+        } else {
+            mode.menu_label(context)?
+        };
+        let label = ui.scratch.text(&label);
+        let selected = mode == active;
+        let tab = Button::new(label, Action::Scope(mode))
+            .font(FontId::body())
+            .style(ButtonStyle::TEXT)
+            .role(Role::Tab)
+            .tooltip(label)
+            .selected(selected);
+        let width = tab.preferred_width().max(BUTTON);
+        total += width;
+        if selected {
+            active_width = width;
+        }
+        Some((selected, tab, width))
+    });
+    let overflow = total > bar.width();
+    if overflow {
+        bar.max.x -= BUTTON;
+    }
+    // Keep the longest leading run that fits alongside the selected tab.
+    let mut spare = bar.width() - active_width;
+    for (selected, mut tab, width) in tabs.into_iter().flatten() {
+        if !selected {
+            spare -= width;
+            if spare < 0. {
+                continue;
+            }
+        }
+        let width = width.min(bar.width());
+        if width < BUTTON {
+            break;
+        }
+        let rect = Rect::from_xywh(bar.left(), bar.top(), width, BUTTON);
+        if selected {
+            tab = tab.color(ButtonColor::Primary);
+            ui.painter.rect_filled(
+                Rect::from_xywh(
+                    rect.left() + GAP / 2.,
+                    header.bottom() - 3.,
+                    width - GAP,
+                    3.,
+                ),
+                1.5,
+                colors.accent_bg,
+            );
+        }
+        ui.draw(tab, rect);
+        bar.min.x += width;
+    }
+    if overflow {
+        let label = text("More tabs");
+        ui.draw(
+            Button::new(&label, Action::ScopeMenu)
+                .style(ButtonStyle::TEXT)
+                .tooltip(&label)
+                .child(Icon::new("view-more-horizontal-symbolic")),
+            Rect::from_xywh(bar.right(), bar.top(), BUTTON, BUTTON),
+        );
+    }
+}
+
+fn console(editor: &mut Editor, ui: &mut Ui<'_>, mut bounds: Rect) {
+    let entries = &editor.console.entries;
+    let list = &mut editor.console_scroll;
+    let colors = ui.theme.colors;
+    if bounds.width() < BUTTON * 2. || bounds.height() < BUTTON {
+        list.detach();
+        return;
+    }
+    let mut right = bounds.right();
+    for (key, action, icon) in [
+        ("Clear", Action::ClearConsole, "edit-clear-all-symbolic"),
+        ("Copy", Action::CopyConsole, "edit-copy-symbolic"),
+    ] {
+        let label = text(key);
+        right -= BUTTON;
+        ui.draw(
+            Button::new(&label, action)
+                .style(ButtonStyle::TEXT)
+                .tooltip(&label)
+                .disabled(entries.is_empty())
+                .child(Icon::new(icon)),
+            Rect::from_xywh(right, bounds.top(), BUTTON, BUTTON),
+        );
+    }
+    bounds.min.y += BUTTON;
+    if entries.is_empty() {
+        list.set_extent(0., bounds.height());
+        list.detach();
+        ui.painter.centered_text_ellipsized(
+            bounds,
+            &text("No log messages"),
+            FontId::body(),
+            colors.view_fg,
+        );
+        return;
+    }
+    let props = (editor.console.revision, list.offset(), list.stretch());
+    editor
+        .layers
+        .console
+        .draw(ui, bounds, &props, |ui, bounds| {
+            let font = FontId::monospace();
+            let line = font.line_height().ceil();
+            let mut height = 0.;
+            let rows = entries
+                .iter()
+                .map(|(level, message)| {
+                    let paragraph =
+                        Paragraph::new(message, font, bounds.width() - 2. * GAP, line, false);
+                    let y = height;
+                    height += paragraph.extent() + GAP;
+                    (level, paragraph, y)
+                })
+                .collect::<Vec<_>>();
+            let following = list.offset() >= list.limit() && !list.dragging();
+            list.set_extent(height, bounds.height());
+            if following {
+                list.reveal(height..height);
+            }
+            let offset = list.displaced_offset(ui.theme.scroll_behavior());
+            ScrollView::new(bounds)
+                .scrolled(list)
+                .clip(ui, |ui, content| {
+                    for (level, paragraph, y) in rows {
+                        let top = content.top() + y - offset;
+                        if top >= content.bottom() {
+                            break;
+                        }
+                        if top + paragraph.extent() + GAP <= content.top() {
+                            continue;
+                        }
+                        let color = match *level {
+                            tracing::Level::ERROR => colors.error,
+                            tracing::Level::WARN => colors.warning,
+                            tracing::Level::DEBUG | tracing::Level::TRACE => {
+                                colors.accent_slate_standalone
+                            }
+                            _ => colors.view_fg,
+                        };
+                        ui.painter.rect_filled(
+                            Rect::from_xywh(content.left(), top, content.width(), 1.),
+                            0.,
+                            colors.border,
+                        );
+                        paragraph.draw(
+                            &ui.painter,
+                            vec2(content.left() + GAP, top + GAP / 2.),
+                            color,
+                        );
+                    }
+                });
+        });
+    ScrollView::new(bounds).overlay(ui, list);
 }
 
 fn elements(tree: &mut Tree, ui: &mut Ui<'_>, bounds: Rect) {
@@ -150,12 +314,30 @@ fn elements(tree: &mut Tree, ui: &mut Ui<'_>, bounds: Rect) {
                         ui.theme.colors.accent_bg.alpha_multiply(0.24),
                     );
                 }
-                row.draw(
+                let colors = ui.theme.colors;
+                let mut area = row.draw_disclosure(
                     &ui.painter,
                     rect,
-                    ui.theme.colors.view_fg,
+                    colors.view_fg,
                     hovered || tree.hover == Some(index),
                 );
+                let font = FontId::monospace();
+                if let Some((tag, value)) = label.split_once(" class=") {
+                    for (part, color) in [
+                        (tag, colors.accent_blue_standalone),
+                        (" class=", colors.accent_teal_standalone),
+                        (value, colors.accent_green_standalone),
+                    ] {
+                        ui.painter.text_ellipsized(area, part, font, color);
+                        area.min.x += font.width(part);
+                        if area.width() <= 0. {
+                            break;
+                        }
+                    }
+                } else {
+                    ui.painter
+                        .text_ellipsized(area, &label, font, colors.accent_blue_standalone);
+                }
             }
         });
     ScrollView::new(bounds).overlay(ui, &mut tree.list);
@@ -171,12 +353,23 @@ fn properties(tree: &mut Tree, ui: &mut Ui<'_>, bounds: Rect) {
     header.max.y = (bounds.top() + ROW_HEIGHT).min(bounds.bottom());
     ui.painter.rect_filled(header, 0., colors.sidebar_bg);
     let kind = element.kind.unwrap_or("Group");
+    let mut selector = header.outset(vec2(-GAP, 0.));
+    let font = FontId::monospace();
     ui.painter.text_ellipsized(
-        header.outset(vec2(-GAP, 0.)),
-        format!("{kind}  #{}", element.id),
-        FontId::monospace().semibold(),
-        colors.sidebar_fg,
+        selector,
+        kind,
+        font.semibold(),
+        colors.accent_blue_standalone,
     );
+    selector.min.x += font.semibold().width(kind) + GAP;
+    if selector.width() > 0. {
+        ui.painter.text_ellipsized_start(
+            selector,
+            format!("#{}", element.id),
+            font,
+            colors.sidebar_fg,
+        );
+    }
     let mut rows = Vec::new();
     for (key, stops) in [("fill", &element.fill), ("stroke", &element.stroke)] {
         for &[r, g, b, a, offset] in stops.iter() {
@@ -209,7 +402,6 @@ fn properties(tree: &mut Tree, ui: &mut Ui<'_>, bounds: Rect) {
         }
     }
     let viewport = Rect::from_min_max(vec2(bounds.left(), header.bottom()), bounds.max);
-    let font = FontId::monospace();
     let width = font.width("opacity: ").min(viewport.width() * 0.45);
     let cells = tree
         .properties
@@ -218,7 +410,7 @@ fn properties(tree: &mut Tree, ui: &mut Ui<'_>, bounds: Rect) {
     for (index, rect) in cells {
         let (key, value, swatch) = &rows[index];
         let mut rect = rect.outset(vec2(-GAP, 0.));
-        painter.text_ellipsized(rect, format!("{key}:"), font, colors.accent_blue_standalone);
+        painter.text_ellipsized(rect, format!("{key}:"), font, colors.accent_teal_standalone);
         rect.min.x += width;
         if let Some(color) = swatch {
             let chip =
@@ -228,9 +420,14 @@ fn properties(tree: &mut Tree, ui: &mut Ui<'_>, bounds: Rect) {
             rect.min.x += ICON_SIZE;
         }
         if *key == "source" {
-            painter.text_ellipsized_start(rect, value, font, colors.view_fg);
+            painter.text_ellipsized_start(rect, value, font, colors.accent_slate_standalone);
         } else {
-            painter.text_ellipsized(rect, value, font, colors.view_fg);
+            let color = if *key == "class" {
+                colors.accent_green_standalone
+            } else {
+                colors.accent_orange_standalone
+            };
+            painter.text_ellipsized(rect, value, font, color);
         }
     }
     drop(painter);

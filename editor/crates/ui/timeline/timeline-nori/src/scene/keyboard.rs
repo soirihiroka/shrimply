@@ -15,6 +15,7 @@ pub enum TimelineCommand {
     Deselect,
     SelectForward,
     ToggleEnabled,
+    AddComment,
     PreviousEdit,
     NextEdit,
     ClipStart,
@@ -316,6 +317,16 @@ impl Scene {
                     "toggle-timeline-items-enabled",
                     self.context.selected.clone(),
                 )
+            }
+            TimelineCommand::AddComment => {
+                let key = crate::caption_creation::insert_comment_at(
+                    &mut edited,
+                    position,
+                    self.default_visual_duration(),
+                );
+                let address = selection_state::item_address(&edited, key)
+                    .expect("new comment item has an address");
+                ("add-timeline-comment", vec![address])
             }
             _ => unreachable!("non-editing commands handled above"),
         };

@@ -4,6 +4,17 @@ Zaman çizelgesini video, animasyon, ses veya altyazı dosyalarına işlemek iç
 üst çubukta **Dışa Aktar** (<kbd>Ctrl+E</kbd> / <kbd>⌘E</kbd>) düğmesine
 tıklayın.
 
+## Düzenlenebilir zaman çizelgeleri
+
+Masaüstünde **Dışa aktar → Dosya türü** altında bir zaman çizelgesi biçimi seçin. Kaynak dosyaları zaman çizelgesiyle birlikte saklayın ve taşırsanız yeniden bağlayın.
+
+Kesimleri ve yerel medya bağlantılarını dışa aktarır. Efektler, başlıklar, altyazılar ve iç içe sekanslar dahil edilmez.
+
+- **Final Cut Pro 7 XML** (`.xml`) — Adobe Premiere Pro, DaVinci Resolve
+- **Final Cut Pro XML** (`.fcpxml`) — Final Cut Pro
+- **OpenTimelineIO** (`.otio`) — DaVinci Resolve, Kdenlive
+- **CMX 3600 EDL** (`.edl`) — Yalnızca görüntü kesimleri. Tek bir video kanalını etkinleştirin. Ses ve efektler dahil edilmez.
+
 <span id="export-types"></span>
 
 ## Video ve animasyon

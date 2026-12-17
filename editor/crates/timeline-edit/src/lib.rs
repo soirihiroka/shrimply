@@ -29,7 +29,13 @@ pub fn next_group_id(project: &Project) -> u64 {
         project
             .folded_sequences
             .iter()
-            .flat_map(|s| [max_group!(s.video_tracks), max_group!(s.audio_tracks)])
+            .flat_map(|s| {
+                [
+                    max_group!(s.comment_tracks),
+                    max_group!(s.video_tracks),
+                    max_group!(s.audio_tracks),
+                ]
+            })
             .flatten()
             .max(),
     ]

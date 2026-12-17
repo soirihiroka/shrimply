@@ -108,9 +108,6 @@ fn media_source_time_at(
     repeat_strategy: RepeatStrategy,
     position: Time,
 ) -> Option<Time> {
-    if playback_speed_is_zero(playback_speed) {
-        return None;
-    }
     repeat_source_time(
         Time::ZERO,
         source_duration,
@@ -150,6 +147,9 @@ pub fn audio_source_time_with_duration(
     position: Time,
     duration: Time,
 ) -> Option<Time> {
+    if playback_speed_is_zero(item.playback_speed) {
+        return None;
+    }
     media_source_time_at(
         item.start,
         item.time_offset,
@@ -307,9 +307,6 @@ pub fn generated_source_time_with_extent(
     position: Time,
     duration: Option<Time>,
 ) -> Option<Time> {
-    if playback_speed_is_zero(item.playback_speed) {
-        return None;
-    }
     let elapsed = GeneratedEventTiming::from(item).elapsed(position);
     match duration {
         Some(duration) => repeat_source_time(

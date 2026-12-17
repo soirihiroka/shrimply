@@ -1,5 +1,14 @@
 use std::io::{self, ErrorKind, Write};
-use tracing_subscriber::EnvFilter;
+use std::{
+    collections::VecDeque,
+    sync::{Arc, Mutex},
+};
+use tracing_subscriber::{
+    EnvFilter, Layer,
+    fmt::format::{DefaultFields, FormatFields, Writer},
+    layer::{Context, SubscriberExt},
+    util::SubscriberInitExt,
+};
 
 const DEFAULT_FILTER: &str = "info,shrimply=debug";
 
@@ -31,8 +40,7 @@ impl<W: Write> Write for ResilientWriter<W> {
     }
 }
 
-/// Installs the process-wide diagnostics subscriber.
-pub fn init() {
+fn subscriber() -> impl tracing::Subscriber + Send + Sync {
     let filter = EnvFilter::new(std::env::var("RUST_LOG").map_or_else(
         |_| DEFAULT_FILTER.to_owned(),
         |directives| format!("{DEFAULT_FILTER},{directives}"),
@@ -43,8 +51,75 @@ pub fn init() {
         .with_thread_ids(true)
         .with_thread_names(true)
         .log_internal_errors(false)
-        .try_init()
-        .expect("diagnostics subscriber should only be installed once");
+        .finish()
+}
+
+/// Installs the process-wide diagnostics subscriber.
+pub fn init() {
+    subscriber().init();
+}
+
+/// Only the interactive editor retains a history for its Console tab.
+pub fn init_editor() {
+    #[cfg(not(target_arch = "wasm32"))]
+    let subscriber = subscriber();
+    #[cfg(target_arch = "wasm32")]
+    let subscriber = tracing_subscriber::registry().with(EnvFilter::new(DEFAULT_FILTER));
+    subscriber.with(Console).init();
+}
+
+#[derive(Clone, Default)]
+pub struct Log {
+    pub revision: u64,
+    pub entries: VecDeque<(tracing::Level, Arc<str>)>,
+}
+
+static LOG: Mutex<Log> = Mutex::new(Log {
+    revision: 0,
+    entries: VecDeque::new(),
+});
+
+impl Log {
+    /// Release the writer lock before measuring or painting any rows.
+    pub fn refresh(&mut self) -> bool {
+        let log = LOG.lock().unwrap();
+        if self.revision == log.revision {
+            return false;
+        }
+        self.clone_from(&log);
+        true
+    }
+
+    pub fn clear(&mut self) {
+        let mut log = LOG.lock().unwrap();
+        log.entries.clear();
+        log.revision += 1;
+        self.clone_from(&log);
+    }
+}
+
+struct Console;
+
+impl<S: tracing::Subscriber> Layer<S> for Console {
+    fn on_event(&self, event: &tracing::Event<'_>, _: Context<'_, S>) {
+        const MAX_ENTRIES: usize = 256;
+        const MAX_BYTES: usize = 4096;
+        let level = *event.metadata().level();
+        let mut message = format!("{level}  ");
+        DefaultFields::new()
+            .format_fields(Writer::new(&mut message), event)
+            .expect("writing to a String");
+        if message.len() > MAX_BYTES {
+            message.truncate(message.floor_char_boundary(MAX_BYTES));
+            message.push('…');
+        }
+        let mut log = LOG.lock().unwrap();
+        if log.entries.len() == MAX_ENTRIES {
+            log.entries.pop_front();
+        }
+        log.entries.push_back((level, message.into()));
+        log.revision += 1;
+    }
 }
 
 #[cfg(test)]

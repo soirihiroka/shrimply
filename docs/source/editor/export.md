@@ -3,6 +3,23 @@
 Click **Export** (<kbd>Ctrl+E</kbd> / <kbd>⌘E</kbd>) in the header bar to render
 the timeline to video, animation, audio, or subtitle files.
 
+## Editable timelines
+
+On desktop, choose a format under **Export → File type** to keep editing in
+another app. Shrimply exports the cuts, gaps and source trims of local media
+on the main timeline. The files link to the original media, so send the
+source files separately and relink them if you move them.
+
+Use normal-speed clips trimmed to their source length. Effects, transitions,
+titles, captions, generators and nested sequences are omitted.
+
+- **Final Cut Pro 7 XML** (`.xml`) — Adobe Premiere Pro, DaVinci Resolve
+- **Final Cut Pro XML** (`.fcpxml`) — Final Cut Pro
+- **OpenTimelineIO** (`.otio`) — DaVinci Resolve, Kdenlive
+- **CMX 3600 EDL** (`.edl`) — Picture cuts on one enabled video track, up to
+  999 events. Set the receiving editor to the same frame rate (23.976, 24,
+  25, 29.97 or 30 fps) and use non-drop timecode. Audio is omitted.
+
 <span id="export-types"></span>
 
 ## Video and animation

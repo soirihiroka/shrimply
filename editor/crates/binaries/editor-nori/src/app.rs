@@ -70,6 +70,7 @@ use shrimply_editor_state::{
 use shrimply_export_core::job::Job;
 #[cfg(not(target_arch = "wasm32"))]
 use shrimply_inspector_core::{MediaFileSync, MediaSyncAction};
+use shrimply_preview_render_core::scopes::Mode as ScopeMode;
 use shrimply_timeline_nori::{ContextMenuAction, TrackAddAction, scene::TrackAddMenuRequest};
 use std::{cell::Cell, path::PathBuf, rc::Rc, sync::Arc, time::Duration};
 use web_time::Instant;
@@ -86,6 +87,8 @@ const EDITOR_IDLE_POLL: Duration = Duration::from_millis(500);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Action {
+    Toast,
+    DismissToast,
     Window(window::Command),
     NewProject,
     OpenProject,
@@ -127,6 +130,9 @@ pub enum Action {
     SaveError,
     Scopes,
     ScopeMenu,
+    Scope(ScopeMode),
+    CopyConsole,
+    ClearConsole,
     PickElement,
     SelectElement(usize),
     FoldElement(usize),
@@ -194,6 +200,7 @@ pub enum Pane {
 #[cfg(not(target_arch = "wasm32"))]
 pub struct Loading {
     loader: ProjectLoader,
+    pub status: String,
     pub filename: String,
     pub image: crate::view::LoadingImage,
     pending_editor: Option<EditorSession>,
@@ -234,6 +241,7 @@ pub enum Event {
     Wake,
     FlushSignals,
     ReportError(String),
+    Alert(String),
     #[cfg(not(target_arch = "wasm32"))]
     ProjectCreated(Result<PathBuf, String>),
     #[cfg(not(target_arch = "wasm32"))]
@@ -278,7 +286,7 @@ enum Command {
     SetProjectOption(creation::OptionField, usize),
     CreateProject,
     RecoverScript(PathBuf, bool),
-    Scope(shrimply_preview_render_core::scopes::Mode),
+    Scope(ScopeMode),
     Preview(shrimply_preview_render_core::playback::toolbar::ContextAction),
     TextToolbar(TextTarget, TextToolbarAction),
     CodeMenu(CodeId, ebi_editor::surface::InputStamp, shortcuts::Command),
@@ -628,9 +636,11 @@ impl Dialog {
         self
     }
 
+    pub(crate) const ERROR_ICON: &'static str = "dialog-error-symbolic";
+
     fn error(title: impl Into<String>, choices: Vec<Choice>) -> Self {
         Self {
-            status_icon: "dialog-error-symbolic",
+            status_icon: Self::ERROR_ICON,
             ..Self::new(title, choices)
         }
     }
@@ -854,6 +864,7 @@ pub(crate) struct WindowState {
     access_tree: access::Tree<accessibility::Key>,
     pub(crate) window: Option<WindowHost>,
     pub controls: Controls<Action>,
+    pub toasts: nori_ui::ToastOverlay,
     pub(crate) chrome: Option<nori_ui::Layer<Action, (bool, [u8; 3])>>,
     pub pointer: Pointer,
     text_cursor: bool,
@@ -1029,7 +1040,6 @@ pub struct App {
     pub(crate) settings_text: Option<nori_signals::Resource<()>>,
     pub screen: Screen,
     launcher_layout: Cell<Option<(view::LauncherMetrics, view::LauncherLayout)>>,
-    pub status: String,
     pub inspector_tab: usize,
     pub pane_focus: Option<Pane>,
     pub inspector_scroll: nori::virtual_list::VirtualList,
@@ -1069,6 +1079,7 @@ pub struct App {
     waiters: Vec<automation::Waiter>,
     #[cfg(not(target_arch = "wasm32"))]
     pending_file_op: bool,
+    deferred_alerts: std::collections::VecDeque<Dialog>,
     #[cfg(target_os = "android")]
     pending_launcher: Option<&'static str>,
 }
@@ -1077,6 +1088,7 @@ pub fn run(
     #[cfg(target_arch = "wasm32")] gpu: Gpu,
     #[cfg(target_os = "android")] activity: winit::platform::android::activity::AndroidApp,
 ) -> Result<u8, String> {
+    shrimply_process_reporting::diagnostics::init_editor();
     #[cfg(not(target_arch = "wasm32"))]
     let (path, editing, inspect) = {
         #[cfg(target_os = "android")]
@@ -1089,7 +1101,6 @@ pub fn run(
         if let Ok(cache_dir) = shrimply_path_core::cache_directory() {
             ika::gpu::wgpu_util::set_default_pipeline_cache_dir(cache_dir.join("wgpu-pipelines"));
         }
-        shrimply_process_reporting::diagnostics::init();
         shrimply_i18n::init_system_locale();
         ika::fonts::portable::configure_locale(&shrimply_i18n::current_locale());
         shrimply_rpc::spawn_blocking(ika::fonts::portable::preload_system_fonts);
@@ -1205,6 +1216,7 @@ pub fn run(
             let project = path.as_ref().expect("editor project");
             Screen::Loading(Box::new(Loading {
                 loader: ProjectLoader::new(project.clone()),
+                status: String::new(),
                 filename: project
                     .file_name()
                     .unwrap_or(project.as_os_str())
@@ -1248,7 +1260,6 @@ pub fn run(
         overlays: None,
         #[cfg(not(target_arch = "wasm32"))]
         settings_text: None,
-        status: String::new(),
         inspector_tab: 0,
         pane_focus: None,
         inspector_scroll: Default::default(),
@@ -1269,6 +1280,7 @@ pub fn run(
         waiters: Vec::new(),
         #[cfg(not(target_arch = "wasm32"))]
         pending_file_op: false,
+        deferred_alerts: Default::default(),
         #[cfg(target_os = "android")]
         pending_launcher: None,
     };
@@ -1454,7 +1466,7 @@ impl App {
         let wake = Arc::new(move || {
             let _ = proxy.send_event(Event::Wake);
         });
-        self.status.clear();
+        self.ui.toasts = Default::default();
         self.ui.dialog = None;
         self.screen = Screen::Editor(Box::new(Editor::new(
             session,
@@ -1475,16 +1487,38 @@ impl App {
         }
     }
 
-    fn report(&mut self, error: impl Into<String>) {
+    fn report(&mut self, error: impl Into<Box<str>>) {
         let error = error.into();
-        tracing::error!(%error, "Nori editor");
+        tracing::warn!(%error, "Nori editor");
+        self.ui.toasts.push(error);
+    }
+
+    fn alert(&mut self, title: &'static str, error: String) {
+        self.show_alert(Dialog::error(title, Vec::new()).message(error));
+    }
+
+    // These operations own their dialog until the worker replies.
+    fn alert_blocked(&self) -> bool {
         #[cfg(not(target_arch = "wasm32"))]
-        if self.pending_trust.is_some() {
-            self.status = error;
-            return;
+        if self.pending_file_op || self.pending_trust.is_some() {
+            return true;
         }
-        self.ui
-            .push_modal(Dialog::error("Shrimply", Vec::new()).message(error));
+        self.export.is_some()
+    }
+
+    fn show_alert(&mut self, dialog: Dialog) {
+        tracing::error!(error = %dialog.message, "Nori editor");
+        if self.alert_blocked() {
+            self.deferred_alerts.push_back(dialog);
+        } else {
+            self.ui.push_modal(dialog);
+        }
+    }
+
+    fn save_result<T>(&mut self, result: Result<T, String>) -> Option<T> {
+        result
+            .map_err(|error| self.alert("Save failed", error))
+            .ok()
     }
 
     fn report_err(&mut self, result: Result<(), String>) {
@@ -1745,20 +1779,45 @@ impl App {
                     return Ok(());
                 }
                 if shrimply_project_document::project::has_unpublished_edits() {
-                    let flush = shrimply_project_document::project::request_flush()?;
+                    let Some(flush) =
+                        self.save_result(shrimply_project_document::project::request_flush())
+                    else {
+                        return Ok(());
+                    };
                     self.begin_file_op("Saving project…", async move {
                         Event::CloseFlushed(nori_signals::run_blocking(move || flush.wait()).await)
                     });
                     return Ok(());
                 }
-                editor.session.close()?;
             }
             #[cfg(target_arch = "wasm32")]
             self.close_project();
         }
         #[cfg(not(target_arch = "wasm32"))]
-        event_loop.exit();
+        self.finish_close(event_loop);
         Ok(())
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn finish_close(&mut self, event_loop: &ActiveEventLoop) {
+        #[cfg(target_os = "android")]
+        let launcher = self.pending_launcher.take();
+        if let Screen::Editor(editor) = &self.screen
+            && let Err(error) = editor.session.close()
+        {
+            self.alert("Shrimply", error);
+            return;
+        }
+        #[cfg(target_os = "android")]
+        if let Some(target) = launcher
+            && let Err(error) = nori_sys::android::call("launcher", target)
+        {
+            // The session is already shut down. Exit after acknowledging the error.
+            self.exit_status = 1;
+            self.alert("Shrimply", error);
+            return;
+        }
+        event_loop.exit();
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -1779,7 +1838,7 @@ impl App {
             let _ = proxy.send_event(work.await);
         }) {
             self.finish_file_op();
-            let _ = self.proxy.send_event(Event::ReportError(error.to_string()));
+            let _ = self.proxy.send_event(Event::Alert(error.to_string()));
         }
     }
 
@@ -1803,7 +1862,7 @@ impl App {
         self.command_tasks
             .push(self.reactive.spawn_local(async move {
                 if let Err(error) = work.await {
-                    let _ = proxy.send_event(Event::ReportError(error));
+                    let _ = proxy.send_event(Event::Alert(error));
                 }
             }));
         Ok(())
@@ -1814,11 +1873,15 @@ impl App {
         if self.pending_file_op {
             return Ok(());
         }
+        let prepared = self.active_editor()?.session.prepare_save_as(path);
+        let Some(prepared) = self.save_result(prepared) else {
+            return Ok(());
+        };
         let Some(crate::cross_ui::editor::PreparedSaveAs {
             path,
             source,
             flush,
-        }) = self.active_editor()?.session.prepare_save_as(path)?
+        }) = prepared
         else {
             return self.run_pending(Self::save_project);
         };
@@ -1930,7 +1993,7 @@ impl App {
                     && loading.pending_editor.take().is_some()
                 {
                     self.exit_status = 1;
-                    self.report(error);
+                    self.alert("Shrimply", error);
                     return true;
                 }
                 false
@@ -2041,7 +2104,7 @@ impl App {
                 invalidate_code(editor, self.ui.dialog.as_ref());
                 redraw = true;
             }
-            let (changed, error) = editor.poll(layout);
+            let (changed, recording_error) = editor.poll(layout, &mut self.ui.toasts);
             #[cfg(target_arch = "wasm32")]
             if self.export.is_none() {
                 let state = player_state::snapshot(&editor.session.player_state);
@@ -2051,14 +2114,14 @@ impl App {
                     && editor.media.video.needs_frame(state)
                     && editor.media.video.uses_external_textures();
                 if let Err(e) = editor.media.audio(&editor.session.project.borrow(), state) {
-                    self.status = e;
+                    self.ui.toasts.push(e);
+                    redraw = true;
                     player_state::set_playing(&editor.session.player_state, false);
                 }
             }
             redraw |= changed;
-            if let Some(error) = error {
-                tracing::warn!(%error, "Nori session");
-                self.status = error;
+            if let Some(error) = recording_error {
+                self.alert("Shrimply", error);
                 redraw = true;
             }
         }
@@ -2093,9 +2156,16 @@ impl App {
             self.pending_trust = Some(request);
             redraw = true;
         }
+        if self.ui.dialog.is_none()
+            && !self.alert_blocked()
+            && let Some(dialog) = self.deferred_alerts.pop_front()
+        {
+            self.ui.push_modal(dialog);
+            redraw = true;
+        }
         #[cfg(not(target_arch = "wasm32"))]
-        if let Some(error) = shrimply_trust_core::poll_edits().into_iter().next() {
-            self.status = error;
+        for error in shrimply_trust_core::poll_edits() {
+            self.report(error);
             redraw = true;
         }
         #[cfg(not(target_arch = "wasm32"))]
@@ -2513,14 +2583,8 @@ impl ApplicationHandler<Event> for App {
                     return;
                 }
             }
-            Event::ReportError(error) => {
-                #[cfg(not(target_arch = "wasm32"))]
-                if self.pending_file_op {
-                    self.status = error;
-                    return;
-                }
-                self.report(error);
-            }
+            Event::ReportError(error) => self.report(error),
+            Event::Alert(error) => self.alert("Shrimply", error),
             #[cfg(not(target_arch = "wasm32"))]
             Event::ProjectCreated(result) => {
                 self.refresh_catalog();
@@ -2533,31 +2597,13 @@ impl ApplicationHandler<Event> for App {
             Event::CloseFlushed(result) => {
                 self.finish_file_op();
                 match result {
-                    Ok(()) => {
-                        if let Screen::Editor(editor) = &mut self.screen
-                            && let Err(error) = editor.session.close()
-                        {
-                            #[cfg(target_os = "android")]
-                            {
-                                self.pending_launcher = None;
-                            }
-                            self.report(error);
-                            return;
-                        }
-                        #[cfg(target_os = "android")]
-                        if let Some(target) = self.pending_launcher.take()
-                            && let Err(error) = nori_sys::android::call("launcher", target)
-                        {
-                            self.report(error);
-                        }
-                        event_loop.exit();
-                    }
+                    Ok(()) => self.finish_close(event_loop),
                     Err(error) => {
                         #[cfg(target_os = "android")]
                         {
                             self.pending_launcher = None;
                         }
-                        self.report(error);
+                        self.alert("Save failed", error);
                     }
                 }
             }
@@ -2569,7 +2615,7 @@ impl ApplicationHandler<Event> for App {
                         .session
                         .finish_save_as(path, candidate)
                 });
-                self.report_err(res);
+                self.save_result(res);
             }
             #[cfg(not(target_arch = "wasm32"))]
             Event::MediaRelinked(revision, result) => {
@@ -2606,12 +2652,12 @@ impl ApplicationHandler<Event> for App {
                             ));
                             choices.push(Choice::new("Copy Log", Command::CopyLog(path)));
                         }
-                        self.ui.push_modal(
+                        self.show_alert(
                             Dialog::error(launcher::EDITOR_STOPPED_HEADING, choices)
                                 .message(message),
                         );
                     }
-                    Err(error) => self.report(error),
+                    Err(error) => self.alert("Shrimply", error),
                     Ok(_) => {}
                 }
                 self.refresh_catalog();
@@ -3068,7 +3114,9 @@ impl App {
     fn load_event(&mut self, event: LoadEvent, event_loop: &ActiveEventLoop) {
         let dialog = match event {
             LoadEvent::Progress(message) => {
-                self.status = message.into();
+                if let Screen::Loading(loading) = &mut self.screen {
+                    loading.status = message.into();
+                }
                 self.ui.dialog = None;
                 return;
             }
@@ -3098,7 +3146,9 @@ impl App {
                 settings,
             } => {
                 use shrimply_components_nori::project_settings::ProjectSettings;
-                self.status.clear();
+                if let Screen::Loading(loading) = &mut self.screen {
+                    loading.status.clear();
+                }
                 Dialog::project_form(
                     Vec::new(),
                     creation::Request {
@@ -3141,7 +3191,7 @@ impl App {
                     Ok(session) => session,
                     Err(error) => {
                         self.exit_status = 1;
-                        self.report(error);
+                        self.alert("Shrimply", error);
                         return;
                     }
                 };
@@ -3150,7 +3200,7 @@ impl App {
                     GpuWarmup::Pending(_) => {
                         if let Screen::Loading(loading) = &mut self.screen {
                             loading.pending_editor = Some(session);
-                            self.status =
+                            loading.status =
                                 shrimply_i18n::text("Preparing GPU renderer…").into_owned();
                             self.ui.dialog = None;
                         } else {
@@ -3160,7 +3210,7 @@ impl App {
                     GpuWarmup::Failed(error) => {
                         let error = error.clone();
                         self.exit_status = 1;
-                        self.report(error);
+                        self.alert("Shrimply", error);
                     }
                 }
                 return;

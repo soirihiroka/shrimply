@@ -14,6 +14,18 @@ impl Row<'_> {
     }
 
     pub fn draw(&self, painter: &Painter<'_>, bounds: Rect, color: Color, hovered: bool) {
+        let label = self.draw_disclosure(painter, bounds, color, hovered);
+        painter.text_ellipsized(label, self.label, FontId::proportional(12.0), color);
+    }
+
+    /// Paint the row chrome and return the space for a custom label.
+    pub fn draw_disclosure(
+        &self,
+        painter: &Painter<'_>,
+        bounds: Rect,
+        color: Color,
+        hovered: bool,
+    ) -> Rect {
         if hovered {
             painter.rect_filled(bounds, 6.0, color.alpha_multiply(0.08));
         }
@@ -31,16 +43,11 @@ impl Row<'_> {
                 color,
             );
         }
-        painter.text_ellipsized(
-            Rect::from_xywh(
-                x,
-                bounds.top(),
-                (bounds.right() - x - 4.).max(0.0),
-                bounds.height(),
-            ),
-            self.label,
-            FontId::proportional(12.0),
-            color,
-        );
+        Rect::from_xywh(
+            x,
+            bounds.top(),
+            (bounds.right() - x - 4.).max(0.0),
+            bounds.height(),
+        )
     }
 }

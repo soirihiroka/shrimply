@@ -1,7 +1,7 @@
 use hashbrown::HashMap;
 use serde::{Deserialize, Serialize};
 use shrimply_project_document::project::{
-    AudioItem, RepeatStrategy, Time, scaled_time_delta, unscaled_time_delta,
+    AudioItem, RepeatStrategy, Time, playback_speed_is_zero, scaled_time_delta, unscaled_time_delta,
 };
 use uuid::Uuid;
 
@@ -47,7 +47,11 @@ pub fn timeline_markers(
     let timeline_start = item.start.max(visible_start);
     let timeline_end = item.end.min(visible_end);
     let source_duration = item.source_duration.as_nanos_i128();
-    if analysis.sample_rate == 0 || timeline_end <= timeline_start || source_duration <= 0 {
+    if analysis.sample_rate == 0
+        || timeline_end <= timeline_start
+        || source_duration <= 0
+        || playback_speed_is_zero(item.playback_speed)
+    {
         return Vec::new();
     }
     let raw_at = |t: Time| {

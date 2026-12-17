@@ -57,21 +57,22 @@ impl Editor {
         if bounds.size().min_element() <= 0.0 {
             return Ok(());
         }
+        if self.sync_scope() {
+            self.audio_plot = None;
+        }
+        if self.scope.is_console() || self.scope.is_ebi() {
+            return Ok(());
+        }
         let painter = &ui.painter;
         let canvas = painter.canvas();
         let size = (bounds.size() * scale).ceil().as_uvec2().to_array();
         let viewport = scopes::Viewport {
             size,
             scale,
-            dark: ui.theme.colors.dark,
+            foreground: ui.theme.colors.view_fg,
+            background: ui.theme.colors.view_bg,
             accent: ui.theme.colors.accent_bg,
         };
-        if self.sync_scope() {
-            self.audio_plot = None;
-        }
-        if self.scope.is_ebi() {
-            return Ok(());
-        }
         let (context, selection) = self.scope.menu();
         let mode = selection.rgb();
         let key = (context == Some(scopes::Context::Audio) && mode.is_none())
@@ -149,7 +150,7 @@ impl Editor {
             .scope
             .canvas(viewport, &mut self.scope_audio, device, queue)?;
         self.scope_surface
-            .render(&mut gpu.renderer, &recording, viewport.background())?;
+            .render(&mut gpu.renderer, &recording, viewport.background)?;
         self.audio_plot = key;
         self.scope_surface
             .paint(canvas, bounds.min, Vec2::splat(scale));

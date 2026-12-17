@@ -47,7 +47,7 @@ impl Context {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[repr(i32)]
 pub enum Mode {
     Selection,
@@ -55,11 +55,13 @@ pub enum Mode {
     Parade,
     Spectrum,
     StereoWaveform,
+    Console,
 }
 
 impl Mode {
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::Selection,
+        Self::Console,
         Self::Spectrum,
         Self::StereoWaveform,
         Self::Waveform,
@@ -73,6 +75,7 @@ impl Mode {
             Self::StereoWaveform => (context == Some(Context::Audio)).then_some("Stereo Waveform"),
             Self::Waveform => Some("Waveform"),
             Self::Parade => Some("RGB Parade"),
+            Self::Console => Some("Console"),
         }
     }
 
@@ -102,18 +105,9 @@ impl Mode {
 pub struct Viewport {
     pub size: [u32; 2],
     pub scale: f32,
-    pub dark: bool,
+    pub background: Color,
+    pub foreground: Color,
     pub accent: Color,
-}
-
-impl Viewport {
-    pub fn background(self) -> Color {
-        if self.dark {
-            Color::new(0.13, 0.13, 0.14, 1.0)
-        } else {
-            Color::new(0.96, 0.96, 0.97, 1.0)
-        }
-    }
 }
 
 pub struct Pane {
@@ -139,6 +133,10 @@ impl Default for Pane {
 }
 
 impl Pane {
+    pub fn is_console(&self) -> bool {
+        self.mode == Mode::Console
+    }
+
     pub fn is_ebi(&self) -> bool {
         self.menu() == (Some(Context::Ebi), Mode::Selection)
     }
@@ -158,6 +156,8 @@ impl Pane {
         self.mode = mode;
         if mode.rgb().is_some() {
             self.rgb = mode;
+        }
+        if !self.is_ebi() {
             self.tree.detach();
         }
     }
@@ -185,14 +185,16 @@ impl Pane {
         });
         let selection_changed = (self.focus.as_ref(), self.context) != (focus.as_ref(), context);
         if selection_changed {
-            self.mode = Mode::Selection;
+            if !self.is_console() {
+                self.mode = Mode::Selection;
+            }
             self.tree = Tree::default();
         }
         self.focus = focus;
         self.context = context;
-        let contextual = self.menu().1.rgb().is_none();
+        let audio_mode = self.menu().1.audio().is_some();
         let mut changed = selection_changed;
-        if let Some(item) = audio.filter(|_| contextual) {
+        if let Some(item) = audio.filter(|_| audio_mode) {
             let track = self.focus.as_ref().expect("focused audio clip").track();
             let frame = player.position.as_frame(player.frame_rate);
             let position = project
@@ -214,7 +216,7 @@ impl Pane {
         } else {
             self.audio.clear();
         }
-        if contextual && context == Some(Context::Ebi) {
+        if self.is_ebi() {
             #[cfg(target_arch = "wasm32")]
             let source = self.focus.as_ref().and_then(elements);
             #[cfg(not(target_arch = "wasm32"))]
@@ -239,7 +241,7 @@ impl Pane {
     pub fn pending(&self) -> bool {
         self.audio.pending()
             && self.context == Some(Context::Audio)
-            && self.menu().1.rgb().is_none()
+            && self.menu().1.audio().is_some()
     }
 
     pub fn canvas(
@@ -253,11 +255,6 @@ impl Pane {
         let scale = viewport.scale.max(1.0);
         canvas.transform(Affine2::from_scale(Vec2::splat(scale)));
         let [width, height] = viewport.size.map(|s| s as f32 / scale);
-        let foreground = if viewport.dark {
-            Color::WHITE
-        } else {
-            Color::BLACK
-        };
         let painter = Painter::new(&canvas);
         let bounds = Rect::from_xywh(0.0, 0.0, width, height);
         match self.context {
@@ -283,8 +280,14 @@ impl Pane {
                             )
                     })
                     .transpose()?;
-                self.audio
-                    .draw(&painter, bounds, foreground, viewport.accent, mode, texture);
+                self.audio.draw(
+                    &painter,
+                    bounds,
+                    viewport.foreground,
+                    viewport.accent,
+                    mode,
+                    texture,
+                );
             }
             None => {}
         }

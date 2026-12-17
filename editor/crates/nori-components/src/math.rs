@@ -673,3 +673,80 @@ pub(crate) fn hint_room(
         .into_iter()
         .max_by(|a, b| score(a).total_cmp(&score(b)))
 }
+
+pub(crate) struct ToastMotion {
+    pub scale: f32,
+    pub slide: f32,
+    pub opacity: f32,
+    pub content: f32,
+    pub animating: bool,
+}
+
+pub(crate) fn toast_motion(
+    style: nori_theme::Style,
+    elapsed: Duration,
+    exit_elapsed: Option<Duration>,
+) -> ToastMotion {
+    use nori::animation::cubic_bezier;
+    use nori_theme::Style;
+    let exiting = exit_elapsed.is_some();
+    let progress = |delay, duration| {
+        exit_elapsed
+            .unwrap_or(elapsed)
+            .saturating_sub(Duration::from_millis(delay))
+            .div_duration_f32(Duration::from_millis(duration))
+            .min(1.)
+    };
+    match style {
+        // AdwToastOverlay slides in, then shrinks and fades on dismissal.
+        Style::Adwaita => {
+            let t = progress(0, 300);
+            let ease = cubic_bezier(t, 0.25, 0.1, 0.25, 1.);
+            ToastMotion {
+                scale: if exiting { 1. - 0.05 * ease } else { 1. },
+                slide: if exiting { 0. } else { 1. - ease },
+                opacity: if exiting { 1. - ease.powi(3) } else { 1. },
+                content: 1.,
+                animating: t < 1.,
+            }
+        }
+        Style::LiquidGlass => {
+            let (_, lift, animating) = open_exit_progress(
+                nori_theme::GLASS_LIFT,
+                nori_theme::GLASS_TRACK,
+                Some(elapsed),
+                exit_elapsed,
+                0.,
+            );
+            let lift = lift as f32;
+            ToastMotion {
+                scale: lerp(0.94, 1., lift),
+                slide: (1. - lift) * 0.25,
+                opacity: lift.clamp(0., 1.),
+                content: 1.,
+                animating,
+            }
+        }
+        // SystemUI ToastDefaultAnimation staggers the surface and foreground.
+        Style::MaterialExpressive if exiting => {
+            let t = progress(0, 250);
+            ToastMotion {
+                scale: 1. - 0.1 * cubic_bezier(t, 0.3, 0., 1., 1.),
+                slide: 0.,
+                opacity: 1. - progress(150, 100),
+                content: 1. - progress(0, 166),
+                animating: t < 1.,
+            }
+        }
+        Style::MaterialExpressive => {
+            let t = progress(0, 333);
+            ToastMotion {
+                scale: 0.9 + 0.1 * cubic_bezier(t, 0., 0., 0., 1.),
+                slide: 0.,
+                opacity: progress(0, 66),
+                content: progress(50, 283),
+                animating: t < 1.,
+            }
+        }
+    }
+}

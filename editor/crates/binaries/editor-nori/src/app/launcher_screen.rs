@@ -248,7 +248,7 @@ impl App {
     #[cfg(target_os = "android")]
     pub(super) fn launch_editor(&self, path: std::path::PathBuf) {
         if let Err(error) = nori_sys::android::call("openEditor", &path.to_string_lossy()) {
-            let _ = self.proxy.send_event(Event::ReportError(error));
+            let _ = self.proxy.send_event(Event::Alert(error));
         }
     }
 

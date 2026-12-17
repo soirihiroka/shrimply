@@ -663,11 +663,6 @@ fn measure_control<'a>(
                 .ceil()
                 .max(BUTTON)
         }
-        ControlKind::BeatDetection => {
-            (FontId::body().line_height() + FontId::supporting().line_height() + 12.)
-                .ceil()
-                .max(BUTTON)
-        }
         ControlKind::FontFamilies => {
             (BUTTON + 2.) * state.families[&i].len().max(1) as f32 + BUTTON
         }

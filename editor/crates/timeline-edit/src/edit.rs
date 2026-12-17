@@ -58,10 +58,11 @@ pub fn create_track_at(
         TrackPlacement::Top => kind == ItemKind::Audio,
         TrackPlacement::Bottom => kind != ItemKind::Audio,
     };
-    if matches!(kind, ItemKind::Caption | ItemKind::Comment)
-        && (!scope.is_root() || project.active_sequence().is_some())
-    {
-        return Err("Caption and comment tracks belong to the main sequence".to_string());
+    if kind == ItemKind::Caption && (!scope.is_root() || project.active_sequence().is_some()) {
+        return Err("Caption tracks belong to the main sequence".to_string());
+    }
+    if kind == ItemKind::Comment && !scope.is_root() {
+        return Err("Comment tracks belong to the active sequence".to_string());
     }
     let sequence_id = project
         .sequence_id_for_scope(scope)

@@ -98,7 +98,14 @@ fn file_types(
     let subs = CaptionFormat::ALL
         .into_iter()
         .map(|f| ("captions", "subtitle_format", f.extension(), f.label()));
-    vids.chain(auds).chain(subs)
+    let types = vids.chain(auds).chain(subs);
+    #[cfg(not(any(target_os = "android", target_arch = "wasm32")))]
+    let types = types.chain(
+        crate::timeline::Format::ALL
+            .into_iter()
+            .map(|f| ("timeline", "file_type", f.extension(), f.label())),
+    );
+    types
 }
 
 fn opts<V: Serialize>(items: &[(V, &str)], i18n: bool) -> Vec<Choice> {
@@ -173,6 +180,16 @@ impl<'a> Form<'a> {
                 Some(r),
                 s.map(|s| text(s).into_owned()),
             ),
+        };
+        let subtitle = if id == "file_type" && self.values["kind"] == "timeline" {
+            let hint = if value == "edl" {
+                "Picture cuts only. Enable one video track. Audio and effects are omitted."
+            } else {
+                "Exports cuts and links to local media. Effects, titles, captions and nested sequences are omitted."
+            };
+            Some(text(hint).into_owned())
+        } else {
+            subtitle
         };
         let enabled = choices.as_ref().is_none_or(|c| c.len() > 1)
             && (self.audio_enabled || self.group != "Audio" || id == "include_audio");
@@ -410,6 +427,7 @@ fn build_schema(
         f.set("subtitle_tracks", "merge");
     }
     let ext = match f.values["kind"].as_str() {
+        Some("timeline") => ft.map_or("", |(_, _, ext, _)| ext),
         Some("audio") => f.values["audio_format"]
             .as_str()
             .unwrap_or(AudioFormat::default().extension()),

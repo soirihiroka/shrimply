@@ -301,7 +301,7 @@ impl App {
                 && timeline_capture.is_none()
             {
                 if let Err(error) = editor.pick_element(layout.preview, position, false) {
-                    self.status = error;
+                    self.ui.toasts.push(error);
                 }
                 self.set_cursor(CursorIcon::Crosshair);
                 return;
@@ -320,7 +320,7 @@ impl App {
             if layout.preview_contains(position) || preview_capture.is_some() {
                 let event = motion(position - layout.preview.min, preview_capture);
                 if let Err(error) = editor.preview_event(layout.preview.size(), event) {
-                    self.status = error;
+                    self.ui.toasts.push(error);
                 }
                 cursor = self.preview_cursor(cursor);
             }
@@ -536,6 +536,25 @@ impl App {
             self.stop_auto_scroll(Some(position));
             return;
         }
+        let control_event = if press {
+            ControlEvent::Press(position)
+        } else {
+            ControlEvent::Release(position)
+        };
+        // The floating close button takes precedence over timeline and pane gestures.
+        if primary
+            && self.ui.toasts.current().is_some()
+            && (if press {
+                self.ui.controls.hit(position)
+            } else {
+                self.ui.controls.captured()
+            }) == Some(Action::DismissToast)
+        {
+            if let Dispatch::Activate(action) = self.ui.controls.dispatch(control_event) {
+                self.activate(action, event_loop);
+            }
+            return;
+        }
         // AOSP View.handleScrollBarDragging: only real mouse primary presses drag visible scrollbars.
         if primary
             && (!press || native)
@@ -613,11 +632,6 @@ impl App {
             }
             return;
         }
-        let control_event = if press {
-            ControlEvent::Press(position)
-        } else {
-            ControlEvent::Release(position)
-        };
         let on_toolbar = self.on_text_toolbar(position);
         if press && !on_toolbar {
             self.dismiss_text_overlays();
@@ -787,7 +801,7 @@ impl App {
                 && editor.scope.tree.picking
             {
                 if let Err(error) = editor.pick_element(layout.preview, position, true) {
-                    self.status = error;
+                    self.ui.toasts.push(error);
                 }
                 return;
             }
@@ -937,7 +951,7 @@ impl App {
                     layout.preview.size(),
                     PointerEvent::End(input(layout.preview)),
                 ) {
-                    self.status = error;
+                    self.ui.toasts.push(error);
                 }
                 if layout.preview.contains(position) {
                     self.sync_preview_cursor();
@@ -995,7 +1009,7 @@ impl App {
                     self.sync_preview_cursor();
                 }
                 Ok(_) => return Dispatch::Ignored,
-                Err(error) => self.status = error,
+                Err(error) => self.ui.toasts.push(error),
             }
         } else {
             return Dispatch::Ignored;
@@ -1186,7 +1200,7 @@ impl App {
                 scroll(position - layout.preview.min).into()
             };
             if let Err(error) = editor.preview_event(layout.preview.size(), event) {
-                self.status = error;
+                self.ui.toasts.push(error);
             }
         }
     }
@@ -1233,7 +1247,7 @@ impl App {
                         InputEvent::Transform(gesture.local(layout.preview)),
                     )
                 {
-                    self.status = error;
+                    self.ui.toasts.push(error);
                 }
             }
         }
@@ -1726,7 +1740,7 @@ impl App {
                 output.response.handled
             }
             Err(error) => {
-                self.status = error;
+                self.ui.toasts.push(error);
                 true
             }
         }
@@ -2414,7 +2428,11 @@ impl App {
                 Screen::Editor(editor) => [
                     Some(("Inspector", &mut self.inspector_scroll)),
                     Some(("Preview controls", &mut editor.layers.playback.scroll)),
-                    Some(("Elements", &mut editor.scope.tree.list)),
+                    if editor.scope.is_console() {
+                        Some(("Console", &mut editor.console_scroll))
+                    } else {
+                        Some(("Elements", &mut editor.scope.tree.list))
+                    },
                     Some(("Properties", &mut editor.scope.tree.properties)),
                 ],
                 #[cfg(not(target_arch = "wasm32"))]

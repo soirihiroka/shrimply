@@ -18,6 +18,8 @@ pub use {panko::quantize_gif_rgba, shrimply_aac};
 pub mod job;
 pub mod media;
 pub mod output;
+#[cfg(not(any(target_os = "android", target_arch = "wasm32")))]
+pub mod timeline;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod video;
 #[cfg(not(any(target_os = "android", target_arch = "wasm32")))]

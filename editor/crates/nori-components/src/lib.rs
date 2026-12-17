@@ -51,6 +51,8 @@ pub mod scroll_effect;
 pub mod scrollbar;
 pub mod text_entry;
 pub mod text_field;
+mod toast;
+pub use toast::ToastOverlay;
 pub mod toggle;
 mod toggle_group;
 pub use toggle_group::ToggleGroup;

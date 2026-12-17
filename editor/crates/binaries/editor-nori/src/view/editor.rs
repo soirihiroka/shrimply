@@ -27,6 +27,9 @@ impl<T: ?Sized> PartialEq for PtrRc<T> {
 
 type HeaderProps = (PtrRc<EditorTitle>, [bool; 3], (f32, f32), Option<u64>);
 pub(crate) struct Layers {
+    preview_error: Option<String>,
+    scope_error: Option<String>,
+    console: Layer<Action, (u64, f32, f32)>,
     header: Layer<Action, HeaderProps>,
     tools: View<Action, Theme>,
     pub(crate) meter: Layer<Action, ()>,
@@ -47,6 +50,9 @@ impl Layers {
     ) -> Self {
         let mount = Mount::new(runtime, move || window.request_redraw());
         Self {
+            preview_error: None,
+            scope_error: None,
+            console: mount.layer(),
             header: mount.layer(),
             meter: mount.layer(),
             tracks: mount.layer(),
@@ -66,11 +72,26 @@ pub(super) struct Context<'a> {
     pub chrome: (f32, f32),
     pub gpu: &'a mut Gpu,
     pub nodes: &'a mut Nodes,
-    pub status: &'a mut String,
+    pub toasts: &'a mut nori_ui::ToastOverlay,
     pub expression_expanded: bool,
     pub drop_clip: Option<&'a shrimply_project_document::project::ItemAddress>,
     pub inspector_tab: &'a mut usize,
     pub inspector_scroll: &'a mut nori::virtual_list::VirtualList,
+}
+
+// A failed paint may repeat every frame. Notify once until the surface recovers.
+fn report_draw_error(
+    toasts: &mut nori_ui::ToastOverlay,
+    previous: &mut Option<String>,
+    error: Option<String>,
+) {
+    if *previous != error {
+        if let Some(message) = &error {
+            tracing::warn!(%message, "Nori draw");
+            toasts.push(message.as_str());
+        }
+        *previous = error;
+    }
 }
 
 pub(super) fn draw(editor: &mut Editor, ui: &mut Ui<'_>, layout: &Layout, mut ctx: Context<'_>) {
@@ -78,29 +99,13 @@ pub(super) fn draw(editor: &mut Editor, ui: &mut Ui<'_>, layout: &Layout, mut ct
         header(editor, ui, &mut ctx);
     }
     let prefs = editor.render_prefs.clone();
-    if let Err(error) = prefs.with(|p| {
+    let preview = prefs.with(|p| {
         editor
             .preview()
             .draw_preview(p, ui, ctx.gpu, layout.preview, ctx.scale)
-    }) && *ctx.status != error
-    {
-        tracing::warn!(%error,"Nori preview could not draw");
-        *ctx.status = error;
-    }
+    });
+    report_draw_error(ctx.toasts, &mut editor.layers.preview_error, preview.err());
     ctx.nodes.push(("preview", "canvas", layout.preview));
-    if !ctx.status.is_empty() {
-        ui.painter.with_clip_rect(layout.preview).text_ellipsized(
-            Rect::from_xywh(
-                layout.preview.left() + 12.0,
-                layout.preview.top() + 12.0,
-                (layout.preview.width() - 24.0).max(0.0),
-                30.0,
-            ),
-            ctx.status.as_str(),
-            FontId::body(),
-            ui.theme.colors.window_fg,
-        );
-    }
     let covered = layout.preview_covered();
     if let Some(split) = &layout.scopes {
         let bounds = split.trailing;
@@ -115,6 +120,7 @@ pub(super) fn draw(editor: &mut Editor, ui: &mut Ui<'_>, layout: &Layout, mut ct
     editor.sync_scope_target();
     if covered || layout.scopes.is_none() {
         editor.scope.tree.detach();
+        editor.console_scroll.detach();
     }
     let mut transport = |ui: &mut Ui<'_>| transport::draw(editor, ui, layout);
     if covered {

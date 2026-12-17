@@ -3,6 +3,17 @@
 Nhấp **Xuất** (<kbd>Ctrl+E</kbd> / <kbd>⌘E</kbd>) trên thanh tiêu đề để kết xuất
 dòng thời gian thành tệp video, hoạt ảnh, âm thanh hoặc phụ đề.
 
+## Dòng thời gian có thể chỉnh sửa
+
+Trên máy tính, chọn định dạng dòng thời gian trong **Xuất → Loại tệp**. Giữ tệp nguồn cùng dòng thời gian và liên kết lại nếu di chuyển tệp.
+
+Xuất các điểm cắt và liên kết đến nội dung cục bộ. Bỏ qua hiệu ứng, tiêu đề, phụ đề và các chuỗi lồng nhau.
+
+- **Final Cut Pro 7 XML** (`.xml`) — Adobe Premiere Pro, DaVinci Resolve
+- **Final Cut Pro XML** (`.fcpxml`) — Final Cut Pro
+- **OpenTimelineIO** (`.otio`) — DaVinci Resolve, Kdenlive
+- **CMX 3600 EDL** (`.edl`) — Chỉ xuất các đoạn cắt hình. Chỉ bật một rãnh video. Âm thanh và hiệu ứng sẽ bị bỏ qua.
+
 <span id="export-types"></span>
 
 ## Video và hoạt ảnh

@@ -142,6 +142,25 @@ impl Project {
             .chain(folded.iter_mut().chain(main).flat_map(T::folded_tracks_mut))
     }
 
+    fn all_comment_tracks(&self) -> impl Iterator<Item = &CommentTrack> {
+        self.comment_tracks.iter().chain(
+            self.folded_sequences
+                .iter()
+                .chain(self.sequence_view.iter().map(|v| &v.main))
+                .flat_map(|s| &s.comment_tracks),
+        )
+    }
+
+    fn all_comment_tracks_mut(&mut self) -> impl Iterator<Item = &mut CommentTrack> {
+        let main = self.sequence_view.as_mut().map(|v| &mut v.main);
+        self.comment_tracks.iter_mut().chain(
+            self.folded_sequences
+                .iter_mut()
+                .chain(main)
+                .flat_map(|s| &mut s.comment_tracks),
+        )
+    }
+
     #[cfg(feature = "editor")]
     pub fn rename(&mut self, name: &str) -> Result<(), String> {
         let name = name.trim();
@@ -175,7 +194,7 @@ impl Project {
 
     pub fn repair_frame_grid(&mut self) -> bool {
         let (fps, step) = (self.fps, self.frame_step());
-        repair_tracks_frame_grid(self.comment_tracks.iter_mut(), fps, step)
+        repair_tracks_frame_grid(self.all_comment_tracks_mut(), fps, step)
             | repair_tracks_frame_grid(self.caption_tracks.iter_mut(), fps, step)
             | repair_tracks_frame_grid(self.all_tracks_mut::<VisualTrack>(), fps, step)
             | repair_tracks_frame_grid(self.all_tracks_mut::<AudioTrack>(), fps, step)
@@ -384,8 +403,8 @@ impl Project {
 
     pub fn validate(&self) -> Result<(), String> {
         if self.sequence_view.is_some() {
-            if !self.caption_tracks.is_empty() || !self.comment_tracks.is_empty() {
-                return Err("Caption and comment tracks belong to the main sequence".into());
+            if !self.caption_tracks.is_empty() {
+                return Err("Caption tracks belong to the main sequence".into());
             }
             return self.main_snapshot().validate();
         }
@@ -436,6 +455,9 @@ impl Project {
             if !sequence_ids.insert(sequence.id) {
                 return Err(format!("duplicate folded sequence id {}", sequence.id));
             }
+            for (i, track) in sequence.comment_tracks.iter().enumerate() {
+                validate_track_times("comment", i, &track.items)?;
+            }
             validate_video_tracks(&sequence.video_tracks, Some(sequence.id))?;
             validate_audio_tracks(&sequence.audio_tracks, true)?;
         }
@@ -465,14 +487,14 @@ impl Project {
 
     pub fn ensure_ids(&mut self) {
         let mut seen_track_ids = HashSet::new();
-        ensure_track_ids(self.comment_tracks.iter_mut(), &mut seen_track_ids);
+        ensure_track_ids(self.all_comment_tracks_mut(), &mut seen_track_ids);
         ensure_track_ids(self.caption_tracks.iter_mut(), &mut seen_track_ids);
         ensure_track_ids(self.all_tracks_mut::<VisualTrack>(), &mut seen_track_ids);
         ensure_track_ids(self.all_tracks_mut::<AudioTrack>(), &mut seen_track_ids);
 
         let mut seen_item_ids = HashSet::new();
         let mut seen_inspectable_ids = HashSet::new();
-        ensure_item_ids(self.comment_tracks.iter_mut(), &mut seen_item_ids, |_| {});
+        ensure_item_ids(self.all_comment_tracks_mut(), &mut seen_item_ids, |_| {});
         ensure_item_ids(self.caption_tracks.iter_mut(), &mut seen_item_ids, |_| {});
         ensure_item_ids(
             self.all_tracks_mut::<VisualTrack>(),
@@ -1062,7 +1084,7 @@ fn repair_frame_aligned_times(
 
 fn validate_project_frame_alignment(project: &Project) -> Result<(), String> {
     let step = project.frame_step();
-    validate_tracks_frame_alignment(project.comment_tracks.iter(), step)?;
+    validate_tracks_frame_alignment(project.all_comment_tracks(), step)?;
     validate_tracks_frame_alignment(project.caption_tracks.iter(), step)?;
     validate_tracks_frame_alignment(project.all_tracks::<VisualTrack>(), step)?;
     validate_tracks_frame_alignment(project.all_tracks::<AudioTrack>(), step)

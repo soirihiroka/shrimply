@@ -442,6 +442,10 @@ impl VisualItem {
         )
     }
 
+    pub fn supports_playback_speed(&self) -> bool {
+        !(self.is_static_visual_media() || self.is_generated())
+    }
+
     pub fn repeats_keyframes(&self) -> bool {
         self.is_generated() || self.is_static_visual_media()
     }

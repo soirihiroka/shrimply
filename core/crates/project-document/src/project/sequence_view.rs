@@ -1,4 +1,4 @@
-use super::{CaptionTrack, CommentTrack, FoldedSequence, Project, Time};
+use super::{CaptionTrack, FoldedSequence, Project, Time};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -8,7 +8,6 @@ use uuid::Uuid;
 pub struct SequenceView {
     pub(super) main: FoldedSequence,
     captions: Vec<CaptionTrack>,
-    comments: Vec<CommentTrack>,
     path: Vec<Level>,
 }
 
@@ -53,6 +52,7 @@ impl Project {
             .iter_mut()
             .find(|s| s.id == id)
             .expect("open sequence must belong to the project");
+        std::mem::swap(&mut self.comment_tracks, &mut sequence.comment_tracks);
         std::mem::swap(&mut self.video_tracks, &mut sequence.video_tracks);
         std::mem::swap(&mut self.audio_tracks, &mut sequence.audio_tracks);
     }
@@ -82,12 +82,12 @@ impl Project {
         let view = self.sequence_view.get_or_insert_with(|| {
             Box::new(SequenceView {
                 main: FoldedSequence {
+                    comment_tracks: std::mem::take(&mut self.comment_tracks),
                     video_tracks: std::mem::take(&mut self.video_tracks),
                     audio_tracks: std::mem::take(&mut self.audio_tracks),
                     ..Default::default()
                 },
                 captions: std::mem::take(&mut self.caption_tracks),
-                comments: std::mem::take(&mut self.comment_tracks),
                 path: Vec::new(),
             })
         });
@@ -121,10 +121,10 @@ impl Project {
                 .original_duration = duration;
         } else {
             let view = self.sequence_view.take().expect("open sequence");
+            self.comment_tracks = view.main.comment_tracks;
             self.video_tracks = view.main.video_tracks;
             self.audio_tracks = view.main.audio_tracks;
             self.caption_tracks = view.captions;
-            self.comment_tracks = view.comments;
         }
         true
     }

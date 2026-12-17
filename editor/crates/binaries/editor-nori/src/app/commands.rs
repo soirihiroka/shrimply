@@ -161,6 +161,7 @@ impl App {
         event_loop: &ActiveEventLoop,
     ) -> Result<(), String> {
         match action {
+            Action::DismissToast => self.ui.toasts.dismiss(),
             Action::Window(command) => {
                 if self.window_host().apply(match command {
                     window::Command::Close => nori_winit::Command::Close,
@@ -413,10 +414,32 @@ impl App {
                     self.inspector_scroll.reset();
                 }
             }
+            Action::Scope(mode) => {
+                let editor = self.active_editor()?;
+                editor.scope.select(mode);
+                if editor.scope.is_console() {
+                    editor.console.refresh();
+                } else {
+                    editor.console_scroll.detach();
+                }
+            }
+            Action::CopyConsole => {
+                let log = &self.active_editor()?.console;
+                let contents = log
+                    .entries
+                    .iter()
+                    .map(|(_, message)| message.as_ref())
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                self.submit_clipboard(Request::Write(CopyText::Selection(contents)));
+            }
+            Action::ClearConsole => self.active_editor()?.console.clear(),
             Action::ScopeMenu => {
                 let (context, active) = self.active_editor()?.scope.menu();
-                let choices = shrimply_preview_render_core::scopes::Mode::ALL
+                let targets = self.ui.controls.targets();
+                let choices = ScopeMode::ALL
                     .into_iter()
+                    .filter(|&mode| !targets.iter().any(|t| t.action == Action::Scope(mode)))
                     .filter_map(|mode| {
                         Some(
                             Choice::new(mode.menu_label(context)?, Command::Scope(mode))
@@ -427,6 +450,7 @@ impl App {
                 self.present_dropdown(action, choices);
             }
             Action::PickElement => {
+                self.activate_checked(Action::Scope(ScopeMode::Selection), event_loop)?;
                 let tree = &mut self.active_editor()?.scope.tree;
                 tree.picking = !tree.picking;
             }
@@ -440,7 +464,7 @@ impl App {
                 }
             }
             Action::TextToolbar(action) => self.activate_floating_text_toolbar(action),
-            Action::PreviewText => {}
+            Action::Toast | Action::PreviewText => {}
             Action::TextSelection => {
                 let editor = self.active_editor()?;
                 preferences::set_preview_ocr_enabled(
@@ -571,7 +595,7 @@ impl App {
                         editor.set_preview_focus(Some(focus));
                     }
                     if let Some(message) = message {
-                        self.status = message;
+                        self.ui.toasts.push(message);
                     }
                 } else {
                     let state = &mut editor.inspector_state.list;
@@ -925,7 +949,7 @@ impl App {
             }
         }
         #[cfg(not(target_arch = "wasm32"))]
-        if matches!(self.screen, Screen::Loading(_)) {
+        if self.exit_status != 0 || matches!(self.screen, Screen::Loading(_)) {
             if self.exit_status == 0 {
                 self.exit_status = launcher::EDITOR_OPEN_CANCELED_EXIT_CODE;
             }
@@ -1161,11 +1185,7 @@ impl App {
                 };
                 self.pending_launcher = Some(target);
                 self.close(event_loop)?;
-                if event_loop.exiting() {
-                    if let Some(target) = self.pending_launcher.take() {
-                        nori_sys::android::call("launcher", target)?;
-                    }
-                } else if !self.pending_file_op {
+                if !self.pending_file_op {
                     self.pending_launcher = None;
                 }
             }
@@ -1243,7 +1263,7 @@ impl App {
                     self.capture_frame(None, request)?;
                 }
             }
-            Command::Scope(mode) => self.active_editor()?.scope.select(mode),
+            Command::Scope(mode) => self.activate_checked(Action::Scope(mode), event_loop)?,
             Command::RecoverScript(path, discard) => {
                 if let Some(text) = self.active_editor()?.code.recover(&path, discard)? {
                     self.submit_clipboard(Request::Write(CopyText::Selection(text)));
@@ -1798,7 +1818,8 @@ impl App {
                 .timeline
                 .toggle_audio_recording_at(request.key, request.position)
         {
-            self.status = error;
+            self.ui.toasts.push(error);
+            return true;
         }
         if self.ui.dialog.is_some() {
             return false;
@@ -1835,7 +1856,7 @@ impl App {
                         {
                             match sync {
                                 Ok(sync) => choices.extend(Choice::clip_actions(&sync).1),
-                                Err(error) => self.status = error,
+                                Err(error) => self.ui.toasts.push(error),
                             }
                             continue;
                         }
@@ -1897,7 +1918,6 @@ impl App {
                     .map(|row| row.text)
                     .collect::<Vec<_>>()
                     .join("\n");
-                self.status = message.clone();
                 if let Some(dialog) = self
                     .ui
                     .dialog
@@ -1913,32 +1933,35 @@ impl App {
             }
             Update::Finished(outcome) => {
                 self.export = None;
-                self.status.clear();
-                let result = match outcome {
-                    Outcome::Complete(done) => Dialog::single(
-                        done.title,
-                        "Show in Folder",
-                        Command::ShowFolder(done.path.clone()),
-                    )
-                    .message(done.path.display().to_string()),
-                    Outcome::Cancelled => Dialog::new("Export cancelled", Vec::new()),
-                    Outcome::Failed(error) => {
-                        Dialog::error("Export failed", Vec::new()).message(error)
-                    }
-                };
                 if self
                     .ui
                     .dialog
                     .as_ref()
-                    .is_none_or(|dialog| dialog.title == EXPORT_PROGRESS_TITLE)
+                    .is_some_and(|d| d.title == EXPORT_PROGRESS_TITLE)
                 {
-                    self.ui.dialog = Some(result);
-                } else {
-                    self.status = [result.title.as_str(), result.message.as_str()]
-                        .into_iter()
-                        .filter(|text| !text.is_empty())
-                        .collect::<Vec<_>>()
-                        .join(" · ");
+                    self.ui.dialog = None;
+                }
+                match outcome {
+                    Outcome::Complete(done) if self.ui.dialog.is_none() => {
+                        self.ui.dialog = Some(
+                            Dialog::single(
+                                done.title,
+                                "Show in Folder",
+                                Command::ShowFolder(done.path.clone()),
+                            )
+                            .message(done.path.display().to_string()),
+                        );
+                    }
+                    Outcome::Complete(done) => {
+                        self.ui
+                            .toasts
+                            .push(format!("{} · {}", done.title, done.path.display()))
+                    }
+                    Outcome::Cancelled => self
+                        .ui
+                        .toasts
+                        .push(shrimply_i18n::text("Export cancelled").into_owned()),
+                    Outcome::Failed(error) => self.alert("Export failed", error),
                 }
             }
         }
@@ -2050,7 +2073,10 @@ impl App {
             if self.pending_file_op {
                 return Ok(None);
             }
-            let save = shrimply_project_document::project::request_save()?;
+            let Some(save) = self.save_result(shrimply_project_document::project::request_save())
+            else {
+                return Ok(None);
+            };
             Ok(Some(Box::pin(nori_signals::run_blocking(move || {
                 save.wait()
             }))))
@@ -2191,6 +2217,7 @@ register! { Timeline {
     FOLD_SEQUENCE ("timeline-fold-sequence", "Create sequence"): [] once => Sync(|app, _| app.timeline_command(Timeline::Context(Clip::FoldSequence)));
     OPEN_SEQUENCE ("timeline-open-sequence", "Open sequence"): [] once => Sync(|app, _| app.timeline_command(Timeline::Context(Clip::OpenSequence)));
     TOGGLE_ENABLED ("timeline-toggle-enabled", "Enable / disable selection"): [] once => Sync(|app, _| app.timeline_command(Timeline::ToggleEnabled));
+    ADD_COMMENT ("timeline-add-comment", "Add comment at playhead"): ["M"] once => Sync(|app, _| app.timeline_command(Timeline::AddComment));
     DUPLICATE ("timeline-duplicate", "Duplicate selected clips"): ["Primary+D"] once => Sync(|app, _| app.timeline_command(Timeline::Duplicate));
     SELECT_ALL ("timeline-select-all", "Select all clips"): ["Primary+A"] => Sync(|app, _| app.timeline_command(Timeline::SelectAll));
     DESELECT ("timeline-deselect", "Deselect all clips"): ["Primary+Shift+A"] => Sync(|app, _| app.timeline_command(Timeline::Deselect));
@@ -2198,6 +2225,7 @@ register! { Timeline {
     SPLIT_AT_CURSOR ("timeline-split-at-cursor", "Split selection or all clips at playhead"): [] once => Sync(|app, _| app.timeline_command(Timeline::SplitAtCursor));
     SPLIT_SELECTED ("timeline-split-selected", "Split selected clips at playhead"): ["Primary+K"] once => Sync(|app, _| app.timeline_command(Timeline::Context(Clip::SplitSelected)));
     SPEED ("timeline-speed", "Adjust clip speed"): ["Primary+R"] once => Sync(|app, _| app.timeline_command(Timeline::Context(Clip::AdjustClipSpeed)));
+    FREEZE_FRAME ("timeline-freeze-frame", "Insert freeze frame"): [] once => Sync(|app, _| app.timeline_command(Timeline::Context(Clip::FreezeFrame)));
     PASTE_MODIFIERS ("timeline-paste-modifiers", "Paste modifiers"): [] once => Sync(|app, _| app.timeline_command(Timeline::Context(Clip::PasteModifiers)));
     COPY_FRAME ("timeline-copy-frame", "Copy video frame"): [] once => Sync(|app, _| app.timeline_command(Timeline::Context(Clip::CopyFrame)));
     SAVE_FRAME ("timeline-save-frame", "Save video frame"): [] once => Sync(|app, _| app.timeline_command(Timeline::Context(Clip::SaveFrame)));

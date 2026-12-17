@@ -4,6 +4,17 @@ Clique em **Exportar** (<kbd>Ctrl+E</kbd> / <kbd>⌘E</kbd>) na barra de cabeça
 para renderizar a linha do tempo em arquivos de vídeo, animação, áudio ou
 legendas.
 
+## Linhas do tempo editáveis
+
+No computador, escolha um formato de linha do tempo em **Exportar → Tipo de arquivo**. Mantenha os arquivos originais com a linha do tempo e vincule-os novamente se forem movidos.
+
+Exporta cortes e links para mídias locais. Omite efeitos, títulos, legendas e sequências aninhadas.
+
+- **Final Cut Pro 7 XML** (`.xml`) — Adobe Premiere Pro, DaVinci Resolve
+- **Final Cut Pro XML** (`.fcpxml`) — Final Cut Pro
+- **OpenTimelineIO** (`.otio`) — DaVinci Resolve, Kdenlive
+- **CMX 3600 EDL** (`.edl`) — Apenas cortes de vídeo. Ative uma única faixa de vídeo. O áudio e os efeitos são omitidos.
+
 <span id="export-types"></span>
 
 ## Vídeo e animação

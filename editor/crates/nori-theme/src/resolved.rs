@@ -514,6 +514,10 @@ impl crate::Theme for ResolvedTheme {
         }
         style
     }
+    fn toast_style(&self) -> Style {
+        self.style
+    }
+
     fn alert_style(&self, short: bool) -> crate::AlertStyle {
         let mut style = crate::AlertStyle::new(self.style, self.palette(), short);
         if self.style == Style::LiquidGlass {

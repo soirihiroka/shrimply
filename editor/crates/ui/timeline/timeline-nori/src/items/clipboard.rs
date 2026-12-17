@@ -78,7 +78,8 @@ pub fn paste_items(
     };
     for copied in &clipboard.items {
         let reference = match &copied.item {
-            ProjectItem::Comment(_) | ProjectItem::Caption(_) => {
+            ProjectItem::Comment(_) => continue,
+            ProjectItem::Caption(_) => {
                 if project.active_sequence().is_some() {
                     return Vec::new();
                 }

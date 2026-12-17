@@ -2,6 +2,17 @@
 
 ヘッダーバーの**書き出し**（<kbd>Ctrl+E</kbd> / <kbd>⌘E</kbd>）をクリックすると、タイムラインをビデオ、アニメーション、オーディオ、または字幕ファイルとしてレンダリングできます。
 
+## 編集可能なタイムライン
+
+デスクトップ版の**書き出し → ファイル形式**でタイムライン形式を選びます。元のメディアファイルも一緒に保管し、移動した場合は再リンクしてください。
+
+カットとローカルメディアへのリンクを書き出します。エフェクト、タイトル、字幕、ネストしたシーケンスは含まれません。
+
+- **Final Cut Pro 7 XML** (`.xml`) — Adobe Premiere Pro, DaVinci Resolve
+- **Final Cut Pro XML** (`.fcpxml`) — Final Cut Pro
+- **OpenTimelineIO** (`.otio`) — DaVinci Resolve, Kdenlive
+- **CMX 3600 EDL** (`.edl`) — 映像のカットのみ。ビデオトラックを 1 本だけ有効にしてください。音声とエフェクトは含まれません。
+
 <span id="export-types"></span>
 
 ## ビデオとアニメーション

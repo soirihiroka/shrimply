@@ -817,7 +817,7 @@ impl App {
             }
             Err(error) => {
                 editor.cancel_preview();
-                self.status = error;
+                self.ui.toasts.push(error);
             }
         }
     }

@@ -2,6 +2,17 @@
 
 点击顶栏中的**导出**（<kbd>Ctrl+E</kbd> / <kbd>⌘E</kbd>），可将时间轴渲染为视频、动画、音频或字幕文件。
 
+## 可编辑的时间线
+
+在桌面版中，从**导出 → 文件类型**选择时间线格式。请将源文件与时间线一起保存，移动后需重新链接。
+
+导出剪辑和本地媒体链接。不含效果、标题、字幕和嵌套序列。
+
+- **Final Cut Pro 7 XML** (`.xml`) — Adobe Premiere Pro, DaVinci Resolve
+- **Final Cut Pro XML** (`.fcpxml`) — Final Cut Pro
+- **OpenTimelineIO** (`.otio`) — DaVinci Resolve, Kdenlive
+- **CMX 3600 EDL** (`.edl`) — 仅导出画面剪辑。请只启用一条视频轨道。不含音频和效果。
+
 <span id="export-types"></span>
 
 ## 视频与动画

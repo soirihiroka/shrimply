@@ -801,7 +801,7 @@ pub(crate) fn set_properties(
     let speed = request
         .playback_speed
         .as_ref()
-        .map(|s| positive_fraction(s, "playback_speed"))
+        .map(|s| finite_fraction(s, "playback_speed"))
         .transpose()?;
     let audio_only = request.enabled.is_some() || request.gain_db.is_some();
     let playback = speed.is_some() || request.repeat_strategy.is_some();
@@ -1094,6 +1094,13 @@ fn apply_transitions<T>(
 pub(crate) fn positive_fraction(value: &ExactFraction, label: &str) -> Result<Fraction, String> {
     if value.numerator <= 0 || value.denominator <= 0 {
         return Err(format!("{label} must be a positive exact fraction"));
+    }
+    Ok(fraction_new(value.numerator, value.denominator))
+}
+
+fn finite_fraction(value: &ExactFraction, label: &str) -> Result<Fraction, String> {
+    if value.denominator <= 0 {
+        return Err(format!("{label} must be a finite exact fraction"));
     }
     Ok(fraction_new(value.numerator, value.denominator))
 }

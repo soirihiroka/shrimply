@@ -2,6 +2,17 @@
 
 點選標題列中的**匯出**（<kbd>Ctrl+E</kbd> / <kbd>⌘E</kbd>），即可將時間軸算圖為影片、動畫、音訊或字幕檔案。
 
+## 可編輯的時間軸
+
+在桌面版的**匯出 → 檔案類型**選擇時間軸格式。請將來源檔案與時間軸一起保存，移動後需重新連結。
+
+匯出剪輯與本機媒體連結。不含效果、標題、字幕和巢狀序列。
+
+- **Final Cut Pro 7 XML** (`.xml`) — Adobe Premiere Pro, DaVinci Resolve
+- **Final Cut Pro XML** (`.fcpxml`) — Final Cut Pro
+- **OpenTimelineIO** (`.otio`) — DaVinci Resolve, Kdenlive
+- **CMX 3600 EDL** (`.edl`) — 僅匯出畫面剪輯。請只啟用一條視訊軌。不含音訊和效果。
+
 <span id="export-types"></span>
 
 ## 影片與動畫

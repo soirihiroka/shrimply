@@ -10,29 +10,30 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn temporary_sibling(path: &Path) -> Result<tempfile::TempPath, std::io::Error> {
+fn temporary_file(path: &Path) -> std::io::Result<tempfile::NamedTempFile> {
     tempfile::Builder::new()
         .prefix(".shrimply-export-")
         .tempfile_in(destination_directory(path))
-        .map(tempfile::NamedTempFile::into_temp_path)
 }
 
-/// Publish only a complete PNG, keeping the previous file on cancellation or error.
 #[cfg(not(target_arch = "wasm32"))]
-pub fn save_frame(path: &Path, png: &[u8], cancelled: &AtomicBool) -> Result<(), String> {
-    let mut file = tempfile::Builder::new()
-        .prefix(".shrimply-frame-")
-        .tempfile_in(destination_directory(path))
-        .map_err(|e| format!("Could not prepare frame export: {e}"))?;
-    file.write_all(png)
+pub(crate) fn temporary_sibling(path: &Path) -> std::io::Result<tempfile::TempPath> {
+    temporary_file(path).map(tempfile::NamedTempFile::into_temp_path)
+}
+
+/// Publish only a complete export, keeping the previous file on cancellation or error.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn save_bytes(path: &Path, bytes: &[u8], cancelled: &AtomicBool) -> Result<(), String> {
+    let mut file = temporary_file(path).map_err(|e| format!("Could not prepare export: {e}"))?;
+    file.write_all(bytes)
         .and_then(|()| file.as_file().sync_all())
-        .map_err(|e| format!("Could not write the frame: {e}"))?;
+        .map_err(|e| format!("Could not write the export: {e}"))?;
     if cancelled.load(Ordering::Acquire) {
-        return Err("Frame capture cancelled".into());
+        return Err("Export cancelled".into());
     }
     file.persist(path)
         .map(|_| ())
-        .map_err(|e| format!("Could not save the frame: {e}"))
+        .map_err(|e| format!("Could not save the export: {e}"))
 }
 
 #[cfg(not(target_arch = "wasm32"))]

@@ -46,15 +46,22 @@ Along the left edge of the Preview canvas:
 
 ## Scopes and Audio Monitor
 
-Scopes is the right-hand analysis pane, separate from the Inspector. Focusing a
-clip switches Scopes automatically to the default view for that clip type, and
-the top menu lets you pick another mode at any time:
+The **Scopes** pane sits to the right of the player. Choose a tab at the top
+or open **…** to see tabs that don't fit. Drag the pane divider to make room
+for more tabs. Selecting a clip opens its default view unless Console is active.
 
-| Focused clip | Default mode | Modes available in dropdown |
+| Focused clip | Default tab | Other analysis tabs |
 | --- | --- | --- |
-| Video clip or no selection | Waveform | Waveform and RGB Parade (live GPU color scopes of the composited frame). |
-| Audio clip | Spectrogram | Spectrogram, Frequency Spectrum, Stereo Waveform (Left and Right), Waveform, and RGB Parade. |
-| Ebi clip | Ebi Element Tree | Live element tree on top and computed style/layout properties below, with a canvas element picker button (plus Waveform and RGB Parade). |
+| Video clip or no selection | Waveform | RGB Parade |
+| Audio clip | Spectrogram | Frequency Spectrum, Stereo Waveform, Waveform, RGB Parade |
+| Ebi clip | Elements | Waveform, RGB Parade |
+
+For Ebi clips, select an element in the tree or use the pointer button to
+pick it in the preview. The lower pane shows the selected element’s properties.
+
+**Console** shows recent log messages from the running editor. Scroll up to
+pause automatic scrolling and return to the bottom to follow new messages.
+**Copy** copies the displayed history. **Clear** clears that history.
 
 ### Live audio level meter
 

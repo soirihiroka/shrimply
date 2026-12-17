@@ -205,6 +205,8 @@ default_struct! {
         #[serde(skip_serializing_if = "str::is_empty")]
         pub name: Box<str>,
         pub id: Uuid = Uuid::new_v4(),
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        pub comment_tracks: Vec<CommentTrack>,
         pub video_tracks: Vec<VisualTrack>,
         pub audio_tracks: Vec<AudioTrack>,
     }
