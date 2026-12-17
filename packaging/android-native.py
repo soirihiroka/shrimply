@@ -95,8 +95,9 @@ def build_media(args, sources, root, compiler):
                    cwd=x264_build, env=dict(os.environ, CC=str(compiler)), check=True)
     subprocess.run(["make", f"-j{args.jobs}", "install"], cwd=x264_build, check=True)
     x265 = EXTERNAL / "x265"
-    # x265's assembly rules call Clang without the Android target flags.
-    cmake_build(args, root, "x265-ndk", x265 / "source", ["-DCMAKE_BUILD_TYPE=Release", "-DENABLE_ASSEMBLY=OFF", "-DENABLE_SHARED=OFF", "-DENABLE_CLI=OFF", "-DENABLE_LIBNUMA=OFF", "-DENABLE_PIC=ON"])
+    # x265's assembly rules call Clang without the Android target flags, and
+    # shallow submodule clones lack Git tags so read x265Version.txt for x265.pc.
+    cmake_build(args, root, "x265-ndk", x265 / "source", ["-DCMAKE_BUILD_TYPE=Release", "-DCMAKE_DISABLE_FIND_PACKAGE_Git=TRUE", "-DGIT_ARCHETYPE=1", "-DENABLE_ASSEMBLY=OFF", "-DENABLE_SHARED=OFF", "-DENABLE_CLI=OFF", "-DENABLE_LIBNUMA=OFF", "-DENABLE_PIC=ON"])
     # The generated .pc file prefixes NDK linker flags with an extra -l.
     x265_pc = package_directory / "x265.pc"
     x265_pc.write_text(re.sub(r"^Libs\.private:.*$", "Libs.private: -lc++ -lm -ldl", x265_pc.read_text(), flags=re.M))

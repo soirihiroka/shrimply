@@ -23,6 +23,7 @@ runs:
     - name: Install native build tools
       shell: bash
       run: |
+        sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list /etc/apt/sources.list.d/microsoft-prod.sources
         sudo apt-get update
         sudo apt-get install --yes --no-install-recommends \
           autoconf automake build-essential clang cmake curl gettext \
