@@ -3,7 +3,7 @@ import { pauseIcon, playIcon } from "./playground-markup";
 export type Evaluation = { readonly metadata: string; free(): void };
 export type Player = {
   resize(width: number, height: number): void;
-  show(evaluation: Evaluation, presentation?: boolean): number;
+  show(evaluation: Evaluation): number;
   readonly page_count: number;
   draw_page(page: number, elapsedMs?: number): Promise<boolean>;
   prepare_playback(milliseconds?: number): Promise<void>;
@@ -88,7 +88,6 @@ export function mountPreview(
   let canvas = panel.querySelector<HTMLCanvasElement>("[data-preview]")!;
   const playbar = panel.querySelector<HTMLElement>(".ebi-playbar")!;
   const playback = panel.querySelector<HTMLButtonElement>("[data-playback]")!;
-  const present = playbar.querySelector<HTMLButtonElement>("[data-present]")!;
   const pages = playbar.querySelector<HTMLElement>(".ebi-pages")!;
   const pageLabel = pages.querySelector<HTMLElement>("[data-page]")!;
   const previous = pages.querySelector<HTMLButtonElement>("[data-previous]")!;
@@ -104,7 +103,8 @@ export function mountPreview(
   const activeSignal = session.signal;
 
   const hidePlaybar = () => {
-    playback.hidden = timeline.hidden = true;
+    playback.hidden = timeline.hidden = pages.hidden = true;
+    previewBox.tabIndex = -1;
     playbar.setAttribute("aria-hidden", "true");
   };
   panel.removeAttribute("data-inactive");
@@ -216,17 +216,6 @@ export function mountPreview(
     if (document.fullscreenElement === previewBox) void document.exitFullscreen();
   }
 
-  function togglePresentation() {
-    if (page) exitFullscreen();
-    page = page ? undefined : { index: 0, moving: true };
-    applied = undefined;
-    videoPending = failed = false;
-    status.textContent = "";
-    previewBox.focus({ preventScroll: true });
-    showControls();
-    schedule();
-  }
-
   function schedule() {
     if (!activeSignal.aborted && onScreen && requested && !failed && !frame && !drawing &&
         (applied !== requested || dirtySize || page !== drawnPage || page?.moving || seekTime !== undefined || videoPending || !paused && !playback.hidden)) {
@@ -242,7 +231,7 @@ export function mountPreview(
 
   async function draw(now: number) {
     const evaluation = requested!;
-    const target = page;
+    let target = page;
     const stale = () => activeSignal.aborted || requested !== evaluation || target !== page;
     let renderer: Player | undefined;
     let seek: number | undefined;
@@ -253,7 +242,10 @@ export function mountPreview(
       const firstFrame = applied !== evaluation;
       if (firstFrame) {
         setRenderStage("Preparing graphics…");
-        const nextDuration = 1000 * renderer.show(evaluation, !!target);
+        const nextDuration = 1000 * renderer.show(evaluation);
+        pageCount = renderer.page_count;
+        target = page = pageCount ? { index: 0, moving: true } : undefined;
+        if (!target) exitFullscreen();
         const nextIndefinite = renderer.indefinite;
         const start = target ? 0 : seekTime ?? position;
         await renderer.prepare_playback(applied ? undefined : nextIndefinite ? start : Math.min(start, nextDuration));
@@ -262,14 +254,12 @@ export function mountPreview(
         indefinite = nextIndefinite;
         frameCount = indefinite ? 0 : Number(renderer.frame_count);
         playback.hidden = !!target || !indefinite && duration <= 0;
-        present.hidden = indefinite;
-        present.textContent = target ? "Done" : "Present";
         pages.hidden = !target;
+        previewBox.tabIndex = target ? 0 : -1;
         fullscreen.hidden = !document.fullscreenEnabled;
-        pageCount = renderer.page_count;
         videoPending = false;
         updatePages();
-        playbar.setAttribute("aria-hidden", "false");
+        playbar.setAttribute("aria-hidden", String(playback.hidden && pages.hidden));
         timeline.hidden = indefinite || playback.hidden;
         position = indefinite ? position : Math.min(position, duration);
         seekTime = indefinite ? seekTime ?? position : Math.min(seekTime ?? position, duration);
@@ -379,11 +369,9 @@ export function mountPreview(
           return;
         }
       }
-      if (target) togglePresentation();
-      else {
-        failed = true;
-        hidePlaybar();
-      }
+      failed = true;
+      exitFullscreen();
+      hidePlaybar();
       if (!preparing) stopLoading();
       status.textContent = describe(error);
     } finally {
@@ -425,7 +413,6 @@ export function mountPreview(
   document.addEventListener("visibilitychange", () => { playbackClock = undefined; }, { signal: activeSignal });
   addEventListener("resize", resize, { signal: activeSignal });
   watchPixelDensity();
-  present.addEventListener("click", togglePresentation, { signal: activeSignal });
   previous.addEventListener("click", () => turn(-1), { signal: activeSignal });
   next.addEventListener("click", () => turn(1), { signal: activeSignal });
   fullscreen.addEventListener("click", () => {
@@ -434,7 +421,7 @@ export function mountPreview(
     previewBox.focus({ preventScroll: true });
   }, { signal: activeSignal });
   previewBox.addEventListener("fullscreenchange", () => {
-    fullscreen.textContent = document.fullscreenElement === previewBox ? "Exit fullscreen" : "Fullscreen";
+    fullscreen.ariaLabel = document.fullscreenElement === previewBox ? "Exit fullscreen" : "Fullscreen";
   }, { signal: activeSignal });
   previewBox.addEventListener("keydown", (event) => {
     if (!page || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
@@ -501,7 +488,7 @@ export function mountPreview(
     if (disposed) return disposed;
     signal.removeEventListener("abort", onOuterAbort);
     exitFullscreen();
-    fullscreen.textContent = "Fullscreen";
+    fullscreen.ariaLabel = "Fullscreen";
     session.abort();
     observer.disconnect();
     visibility.disconnect();
@@ -528,7 +515,8 @@ export function mountPreview(
 
   function show(evaluation: Evaluation) {
     preparing = false;
-    if (page) page = { index: 0, moving: true };
+    hidePlaybar();
+    page = undefined;
     requested = evaluation;
     failed = false;
     recovering = false;

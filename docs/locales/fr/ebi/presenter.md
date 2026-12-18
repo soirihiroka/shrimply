@@ -1,6 +1,6 @@
 # Ebi Presenter
 
-Dans l’aperçu web d’Ebi, sélectionnez **Present** pour lancer une présentation de durée finie. **Fullscreen** active le plein écran et **Done** revient à la chronologie.
+L’aperçu web d’Ebi ouvre automatiquement les animations de durée finie qui contiennent des pauses `page()` en mode présentation. Utilisez les flèches pour changer de page et l’icône à quatre coins pour activer ou quitter le plein écran.
 
 * La lecture démarre à l’ouverture et se met en pause au premier arrêt `page()`.
 * <kbd>Droite</kbd>, <kbd>Page suivante</kbd> ou <kbd>Espace</kbd> avance jusqu’à l’arrêt suivant.
@@ -14,16 +14,6 @@ se mettre en pause. Le présentateur s’arrête également à la fin de toute a
 `wait(duration)` pour les pauses minutées. Les calques persistent d’une page à l’autre : masquez ou
 animez la sortie des éléments précédents lors de l’avancement.
 
-```ebi-demo-open
-let first = <Text font_size={64pt}>First page</Text>
-first
-page()
-first.shift([-120%, 0%], duration=0s)
-let second = <Text font_size={64pt}>Second page</Text>
-second
-page()
-second.shift([-120%, 0%], duration=300ms)
-let third = <Text font_size={64pt}>Third page</Text>
-third
-page()
+```ebi-scene
+scenes/presenter.ebi
 ```

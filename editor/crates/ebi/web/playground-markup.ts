@@ -31,12 +31,20 @@ function previewMarkup() {
       </button>
       <input class="ebi-timeline" type="range" min="0" step="any" value="0" aria-label="Animation position" hidden>
       <div class="ebi-pages" hidden>
-        <button type="button" data-previous aria-label="Previous page">←</button>
+        <button type="button" data-previous aria-label="Previous page">
+          <svg viewBox="0 0 20 20" aria-hidden="true"><path d="m12 5-5 5 5 5"/></svg>
+        </button>
         <span data-page aria-live="polite"></span>
-        <button type="button" data-next aria-label="Next page">→</button>
-        <button type="button" data-fullscreen>Fullscreen</button>
+        <button type="button" data-next aria-label="Next page">
+          <svg viewBox="0 0 20 20" aria-hidden="true"><path d="m8 5 5 5-5 5"/></svg>
+        </button>
+        <button type="button" data-fullscreen aria-label="Fullscreen">
+          <svg viewBox="0 0 20 20" aria-hidden="true">
+            <path d="M3 7V3h4m6 0h4v4m0 6v4h-4M7 17H3v-4"/>
+            <path d="M3 7h4V3m6 0v4h4m0 6h-4v4m-6 0v-4H3"/>
+          </svg>
+        </button>
       </div>
-      <button type="button" data-present>Present</button>
     </div>
     <output class="ebi-preview-status" role="status"></output>
   </div>

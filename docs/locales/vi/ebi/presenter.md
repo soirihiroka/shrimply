@@ -1,6 +1,6 @@
 # Ebi Presenter
 
-Trong bản xem trước Ebi trên web, chọn **Present** để bắt đầu bài trình chiếu có thời lượng hữu hạn. Chọn **Fullscreen** để hiển thị toàn màn hình và **Done** để quay về dòng thời gian.
+Bản xem trước Ebi trên web tự động mở các hoạt ảnh có thời lượng hữu hạn và điểm dừng `page()` dưới dạng bài trình chiếu. Dùng các mũi tên để chuyển trang và biểu tượng bốn góc để bật hoặc tắt chế độ toàn màn hình.
 
 * Quá trình phát bắt đầu ngay khi mở và tạm dừng ở điểm dừng `page()` đầu tiên.
 * Nhấn <kbd>Right</kbd>, <kbd>Page Down</kbd> hoặc <kbd>Space</kbd> để chuyển
@@ -17,16 +17,6 @@ lượng bằng 0. Hãy dùng `wait(duration)` để giữ hình theo thời gia
 Các lớp vẫn tồn tại xuyên suốt các trang, vì vậy hãy ẩn hoặc tạo hoạt ảnh đưa
 các phần tử cũ ra ngoài khi chuyển trang.
 
-```ebi-demo-open
-let first = <Text font_size={64pt}>First page</Text>
-first
-page()
-first.shift([-120%, 0%], duration=0s)
-let second = <Text font_size={64pt}>Second page</Text>
-second
-page()
-second.shift([-120%, 0%], duration=300ms)
-let third = <Text font_size={64pt}>Third page</Text>
-third
-page()
+```ebi-scene
+scenes/presenter.ebi
 ```

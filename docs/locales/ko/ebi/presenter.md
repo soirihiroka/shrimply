@@ -1,6 +1,6 @@
 # Ebi Presenter
 
-Ebi 웹 미리보기에서 **Present** 를 선택하면 재생 시간이 유한한 프레젠테이션을 시작합니다. **Fullscreen** 으로 전체 화면을 열고 **Done** 으로 타임라인에 돌아갑니다.
+Ebi 웹 미리보기는 재생 시간이 유한하고 `page()`로 정지 지점을 지정한 애니메이션을 자동으로 프레젠테이션으로 엽니다. 화살표로 페이지를 이동하고 네 모서리 아이콘으로 전체 화면을 전환하세요.
 
 * 열면 재생이 시작되고 첫 번째 `page()` 정지 지점에서 일시 중지됩니다.
 * <kbd>Right</kbd>, <kbd>Page Down</kbd> 또는 <kbd>Space</kbd> 키를 누르면 다음 정지 지점으로 이동합니다.
@@ -14,16 +14,6 @@ Ebi 웹 미리보기에서 **Present** 를 선택하면 재생 시간이 유한�
 정지가 필요하면 `wait(duration)`을 사용하세요. 레이어는 페이지가 바뀌어도
 유지되므로, 다음으로 넘어갈 때 이전 요소를 숨기거나 애니메이션으로 내보내세요.
 
-```ebi-demo-open
-let first = <Text font_size={64pt}>First page</Text>
-first
-page()
-first.shift([-120%, 0%], duration=0s)
-let second = <Text font_size={64pt}>Second page</Text>
-second
-page()
-second.shift([-120%, 0%], duration=300ms)
-let third = <Text font_size={64pt}>Third page</Text>
-third
-page()
+```ebi-scene
+scenes/presenter.ebi
 ```

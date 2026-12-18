@@ -1,6 +1,6 @@
 # Ebi Presenter
 
-En la vista previa web de Ebi, pulsa **Present** para iniciar una presentación de duración finita. Usa **Fullscreen** para verla a pantalla completa y **Done** para volver a la línea de tiempo.
+La vista previa web de Ebi abre automáticamente las animaciones de duración finita con pausas `page()` como presentaciones. Usa las flechas para cambiar de página y el icono de las cuatro esquinas para activar o desactivar la pantalla completa.
 
 * La reproducción comienza al abrir y se detiene en la primera parada `page()`.
 * <kbd>Flecha derecha</kbd>, <kbd>Av Pág</kbd> o <kbd>Espacio</kbd> avanza a la siguiente parada.
@@ -9,16 +9,6 @@ En la vista previa web de Ebi, pulsa **Present** para iniciar una presentación 
 
 Coloca `page()` en la secuencia de animación exterior donde deba pausarse la reproducción. El presentador también se detiene al final de cualquier animación después del último `page()`. El renderizado normal de Ebi trata `page()` como de duración cero. Usa `wait(duration)` para pausas temporizadas. Las capas persisten entre páginas, así que oculta o anima la salida de los elementos anteriores al avanzar.
 
-```ebi-demo-open
-let first = <Text font_size={64pt}>First page</Text>
-first
-page()
-first.shift([-120%, 0%], duration=0s)
-let second = <Text font_size={64pt}>Second page</Text>
-second
-page()
-second.shift([-120%, 0%], duration=300ms)
-let third = <Text font_size={64pt}>Third page</Text>
-third
-page()
+```ebi-scene
+scenes/presenter.ebi
 ```

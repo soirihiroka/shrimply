@@ -1,6 +1,6 @@
 # Ebi Presenter
 
-Ebi web önizlemesinde sonlu süreli bir sunum başlatmak için **Present** seçeneğini kullanın. Tam ekran için **Fullscreen**, zaman çizelgesine dönmek için **Done** seçeneğine basın.
+Ebi web önizlemesi, `page()` durakları içeren sonlu süreli animasyonları otomatik olarak sunum biçiminde açar. Sayfaları değiştirmek için okları, tam ekrana geçmek veya tam ekrandan çıkmak için dört köşeli simgeyi kullanın.
 
 * Oynatma açılışta başlar ve ilk `page()` durağında duraklar.
 * <kbd>Sağ</kbd>, <kbd>Page Down</kbd> veya <kbd>Boşluk</kbd> bir sonraki durağa ilerler.
@@ -14,16 +14,6 @@ durur. Normal Ebi işleme `page()` çağrısını sıfır süreli olarak ele al�
 beklemeler için `wait(duration)` kullanın. Katmanlar sayfalar arasında kalıcıdır; bu
 nedenle ilerlerken önceki öğeleri gizleyin veya animasyonla dışarı çıkarın.
 
-```ebi-demo-open
-let first = <Text font_size={64pt}>First page</Text>
-first
-page()
-first.shift([-120%, 0%], duration=0s)
-let second = <Text font_size={64pt}>Second page</Text>
-second
-page()
-second.shift([-120%, 0%], duration=300ms)
-let third = <Text font_size={64pt}>Third page</Text>
-third
-page()
+```ebi-scene
+scenes/presenter.ebi
 ```

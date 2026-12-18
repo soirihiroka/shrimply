@@ -258,13 +258,31 @@ impl Player {
         Ok(())
     }
 
-    /// Opt into manual page stops without changing the normal animation timeline.
+    /// Follow explicit page stops by default. Pass false for the ordinary timeline.
     pub fn show(
         &mut self,
         evaluation: &Evaluation,
         presentation: Option<bool>,
     ) -> Result<f64, JsError> {
-        let (animation, stops) = if presentation.unwrap_or(false) {
+        use ebi_core::plan::{Flow, Node};
+
+        // A presentation also has an implicit final stop, even without page().
+        // Check the evaluated outer sequence before doing any presentation work.
+        let plan = &evaluation.prepared.plan;
+        let deck = presentation.unwrap_or(true)
+            && !evaluation.prepared.animation.indefinite
+            && match plan.node.as_ref() {
+                Node::Page => true,
+                Node::Container(children) | Node::Scope { children, .. }
+                    if plan.style.flow == Flow::Sequence =>
+                {
+                    children
+                        .iter()
+                        .any(|child| matches!(child.node.as_ref(), Node::Page))
+                }
+                _ => false,
+            };
+        let (animation, stops) = if deck {
             let deck = evaluation.prepared.presentation().map_err(js_err)?;
             (deck.animation, deck.stops)
         } else {
