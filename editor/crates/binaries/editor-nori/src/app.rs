@@ -925,7 +925,7 @@ pub(crate) struct WindowState {
     #[cfg(target_os = "android")]
     android_back_intercept: Option<bool>,
     #[cfg(target_os = "android")]
-    android_system_bars_dark: Option<bool>,
+    android_system_bars: Option<&'static str>,
     #[cfg(target_os = "android")]
     android_caption_exclusions: Vec<[i32; 4]>,
 }
@@ -3032,11 +3032,8 @@ impl App {
             self.dismiss(event_loop);
             return;
         }
-        if let Screen::Editor(editor) = &mut self.screen
-            && editor.fullscreen
-        {
-            editor.fullscreen = false;
-            self.window().set_fullscreen(None);
+        if matches!(&self.screen, Screen::Editor(editor) if editor.fullscreen) {
+            self.activate(Action::Fullscreen, event_loop);
             return;
         }
         self.activate(Action::Window(window::Command::Close), event_loop);
@@ -3053,11 +3050,16 @@ impl App {
         if !intercept {
             self.ui.back_gesture = None;
         }
-        let dark = self.appearance().dark()
-            || matches!(&self.screen, Screen::Editor(editor) if editor.fullscreen);
-        if self.ui.android_system_bars_dark != Some(dark) {
-            self.ui.android_system_bars_dark = Some(dark);
-            let _ = nori_sys::android::call("systemBars", if dark { "dark" } else { "light" });
+        let bars = if matches!(&self.screen, Screen::Editor(editor) if editor.fullscreen) {
+            "fullscreen"
+        } else if self.appearance().dark() {
+            "dark"
+        } else {
+            "light"
+        };
+        if self.ui.android_system_bars != Some(bars) {
+            self.ui.android_system_bars = Some(bars);
+            let _ = nori_sys::android::call("systemBars", bars);
         }
         let mut exclusions = Vec::new();
         let caption = self.window_host().caption_insets();

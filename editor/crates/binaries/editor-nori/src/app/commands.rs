@@ -521,12 +521,14 @@ impl App {
                 let editor = self.active_editor()?;
                 editor.fullscreen = !editor.fullscreen;
                 editor.reveal_controls();
+                #[cfg(not(target_os = "android"))]
                 let fullscreen = editor
                     .fullscreen
                     .then_some(winit::window::Fullscreen::Borderless(None));
                 if editor.fullscreen {
                     self.pane_focus = Some(Pane::Preview);
                 }
+                #[cfg(not(target_os = "android"))]
                 self.window().set_fullscreen(fullscreen);
                 self.ui.controls.focus(None);
             }

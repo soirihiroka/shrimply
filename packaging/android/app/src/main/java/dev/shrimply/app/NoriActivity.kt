@@ -14,6 +14,7 @@ import android.os.Bundle
 import android.provider.OpenableColumns
 import android.view.View
 import android.view.WindowInsets
+import android.view.WindowInsetsController
 import android.webkit.MimeTypeMap
 import android.widget.Toast
 import android.window.BackEvent
@@ -34,6 +35,7 @@ open class NoriActivity : NativeActivity() {
     private val clipboard by lazy { requireNotNull(getSystemService(ClipboardManager::class.java)) }
     private var pending: CompletableFuture<String?>? = null
     @Volatile private var nextDialog: String? = null
+    @Volatile private var fullscreen = false
     @Volatile private var windowInsets = IntArray(7)
     private var backCallback: OnBackInvokedCallback? = null
 
@@ -180,7 +182,23 @@ open class NoriActivity : NativeActivity() {
                 } ?: windowInsets
                 return resolved.joinToString(",")
             }
-            "systemBars" -> runOnUiThread { window.applySystemBarsAppearance(data != "light") }
+            "systemBars" -> runOnUiThread {
+                window.applySystemBarsAppearance(data != "light")
+                val immersive = data == "fullscreen"
+                if (fullscreen != immersive) {
+                    fullscreen = immersive
+                    window.insetsController?.apply {
+                        if (immersive) {
+                            systemBarsBehavior = WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                            hide(WindowInsets.Type.systemBars())
+                        } else {
+                            systemBarsBehavior = WindowInsetsController.BEHAVIOR_DEFAULT
+                            show(WindowInsets.Type.systemBars())
+                        }
+                    }
+                    window.decorView.requestApplyInsets()
+                }
+            }
             "captionExclusions" -> runOnUiThread {
                 val rects = if (data.isEmpty()) {
                     emptyList()
@@ -281,6 +299,8 @@ open class NoriActivity : NativeActivity() {
     }
 
     private fun resolveInsets(insets: WindowInsets, viewWidth: Int): IntArray {
+        // Transient bars overlay the preview. Never resize playback on a swipe.
+        if (fullscreen && !isInMultiWindowMode) return IntArray(7)
         if (Build.VERSION.SDK_INT >= 35) {
             val caption = insets.getInsets(WindowInsets.Type.captionBar())
             val bars = insets.getInsets(NON_CAPTION_INSET_TYPES)
