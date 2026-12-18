@@ -360,7 +360,7 @@ pub fn encode_point_pipeline(ops: &[PointOp]) -> Option<EncodedPointPipeline> {
                 }
                 PixelEffect::ChromaKey(k) => {
                     words.extend([POINT_OP_CHROMA_KEY, 7]);
-                    push_color(&mut words, k.key_color);
+                    push_color(&mut words, k.key);
                     words.extend([k.similarity, k.softness, k.spill].map(f32::to_bits));
                 }
                 PixelEffect::LumaKey {

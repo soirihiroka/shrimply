@@ -92,6 +92,10 @@ float srgb_to_linear_ext(float x) {
   return x < 0.0f ? -y : y;
 }
 
+float srgb_to_linear_channel(float v) {
+  return srgb_to_linear_ext(max(v, 0.0f));
+}
+
 float linear_to_srgb_ext(float x) {
   float a = abs(x);
   float y = a <= 0.0031308f ? a * 12.92f : 1.055f * pow(a, 1.0f / 2.4f) - 0.055f;
