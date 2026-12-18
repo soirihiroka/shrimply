@@ -1296,10 +1296,7 @@ impl App {
                 return true;
             }
             let canvas_pt = surface_layout.viewport.screen_point_to_canvas(local);
-            let canvas_size = {
-                let project = editor.session.project.borrow();
-                vec2(project.canvas.width as f32, project.canvas.height as f32)
-            };
+            let canvas_size = surface_layout.viewport.canvas_size;
             let u = (canvas_pt.x / canvas_size.x.max(1.0)).clamp(0.0, 1.0);
             let v = (canvas_pt.y / canvas_size.y.max(1.0)).clamp(0.0, 1.0);
             let cx = ((u * (w - 1) as f32).round() as i32).clamp(0, w - 1);
