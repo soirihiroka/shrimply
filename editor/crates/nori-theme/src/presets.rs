@@ -1,7 +1,7 @@
 use super::chrome::MATERIAL_DIALOG_RADIUS;
 use super::math::{
-    APPLE_REBOUND, APPLE_SPRING, FAST_EFFECTS, FAST_SPATIAL, MACOS_SHEET, NAVIGATION,
-    OVERSHOOT_MAX_DISTANCE, REBOUND, SHEET,
+    APPLE_REBOUND, APPLE_SPRING, FAST_EFFECTS, FAST_SPATIAL, NAVIGATION, OVERSHOOT_MAX_DISTANCE,
+    REBOUND, SHEET,
 };
 use super::{
     ButtonAppearance, ButtonStyle, CaptionStyle, DismissPlacement, DropdownIndicator,
@@ -337,8 +337,14 @@ pub(crate) const LIQUID_GLASS: StyleSpec = StyleSpec {
     },
     modal: ModalStyle {
         transition: ModalTransition::SlideFromTop,
-        motion: MACOS_SHEET,
-        exit: MACOS_SHEET,
+        motion: Timing {
+            duration: Duration::from_millis(360),
+            easing: math::glass_sheet_open,
+        },
+        exit: Timing {
+            duration: Duration::from_millis(220),
+            easing: math::ease_in_out,
+        },
         shadow: 12.,
         scrim: Color {
             a: 0.2,

@@ -535,6 +535,8 @@ impl crate::Theme for ResolvedTheme {
         let mut style = self.modal_style();
         if self.style == Style::LiquidGlass {
             style.transition = crate::ModalTransition::AlertZoom;
+            style.motion = crate::math::MACOS_ALERT;
+            style.exit = crate::math::MACOS_ALERT;
         }
         style
     }

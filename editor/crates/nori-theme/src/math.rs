@@ -898,8 +898,15 @@ pub(crate) const SHEET: Timing = Timing {
     },
 };
 
-// SwiftUI sheets dim the parent linearly throughout the transition.
-pub(crate) const MACOS_SHEET: Timing = Timing {
+// Start at rest and leave the last part of the slide for a gentle landing.
+pub(super) fn glass_sheet_open(t: f64) -> f64 {
+    f64::from(panko_interpolation::cubic_bezier(
+        t as f32, 0.24, 0., 0.18, 1.,
+    ))
+}
+
+// Alert zoom computes its own scale from linear progress.
+pub(super) const MACOS_ALERT: Timing = Timing {
     duration: Duration::from_millis(260),
     easing: std::convert::identity,
 };

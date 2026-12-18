@@ -312,12 +312,7 @@ impl Modal {
         } else {
             match style.transition {
                 ModalTransition::AlertZoom => alert_zoom(surface.size(), opened, progress),
-                ModalTransition::SlideFromTop => {
-                    // The title bar constrains the resting position only. During
-                    // the transition AppKit moves over it in whole-point steps.
-                    let position = nori::animation::ease_in_out_sine(fraction);
-                    (Vec2::ONE, vec2(0., (32. * (position - 1.)).floor()))
-                }
+                ModalTransition::SlideFromTop => (Vec2::ONE, vec2(0., 32. * (fraction - 1.))),
                 ModalTransition::Zoom(from) => (Vec2::splat(lerp(from, 1., fraction)), Vec2::ZERO),
                 ModalTransition::ZoomIn(from) => {
                     (Vec2::splat(lerp(from, 1., opened as f32)), Vec2::ZERO)
