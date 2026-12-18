@@ -1,7 +1,16 @@
+import previous from "../../../../external/adwaita-icon-theme/Adwaita/symbolic/actions/go-previous-symbolic.svg" with { type: "text" };
+import next from "../../../../external/adwaita-icon-theme/Adwaita/symbolic/actions/go-next-symbolic.svg" with { type: "text" };
+import fullscreen from "../../../../external/adwaita-icon-theme/Adwaita/symbolic/actions/view-fullscreen-symbolic.svg" with { type: "text" };
+import restore from "../../../../external/adwaita-icon-theme/Adwaita/symbolic/actions/view-restore-symbolic.svg" with { type: "text" };
+import play from "../../../../external/adwaita-icon-theme/Adwaita/symbolic/actions/media-playback-start-symbolic.svg" with { type: "text" };
+import pause from "../../../../external/adwaita-icon-theme/Adwaita/symbolic/actions/media-playback-pause-symbolic.svg" with { type: "text" };
+
 export const editorInset = 12;
 export const editorRowHeight = 22;
-export const playIcon = "M2 2.5v11c0 1.5 1.27 1.49 1.27 1.49h.13c.25 0 .49-.05.7-.17l9.8-5.6c.43-.24.65-.73.65-1.22s-.22-.98-.65-1.22l-9.8-5.6A1.4 1.4 0 0 0 3.4 1h-.13S2 1 2 2.5Z";
-export const pauseIcon = "M3 1h3a1 1 0 0 1 1 1v12a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1V2a1 1 0 0 1 1-1ZM10 1h3a1 1 0 0 1 1 1v12a1 1 0 0 1-1 1h-3a1 1 0 0 1-1-1V2a1 1 0 0 1 1-1Z";
+
+function icon(svg: string) {
+  return svg.replace("<svg ", '<svg aria-hidden="true" ').replaceAll("#2e3436", "currentColor");
+}
 
 export function editorHeight(rows: number) {
   return 2 * editorInset + Math.min(20, Math.max(5, rows)) * editorRowHeight;
@@ -22,27 +31,24 @@ function previewMarkup() {
       <span class="ebi-loading-stage" role="status">Loading Ebi…</span>
     </div>
     <button type="button" class="ebi-preview-activate" data-activate-preview>
-      <svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="${playIcon}"/></svg>
+      ${icon(play)}
       <span>Preview</span>
     </button>
     <div class="ebi-playbar" role="group" aria-label="Playback controls" aria-hidden="true" tabindex="-1">
       <button type="button" data-playback aria-label="Pause" title="Pause" hidden>
-        <svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="${pauseIcon}"/></svg>
+        ${icon(pause)}${icon(play)}
       </button>
       <input class="ebi-timeline" type="range" min="0" step="any" value="0" aria-label="Animation position" hidden>
       <div class="ebi-pages" hidden>
         <button type="button" data-previous aria-label="Previous page">
-          <svg viewBox="0 0 20 20" aria-hidden="true"><path d="m12 5-5 5 5 5"/></svg>
+          ${icon(previous)}
         </button>
         <span data-page aria-live="polite"></span>
         <button type="button" data-next aria-label="Next page">
-          <svg viewBox="0 0 20 20" aria-hidden="true"><path d="m8 5 5 5-5 5"/></svg>
+          ${icon(next)}
         </button>
         <button type="button" data-fullscreen aria-label="Fullscreen">
-          <svg viewBox="0 0 20 20" aria-hidden="true">
-            <path d="M3 7V3h4m6 0h4v4m0 6v4h-4M7 17H3v-4"/>
-            <path d="M3 7h4V3m6 0v4h4m0 6h-4v4m-6 0v-4H3"/>
-          </svg>
+          ${icon(fullscreen)}${icon(restore)}
         </button>
       </div>
     </div>

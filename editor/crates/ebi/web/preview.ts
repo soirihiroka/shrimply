@@ -1,5 +1,3 @@
-import { pauseIcon, playIcon } from "./playground-markup";
-
 export type Evaluation = { readonly metadata: string; free(): void };
 export type Player = {
   resize(width: number, height: number): void;
@@ -93,7 +91,6 @@ export function mountPreview(
   const previous = pages.querySelector<HTMLButtonElement>("[data-previous]")!;
   const next = pages.querySelector<HTMLButtonElement>("[data-next]")!;
   const fullscreen = pages.querySelector<HTMLButtonElement>("[data-fullscreen]")!;
-  const icon = playback.querySelector("path")!;
   const timeline = panel.querySelector<HTMLInputElement>(".ebi-timeline")!;
   const status = panel.querySelector<HTMLOutputElement>("output")!;
   const stage = panel.querySelector<HTMLElement>(".ebi-loading-stage")!;
@@ -111,7 +108,7 @@ export function mountPreview(
   panel.removeAttribute("data-controls-visible");
   playback.setAttribute("aria-label", "Pause");
   playback.title = "Pause";
-  icon.setAttribute("d", pauseIcon);
+  playback.removeAttribute("data-paused");
   hidePlaybar();
   status.textContent = "";
 
@@ -170,7 +167,7 @@ export function mountPreview(
     const action = paused ? "Play" : "Pause";
     playback.setAttribute("aria-label", action);
     playback.title = action;
-    icon.setAttribute("d", paused ? playIcon : pauseIcon);
+    playback.toggleAttribute("data-paused", paused);
     playbackClock = undefined;
     if (hoveringPreview) showControls();
     schedule();
