@@ -4303,11 +4303,14 @@ he = "כרומטיות CIE"
 ["Motion Canvas"]
 en = "Motion Canvas"
 
-["Chrome Binary"]
-en = "Chrome Binary"
+["Browser"]
+en = "Browser"
 
-["Choose Chrome or Chromium Binary"]
-en = "Choose Chrome or Chromium Binary"
+["Browser Binary"]
+en = "Browser Binary"
+
+["Choose Browser Binary"]
+en = "Choose Browser Binary"
 
 ["Checking browser…"]
 en = "Checking browser…"

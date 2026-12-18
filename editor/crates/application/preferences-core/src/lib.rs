@@ -403,7 +403,7 @@ impl PreferencePage {
                 "Integrations",
                 "application-x-executable-symbolic",
                 Color::ACCENT_PURPLE,
-                &["Command Line", "Blender", "Motion Canvas", "Google AI"],
+                &["Command Line", "Blender", "Browser", "Google AI"],
             ),
             Self::Servers => (
                 "servers",
@@ -535,7 +535,7 @@ define_preference_ids! {
     TemporalDecoderPoolSize => ("temporal-decoder-pool-size", Performance, "Decoding", "Temporal Decoder Pool Size", "Maximum number of active video decoder sessions", []),
     GpuHostMemory => ("gpu-host-memory", Performance, "Memory", "GPU Memory Budget", "Maximum memory for GPU buffers and caches in GiB (0 uses automatic GPU limits)", []),
     BlenderBinary => ("blender-binary", Integrations, "Blender", "Blender Binary", "", []),
-    ChromeBinary => ("chrome-binary", Integrations, "Motion Canvas", "Chrome Binary", "", []),
+    ChromeBinary => ("browser-binary", Integrations, "Browser", "Browser Binary", "", []),
 }
 
 impl PreferenceId {

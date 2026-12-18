@@ -61,7 +61,7 @@ pub(crate) fn metadata(source: &Asset, binary: Option<&Path>) -> MetadataState {
         cache(),
         source,
         binary,
-        "Choose a compatible Chrome or Chromium binary in Preferences",
+        "Choose a compatible browser binary in Preferences",
         shrimply_motion_canvas_core::discover,
     )
 }

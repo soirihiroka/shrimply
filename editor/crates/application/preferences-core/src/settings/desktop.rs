@@ -185,9 +185,9 @@ fn blender_spec() -> BinaryGroupSpec {
 
 fn chrome_spec() -> BinaryGroupSpec {
     BinaryGroupSpec {
-        group_label: "Motion Canvas",
-        row_label: "Chrome Binary",
-        picker_title: "Choose Chrome or Chromium Binary",
+        group_label: "Browser",
+        row_label: "Browser Binary",
+        picker_title: "Choose Browser Binary",
         checking_label: "Checking browser…",
         error_label: "Could not configure browser",
         pick: DesktopCommand::ChromePick,

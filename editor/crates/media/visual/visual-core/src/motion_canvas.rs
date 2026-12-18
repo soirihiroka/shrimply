@@ -57,7 +57,7 @@ impl Source {
             .session
             .poll_ready("Open Motion Canvas", wake, move || {
                 let binary =
-                    binary.ok_or("Choose a compatible Chrome or Chromium binary in Preferences")?;
+                    binary.ok_or("Choose a compatible browser binary in Preferences")?;
                 Ok(Box::new(move || {
                     shrimply_motion_canvas_core::Session::open(&binary, &project)
                 }))

@@ -43,7 +43,7 @@ struct FileStamp {
 
 impl FileStamp {
     fn of(path: &Path) -> Self {
-        let meta = host_visible_path(path).metadata().ok();
+        let meta = path.metadata().ok();
         Self {
             path: path.to_path_buf(),
             modified: meta.as_ref().and_then(|m| m.modified().ok()),
@@ -81,24 +81,54 @@ fn in_flatpak() -> bool {
     cfg!(target_os = "linux") && std::env::var_os("FLATPAK_ID").is_some()
 }
 
-/// Inside Flatpak, host `/usr/...` paths are visible under `/run/host/usr/...`.
-fn host_visible_path(path: &Path) -> PathBuf {
-    if in_flatpak()
-        && path.is_absolute()
-        && !path.starts_with("/app")
-        && !path.starts_with("/run/host")
-        && !path.is_file()
-    {
-        let mapped = Path::new("/run/host").join(path.strip_prefix("/").unwrap_or(path));
-        if mapped.is_file() {
-            return mapped;
-        }
+fn strip_run_host(path: &Path) -> PathBuf {
+    path.strip_prefix("/run/host")
+        .map(|rel| Path::new("/").join(rel))
+        .unwrap_or_else(|_| path.to_path_buf())
+}
+
+fn is_flatpak_export_binary(path: &Path) -> bool {
+    path.to_str()
+        .is_some_and(|s| s.contains("/flatpak/exports/bin/"))
+}
+
+fn flatpak_host_output(program: &str, args: &[OsString]) -> Result<std::process::Output, String> {
+    Command::new("flatpak-spawn")
+        .arg("--host")
+        .arg("--")
+        .arg(program)
+        .args(args)
+        .output()
+        .map_err(|error| format!("run host {program}: {error}"))
+}
+
+fn resolve_portal_origin(path: &Path) -> Option<PathBuf> {
+    let text = path.to_str()?;
+    if !text.starts_with("/run/user/") || !text.contains("/doc/") {
+        return None;
     }
-    path.to_path_buf()
+    let output = flatpak_host_output(
+        "flatpak",
+        &["document-info".into(), path.as_os_str().to_owned()],
+    )
+    .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    stdout.lines().find_map(|line| {
+        let origin = line.trim().strip_prefix("origin:")?.trim();
+        (!origin.is_empty()).then(|| PathBuf::from(origin))
+    })
 }
 
 fn host_binary_exists(path: &Path) -> bool {
-    host_visible_path(path).is_file()
+    if in_flatpak() && !path.starts_with("/app") {
+        let host_path = strip_run_host(path);
+        return flatpak_host_output("test", &["-x".into(), host_path.into_os_string()])
+            .is_ok_and(|out| out.status.success());
+    }
+    path.is_file()
 }
 
 fn strip_verbatim_prefix(path: PathBuf) -> PathBuf {
@@ -127,6 +157,29 @@ fn shared_temp_dir(prefix: &str) -> Result<tempfile::TempDir, String> {
 }
 
 pub fn default_binary() -> Option<PathBuf> {
+    if in_flatpak() {
+        let script = r#"
+for name in google-chrome google-chrome-stable chromium chromium-browser brave-browser microsoft-edge; do
+  p=$(command -v "$name" 2>/dev/null) && [ -x "$p" ] && printf '%s
+' "$p" && exit 0
+done
+for dir in /var/lib/flatpak/exports/bin "$HOME/.local/share/flatpak/exports/bin"; do
+  for app in com.google.Chrome org.chromium.Chromium com.brave.Browser com.microsoft.Edge; do
+    [ -x "$dir/$app" ] && printf '%s
+' "$dir/$app" && exit 0
+  done
+done
+exit 1
+"#;
+        let output = flatpak_host_output("sh", &["-c".into(), script.into()]).ok()?;
+        if output.status.success() {
+            let line = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+            if !line.is_empty() {
+                return Some(PathBuf::from(line));
+            }
+        }
+        return None;
+    }
     let mut candidates = Vec::<PathBuf>::new();
     if cfg!(target_os = "macos") {
         candidates.extend([
@@ -152,24 +205,54 @@ pub fn default_binary() -> Option<PathBuf> {
             PathBuf::from("/usr/bin/chromium"),
             PathBuf::from("/usr/bin/chromium-browser"),
             PathBuf::from("/usr/bin/brave-browser"),
+            PathBuf::from("/usr/bin/microsoft-edge"),
+            PathBuf::from("/var/lib/flatpak/exports/bin/com.google.Chrome"),
+            PathBuf::from("/var/lib/flatpak/exports/bin/org.chromium.Chromium"),
+            PathBuf::from("/var/lib/flatpak/exports/bin/com.brave.Browser"),
+            PathBuf::from("/var/lib/flatpak/exports/bin/com.microsoft.Edge"),
         ]);
+        if let Some(home) = std::env::var_os("HOME") {
+            let user_exports = PathBuf::from(home).join(".local/share/flatpak/exports/bin");
+            for app in [
+                "com.google.Chrome",
+                "org.chromium.Chromium",
+                "com.brave.Browser",
+                "com.microsoft.Edge",
+            ] {
+                candidates.push(user_exports.join(app));
+            }
+        }
     }
     candidates.into_iter().find(|path| host_binary_exists(path))
 }
 
 pub fn canonical_binary(path: &Path) -> Result<PathBuf, String> {
-    if in_flatpak() {
-        let visible = host_visible_path(path);
-        File::open(&visible).map_err(|error| format!("open browser binary: {error}"))?;
-        let canonical = visible
-            .canonicalize()
-            .map_err(|error| format!("resolve browser binary: {error}"))?;
-        return Ok(canonical
-            .strip_prefix("/run/host")
-            .map(|rel| Path::new("/").join(rel))
-            .unwrap_or(canonical));
+    if in_flatpak() && !path.starts_with("/app") {
+        let host_path = resolve_portal_origin(path).unwrap_or_else(|| strip_run_host(path));
+        if !host_binary_exists(&host_path) {
+            return Err(format!(
+                "Browser binary does not exist or is not executable: {}",
+                host_path.display()
+            ));
+        }
+        if is_flatpak_export_binary(&host_path) {
+            return Ok(host_path);
+        }
+        if let Ok(output) =
+            flatpak_host_output("realpath", &["-e".into(), host_path.as_os_str().to_owned()])
+            && output.status.success()
+        {
+            let resolved = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+            if !resolved.is_empty() {
+                return Ok(PathBuf::from(resolved));
+            }
+        }
+        return Ok(host_path);
     }
     File::open(path).map_err(|error| format!("open browser binary: {error}"))?;
+    if is_flatpak_export_binary(path) {
+        return Ok(path.to_path_buf());
+    }
     path.canonicalize()
         .map(strip_verbatim_prefix)
         .map_err(|error| format!("resolve browser binary: {error}"))
@@ -586,7 +669,7 @@ pub fn probe(binary: &Path) -> Result<(), String> {
 }
 
 pub fn file_duration(path: &Path) -> Result<Fraction, String> {
-    let binary = binary().ok_or("Choose a compatible Chrome or Chromium binary in Preferences")?;
+    let binary = binary().ok_or("Choose a compatible browser binary in Preferences")?;
     let metadata = discover(&binary, path)?;
     let scene = metadata
         .scenes
