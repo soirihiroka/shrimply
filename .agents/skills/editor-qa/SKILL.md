@@ -16,18 +16,28 @@ Exercise the packaged build on the target hardware. Record the channel, full com
 
 ## Verify export and acceleration
 
-Use a fresh output path. Exercise the Export dialog for UI changes and record which export path completed. For the 300-frame example, capture the following evidence in a fresh QA directory using the candidate binary.
+Use a fresh output path. Exercise the Export dialog for UI changes and record which export path completed. For the 300-frame NVIDIA example, capture the following evidence in a fresh QA directory using the candidate binary.
 
 ```sh
 shrimply player benchmark --project "$project" --frames 300 > passes.json 2> preview.log
-shrimply render --project "$project" --codec h264 -o output.mp4 > export.log 2>&1
+shrimply render --project "$project" --codec h264-nvenc -o output.mp4 > export.log 2>&1
 ffprobe -v error -count_frames -show_streams -show_format -of json output.mp4
 ffmpeg -v error -xerror -i output.mp4 -map 0:v:0 -map 0:a:0 -f null -
 ```
 
 - Inspect frames inside and outside the title, both sides of the cut and the final fade. Check expected frame count, size, frame rate, timestamp continuity, duration, audio channels, audible content and sync against the source. Compare wall time with `output.mp4.benchmark.json` for renderer time, backend and encoder.
-- On a supported NVIDIA system run `scripts/verify-nvdec.py` from this skill with the benchmark JSON, benchmark log, editor log and export log as arguments. Capture separate logs for this project only. The checker requires CUDA hardware frames in each path and rejects software fallback on the controlled sources. NVENC proves encoding only. GPU presence, FFmpeg capabilities and Vulkan rendering alone cannot prove NVDEC.
+- On a supported NVIDIA system run `scripts/verify-nvdec.py` from this skill with `passes.json preview.log editor.log export.log output.mp4.benchmark.json` as arguments. Capture separate logs for this project only. The checker requires hardware frames and shared CUDA to Vulkan transfers in each path, Vulkan to CUDA on export, and an H.264 NVENC output report. It rejects CUDA driver errors, software decoding and logged host fallback on the controlled sources. NVENC proves encoding only. GPU presence, FFmpeg capabilities and Vulkan rendering alone cannot prove NVDEC.
 - On AMD and Intel verify VAAPI on Linux or D3D11 on Windows. Check for VideoToolbox on macOS. Export with the matching VAAPI, AMF, Quick Sync or VideoToolbox encoder and confirm the active hardware engine on the device. Check the selected encoder against the output report. Test unsupported hardware and hybrid GPUs separately.
 - On Android play and export on a physical device. Match the app process and timestamps to the actual decoder and encoder component names in logcat or media diagnostics. Check for a vendor hardware codec. MediaCodec can choose software and byte-buffer mode does not produce hardware surfaces.
 - For decoder changes also exercise supported 10-bit footage and a separate software-only input. Check color and fallback output independently. Keep intentional fallback cases out of the NVDEC evidence.
 - Report failures, skipped checks and missing hardware explicitly. Withhold a passing NVDEC verdict without runtime evidence. Compare fixes on the same project, device and display. Include the project and export paths, measured results, and any remaining release blockers.
+
+## Stress the complete timeline before promotion
+
+The short controlled project isolates decoder regressions. Release QA also requires a separate saved and reopened mixed project on a desktop package.
+
+1. Record host RAM, available disk, GPU memory and the editor process tree. Link a real, seekable video whose on-disk logical length exceeds physical RAM. Use unique visible frame numbers or moving markers across the full file. Verify the actual byte and frame counts, duration and disk allocation. Sparse padding, repeated references and a large uncompressed estimate for a small compressed file do not qualify. Leave room for caches and output.
+2. Overlap the large source with long-GOP hardware video, grouped Krita and Photoshop artwork, animated Ebi and a Manim scene, timed text and stereo audio. Change a layer or group in each layered source, check hidden children and confirm the saved result after reopening. Approve only the exact Manim file written for this run, in an isolated profile. Check visible animation at multiple times. Offline cards, still substitutions, missing layers, failed workers and unevaluated scenes are failures.
+3. Use a recorded seed and at least 100 nonmonotonic seeks across the entire timeline. Include both ends, adjacent frames around cuts, jumps between distant GOPs and repeated returns after cache churn. Exercise rapid superseding seeks separately. Compare settled preview pixels and visible source markers against independent reference frames. A successful seek response alone proves only that the request was accepted.
+4. Play through overlapping scenes and export the full timeline. Decode the entire result with errors fatal, compare reference frames, verify audio cues, timestamps, frame count and final source frame. Record cold and warm seek latency, p95 and worst latency, failures, process and GPU memory peaks, clock skips, GPU transfers, encoder and wall time. Watch for growing memory across repeated cycles, deadlocks, crashes and errors on close.
+5. Record build IDs, assets, commands, seed, evidence and any skipped cases. Keep the controlled codec verdict separate. Do not report release QA as passed with missing mixed-project evidence.

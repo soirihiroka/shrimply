@@ -11,9 +11,15 @@ parser.add_argument("benchmark", type=Path)
 parser.add_argument("preview_log", type=Path)
 parser.add_argument("editor_log", type=Path)
 parser.add_argument("export_log", type=Path)
+parser.add_argument("export_benchmark", type=Path)
 args = parser.parse_args()
 
 errors = []
+export = json.loads(args.export_benchmark.read_text())
+if export["encoder"] != "h264_nvenc" or not export["frame_count"]:
+    errors.append("Missing H.264 NVENC output")
+else:
+    print(f"NVENC encoded {export['frame_count']} frames")
 passes = json.loads(args.benchmark.read_text())["result"]["passes"]
 for name in ("Cold", "Warm", "Scrub"):
     run = next((p for p in passes if p["pass"] == name), None)
@@ -28,14 +34,27 @@ for name in ("Cold", "Warm", "Scrub"):
         errors.append(f"{name} preview did not use hardware decoding exclusively")
 
 for log in (args.preview_log, args.editor_log, args.export_log):
+    contents = re.sub(r"\x1b\[[0-9;]*m", "", log.read_text(errors="replace"))
+    directions = ["CUDA to Vulkan"]
+    if log == args.export_log:
+        directions.append("Vulkan to CUDA")
+    for direction in directions:
+        if f'Shared video transfer direction="{direction}"' not in contents:
+            errors.append(f"{log} lacks a shared {direction} transfer")
+    if "using host transfer" in contents or re.search(r"cu->cu.*failed", contents):
+        errors.append(f"{log} contains a host fallback or CUDA driver error")
     frames = [
-        re.sub(r"\x1b\[[0-9;]*m", "", line).split()
-        for line in log.read_text(errors="replace").splitlines()
+        line.split()
+        for line in contents.splitlines()
         if "received first decoded video frame" in line
     ]
     if not frames:
         errors.append(f"{log} lacks decoder evidence")
-    elif any("frame_format=CUDA" not in f or not {"hardware_surface=true", "hardware_decoded=true"}.intersection(f) for f in frames):
+    elif any(
+        "frame_format=CUDA" not in f
+        or not {"hardware_surface=true", "hardware_decoded=true"}.intersection(f)
+        for f in frames
+    ):
         errors.append(f"{log} contains a non-NVDEC decoder session")
     else:
         print(f"{log} confirmed {len(frames)} CUDA decoder sessions")

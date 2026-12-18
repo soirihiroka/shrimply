@@ -437,8 +437,11 @@ pub struct Renderer {
     pub(crate) obj: Option<obj::State>,
     pub(crate) background: Option<Arc<Stage<wgpu::ComputePipeline>>>,
     pub(crate) linear_sampler: wgpu::Sampler,
-    pub(crate) export_staging: Option<(wgpu::Buffer, u64)>,
-    pub(crate) export_hw_scratch: Vec<u8>,
+    pub(crate) export_staging: Option<wgpu::Buffer>,
+    #[cfg(any(target_os = "linux", windows))]
+    cuda_input: ika_video::cuda::Transfer,
+    #[cfg(any(target_os = "linux", windows))]
+    cuda_output: ika_video::cuda::Transfer,
     pub(crate) sw_scaler: Option<ika_video::RgbFrameConverter>,
     batch: Mutex<Option<FrameBatch>>,
     batch_gen: std::sync::atomic::AtomicU64,
@@ -477,7 +480,10 @@ impl Renderer {
             background: None,
             linear_sampler,
             export_staging: None,
-            export_hw_scratch: Vec::new(),
+            #[cfg(any(target_os = "linux", windows))]
+            cuda_input: Default::default(),
+            #[cfg(any(target_os = "linux", windows))]
+            cuda_output: Default::default(),
             sw_scaler: None,
             batch: Mutex::new(None),
             batch_gen: std::sync::atomic::AtomicU64::new(0),
@@ -504,7 +510,13 @@ impl Renderer {
     }
 
     pub fn set_video_context_limit(&mut self, _maximum: usize) {}
-    pub fn clear_video_contexts(&mut self) {}
+    pub fn clear_video_contexts(&mut self) {
+        #[cfg(any(target_os = "linux", windows))]
+        {
+            self.cuda_input = Default::default();
+            self.cuda_output = Default::default();
+        }
+    }
     pub fn retire_native_transfers(&mut self) -> Result<(), String> {
         Ok(())
     }
@@ -519,7 +531,7 @@ impl Renderer {
             "clear_canvas",
             "composite_layer_rgba_normal",
             "composite_layer_rgba",
-            "nv12_to_rgba",
+            "video_420_to_rgba",
         ] {
             if let Some(kernel) = KERNELS.iter().find(|k| k.name == name) {
                 let _ = self.device.pipeline(kernel.name, kernel.wgsl);

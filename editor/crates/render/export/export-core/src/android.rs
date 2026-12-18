@@ -168,13 +168,13 @@ impl VideoBackend for Backend {
         rendered: &Rendered,
         _settings: &ExportSettings,
     ) -> Result<ffmpeg::frame::Video, String> {
+        let pixel = self.buffer_format.ok_or("MediaCodec encoder is not open")?;
+        if pixel == Pixel::NV12 {
+            let frame = ffmpeg::frame::Video::new(pixel, rendered.width, rendered.height);
+            return core::write_encoder_frame(compositor, rendered, frame);
+        }
         let rgba = core::readback_rgba(compositor, rendered)?;
-        core::rgba_to_yuv(
-            &mut self.scaler,
-            &rgba,
-            self.buffer_format.unwrap_or(Pixel::NV12),
-            ffmpeg::color::Space::BT709,
-        )
+        core::rgba_to_yuv(&mut self.scaler, &rgba, pixel, ffmpeg::color::Space::BT709)
     }
 }
 

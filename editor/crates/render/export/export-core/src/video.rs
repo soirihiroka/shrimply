@@ -536,6 +536,18 @@ pub(crate) fn probe_encoder(
     })
 }
 
+pub(crate) fn write_encoder_frame(
+    compositor: &mut Compositor,
+    rendered: &Rendered,
+    mut frame: ffmpeg::frame::Video,
+) -> Result<ffmpeg::frame::Video, String> {
+    compositor
+        .renderer
+        .write_video(&rendered.buffer, &mut frame)?;
+    set_bt709_frame_metadata(&mut frame);
+    Ok(frame)
+}
+
 pub(crate) fn readback_rgba(
     compositor: &Compositor,
     rendered: &Rendered,

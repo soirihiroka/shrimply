@@ -2,10 +2,19 @@ import abi;
 import color;
 import math;
 
-float2 video_chroma(StructuredBuffer<uint> plane, BufferIndex pitch, uint width, uint height, int x, int y) {
+// P010 holds each 10-bit sample in the high bits of a little-endian word.
+// Keep fractional 8-bit code values until after chroma interpolation.
+float video_sample(StructuredBuffer<uint> plane, BufferIndex index, uint p010) {
+  if (p010 != 0u)
+    return float(load_half(plane, index) >> 6u) / 1020.0f;
+  return float(load_byte(plane, index)) / 255.0f;
+}
+
+float2 video_chroma(StructuredBuffer<uint> plane, BufferIndex pitch, uint width, uint height,
+                    int x, int y, uint p010) {
   BufferIndex offset = BufferIndex(clamp(y, 0, int((height + 1u) / 2u) - 1)) * pitch +
                        BufferIndex(clamp(x, 0, int((width + 1u) / 2u) - 1)) * 2u;
-  return float2(load_byte(plane, offset), load_byte(plane, offset + 1u)) / 255.0f;
+  return float2(video_sample(plane, offset, p010), video_sample(plane, offset + 1u, p010));
 }
 
 float2 sample_grid_bilinear(StructuredBuffer<float2> grid, uint gw, uint gh, float2 uv) {
@@ -18,25 +27,29 @@ float2 sample_grid_bilinear(StructuredBuffer<float2> grid, uint gw, uint gh, flo
 }
 
 [shader("compute")][numthreads(16, 16, 1)]
-void nv12_to_rgba(uint3 id : SV_DispatchThreadID,
+void video_420_to_rgba(uint3 id : SV_DispatchThreadID,
                   StructuredBuffer<uint> y_plane, StructuredBuffer<uint> uv_plane,
                   uniform BufferIndex y_pitch, uniform BufferIndex uv_pitch,
                   uniform uint width, uniform uint height, RWStructuredBuffer<uint> output,
                   uniform int4 coefficients, uniform uint full_range,
-                  uniform float2 chroma_offset) {
+                  uniform float2 chroma_offset, uniform uint p010) {
   uint x = id.x, y = id.y;
   if (x >= width || y >= height) return;
+  uint chroma_pitch = uv_pitch >> p010;
   float2 pos = (float2(x, y) - chroma_offset) * 0.5f;
   int2 low = int2(floor(pos));
   float2 f = pos - float2(low);
   float2 chroma = lerp(
-      lerp(video_chroma(uv_plane, uv_pitch, width, height, low.x, low.y),
-           video_chroma(uv_plane, uv_pitch, width, height, low.x + 1, low.y), f.x),
-      lerp(video_chroma(uv_plane, uv_pitch, width, height, low.x, low.y + 1),
-           video_chroma(uv_plane, uv_pitch, width, height, low.x + 1, low.y + 1), f.x), f.y);
-  output[y * width + x] = color_to_rgba(from_ycbcr(
-      float(load_byte(y_plane, BufferIndex(y) * y_pitch + x)) / 255.0f,
-      chroma, coefficients, full_range != 0u));
+      lerp(video_chroma(uv_plane, chroma_pitch, width, height, low.x, low.y, p010),
+           video_chroma(uv_plane, chroma_pitch, width, height, low.x + 1, low.y, p010), f.x),
+      lerp(video_chroma(uv_plane, chroma_pitch, width, height, low.x, low.y + 1, p010),
+           video_chroma(uv_plane, chroma_pitch, width, height, low.x + 1, low.y + 1, p010), f.x), f.y);
+  float luma = video_sample(y_plane, BufferIndex(y) * (y_pitch >> p010) + x, p010);
+  if (p010 != 0u && full_range != 0u) {
+    luma *= 1020.0f / 1023.0f;
+    chroma = (chroma - 128.0f / 255.0f) * (1020.0f / 1023.0f) + 128.0f / 255.0f;
+  }
+  output[y * width + x] = color_to_rgba(from_ycbcr(luma, chroma, coefficients, full_range != 0u));
 }
 
 [shader("compute")][numthreads(16, 16, 1)]

@@ -2629,6 +2629,7 @@ dependencies = [
 name = "ika-video"
 version = "0.1.0"
 dependencies = [
+ "ash",
  "ffmpeg-next",
  "futures-channel",
  "ika-wgpu",

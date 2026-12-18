@@ -8,6 +8,7 @@ pub fn video_color_space(frame: &ffmpeg::frame::Video) -> Result<ffmpeg::color::
         Space::Unspecified if frame.height() >= HD_MINIMUM_HEIGHT => Ok(Space::BT709),
         Space::Unspecified => Ok(Space::SMPTE170M),
         space @ (Space::BT709
+        | Space::BT2020NCL
         | Space::BT470BG
         | Space::SMPTE170M
         | Space::FCC

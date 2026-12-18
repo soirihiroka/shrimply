@@ -12,7 +12,67 @@ fn yuv_layout(width: u32, height: u32, is_10bit: bool) -> (usize, usize, usize) 
     (y_pitch, uv_pitch, uv_h)
 }
 
+fn surface_format(frame: &ffmpeg::frame::Video) -> Option<Pixel> {
+    let ctx = unsafe { (*frame.as_ptr()).hw_frames_ctx.as_ref()? };
+    Some(Pixel::from(unsafe {
+        (*ctx.data.cast::<sys::AVHWFramesContext>()).sw_format
+    }))
+}
+
 impl Renderer {
+    fn video_planes(
+        &mut self,
+        source: &VideoFrame,
+        (y_pitch, uv_pitch, uv_h): (usize, usize, usize),
+        format: Pixel,
+    ) -> Result<(Buffer, Buffer), String> {
+        let frame = source.native();
+        let width = frame.width() as usize;
+        let height = frame.height() as usize;
+        #[cfg(any(target_os = "linux", windows))]
+        {
+            let y_len = y_pitch * height;
+            let uv_len = uv_pitch * uv_h;
+            if let Some(shared) =
+                self.cuda_input
+                    .prepare(&self.device.device, frame, (y_len + uv_len) as u64)
+            {
+                self.cuda_input.read_decoder(frame, [y_pitch, uv_pitch])?;
+                let y = self.allocate(y_len)?;
+                let uv = self.allocate(uv_len)?;
+                let mut encoder =
+                    self.device
+                        .device
+                        .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                            label: Some("Ika CUDA import"),
+                        });
+                encoder.copy_buffer_to_buffer(&shared, 0, y.raw(), 0, y_len as u64);
+                encoder.copy_buffer_to_buffer(&shared, y_len as u64, uv.raw(), 0, uv_len as u64);
+                self.cuda_input.submit(&self.device.queue, encoder)?;
+                shrimply_profiling::increment("Video transfer / CUDA to Vulkan");
+                return Ok((y, uv));
+            }
+        }
+        let downloaded = source.download()?;
+        let frame = downloaded.as_ref().unwrap_or(frame);
+        if frame.format() != format {
+            return Err(format!(
+                "Expected {format:?} video planes, received {:?}",
+                frame.format()
+            ));
+        }
+        let sample_bytes = if format == Pixel::P010LE { 2 } else { 1 };
+        let y_bytes = plane_bytes(frame, 0, width * sample_bytes, height, y_pitch)?;
+        let uv_bytes = plane_bytes(
+            frame,
+            1,
+            width.div_ceil(2) * 2 * sample_bytes,
+            uv_h,
+            uv_pitch,
+        )?;
+        Ok((self.upload(&y_bytes)?, self.upload(&uv_bytes)?))
+    }
+
     fn upload_rgba_plane(
         &self,
         frame: &ffmpeg::frame::Video,
@@ -36,15 +96,39 @@ impl Renderer {
         &mut self,
         source: &VideoFrame,
     ) -> Result<(Buffer, Submission), String> {
-        let downloaded = source.download()?;
-        let frame = downloaded.as_ref().unwrap_or_else(|| source.native());
+        let frame = source.native();
         let width = frame.width();
         let height = frame.height();
         let rgba_bytes = checked_rgba_bytes(width, height, "Video frame")?;
 
-        match (frame.format(), video_color(frame)) {
-            (Pixel::RGBA, _) => self.upload_rgba_plane(frame, width, height),
-            (Pixel::RGBA64LE, _) => {
+        let format = surface_format(frame).unwrap_or_else(|| frame.format());
+        if matches!(format, Pixel::NV12 | Pixel::P010LE)
+            && let Ok(color) = video_color(frame)
+        {
+            let p010 = format == Pixel::P010LE;
+            let layout @ (y_pitch, uv_pitch, _) = yuv_layout(width, height, p010);
+            let (y_buf, uv_buf) = self.video_planes(source, layout, format)?;
+            let output = self.allocate(rgba_bytes)?;
+            let mut args = self.arguments("video_420_to_rgba")?;
+            args.set_buffer("y_plane", &y_buf)?
+                .set_buffer("uv_plane", &uv_buf)?
+                .set_val("y_pitch", y_pitch as u32)?
+                .set_val("uv_pitch", uv_pitch as u32)?
+                .set_val("width", width)?
+                .set_val("height", height)?
+                .set_buffer("output", &output)?
+                .set_val("p010", u32::from(p010))?
+                .set_val("coefficients", color.coefficients)?
+                .set_val("full_range", u32::from(color.full_range))?
+                .set_val("chroma_offset", color.chroma_offset)?;
+            let submission = self.dispatch(args, [width as usize, height as usize, 1])?;
+            return Ok((output, submission));
+        }
+        let downloaded = source.download()?;
+        let frame = downloaded.as_ref().unwrap_or(frame);
+        match frame.format() {
+            Pixel::RGBA => self.upload_rgba_plane(frame, width, height),
+            Pixel::RGBA64LE => {
                 let row = width as usize * 8;
                 let packed = plane_bytes(frame, 0, row, height as usize, row)?;
                 let input = self.upload(&packed)?;
@@ -54,28 +138,6 @@ impl Renderer {
                     .set_buffer("output", &output)?
                     .set_val("width", width)?
                     .set_val("height", height)?;
-                let submission = self.dispatch(args, [width as usize, height as usize, 1])?;
-                Ok((output, submission))
-            }
-            (Pixel::NV12, Ok(color)) => {
-                let (y_pitch, uv_pitch, uv_h) = yuv_layout(width, height, false);
-                let y_bytes = plane_bytes(frame, 0, width as usize, height as usize, y_pitch)?;
-                let uv_bytes =
-                    plane_bytes(frame, 1, width.div_ceil(2) as usize * 2, uv_h, uv_pitch)?;
-                let y_buf = self.upload(&y_bytes)?;
-                let uv_buf = self.upload(&uv_bytes)?;
-                let output = self.allocate(rgba_bytes)?;
-                let mut args = self.arguments("nv12_to_rgba")?;
-                args.set_buffer("y_plane", &y_buf)?
-                    .set_buffer("uv_plane", &uv_buf)?
-                    .set_val("y_pitch", y_pitch as u32)?
-                    .set_val("uv_pitch", uv_pitch as u32)?
-                    .set_val("width", width)?
-                    .set_val("height", height)?
-                    .set_buffer("output", &output)?
-                    .set_val("coefficients", color.coefficients)?
-                    .set_val("full_range", u32::from(color.full_range))?
-                    .set_val("chroma_offset", color.chroma_offset)?;
                 let submission = self.dispatch(args, [width as usize, height as usize, 1])?;
                 Ok((output, submission))
             }
@@ -102,15 +164,8 @@ impl Renderer {
         if checked_rgba_bytes(width, height, "Encoder RGBA")? != rgba.len() {
             return Err("RGBA buffer does not match encoder dimensions".into());
         }
-        let is_hw = unsafe { !(*destination.as_ptr()).hw_frames_ctx.is_null() };
-        let sw_format = if is_hw {
-            unsafe {
-                let ctx = (*destination.as_ptr()).hw_frames_ctx;
-                Pixel::from((*((*ctx).data.cast::<sys::AVHWFramesContext>())).sw_format)
-            }
-        } else {
-            destination.format()
-        };
+        let surface = surface_format(destination);
+        let sw_format = surface.unwrap_or_else(|| destination.format());
         let is_10bit = matches!(sw_format, Pixel::P010LE | Pixel::P010BE);
         let (y_pitch, uv_pitch, ch) = yuv_layout(width, height, is_10bit);
         let y_len = y_pitch * height as usize;
@@ -138,23 +193,30 @@ impl Renderer {
             .set_val("uv_pitch", uv_pitch as u32)?
             .set_val("has_rgba", 1u32)?;
 
-        let y_copy = (y_len as u64).next_multiple_of(4);
-        let uv_copy = (uv_len as u64).next_multiple_of(4);
+        let y_copy = y_len as u64;
+        let uv_copy = uv_len as u64;
         let total = y_copy + uv_copy;
-        let needs_alloc = self
-            .export_staging
-            .as_ref()
-            .is_none_or(|(_, cap)| *cap < total);
-        if needs_alloc {
-            let staging = wgpu_util::buffer(
-                &self.device.device,
-                "Ika export readback",
-                total,
-                wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
-            );
-            self.export_staging = Some((staging, total));
-        }
-        let staging = self.export_staging.as_ref().unwrap().0.clone();
+        #[cfg(any(target_os = "linux", windows))]
+        let shared = self
+            .cuda_output
+            .prepare(&self.device.device, destination, total);
+        #[cfg(not(any(target_os = "linux", windows)))]
+        let shared: Option<wgpu::Buffer> = None;
+        let staging = shared.as_ref().cloned().unwrap_or_else(|| {
+            if self
+                .export_staging
+                .as_ref()
+                .is_none_or(|b| b.size() < total)
+            {
+                self.export_staging = Some(wgpu_util::buffer(
+                    &self.device.device,
+                    "Ika export readback",
+                    total,
+                    wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+                ));
+            }
+            self.export_staging.as_ref().unwrap().clone()
+        });
         let _ = self.flush_frame_encoder();
         let mut encoder =
             self.device
@@ -171,9 +233,24 @@ impl Renderer {
         );
         encoder.copy_buffer_to_buffer(y_buf.raw(), 0, &staging, 0, y_copy);
         encoder.copy_buffer_to_buffer(uv_buf.raw(), 0, &staging, y_copy, uv_copy);
-        let submission = self.device.queue.submit(Some(encoder.finish()));
+        #[cfg(any(target_os = "linux", windows))]
+        if shared.is_some() {
+            self.cuda_output.submit(&self.device.queue, encoder)?;
+            self.reset_uniform_cursor();
+            self.cuda_output
+                .write_encoder(destination, [y_pitch, uv_pitch])?;
+            shrimply_profiling::increment("Video transfer / Vulkan to CUDA");
+            return Ok(());
+        }
+        let submission = self
+            .device
+            .queue
+            .submit(Some(encoder.finish()))
+            .ok_or("Video readback submission failed")?;
         self.reset_uniform_cursor();
-        if let Err(error) = wgpu_util::map_buffer_sync(&self.device.device, &staging, submission) {
+        if let Err(error) =
+            wgpu_util::map_buffer_sync(&self.device.device, &staging, Some(submission))
+        {
             self.export_staging = None;
             return Err(error);
         }
@@ -184,23 +261,18 @@ impl Renderer {
                 .map_err(|error| format!("GPU export readback range failed: {error}"))?;
             let y_slice = &mapped[..y_len];
             let uv_slice = &mapped[y_copy as usize..y_copy as usize + uv_len];
-            if is_hw {
-                // Reuse one persistent scratch buffer instead of 2x per-frame mmap+memcpy.
-                let needed = y_len + uv_len;
-                self.export_hw_scratch.clear();
-                self.export_hw_scratch.reserve(needed);
-                self.export_hw_scratch.extend_from_slice(y_slice);
-                self.export_hw_scratch.extend_from_slice(uv_slice);
-                let (y_bytes, uv_bytes) = self.export_hw_scratch.split_at_mut(y_len);
+            if surface.is_some() {
+                // FFmpeg reads these planes synchronously. Keep the mapped view alive
+                // until the transfer returns, without an intermediate CPU copy.
                 let mut packed = ffmpeg::frame::Video::empty();
                 unsafe {
                     let raw = packed.as_mut_ptr();
                     (*raw).format = sys::AVPixelFormat::from(sw_format) as i32;
                     (*raw).width = width as i32;
                     (*raw).height = height as i32;
-                    (*raw).data[0] = y_bytes.as_mut_ptr();
+                    (*raw).data[0] = y_slice.as_ptr().cast_mut();
                     (*raw).linesize[0] = y_pitch as i32;
-                    (*raw).data[1] = uv_bytes.as_mut_ptr();
+                    (*raw).data[1] = uv_slice.as_ptr().cast_mut();
                     (*raw).linesize[1] = uv_pitch as i32;
                     let status = sys::av_hwframe_transfer_data(destination.as_mut_ptr(), raw, 0);
                     (*raw).data[0] = std::ptr::null_mut();

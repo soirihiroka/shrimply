@@ -1,31 +1,8 @@
 use crate::HardwareDevice;
+use crate::cuda::{self, Driver, check};
 use ffmpeg_next::{self as ffmpeg, sys};
 use shrimply_codec_ipc::{CUDA_FRAME_REQUEST_BYTES, CUDA_MEMORY_HANDLE_BYTES};
-use std::{collections::HashMap, ffi::c_void, ptr::NonNull, sync::LazyLock};
-
-struct Driver {
-    push: unsafe extern "C" fn(*mut c_void) -> i32,
-    pop: unsafe extern "C" fn(*mut *mut c_void) -> i32,
-    device: unsafe extern "C" fn(*mut i32) -> i32,
-    uuid: unsafe extern "C" fn(*mut [u8; 16], i32) -> i32,
-    export: unsafe extern "C" fn(*mut [u8; CUDA_MEMORY_HANDLE_BYTES], u64) -> i32,
-    _library: libloading::Library,
-}
-
-static DRIVER: LazyLock<Result<Driver, String>> = LazyLock::new(|| {
-    let driver = || unsafe {
-        let library = libloading::Library::new("libcuda.so.1")?;
-        Ok::<_, libloading::Error>(Driver {
-            push: *library.get(b"cuCtxPushCurrent_v2\0")?,
-            pop: *library.get(b"cuCtxPopCurrent_v2\0")?,
-            device: *library.get(b"cuCtxGetDevice\0")?,
-            uuid: *library.get(b"cuDeviceGetUuid_v2\0")?,
-            export: *library.get(b"cuIpcGetMemHandle\0")?,
-            _library: library,
-        })
-    };
-    driver().map_err(|error| error.to_string())
-});
+use std::{collections::HashMap, ptr::NonNull};
 
 pub(super) struct CudaFrames {
     pool: NonNull<sys::AVBufferRef>,
@@ -75,34 +52,13 @@ impl CudaFrames {
         &self,
         callback: impl FnOnce(&Driver) -> Result<T, String>,
     ) -> Result<T, String> {
-        let driver = DRIVER.as_ref().map_err(Clone::clone)?;
         let frames = unsafe { &*(*self.pool.as_ptr()).data.cast::<sys::AVHWFramesContext>() };
-        // The first member of FFmpeg's public AVCUDADeviceContext is the CUcontext.
-        let context = unsafe { *(*frames.device_ctx).hwctx.cast::<*mut c_void>() };
-        check(
-            unsafe { (driver.push)(context) },
-            "Enter vendor CUDA context",
-        )?;
-        let value = callback(driver);
-        let status = unsafe { (driver.pop)(&mut std::ptr::null_mut()) };
-        check(status, "Leave vendor CUDA context")?;
-        value
+        cuda::with_context(cuda::context(frames), callback)
     }
 
     pub(super) fn device_uuid(&self) -> Result<String, String> {
-        self.with_cuda(|driver| {
-            let mut device = 0;
-            check(
-                unsafe { (driver.device)(&mut device) },
-                "Identify vendor CUDA device",
-            )?;
-            let mut uuid = [0; 16];
-            check(
-                unsafe { (driver.uuid)(&mut uuid, device) },
-                "Read vendor CUDA device UUID",
-            )?;
-            Ok(uuid.iter().map(|byte| format!("{byte:02x}")).collect())
-        })
+        let uuid = self.with_cuda(Driver::device_uuid)?;
+        Ok(uuid.iter().map(|byte| format!("{byte:02x}")).collect())
     }
 
     pub(super) fn frame(
@@ -142,11 +98,4 @@ impl CudaFrames {
         request[12..].copy_from_slice(&handle);
         Ok((frame, request))
     }
-}
-
-fn check(status: i32, operation: &str) -> Result<(), String> {
-    if status != 0 {
-        return Err(format!("{operation}: CUDA error {status}"));
-    }
-    Ok(())
 }

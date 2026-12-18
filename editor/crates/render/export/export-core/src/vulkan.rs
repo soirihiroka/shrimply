@@ -145,16 +145,12 @@ impl VideoBackend for Backend {
         rendered: &Rendered,
         _settings: &video::ExportSettings,
     ) -> Result<ffmpeg::frame::Video, String> {
-        let mut frame = self
+        let frame = self
             .frames
             .as_ref()
             .ok_or("Encoder frame pool is unavailable")?
             .frame()?;
-        compositor
-            .renderer
-            .write_video(&rendered.buffer, &mut frame)?;
-        video::set_bt709_frame_metadata(&mut frame);
-        Ok(frame)
+        video::write_encoder_frame(compositor, rendered, frame)
     }
 }
 
