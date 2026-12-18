@@ -313,6 +313,7 @@ impl Video {
 
     pub(super) fn invalidate(&mut self) {
         self.rendered = None;
+        self.plotted = None;
         self.paint.clear();
         self.morphs.clear();
         self.late = false;
@@ -383,6 +384,18 @@ impl Video {
         mode: ika::gpu::waveform::Mode,
     ) -> Result<(), String> {
         let Some((state, _)) = self.rendered else {
+            if self.plotted != Some((mode, None)) {
+                plot.update(
+                    gpu.device(),
+                    gpu.queue(),
+                    None,
+                    ika::gpu::waveform::Options {
+                        mode,
+                        ..Default::default()
+                    },
+                )?;
+                self.plotted = Some((mode, None));
+            }
             return Ok(());
         };
         let target = shrimply_preview_render_core::scope_clip(project, selection);
@@ -1196,7 +1209,18 @@ impl Composition<'_> {
                     method,
                 );
                 let mut state = SpatialState::new(params, matrix);
-                let mut stages = Vec::new();
+                enum BrowserStage {
+                    Modifier(
+                        shrimply_render_core::effects::SpatialState,
+                        shrimply_visual_core::raster_modifiers::Modifier,
+                        Option<shrimply_render_core::effects::SpatialState>,
+                    ),
+                    PointChain(
+                        shrimply_render_core::effects::SpatialState,
+                        Vec<shrimply_render_core::effects::PointOp>,
+                    ),
+                }
+                let mut stages: Vec<BrowserStage> = Vec::new();
                 for modifier in modifiers {
                     if !exporting
                         && match &modifier.operation {
@@ -1207,10 +1231,44 @@ impl Composition<'_> {
                     {
                         continue;
                     }
+                    if modifier.alpha_mask.is_none() {
+                        let point_op = match &modifier.operation {
+                            Raster::ColorSpaceTransform(e) => {
+                                Some(shrimply_render_core::effects::PointOp::Cst(*e))
+                            }
+                            Raster::ColorGrading(e) => {
+                                Some(shrimply_render_core::effects::PointOp::ColorGrading(*e))
+                            }
+                            Raster::Lut(e) => {
+                                Some(shrimply_render_core::effects::PointOp::Lut(e.clone()))
+                            }
+                            Raster::Pixel(effect) => {
+                                shrimply_render_core::effects::PointOp::from_pixel(raster::scaled(
+                                    *effect,
+                                    canvas.pixel_scale(),
+                                ))
+                            }
+                            _ => None,
+                        };
+                        if let Some(op) = point_op {
+                            if let Some(BrowserStage::PointChain(_, chain)) = stages.last_mut() {
+                                chain.push(op);
+                            } else {
+                                let before = state;
+                                stages.push(BrowserStage::PointChain(before, vec![op]));
+                                state = before.materialization((size.width, size.height)).1;
+                            }
+                            continue;
+                        }
+                    }
                     let before = state;
                     let spatial = modifier.operation.apply_spatial(&mut state);
                     if !spatial || modifier.alpha_mask.is_some() {
-                        stages.push((before, modifier, spatial.then_some(state)));
+                        stages.push(BrowserStage::Modifier(
+                            before,
+                            modifier,
+                            spatial.then_some(state),
+                        ));
                         state = before.materialization((size.width, size.height)).1;
                     }
                 }
@@ -1236,8 +1294,20 @@ impl Composition<'_> {
                 }
                 layers.spatial(state, stages.is_empty(), &mut method)?;
                 matrix = panko::Mat3::IDENTITY;
-                for (index, (before, modifier, affected)) in stages.into_iter().enumerate().rev() {
+                for (index, stage) in stages.into_iter().enumerate().rev() {
                     let source = index == 0;
+                    let (before, modifier, affected) = match stage {
+                        BrowserStage::PointChain(before, ops) => {
+                            if let Some(filter) = filters::point_pipeline(canvas.size(), &ops) {
+                                layers.compute(filter, source, &mut method);
+                            }
+                            layers.spatial(before, source, &mut method)?;
+                            continue;
+                        }
+                        BrowserStage::Modifier(before, modifier, affected) => {
+                            (before, modifier, affected)
+                        }
+                    };
                     let mask = modifier
                         .alpha_mask
                         .map(|mut mask| {
@@ -1285,7 +1355,36 @@ impl Composition<'_> {
                             d.amount,
                             &d.palette,
                         ),
-                        Raster::ColorGrading(grade) => filters::grading(canvas.size(), &grade),
+                        Raster::ColorSpaceTransform(cst) => {
+                            let Some(filter) = filters::point_pipeline(
+                                canvas.size(),
+                                &[shrimply_render_core::effects::PointOp::Cst(cst)],
+                            ) else {
+                                layers.spatial(before, source, &mut method)?;
+                                continue;
+                            };
+                            filter
+                        }
+                        Raster::ColorGrading(grade) => {
+                            let Some(filter) = filters::point_pipeline(
+                                canvas.size(),
+                                &[shrimply_render_core::effects::PointOp::ColorGrading(grade)],
+                            ) else {
+                                layers.spatial(before, source, &mut method)?;
+                                continue;
+                            };
+                            filter
+                        }
+                        Raster::Lut(lut) => {
+                            let Some(filter) = filters::point_pipeline(
+                                canvas.size(),
+                                &[shrimply_render_core::effects::PointOp::Lut(lut)],
+                            ) else {
+                                layers.spatial(before, source, &mut method)?;
+                                continue;
+                            };
+                            filter
+                        }
                         Raster::Sam2Mask(mask) => {
                             use shrimply_visual_core::masks::{
                                 MASK_LOGIT_QUANTIZATION_SCALE, MASK_SIZE,

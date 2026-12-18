@@ -153,6 +153,7 @@ pub enum Action {
     Property(usize, usize),
     EqPlot(usize),
     EqBand(usize, usize),
+    ColorGrading(usize, nori_ui::GradingAction),
     Animation(usize, shrimply_inspector_core::control::TimelineToggle),
     Graph(usize),
     GraphCommand(usize, crate::framegraph::FrameGraphCommand),
@@ -785,6 +786,7 @@ pub(crate) enum Gesture {
         lock: Option<nori_winit::PointerLock>,
     },
     EqBand(Box<property::EqBandDrag>),
+    ColorGrading(Box<property::ColorGradingDrag>),
     Divider(Divider),
     Timeline {
         button: nori::input::PointerButton,

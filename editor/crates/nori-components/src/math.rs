@@ -228,7 +228,7 @@ pub(crate) fn glass_slider(
 #[derive(Clone, Copy, Default)]
 pub(crate) struct HandleMotion {
     pub stretch: f32,
-    lag: f32,
+    pub lag: f32,
     pivot: f32,
 }
 
@@ -753,8 +753,8 @@ pub(crate) fn toast_motion(
 
 // Color grading wheel & bipolar range helpers.
 // Tight-frame RGB unit axes at 110 deg (R), -10 deg (G), -130 deg (B) in screen coords.
-pub(crate) const WHEEL_AXIS_R: Vec2 = vec2(-0.342_020_14, -0.939_692_62);
-pub(crate) const WHEEL_AXIS_G: Vec2 = vec2(0.984_807_75, 0.173_648_18);
+pub(crate) const WHEEL_AXIS_R: Vec2 = vec2(-0.342_020_14, -0.939_692_6);
+pub(crate) const WHEEL_AXIS_G: Vec2 = vec2(0.984_807_7, 0.173_648_18);
 pub(crate) const WHEEL_AXIS_B: Vec2 = vec2(-0.642_787_61, 0.766_044_44);
 
 /// Clamp a 2D wheel point to the unit disc.
@@ -837,4 +837,57 @@ pub(crate) fn fraction_to_centered(fraction: f32, min: f32, neutral: f32, max: f
     } else {
         lerp(neutral, max, (t - 0.5) * 2.)
     }
+}
+
+fn srgb_channel_to_linear(c: f32) -> f32 {
+    let c = c.clamp(0., 1.);
+    if c <= 0.04045 {
+        c / 12.92
+    } else {
+        ((c + 0.055) / 1.055).powf(2.4)
+    }
+}
+
+const WB_R_SLOPE: f32 = 0.36;
+const WB_B_SLOPE: f32 = 0.36;
+const WB_G_SLOPE: f32 = 0.30;
+
+/// Relative RGB gains for `(kelvin, tint)` around 5600 K neutral across the full 2000–15000 K range.
+pub fn kelvin_tint_gains(kelvin: f32, tint: f32) -> [f32; 3] {
+    let kelvin = if kelvin.is_finite() {
+        kelvin.clamp(2000., 15000.)
+    } else {
+        5600.
+    };
+    let tint = if tint.is_finite() {
+        tint.clamp(-100., 100.)
+    } else {
+        0.
+    };
+    let k = (kelvin - 5600.) / 5600.;
+    let r = (1. + k * WB_R_SLOPE).max(0.2);
+    let b = (1. - k * WB_B_SLOPE).max(0.2);
+    let g = (1. - (tint / 100.) * WB_G_SLOPE).max(0.2);
+    let norm = (0.2126 * r + 0.7152 * g + 0.0722 * b).max(1e-4);
+    [r / norm, g / norm, b / norm]
+}
+
+/// Compute `(kelvin, tint)` that neutralizes a sampled sRGB color `[r, g, b]` to gray.
+pub(crate) fn white_balance_from_srgb(srgb: [f32; 3]) -> (f32, f32) {
+    if !srgb.iter().all(|c| c.is_finite()) {
+        return (5600.0, 0.0);
+    }
+    let lr = srgb_channel_to_linear(srgb[0]).max(0.02);
+    let lg = srgb_channel_to_linear(srgb[1]).max(0.02);
+    let lb = srgb_channel_to_linear(srgb[2]).max(0.02);
+    let target_rb = (lb / lr).clamp(0.25, 4.0);
+    let k_min = (2000.0 - 5600.0) / 5600.0;
+    let k_max = (15000.0 - 5600.0) / 5600.0;
+    let k = ((target_rb - 1.0) / (WB_R_SLOPE + WB_B_SLOPE * target_rb)).clamp(k_min, k_max);
+    let kelvin = (5600.0 * (1.0 + k)).clamp(2000.0, 15000.0);
+    let r_gain = (1.0 + k * WB_R_SLOPE).max(0.2);
+    let b_gain = (1.0 - k * WB_B_SLOPE).max(0.2);
+    let g_target = 0.5 * (lr * r_gain + lb * b_gain) / lg;
+    let tint = ((1.0 - g_target) / WB_G_SLOPE * 100.0).clamp(-100.0, 100.0);
+    (kelvin, tint)
 }

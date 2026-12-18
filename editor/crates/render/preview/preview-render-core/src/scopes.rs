@@ -50,10 +50,13 @@ pub enum Mode {
     Spectrum,
     StereoWaveform,
     Console,
+    Vectorscope,
+    Histogram,
+    Cie,
 }
 
 impl Mode {
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 10] = [
         Self::Selection,
         Self::Console,
         Self::Spectrogram,
@@ -61,6 +64,9 @@ impl Mode {
         Self::StereoWaveform,
         Self::Waveform,
         Self::Parade,
+        Self::Vectorscope,
+        Self::Histogram,
+        Self::Cie,
     ];
 
     pub fn label(self, context: Option<Context>) -> Option<&'static str> {
@@ -71,6 +77,9 @@ impl Mode {
             Self::StereoWaveform => Some("Stereo Waveform"),
             Self::Waveform => Some("Waveform"),
             Self::Parade => Some("RGB Parade"),
+            Self::Vectorscope => Some("Vectorscope"),
+            Self::Histogram => Some("Histogram"),
+            Self::Cie => Some("CIE Chromaticity"),
             Self::Console => Some("Console"),
         }
     }
@@ -83,6 +92,9 @@ impl Mode {
         match self {
             Self::Waveform => Some(RgbMode::Waveform),
             Self::Parade => Some(RgbMode::Parade),
+            Self::Vectorscope => Some(RgbMode::Vectorscope),
+            Self::Histogram => Some(RgbMode::Histogram),
+            Self::Cie => Some(RgbMode::Cie),
             _ => None,
         }
     }

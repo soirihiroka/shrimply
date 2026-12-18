@@ -2270,7 +2270,7 @@ fn draw_scroll_content(
     let grading_range = layout(
         show_grading,
         if show_grading {
-            grading.height(&ui.theme, content_width)
+            grading.height(&ui.theme, &mut ui.controls.animating, content_width)
         } else {
             0.0
         },
@@ -3032,10 +3032,12 @@ impl App {
                     }
                     self.state.controls.focus(Some(action));
                 } else if let Action::Grading(inner) = action
-                    && self
-                        .state
-                        .grading
-                        .press(inner, point, self.modifiers.shift_key())
+                    && self.state.grading.press(
+                        inner,
+                        point,
+                        self.modifiers.shift_key(),
+                        &mut self.state.status,
+                    )
                 {
                 } else if let Some(value) = self.state.controls.drag_slider(point, false, 0.1) {
                     self.state.apply_slider(action, value);
@@ -3357,6 +3359,12 @@ impl ApplicationHandler<HostEvent> for App {
                         } else {
                             self.handle_dispatch(dispatch);
                         }
+                        return;
+                    }
+                    if self.state.grading.state.picking_white_balance {
+                        self.state.grading.state.picking_white_balance = false;
+                        self.state.status = "White Balance Picker · Cancelled".into();
+                        self.request_redraw();
                         return;
                     }
                     if glass_search && !self.state.search.text().is_empty() {

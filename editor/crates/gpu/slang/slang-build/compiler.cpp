@@ -20,6 +20,7 @@ struct CompileRequest
 {
     const char* directory;
     const char* shared_modules;
+    const char* generated_modules;
     const char* module;
     Target target;
     const char* code_path;
@@ -236,7 +237,7 @@ static int compile(const CompileRequest& request)
         return 1;
 
     const std::string module_path = std::string(request.directory) + "/modules";
-    const char* search_paths[] = {request.directory, module_path.c_str(), request.shared_modules};
+    const char* search_paths[] = {request.directory, module_path.c_str(), request.shared_modules, request.generated_modules};
     std::vector<slang::CompilerOptionEntry> options;
     const auto option = [&](slang::CompilerOptionName name, int value) {
         slang::CompilerOptionEntry entry = {};

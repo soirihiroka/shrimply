@@ -44,6 +44,7 @@ pub enum ControlKind {
     InfoLoading,
     Action,
     ParametricEq,
+    ColorGrading,
 }
 
 impl ControlKind {

@@ -2,7 +2,7 @@ use sha2::{Digest, Sha256};
 use std::{
     env, fs,
     io::{BufRead, BufReader},
-    path::PathBuf,
+    path::{Path, PathBuf},
     process::Command,
 };
 
@@ -200,4 +200,90 @@ fn main() {
     let status = command.status().expect("build Slang C++ API bridge");
     assert!(status.success(), "build Slang C++ API bridge: {status}");
     println!("cargo:rustc-env=SHRIMPLY_SLANG_API={}", bridge.display());
+    generate_adw_slang(&output);
+}
+
+fn parse_hex_rgb(raw: &str, name: &str) -> u32 {
+    let hex = raw
+        .trim()
+        .strip_prefix("0x")
+        .unwrap_or_else(|| panic!("{name}: expected 0xRRGGBB hex literal, got {raw:?}"));
+    let value = u32::from_str_radix(hex, 16)
+        .unwrap_or_else(|err| panic!("{name}: invalid hex RGB {raw:?}: {err}"));
+    assert!(
+        value <= 0xff_ffff,
+        "{name}: RGB value out of range: {value:#x}"
+    );
+    value
+}
+
+fn generate_adw_slang(output: &Path) {
+    let adw_toml = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../../../../core/crates/panko/src/adw.toml")
+        .canonicalize()
+        .expect("resolve core/crates/panko/src/adw.toml");
+    println!("cargo:rerun-if-changed={}", adw_toml.display());
+    let contents = fs::read_to_string(&adw_toml).expect("read core/crates/panko/src/adw.toml");
+
+    let mut entries = Vec::new();
+    for raw_line in contents.lines() {
+        let line = raw_line.split('#').next().unwrap_or("").trim();
+        if line.is_empty() {
+            continue;
+        }
+        let (name, value) = line
+            .split_once('=')
+            .unwrap_or_else(|| panic!("invalid adw.toml entry: {line:?}"));
+        let name = name.trim();
+        let value = value.trim();
+        assert!(
+            !name.is_empty()
+                && !name.as_bytes()[0].is_ascii_digit()
+                && name
+                    .bytes()
+                    .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_'),
+            "{name}: invalid constant identifier"
+        );
+        let (rgb, alpha) =
+            if let Some(inner) = value.strip_prefix('[').and_then(|v| v.strip_suffix(']')) {
+                let (rgb_part, alpha_part) = inner
+                    .split_once(',')
+                    .unwrap_or_else(|| panic!("{name}: expected [0xRRGGBB, alpha]"));
+                let alpha: f32 = alpha_part
+                    .trim()
+                    .parse()
+                    .unwrap_or_else(|err| panic!("{name}: invalid alpha: {err}"));
+                assert!(
+                    alpha.is_finite() && (0.0..=1.0).contains(&alpha),
+                    "{name}: alpha out of range: {alpha}"
+                );
+                (parse_hex_rgb(rgb_part, name), alpha)
+            } else {
+                (parse_hex_rgb(value, name), 1.0_f32)
+            };
+        entries.push((name.to_owned(), rgb, alpha));
+    }
+    entries.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+
+    let mut slang = String::from(
+        "// Auto-generated from core/crates/panko/src/adw.toml by shrimply-slang-build.\nnamespace adw {\n",
+    );
+    for (name, rgb, alpha) in entries {
+        let r = ((rgb >> 16) & 0xff) as f32 / 255.0;
+        let g = ((rgb >> 8) & 0xff) as f32 / 255.0;
+        let b = (rgb & 0xff) as f32 / 255.0;
+        slang.push_str(&format!(
+            "static const float4 {name} = float4({r:.6}f, {g:.6}f, {b:.6}f, {alpha:.6}f);\n"
+        ));
+    }
+    slang.push_str("}\n");
+
+    let generated_dir = output.join("generated_modules");
+    fs::create_dir_all(&generated_dir).expect("create generated Slang modules directory");
+    fs::write(generated_dir.join("adw.slang"), slang).expect("write generated adw.slang");
+    println!(
+        "cargo:rustc-env=SHRIMPLY_SLANG_GENERATED_MODULES={}",
+        generated_dir.display()
+    );
+    println!("cargo:rustc-env=SHRIMPLY_ADW_TOML={}", adw_toml.display());
 }

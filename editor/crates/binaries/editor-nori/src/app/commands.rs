@@ -263,6 +263,9 @@ impl App {
             | Action::Graph(_)
             | Action::EqPlot(_)
             | Action::EqBand(..) => self.ui.controls.focus(Some(action)),
+            Action::ColorGrading(index, inner) => {
+                self.activate_color_grading(index, inner)?;
+            }
             Action::Picker(action) => {
                 if let Some(dialog) = &mut self.ui.dialog
                     && !matches!(action, PickerAction::Adjust(_))

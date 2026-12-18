@@ -16,7 +16,7 @@ float3 wheel_hue(float2 dir) {
 
 float4 material(SurfaceInput input) {
     // param(0): surface neutral color (rgb, dark_flag)
-    // param(1): border color (rgba)
+    // param(1): border / rim color (rgba)
     // param(2): (hover_amount, pressed_amount, disabled_flag, 0.0)
     let surface = param(0u);
     let border = param(1u);
@@ -38,45 +38,28 @@ float4 material(SurfaceInput input) {
     let dir = r > 1e-4 ? (p / r) : float2(1.0, 0.0);
     let hue = wheel_hue(dir);
 
-    // Subtle interior chroma field + vivid outer hue reference ring.
-    let ring_inner = 0.87;
-    let ring_mask = smoothstep(ring_inner - px * 1.4, ring_inner + px * 1.4, r);
-    let field_r = saturate(r / ring_inner);
-    let chroma_curve = pow(field_r, 1.25);
+    // Final Cut Pro style outer-rim halo: keep the center cleanly matched to the
+    // card surface so fine adjustments stay crisp and luminous, fading color in near the rim.
+    let edge = smoothstep(0.56, 1.0, r);
+    let bloom = edge * edge * saturate((dark ? 0.92 : 0.86) + state.x * 0.04 + state.y * 0.04);
+    var rgb = lerp(surface.rgb, hue, bloom);
 
-    let center_bg = surface.rgb;
-    let field_tint = lerp(hue, float3(0.5), dark ? 0.12 : 0.18);
-    let field_strength = (dark ? 0.52 : 0.42) + state.x * 0.06 + state.y * 0.06;
-    let field_rgb = lerp(center_bg, field_tint, chroma_curve * field_strength);
-
-    // Outer hue ring stays saturated and luminous so color direction is clear.
-    let ring_rgb = lerp(hue, float3(dark ? 0.16 : 0.92), dark ? 0.18 : 0.14);
-    var rgb = lerp(field_rgb, ring_rgb, ring_mask);
-
-    // Subtle concentric calibration rings (35% and 70% of control field) + crosshairs.
+    // Delicate faded center crosshair hairlines.
     let guide_ink = float3(dark ? 1.0 : 0.0);
-    let guide_alpha = (dark ? 0.13 : 0.10) * (1.0 - ring_mask);
-    let ring_w = max(px * 0.9, 0.008);
-    let g1 = 1.0 - smoothstep(ring_w * 0.5, ring_w * 1.6, abs(field_r - 0.35));
-    let g2 = 1.0 - smoothstep(ring_w * 0.5, ring_w * 1.6, abs(field_r - 0.70));
-    let cross_x = 1.0 - smoothstep(ring_w * 0.5, ring_w * 1.5, abs(p.x));
-    let cross_y = 1.0 - smoothstep(ring_w * 0.5, ring_w * 1.5, abs(p.y));
-    let cross_fade = smoothstep(0.04, 0.14, field_r) * (1.0 - smoothstep(0.92, 1.0, field_r));
-    let guides = max(max(g1, g2) * 0.85, max(cross_x, cross_y) * cross_fade * 0.75);
-    rgb = lerp(rgb, guide_ink, guides * guide_alpha);
+    let line_w = max(px * 0.9, 0.007);
+    let cx = 1.0 - smoothstep(line_w * 0.4, line_w * 1.5, abs(p.x));
+    let cy = 1.0 - smoothstep(line_w * 0.4, line_w * 1.5, abs(p.y));
+    let cross_fade = smoothstep(0.14, 0.34, r) * (1.0 - smoothstep(0.72, 0.94, r));
+    rgb = lerp(rgb, guide_ink, max(cx, cy) * cross_fade * (dark ? 0.18 : 0.13));
 
-    // Subtle inner rim separator between field and hue ring.
-    let inner_rim = 1.0 - smoothstep(ring_w * 0.5, ring_w * 1.6, abs(r - ring_inner));
-    rgb = lerp(rgb, guide_ink, inner_rim * (dark ? 0.18 : 0.14));
-
-    // Crisp outer border stroke.
-    let border_w = max(px * 1.25, 0.012);
-    let outer_rim = smoothstep(1.0 - border_w * 2.0, 1.0 - border_w * 0.4, r);
-    rgb = lerp(rgb, border.rgb, outer_rim * border.a);
+    // Crisp outer rim stroke (transparent on Adwaita unless focused).
+    let border_w = max(px * 1.25, 0.011);
+    let rim = smoothstep(1.0 - border_w * 1.9, 1.0 - border_w * 0.35, r);
+    rgb = lerp(rgb, border.rgb, rim * border.a);
 
     if (state.z > 0.5) {
         let luma = dot(rgb, float3(0.2126, 0.7152, 0.0722));
-        rgb = lerp(rgb, float3(luma), 0.65);
+        rgb = lerp(rgb, float3(luma), 0.72);
     }
 
     return float4(rgb, outer_alpha);

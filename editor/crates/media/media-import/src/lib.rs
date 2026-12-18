@@ -1002,30 +1002,44 @@ pub fn modifiers_for_import(info: &MediaInfo) -> Vec<VisualModifier> {
         if !braw && !extension.eq_ignore_ascii_case("r3d") {
             return Vec::new();
         }
-        let mut grade = ColorGradingModifier::default();
+        let mut modifiers = Vec::new();
         // RED and Blackmagic sidecars are developed by their SDKs.
         if braw
             && !ika::video::braw_uses_sdk_sidecar(&info.snapshot)
             && let Ok(mut reader) = info.snapshot.open_reader()
         {
             use ika::compositing::grading::{BrawInputTransform, read_braw_input_transform};
+            use shrimply_visual_modifiers::color_grading::{
+                ColorSpaceTransformModifier, LutModifier,
+            };
 
             match read_braw_input_transform(&mut reader) {
-                Ok(BrawInputTransform::Embedded) => grade.use_embedded_braw_lut = true,
+                Ok(BrawInputTransform::Embedded) => {
+                    let mut lut = LutModifier::default();
+                    lut.use_embedded_braw_lut = true;
+                    modifiers.push(VisualModifier::new(ModifierEffect::raster(
+                        RasterModifierEffect::Lut(lut),
+                    )));
+                }
                 Ok(BrawInputTransform::Convert { transfer, gamut }) => {
-                    grade.input_transfer = transfer;
-                    grade.input_gamut = gamut;
-                    grade.output_transfer = match transfer {
+                    let mut cst = ColorSpaceTransformModifier::default();
+                    cst.input_transfer = transfer;
+                    cst.input_gamut = gamut;
+                    cst.output_transfer = match transfer {
                         ColorGradingTransfer::Rec709 => transfer,
                         _ => ColorGradingTransfer::BmdExtendedVideo,
                     };
+                    modifiers.push(VisualModifier::new(ModifierEffect::raster(
+                        RasterModifierEffect::ColorSpaceTransform(cst),
+                    )));
                 }
                 _ => {}
             }
         }
-        return vec![VisualModifier::new(ModifierEffect::raster(
-            RasterModifierEffect::ColorGrading(Box::new(grade)),
-        ))];
+        modifiers.push(VisualModifier::new(ModifierEffect::raster(
+            RasterModifierEffect::ColorGrading(Box::new(ColorGradingModifier::default())),
+        )));
+        return modifiers;
     }
     if info.visual_kind != Some(VisualMediaKind::Obj) {
         return Vec::new();

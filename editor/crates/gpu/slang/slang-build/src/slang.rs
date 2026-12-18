@@ -28,6 +28,7 @@ pub enum Target {
 struct CompileRequest {
     directory: *const c_char,
     shared_modules: *const c_char,
+    generated_modules: *const c_char,
     module: *const c_char,
     target: Target,
     code_path: *const c_char,
@@ -74,6 +75,7 @@ impl Compiler {
                 );
             }
         }
+        println!("cargo:rerun-if-changed={}", crate::ADW_TOML);
         println!("cargo:rerun-if-changed={}", crate::LIBRARY_DIR);
         // Load the bridge built with this crate; it links the pinned Slang C++ API.
         #[cfg(windows)]
@@ -159,6 +161,7 @@ impl Compiler {
         let strings = [
             self.directory.as_path(),
             Path::new(crate::SHARED_SHADER_MODULES),
+            Path::new(crate::GENERATED_SHADER_MODULES),
             Path::new(module),
             &code,
             &reflection,
@@ -170,6 +173,7 @@ impl Compiler {
         let [
             directory,
             shared_modules,
+            generated_modules,
             module_name,
             code_path,
             reflection_path,
@@ -183,6 +187,7 @@ impl Compiler {
         let request = CompileRequest {
             directory: directory.as_ptr(),
             shared_modules: shared_modules.as_ptr(),
+            generated_modules: generated_modules.as_ptr(),
             module: module_name.as_ptr(),
             target,
             code_path: code_path.as_ptr(),

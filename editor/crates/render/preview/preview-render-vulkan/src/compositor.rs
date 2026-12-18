@@ -125,7 +125,7 @@ fn layer_dependencies<'a>(
                         deps.push(edge);
                     }
                 }
-                Operation::ColorGrading(spec) => {
+                Operation::Lut(spec) => {
                     if let Some(lut) = &spec.lut
                         && !compositor.sources.has_lut(lut)
                     {

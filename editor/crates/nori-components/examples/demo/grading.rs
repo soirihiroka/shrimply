@@ -24,7 +24,7 @@ impl PreviewWidth {
 
     pub const fn label(self) -> &'static str {
         match self {
-            Self::Card => "Card · 340px",
+            Self::Card => "Card · 360px",
             Self::Medium => "Medium · 480px",
             Self::Wide => "Wide · 680px",
         }
@@ -32,7 +32,7 @@ impl PreviewWidth {
 
     pub const fn max_width(self) -> f32 {
         match self {
-            Self::Card => 340.0,
+            Self::Card => 360.0,
             Self::Medium => 480.0,
             Self::Wide => 680.0,
         }
@@ -42,10 +42,11 @@ impl PreviewWidth {
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub(super) enum GradingDemoAction {
     Control(GradingAction),
+    ToggleCard,
     Width(PreviewWidth),
     Preset(usize),
     ToggleSplit,
-    SplitWipe,
+    PreviewInteract,
 }
 
 pub(super) struct Preset {
@@ -96,6 +97,7 @@ pub(super) const PRESETS: &[Preset] = &[
             shadows: -0.18,
             highlights: -0.28,
             saturation: 0.78,
+            lift_saturation: 0.7,
             lift: [0.03, 0.04, 0.06],
             gamma: [0.95, 0.98, 1.04],
             gain: [0.96, 0.98, 1.02],
@@ -120,10 +122,13 @@ pub(super) const PRESETS: &[Preset] = &[
 pub(super) struct GradingDemo {
     pub state: ColorGradingState,
     pub values: ColorGradingValues,
+    pub card_open: bool,
+    pub card_reveal: Revealer,
     pub width: PreviewWidth,
     pub split: bool,
     pub split_pos: f32,
     preview_rect: Option<Rect>,
+    suppress_preview_drag: bool,
     base_scene: Vec<[f32; 3]>,
     cached: Option<(ColorGradingValues, bool, bool, u32, Bitmap)>,
 }
@@ -133,10 +138,13 @@ impl Default for GradingDemo {
         Self {
             state: ColorGradingState::new(),
             values: ColorGradingValues::default(),
-            width: PreviewWidth::Wide,
+            card_open: true,
+            card_reveal: Revealer::new(true),
+            width: PreviewWidth::Card,
             split: true,
             split_pos: 0.5,
             preview_rect: None,
+            suppress_preview_drag: false,
             base_scene: build_reference_scene(),
             cached: None,
         }
@@ -148,11 +156,42 @@ impl GradingDemo {
         (available_width * 0.42).clamp(150.0, 224.0)
     }
 
-    pub fn height(&self, theme: &impl Theme, available_width: f32) -> f32 {
+    fn card_suffix_width(theme: &impl Theme) -> f32 {
+        let switch_w = theme
+            .switch_style(nori_theme::ButtonState::default())
+            .size()
+            .x;
+        // Enable Switch + 4px gap + 34px Eyedropper toggle + 4px gap + 34px Reset button
+        // (exact inspector.rs header_width formula: toggle + button_toggle + reset)
+        switch_w + 4.0 + 34.0 + 4.0 + 34.0
+    }
+
+    fn modifier_card_height(&self, theme: &impl Theme, card_w: f32, reveal: f32) -> f32 {
+        let expander = Expander::new(card_w, Self::card_suffix_width(theme));
+        let body_w = Expander::body_width(card_w);
+        let body_h = 8.0 + self.state.height(theme, body_w);
+        expander.header_height() + (body_h * reveal).round()
+    }
+
+    pub fn height(
+        &mut self,
+        theme: &impl Theme,
+        animating: &mut bool,
+        available_width: f32,
+    ) -> f32 {
         let card_w = self.width.max_width().min(available_width);
         let preview_h = Self::preview_height(available_width);
-        // Header + width switcher + preview + presets + component
-        24.0 + 32.0 + 12.0 + preview_h + 12.0 + 32.0 + 14.0 + self.state.height(theme, card_w)
+        let control_h = ColorGradingState::control_height(theme);
+        let reveal =
+            self.card_reveal
+                .progress(animating, self.card_open, Duration::from_millis(180));
+        24.0 + control_h
+            + 12.0
+            + preview_h
+            + 12.0
+            + control_h
+            + 14.0
+            + self.modifier_card_height(theme, card_w, reveal)
     }
 
     pub fn activate(&mut self, action: GradingDemoAction) -> Option<String> {
@@ -161,6 +200,13 @@ impl GradingDemo {
                 self.state.activate(&mut self.values, inner);
                 Some(match inner {
                     GradingAction::Tab(t) => format!("Color Grading · {}", t.title()),
+                    GradingAction::ToggleWhiteBalancePicker => {
+                        if self.state.picking_white_balance {
+                            "White Balance Picker · Click any neutral point on the preview".into()
+                        } else {
+                            "Color Grading".into()
+                        }
+                    }
                     GradingAction::ToggleBypass => {
                         if self.state.bypassed {
                             "Color Grading · Bypassed".into()
@@ -172,6 +218,14 @@ impl GradingDemo {
                     _ => "Color Grading".into(),
                 })
             }
+            GradingDemoAction::ToggleCard => {
+                self.card_open = !self.card_open;
+                Some(if self.card_open {
+                    "Color grading card expanded".into()
+                } else {
+                    "Color grading card collapsed".into()
+                })
+            }
             GradingDemoAction::Width(w) => {
                 self.width = w;
                 Some(format!("Color Grading · {}", w.label()))
@@ -180,6 +234,7 @@ impl GradingDemo {
                 if let Some(preset) = PRESETS.get(idx) {
                     self.values = (preset.values)();
                     self.state.bypassed = false;
+                    self.state.picking_white_balance = false;
                     Some(format!("Preset: {}", preset.name))
                 } else {
                     None
@@ -193,16 +248,38 @@ impl GradingDemo {
                     "Preview · Full Graded".into()
                 })
             }
-            GradingDemoAction::SplitWipe => None,
+            GradingDemoAction::PreviewInteract => None,
         }
     }
 
-    pub fn press(&mut self, action: GradingDemoAction, point: Vec2, shift: bool) -> bool {
+    pub fn press(
+        &mut self,
+        action: GradingDemoAction,
+        point: Vec2,
+        shift: bool,
+        status: &mut String,
+    ) -> bool {
         match action {
             GradingDemoAction::Control(inner) => {
                 self.state.press(&mut self.values, inner, point, shift)
             }
-            GradingDemoAction::SplitWipe => self.drag_split(point),
+            GradingDemoAction::PreviewInteract => {
+                if self.state.picking_white_balance {
+                    self.suppress_preview_drag = true;
+                    if let Some(rgb) = self.sample_scene_at(point) {
+                        self.values.apply_white_balance_sample(rgb);
+                        self.state.picking_white_balance = false;
+                        self.state.bypassed = false;
+                        *status = format!(
+                            "White balance: {:.0} K · Tint {:+.1}",
+                            self.values.kelvin, self.values.tint
+                        );
+                    }
+                    true
+                } else {
+                    self.drag_split(point)
+                }
+            }
             _ => false,
         }
     }
@@ -212,12 +289,19 @@ impl GradingDemo {
             GradingDemoAction::Control(inner) => {
                 self.state.drag(&mut self.values, inner, point, shift)
             }
-            GradingDemoAction::SplitWipe => self.drag_split(point),
+            GradingDemoAction::PreviewInteract => {
+                if self.state.picking_white_balance || self.suppress_preview_drag {
+                    true
+                } else {
+                    self.drag_split(point)
+                }
+            }
             _ => false,
         }
     }
 
     pub fn release(&mut self) {
+        self.suppress_preview_drag = false;
         self.state.release();
     }
 
@@ -246,6 +330,15 @@ impl GradingDemo {
         }
     }
 
+    fn sample_scene_at(&self, point: Vec2) -> Option<[f32; 3]> {
+        let rect = self.preview_rect?;
+        let u = ((point.x - rect.left()) / rect.width().max(1.0)).clamp(0.0, 1.0);
+        let v = ((point.y - rect.top()) / rect.height().max(1.0)).clamp(0.0, 1.0);
+        let px = ((u * (PREVIEW_W - 1) as f32).round() as u32).min(PREVIEW_W - 1);
+        let py = ((v * (PREVIEW_H - 1) as f32).round() as u32).min(PREVIEW_H - 1);
+        Some(self.base_scene[(py * PREVIEW_W + px) as usize])
+    }
+
     fn drag_split(&mut self, point: Vec2) -> bool {
         let Some(rect) = self.preview_rect else {
             return false;
@@ -259,13 +352,14 @@ impl GradingDemo {
 
     fn preview_bitmap(&mut self) -> &Bitmap {
         let split_quant = (self.split_pos * PREVIEW_W as f32).round() as u32;
+        let bypassed_or_picking = self.state.bypassed || self.state.picking_white_balance;
         let hit = self.cached.as_ref().is_some_and(|(v, b, s, q, _)| {
-            *v == self.values && *b == self.state.bypassed && *s == self.split && *q == split_quant
+            *v == self.values && *b == bypassed_or_picking && *s == self.split && *q == split_quant
         });
         if !hit {
             let mut pixels = vec![0u8; (PREVIEW_W * PREVIEW_H * 4) as usize];
-            let wb = kelvin_tint_gains(self.values.kelvin, self.values.tint);
-            let active = !self.state.bypassed;
+            let wb = self.values.wb_gains();
+            let active = !bypassed_or_picking;
             for y in 0..PREVIEW_H {
                 for x in 0..PREVIEW_W {
                     let i = (y * PREVIEW_W + x) as usize;
@@ -286,7 +380,7 @@ impl GradingDemo {
             let bitmap = Bitmap::new([PREVIEW_W, PREVIEW_H], pixels).expect("valid preview bitmap");
             self.cached = Some((
                 self.values,
-                self.state.bypassed,
+                bypassed_or_picking,
                 self.split,
                 split_quant,
                 bitmap,
@@ -304,18 +398,26 @@ impl GradingDemo {
     ) {
         let colors = ui.colors();
         let muted = colors.foreground.alpha_multiply(colors.dim_opacity);
+        let control_h = ColorGradingState::control_height(&ui.theme);
 
-        // Section heading + width simulator toggle
         ui.draw(
-            Label::new("Color Grading · Drag wheels, hold Shift for fine, double-click to reset")
-                .font(FontId::supporting().semibold())
-                .color(muted),
+            Label::new(if self.state.picking_white_balance {
+                "White Balance Picker active · Click any neutral pixel in the preview (Esc to cancel)"
+            } else {
+                "Color Grading · Drag wheels or curved arcs · Hold Shift for fine · Double-click to reset"
+            })
+            .font(FontId::supporting().semibold())
+            .color(if self.state.picking_white_balance {
+                colors.primary
+            } else {
+                muted
+            }),
             Rect::from_xywh(x0, y, content_width, 20.0),
         );
         y += 24.0;
 
         let split_btn_w = 88.0;
-        let width_bar_w = (content_width - split_btn_w - 8.0).max(160.0);
+        let width_bar_w = (content_width - split_btn_w - 8.0).max(0.0);
         ui.draw(
             ToggleGroup::new(
                 PreviewWidth::ALL.into_iter().map(|w| {
@@ -327,7 +429,7 @@ impl GradingDemo {
                 self.width.index(),
             )
             .tabs(),
-            Rect::from_xywh(x0, y, width_bar_w, 32.0),
+            Rect::from_xywh(x0, y, width_bar_w, control_h),
         );
         ui.draw(
             Button::new(
@@ -339,24 +441,35 @@ impl GradingDemo {
             } else {
                 ButtonStyle::SURFACE
             })
+            .selected(self.split)
             .leading(Icon::new("view-dual-symbolic")),
-            Rect::from_xywh(x0 + content_width - split_btn_w, y, split_btn_w, 32.0),
+            Rect::from_xywh(x0 + content_width - split_btn_w, y, split_btn_w, control_h),
         );
-        y += 44.0;
+        y += control_h + 12.0;
 
-        // Live GPU-composited graded preview frame with interactive Before/After wipe
+        // Live graded reference frame with interactive Before/After wipe & White Balance picker loupe
         let preview_h = Self::preview_height(content_width);
         let preview_rect = Rect::from_xywh(x0, y, content_width, preview_h);
         self.preview_rect = Some(ui.surface_bounds(preview_rect));
         let split = self.split;
         let split_pos = self.split_pos;
         let bypassed = self.state.bypassed;
+        let picking = self.state.picking_white_balance;
+        let hovered_sample = picking
+            .then_some(ui.pointer.position)
+            .flatten()
+            .filter(|&p| self.preview_rect.is_some_and(|r| r.contains(p)))
+            .and_then(|p| self.sample_scene_at(p).map(|rgb| (p, rgb)));
         let bitmap = self.preview_bitmap().clone();
 
         ui.interactive_control(
             (
-                Action::Grading(GradingDemoAction::SplitWipe),
-                "Graded preview (drag to compare before and after)",
+                Action::Grading(GradingDemoAction::PreviewInteract),
+                if picking {
+                    "Click a neutral area to pick white balance"
+                } else {
+                    "Graded preview (drag to compare before and after)"
+                },
                 Role::Slider,
             ),
             preview_rect,
@@ -369,7 +482,7 @@ impl GradingDemo {
                     ui.painter
                         .canvas()
                         .image(ika_rect(preview_rect), &bitmap, 1.0);
-                    if split && !bypassed {
+                    if split && !bypassed && !picking {
                         let sx = preview_rect.left() + preview_rect.width() * split_pos;
                         ui.painter.line_segment(
                             [
@@ -387,7 +500,26 @@ impl GradingDemo {
                         ui.painter
                             .circle_stroke(handle, 10.0, Stroke::new(1.5, Color::WHITE));
                     }
-                    // Subtle corner pill badges
+
+                    // White-balance eyedropper loupe over the hovered pixel
+                    if let Some((surf_pt, rgb)) = hovered_sample {
+                        let surf_rect = ui.surface_bounds(preview_rect);
+                        let local_pt = preview_rect.min + (surf_pt - surf_rect.min);
+                        let sample_color = Color::new(rgb[0], rgb[1], rgb[2], 1.0);
+                        ui.painter.circle_filled(
+                            local_pt + vec2(0.0, 1.5),
+                            15.0,
+                            Color::<f32>::BLACK.alpha_multiply(0.35),
+                        );
+                        ui.painter.circle_filled(local_pt, 14.0, sample_color);
+                        ui.painter
+                            .circle_stroke(local_pt, 14.0, Stroke::new(2.5, Color::WHITE));
+                        ui.painter
+                            .circle_stroke(local_pt, 16.0, Stroke::new(1.5, colors.primary));
+                        // Tiny center crosshair dot
+                        ui.painter.circle_filled(local_pt, 2.0, Color::WHITE);
+                    }
+
                     let badge =
                         |ui: &Frame<'_, Action, ResolvedTheme>, text: &str, align_right: bool| {
                             let font = FontId::supporting().semibold();
@@ -411,7 +543,9 @@ impl GradingDemo {
                                 Color::WHITE,
                             );
                         };
-                    if bypassed {
+                    if picking {
+                        badge(ui, "White Balance Picker · Click Neutral", false);
+                    } else if bypassed {
                         badge(ui, "Bypassed · Original", false);
                     } else if split {
                         badge(ui, "Before", false);
@@ -420,39 +554,115 @@ impl GradingDemo {
                         badge(ui, "Graded", false);
                     }
                 });
-                ui.painter
-                    .rect_stroke(preview_rect, radius, Stroke::new(1.0, colors.border));
+                if picking {
+                    ui.painter
+                        .rect_stroke(preview_rect, radius, Stroke::new(2.0, colors.primary));
+                }
             },
         );
         y += preview_h + 12.0;
 
-        // Preset buttons strip
+        // Preset buttons strip (native theme styling)
         let gap = 6.0;
         let btn_w = (content_width - gap * (PRESETS.len() - 1) as f32) / PRESETS.len() as f32;
         for (idx, preset) in PRESETS.iter().enumerate() {
-            let slot = Rect::from_xywh(x0 + idx as f32 * (btn_w + gap), y, btn_w, 32.0);
+            let slot = Rect::from_xywh(x0 + idx as f32 * (btn_w + gap), y, btn_w, control_h);
             let active = self.values == (preset.values)();
             ui.draw(
-                Button::new(preset.name, Action::Grading(GradingDemoAction::Preset(idx))).style(
-                    if active {
+                Button::new(preset.name, Action::Grading(GradingDemoAction::Preset(idx)))
+                    .style(if active {
                         ButtonStyle::PRIMARY
                     } else {
                         ButtonStyle::SURFACE
-                    },
-                ),
+                    })
+                    .selected(active),
                 slot,
             );
         }
-        y += 46.0;
+        y += control_h + 14.0;
 
-        // The ColorGrading component itself at the selected simulated width
+        // Exact Shrimply Editor modifier card (`Expander` + Enable Switch + Reset Button + body)
         let card_w = self.width.max_width().min(content_width);
         let card_x = x0 + (content_width - card_w) * 0.5;
-        let card_h = self.state.height(&ui.theme, card_w);
+        let reveal = self.card_reveal.progress(
+            &mut ui.controls.animating,
+            self.card_open,
+            Duration::from_millis(180),
+        );
+        let switch_size = ui
+            .theme
+            .switch_style(nori_theme::ButtonState::default())
+            .size();
+        let suffix_w = Self::card_suffix_width(&ui.theme);
+        let expander = Expander::new(card_w, suffix_w);
+        let card_h = self.modifier_card_height(&ui.theme, card_w, reveal);
         let card_rect = Rect::from_xywh(card_x, y, card_w, card_h);
-        self.state.show(ui, card_rect, &self.values, |a| {
-            Action::Grading(GradingDemoAction::Control(a))
-        });
+        let enabled = !self.state.bypassed;
+        let neutral = self.values.is_neutral();
+        let picking_wb = self.state.picking_white_balance;
+        let body_h = self.state.height(&ui.theme, Expander::body_width(card_w));
+        expander.show(
+            ui,
+            card_rect,
+            Button::new(
+                "Color grading",
+                Action::Grading(GradingDemoAction::ToggleCard),
+            ),
+            self.card_open,
+            |ui, suffix| {
+                let sw_rect = Rect::from_xywh(
+                    suffix.left(),
+                    suffix.center().y - switch_size.y * 0.5,
+                    switch_size.x,
+                    switch_size.y,
+                );
+                ui.draw(
+                    Switch::new(
+                        "Enable color grading",
+                        Action::Grading(GradingDemoAction::Control(GradingAction::ToggleBypass)),
+                    )
+                    .checked(enabled),
+                    sw_rect,
+                );
+                let btn_top = suffix.center().y - 17.0;
+                let wb_rect =
+                    Rect::from_xywh(suffix.left() + switch_size.x + 4.0, btn_top, 34.0, 34.0);
+                ui.draw(
+                    Button::new(
+                        if picking_wb {
+                            "Cancel white balance picker"
+                        } else {
+                            "Pick white balance"
+                        },
+                        Action::Grading(GradingDemoAction::Control(
+                            GradingAction::ToggleWhiteBalancePicker,
+                        )),
+                    )
+                    .style(ButtonStyle::TEXT)
+                    .selected(picking_wb)
+                    .disabled(!enabled)
+                    .child(Icon::new("pipette-symbolic")),
+                    wb_rect,
+                );
+                let reset_rect = Rect::from_xywh(suffix.right() - 34.0, btn_top, 34.0, 34.0);
+                ui.draw(
+                    Button::new(
+                        "Reset",
+                        Action::Grading(GradingDemoAction::Control(GradingAction::ResetAll)),
+                    )
+                    .style(ButtonStyle::TEXT)
+                    .disabled(neutral)
+                    .child(Icon::new("edit-undo-symbolic")),
+                    reset_rect,
+                );
+            },
+            |ui, body| {
+                let inner = Rect::from_xywh(body.left(), body.top() + 4.0, body.width(), body_h);
+                self.state.show(ui, inner, &self.values, |a| {
+                    Action::Grading(GradingDemoAction::Control(a))
+                });
+            },
+        );
     }
 }
 
@@ -475,7 +685,6 @@ fn build_reference_scene() -> Vec<[f32; 3]> {
             let idx = (y * PREVIEW_W + x) as usize;
             let u = x as f32 / (PREVIEW_W - 1) as f32;
             if y >= scene_h {
-                // Bottom reference calibration strip
                 let v = (y - scene_h) as f32 / (PREVIEW_H - scene_h).max(1) as f32;
                 if v < 0.08 {
                     out[idx] = [0.08, 0.08, 0.09];
@@ -490,7 +699,6 @@ fn build_reference_scene() -> Vec<[f32; 3]> {
             }
 
             let v = y as f32 / (scene_h - 1).max(1) as f32;
-            // Sky-to-horizon-to-ocean backdrop
             let mut rgb = if v < 0.62 {
                 let t = (v / 0.62).powf(0.85);
                 let top = [0.16, 0.34, 0.64];
@@ -501,7 +709,6 @@ fn build_reference_scene() -> Vec<[f32; 3]> {
                 } else {
                     lerp3(mid, horizon, (t - 0.55) / 0.45)
                 };
-                // Soft sun glow on the upper-left
                 let sd = ((u - 0.24).powi(2) * 2.6 + (v - 0.28).powi(2) * 3.2).sqrt();
                 let glow = (-sd * 3.4).exp();
                 [
@@ -510,7 +717,6 @@ fn build_reference_scene() -> Vec<[f32; 3]> {
                     (sky[2] + glow * 0.16).min(1.0),
                 ]
             } else {
-                // Ocean + distant mountains + foreground foliage
                 let t = (v - 0.62) / 0.38;
                 let water = lerp3([0.14, 0.36, 0.44], [0.06, 0.14, 0.20], t);
                 let hill = 0.62
@@ -520,7 +726,6 @@ fn build_reference_scene() -> Vec<[f32; 3]> {
                 if v < hill + 0.06 && u > 0.42 {
                     lerp3([0.16, 0.28, 0.20], [0.09, 0.18, 0.13], t)
                 } else {
-                    // Warm sun reflection shimmer on water
                     let refl = (-((u - 0.24) * 7.5).powi(2)).exp() * (1.0 - t * 0.7) * 0.45;
                     [
                         (water[0] + refl * 1.0).min(1.0),
@@ -530,7 +735,6 @@ fn build_reference_scene() -> Vec<[f32; 3]> {
                 }
             };
 
-            // Warm key-lit skin-tone sphere (right-center) + dark slate cube shadow accent
             let cx = 0.68;
             let cy = 0.46;
             let aspect = PREVIEW_W as f32 / scene_h as f32;
@@ -552,7 +756,7 @@ fn build_reference_scene() -> Vec<[f32; 3]> {
                 let hz = lz + 1.0;
                 let hlen = (hx * hx + hy * hy + hz * hz).sqrt();
                 let spec = ((nx * hx + ny * hy + nz * hz) / hlen).max(0.0).powf(28.0);
-                let base = [0.80, 0.58, 0.46]; // Natural warm skin tone
+                let base = [0.80, 0.58, 0.46];
                 let shaded = [
                     base[0] * (0.14 + 0.90 * ndl) + 0.06 * bounce + 0.42 * spec,
                     base[1] * (0.14 + 0.86 * ndl) + 0.10 * bounce + 0.38 * spec,
@@ -606,16 +810,6 @@ fn linear_to_srgb(c: f32) -> f32 {
     }
 }
 
-/// Approximate white-balance relative RGB gains around 5600K + tint (-100..100).
-fn kelvin_tint_gains(kelvin: f32, tint: f32) -> [f32; 3] {
-    let k_shift = ((kelvin.clamp(2000.0, 15000.0) - 5600.0) / 5600.0).clamp(-0.65, 1.2);
-    let r = (1.0 + k_shift * 0.36).max(0.2);
-    let b = (1.0 - k_shift * 0.42).max(0.2);
-    let g = (1.0 - (tint / 100.0) * 0.30).max(0.2);
-    let norm = rec709_luma([r, g, b]).max(1e-4);
-    [r / norm, g / norm, b / norm]
-}
-
 fn rgb_to_hsv(rgb: [f32; 3]) -> [f32; 3] {
     let (r, g, b) = (rgb[0], rgb[1], rgb[2]);
     let max = r.max(g).max(b);
@@ -652,7 +846,7 @@ fn hsv_to_rgb(hsv: [f32; 3]) -> [f32; 3] {
     [r + m, g + m, b + m]
 }
 
-/// Evaluate Shrimply's `color.slang` grading pipeline on a single sRGB pixel.
+/// Evaluate Shrimply's `color.slang` grading pipeline + tonal saturation arcs on one sRGB pixel.
 fn grade_pixel(src: [f32; 3], v: &ColorGradingValues, wb: [f32; 3]) -> [f32; 3] {
     let exp_mul = 2.0_f32.powf(v.exposure.clamp(-10.0, 10.0));
     let mut lin = [
@@ -660,7 +854,6 @@ fn grade_pixel(src: [f32; 3], v: &ColorGradingValues, wb: [f32; 3]) -> [f32; 3] 
         srgb_to_linear(src[1]) * exp_mul * wb[1],
         srgb_to_linear(src[2]) * exp_mul * wb[2],
     ];
-    // Highlight recovery
     let hr = v.highlight_recovery.clamp(0.0, 1.0);
     if hr > 1e-4 {
         let hi = lin[0].max(lin[1]).max(lin[2]);
@@ -709,9 +902,15 @@ fn grade_pixel(src: [f32; 3], v: &ColorGradingValues, wb: [f32; 3]) -> [f32; 3] 
             rgb[c] = (rgb[c] + sh_amt * 0.35 * m * m * rgb[c]).clamp(0.0, 1.0);
         }
     }
-    let sat = v.saturation.clamp(0.0, 2.0);
+    // Global + per-range tonal saturation (Shadows / Midtones / Highlights curved arcs)
+    let luma = rec709_luma(rgb);
+    let sh_w = (1.0 - smoothstep(0.0, pivot, luma)).clamp(0.0, 1.0);
+    let hi_w = smoothstep(pivot, 1.0, luma).clamp(0.0, 1.0);
+    let mid_w = (1.0 - sh_w - hi_w).clamp(0.0, 1.0);
+    let tonal_sat =
+        v.lift_saturation * sh_w + v.gamma_saturation * mid_w + v.gain_saturation * hi_w;
+    let sat = (v.saturation * tonal_sat).clamp(0.0, 2.5);
     if (sat - 1.0).abs() > 1e-4 {
-        let luma = rec709_luma(rgb);
         for c in 0..3 {
             rgb[c] = (luma + (rgb[c] - luma) * sat).clamp(0.0, 1.0);
         }
@@ -722,7 +921,6 @@ fn grade_pixel(src: [f32; 3], v: &ColorGradingValues, wb: [f32; 3]) -> [f32; 3] 
         hsv[1] = (hsv[1] * (1.0 + v.vibrance * (1.0 - hsv[1]))).clamp(0.0, 1.0);
         rgb = hsv_to_rgb(hsv);
     }
-    // Qualifier + Mix (matches color.slang color_grade_finish)
     let mut weight = v.mix.clamp(0.0, 1.0);
     let hue_range = (v.hue_range / 360.0).clamp(0.0, 1.0);
     if weight < 1.0 || hue_range < 1.0 || v.luma_min > 0.0 || v.luma_max < 1.0 {
@@ -734,12 +932,12 @@ fn grade_pixel(src: [f32; 3], v: &ColorGradingValues, wb: [f32; 3]) -> [f32; 3] 
             weight *= (1.0 - smoothstep(radius * 0.8, radius.max(1e-4), dist))
                 * smoothstep(0.0, 0.02, hsv[1]);
         }
-        let luma = rec709_luma(src);
+        let src_luma = rec709_luma(src);
         if v.luma_min > 0.0 {
-            weight *= smoothstep(v.luma_min - 0.05, v.luma_min, luma);
+            weight *= smoothstep(v.luma_min - 0.05, v.luma_min, src_luma);
         }
         if v.luma_max < 1.0 {
-            weight *= 1.0 - smoothstep(v.luma_max, v.luma_max + 0.05, luma);
+            weight *= 1.0 - smoothstep(v.luma_max, v.luma_max + 0.05, src_luma);
         }
         rgb = lerp3(src, rgb, weight);
     }

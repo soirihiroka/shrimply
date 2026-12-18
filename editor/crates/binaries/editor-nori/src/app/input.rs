@@ -214,7 +214,7 @@ impl App {
         if self.drag_picker(position) {
             return;
         }
-        if self.drag_eq_band(position) {
+        if self.drag_eq_band(position) || self.drag_color_grading(position) {
             return;
         }
         if self.scrub_property(position.x) {
@@ -466,6 +466,7 @@ impl App {
         }
         self.finish_scrub(false);
         self.finish_eq_band(false);
+        self.finish_color_grading(false);
         self.ime(winit::event::Ime::Disabled);
         self.cancel_drag();
         self.ui.cancel_controls();
@@ -562,6 +563,7 @@ impl App {
         if primary
             && !press
             && (self.finish_eq_band(true)
+                || self.finish_color_grading(true)
                 || self.finish_scrub(true)
                 || self.drag_inspector(position, true))
         {
@@ -948,6 +950,9 @@ impl App {
                                 return;
                             }
                             match self.ui.controls.captured() {
+                                Some(Action::ColorGrading(index, inner)) => {
+                                    self.begin_color_grading_drag(index, inner, position);
+                                }
                                 Some(Action::EqBand(index, band)) => {
                                     let clicks = self.click_settings().click_count(
                                         &mut self.ui.last_press,
@@ -1114,6 +1119,11 @@ impl App {
             }
         } else if button != PointerButton::Secondary && press && layout.preview_contains(position) {
             self.pane_focus = Some(Pane::Preview);
+            if button == PointerButton::Primary
+                && self.sample_preview_white_balance(layout.preview, position)
+            {
+                return Dispatch::Handled;
+            }
             if button == PointerButton::Primary
                 && clicks == 2
                 && self.begin_preview_text_edit(layout.preview, position, false)
@@ -1917,6 +1927,22 @@ impl App {
             if key == Key::Escape {
                 self.finish_eq_band(false);
             }
+            return;
+        }
+        if matches!(self.ui.gesture, Gesture::ColorGrading(_)) {
+            if key == Key::Escape {
+                self.finish_color_grading(false);
+            }
+            return;
+        }
+        if key == Key::Escape
+            && let Screen::Editor(editor) = &mut self.screen
+            && let Some((_, modifier_id)) = editor.inspector_state.grading_wb_pick.take()
+        {
+            if let Some(state) = editor.inspector_state.grading_states.get_mut(&modifier_id) {
+                state.picking_white_balance = false;
+            }
+            editor.layers.inspector.invalidate();
             return;
         }
         let primary = modifiers.primary();

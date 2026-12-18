@@ -103,31 +103,18 @@ where
                     );
                 }
             }
-            let mut group = None;
+            let inner_r = (radius - padding).max(0.);
+            let mut prepared = Vec::with_capacity(count);
             for (index, (button, icon)) in self.items.enumerate() {
-                let slot = slots.get(index).copied().unwrap_or_else(|| slot_at(index));
                 let action = button.action;
                 let selected = index == self.selected;
                 let mut button = button.role(role).style(ButtonStyle::TEXT);
                 if let Some(style) = group_style {
-                    let r = (radius - padding).max(0.);
-                    if selected {
-                        if let Some(fill) = style.active {
-                            if ui.is_visible_padded(slot, 6.0) {
-                                ui.painter.offset_shadows(
-                                    slot,
-                                    r,
-                                    Color::<f32>::BLACK,
-                                    &[(0., 1., 3., 0.07), (0., 2., 6., 0.03)],
-                                );
-                                ui.painter.rect_filled(slot, r, fill);
-                            }
-                        } else {
-                            button = button.style(ButtonStyle::PRIMARY);
-                        }
+                    if selected && style.active.is_none() {
+                        button = button.style(ButtonStyle::PRIMARY);
                     }
                     button = button
-                        .radius(Radius::Fixed(r))
+                        .radius(Radius::Fixed(inner_r))
                         .font(FontId::body().semibold());
                 } else {
                     if connected {
@@ -135,8 +122,30 @@ where
                     }
                     button = button.selected(selected);
                 }
-                let content = button.leading(icon);
-                if self.tabs && content.preferred_width() <= width {
+                prepared.push((button.leading(icon), action, selected));
+            }
+            let show_labels = self.tabs
+                && prepared
+                    .iter()
+                    .all(|(b, _, _)| b.preferred_width() <= width);
+            let mut group = None;
+            for (index, (content, action, selected)) in prepared.into_iter().enumerate() {
+                let slot = slots.get(index).copied().unwrap_or_else(|| slot_at(index));
+                if let Some(style) = group_style
+                    && selected
+                    && let Some(fill) = style.active
+                    && ui.is_visible_padded(slot, 6.0)
+                {
+                    let r = inner_r;
+                    ui.painter.offset_shadows(
+                        slot,
+                        r,
+                        Color::<f32>::BLACK,
+                        &[(0., 1., 3., 0.07), (0., 2., 6., 0.03)],
+                    );
+                    ui.painter.rect_filled(slot, r, fill);
+                }
+                if show_labels {
                     ui.draw(content, slot);
                 } else {
                     ui.draw(content.icon_only(), slot);
