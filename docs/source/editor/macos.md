@@ -3,10 +3,16 @@
 ## Requirements
 
 - **OS:** macOS 15 or later.
-- **Hardware:** Apple Silicon Mac.
-- **Package manager:** [Homebrew](https://brew.sh).
+- **Hardware:** Apple Silicon or Intel Mac with Metal and VideoToolbox.
 
-## Install with Homebrew
+## Install on Intel Macs
+
+Download the `macos-x86_64.zip` archive for your channel from
+[Releases](https://github.com/soirihiroka/shrimply/releases), unzip it and
+move the app to Applications. These builds use ad-hoc signing. The optional
+RED and Blackmagic RAW downloads are only available for Apple Silicon on macOS.
+
+## Install with Homebrew on Apple Silicon
 
 Install Shrimply Tumbleweed (rolling builds from `main`):
 

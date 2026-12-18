@@ -28,6 +28,7 @@ runs:
           libvorbis \
           libvpx \
           llvm@22 \
+          nasm \
           pkgconf \
           ripgrep \
           uv

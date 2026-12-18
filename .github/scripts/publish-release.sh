@@ -63,7 +63,7 @@ Automated ${label} build of commit [\`${short_sha}\`](${GITHUB_SERVER_URL}/${GIT
 Platform assets are added as their builds finish. GitHub displays the SHA-256 checksum beside each download.
 
 - **Windows x86-64:** [Install with WinGet](https://github.com/soirihiroka/shrimply-winget#install) (\`${winget_id}\`). To run this build directly, extract \`${prefix}-windows-x86_64.zip\` and run \`shrimply.exe\`.
-- **macOS Apple Silicon:** Unzip \`${prefix}-macos-arm64.zip\` and move \`${macos_app}\` to Applications. It is ad-hoc signed.
+- **macOS:** Unzip \`${prefix}-macos-arm64.zip\` (Apple Silicon) or \`${prefix}-macos-x86_64.zip\` (Intel) and move \`${macos_app}\` to Applications. It is ad-hoc signed.
 - **Android ARM64:** Unzip \`${prefix}-android-arm64.zip\` and install the enclosed APK or [use Obtainium](${docs_url}/docs/editor/android).
 - **Linux Flatpak:** [Install ${label} with updates](https://soirihiroka.github.io/shrimply/${flatpak_ref}) or download the bundle and run \`flatpak install --user ./${prefix}-x86_64.flatpak\`.
 EOF

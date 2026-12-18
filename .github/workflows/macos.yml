@@ -46,14 +46,19 @@ permissions:
 env:
   TZ: UTC
   SHRIMPLY_RELEASE_CHANNEL: ${{ github.ref == 'refs/heads/main' && 'tumbleweed' || 'dev' }}
-  ARTIFACT_NAME: ${{ github.ref == 'refs/heads/main' && 'shrimply-macos-arm64' || 'shrimply-dev-macos-arm64' }}
 
 jobs:
   build:
+    strategy:
+      fail-fast: false
+      matrix: &architectures
+        arch: [arm64, x86_64]
+    env:
+      ARTIFACT_NAME: ${{ github.ref == 'refs/heads/main' && 'shrimply' || 'shrimply-dev' }}-macos-${{ matrix.arch }}
     concurrency:
-      group: macos-build-${{ github.ref }}
+      group: macos-build-${{ github.ref }}-${{ matrix.arch }}
       cancel-in-progress: ${{ github.event_name == 'push' }}
-    runs-on: macos-26
+    runs-on: ${{ matrix.arch == 'x86_64' && 'macos-26-intel' || 'macos-26' }}
     permissions:
       contents: write
     steps:
@@ -82,10 +87,13 @@ jobs:
 
   publish:
     needs: build
+    strategy:
+      fail-fast: false
+      matrix: *architectures
     uses: ./.github/workflows/publish-zip.yml
     permissions:
       contents: write
       pull-requests: read
     with:
-      artifact: ${{ github.ref == 'refs/heads/main' && 'shrimply-macos-arm64' || 'shrimply-dev-macos-arm64' }}
+      artifact: ${{ github.ref == 'refs/heads/main' && 'shrimply' || 'shrimply-dev' }}-macos-${{ matrix.arch }}
       channel: ${{ github.ref == 'refs/heads/main' && 'tumbleweed' || 'dev' }}
