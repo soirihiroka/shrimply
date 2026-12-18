@@ -1573,7 +1573,7 @@ impl ColorGradingState {
             };
             let active = (val - neutral).abs() >= EPSILON;
             let ink = if active && !bypassed {
-                colors.primary
+                colors.foreground
             } else {
                 muted
             };

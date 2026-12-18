@@ -1,23 +1,23 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
   <title>Shrimply Dev — Adwaita</title>
-  <desc>A curled golden-yellow shrimp with a split tail, a raised face, and a continuous shaded sidewall.</desc>
+  <desc>A curled Adwaita yellow-to-orange shrimp with a split tail, a raised face, and a continuous shaded sidewall.</desc>
   <defs>
     <path id="shrimp" d="M12 18H78C99 18 116 37 116 60C116 83 100 102 80 102C91 102 99 92 99 81C99 69 91 61 80 61H48C28 61 12 42 12 18Z M12 77L80 102H34C21 102 12 92 12 77Z M48 77H59C71 77 80 88 80 102Z"/>
     <linearGradient id="shell" gradientUnits="userSpaceOnUse" x1="22" y1="18" x2="91" y2="102">
-      <stop stop-color="#ffe866"/>
-      <stop offset=".48" stop-color="#f7c52a"/>
-      <stop offset="1" stop-color="#e59212"/>
+      <stop stop-color="#f5c211"/>
+      <stop offset=".48" stop-color="#f49d13"/>
+      <stop offset="1" stop-color="#e66c00"/>
     </linearGradient>
     <linearGradient id="depth" gradientUnits="userSpaceOnUse" x1="12" y1="64" x2="116" y2="64">
-      <stop stop-color="#b58312"/>
-      <stop offset=".065" stop-color="#fae06b"/>
-      <stop offset=".14" stop-color="#ce9819"/>
-      <stop offset=".25" stop-color="#a66c0f"/>
-      <stop offset=".7" stop-color="#9e5c0c"/>
-      <stop offset=".86" stop-color="#bc7110"/>
-      <stop offset=".94" stop-color="#f5ba45"/>
-      <stop offset="1" stop-color="#be7311"/>
+      <stop stop-color="#bd7c08"/>
+      <stop offset=".065" stop-color="#f6cb38"/>
+      <stop offset=".14" stop-color="#d48d0c"/>
+      <stop offset=".25" stop-color="#b55c06"/>
+      <stop offset=".7" stop-color="#a84600"/>
+      <stop offset=".86" stop-color="#c65500"/>
+      <stop offset=".94" stop-color="#ffa348"/>
+      <stop offset="1" stop-color="#cc5800"/>
     </linearGradient>
   </defs>
   <!-- Optical centering balances the heavier upper body. -->
@@ -28,6 +28,6 @@
     <path d="M12 18C12 42 28 61 48 61H80C91 61 99 69 99 81V88C99 76 91 68 80 68H48C28 68 12 49 12 25Z M116 60C116 83 100 102 80 102V109C100 109 116 90 116 67Z M12 77C12 92 21 102 34 102H80V109H34C21 109 12 99 12 84Z M48 77L80 102V109L48 84Z"/>
   </g>
   <use href="#shrimp" fill="url(#shell)"/>
-  <circle cx="33.5" cy="34" r="4.5" fill="#30271e"/>
+  <circle cx="33.5" cy="34" r="4.5" fill="#302527"/>
   </g>
 </svg>
