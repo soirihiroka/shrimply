@@ -63,6 +63,20 @@ impl Renderer {
         }
         let sample_bytes = if format == Pixel::P010LE { 2 } else { 1 };
         let y_bytes = plane_bytes(frame, 0, width * sample_bytes, height, y_pitch)?;
+        if format == Pixel::YUV420P {
+            // Store U and V consecutively so the same shader can sample planar
+            // and interleaved input without a CPU conversion or a third binding.
+            let plane_len = uv_pitch * uv_h;
+            let uv = self.allocate(2 * plane_len)?;
+            for (offset, index) in [(0, 1), (plane_len, 2)] {
+                let bytes = plane_bytes(frame, index, width.div_ceil(2), uv_h, uv_pitch)?;
+                self.device
+                    .queue
+                    .write_buffer(uv.raw(), offset as u64, &bytes);
+            }
+            shrimply_profiling::increment("Video transfer / Planar YUV420P upload");
+            return Ok((self.upload(&y_bytes)?, uv));
+        }
         let uv_bytes = plane_bytes(
             frame,
             1,
@@ -102,12 +116,15 @@ impl Renderer {
         let rgba_bytes = checked_rgba_bytes(width, height, "Video frame")?;
 
         let format = surface_format(frame).unwrap_or_else(|| frame.format());
-        if matches!(format, Pixel::NV12 | Pixel::P010LE)
+        if matches!(format, Pixel::NV12 | Pixel::P010LE | Pixel::YUV420P)
             && let Ok(color) = video_color(frame)
         {
             let p010 = format == Pixel::P010LE;
-            let layout @ (y_pitch, uv_pitch, _) = yuv_layout(width, height, p010);
-            let (y_buf, uv_buf) = self.video_planes(source, layout, format)?;
+            let (y_pitch, mut uv_pitch, uv_h) = yuv_layout(width, height, p010);
+            if format == Pixel::YUV420P {
+                uv_pitch = (width.div_ceil(2) as usize).next_multiple_of(4);
+            }
+            let (y_buf, uv_buf) = self.video_planes(source, (y_pitch, uv_pitch, uv_h), format)?;
             let output = self.allocate(rgba_bytes)?;
             let mut args = self.arguments("video_420_to_rgba")?;
             args.set_buffer("y_plane", &y_buf)?
@@ -118,6 +135,7 @@ impl Renderer {
                 .set_val("height", height)?
                 .set_buffer("output", &output)?
                 .set_val("p010", u32::from(p010))?
+                .set_val("planar", u32::from(format == Pixel::YUV420P))?
                 .set_val("coefficients", color.coefficients)?
                 .set_val("full_range", u32::from(color.full_range))?
                 .set_val("chroma_offset", color.chroma_offset)?;

@@ -11,10 +11,12 @@ float video_sample(StructuredBuffer<uint> plane, BufferIndex index, uint p010) {
 }
 
 float2 video_chroma(StructuredBuffer<uint> plane, BufferIndex pitch, uint width, uint height,
-                    int x, int y, uint p010) {
-  BufferIndex offset = BufferIndex(clamp(y, 0, int((height + 1u) / 2u) - 1)) * pitch +
-                       BufferIndex(clamp(x, 0, int((width + 1u) / 2u) - 1)) * 2u;
-  return float2(video_sample(plane, offset, p010), video_sample(plane, offset + 1u, p010));
+                    int x, int y, uint p010, uint planar) {
+  uint rows = (height + 1u) / 2u;
+  BufferIndex offset = BufferIndex(clamp(y, 0, int(rows) - 1)) * pitch +
+                       BufferIndex(clamp(x, 0, int((width + 1u) / 2u) - 1)) * (planar != 0u ? 1u : 2u);
+  BufferIndex v = offset + (planar != 0u ? rows * pitch : 1u);
+  return float2(video_sample(plane, offset, p010), video_sample(plane, v, p010));
 }
 
 float2 sample_grid_bilinear(StructuredBuffer<float2> grid, uint gw, uint gh, float2 uv) {
@@ -32,7 +34,7 @@ void video_420_to_rgba(uint3 id : SV_DispatchThreadID,
                   uniform BufferIndex y_pitch, uniform BufferIndex uv_pitch,
                   uniform uint width, uniform uint height, RWStructuredBuffer<uint> output,
                   uniform int4 coefficients, uniform uint full_range,
-                  uniform float2 chroma_offset, uniform uint p010) {
+                  uniform float2 chroma_offset, uniform uint p010, uniform uint planar) {
   uint x = id.x, y = id.y;
   if (x >= width || y >= height) return;
   uint chroma_pitch = uv_pitch >> p010;
@@ -40,10 +42,10 @@ void video_420_to_rgba(uint3 id : SV_DispatchThreadID,
   int2 low = int2(floor(pos));
   float2 f = pos - float2(low);
   float2 chroma = lerp(
-      lerp(video_chroma(uv_plane, chroma_pitch, width, height, low.x, low.y, p010),
-           video_chroma(uv_plane, chroma_pitch, width, height, low.x + 1, low.y, p010), f.x),
-      lerp(video_chroma(uv_plane, chroma_pitch, width, height, low.x, low.y + 1, p010),
-           video_chroma(uv_plane, chroma_pitch, width, height, low.x + 1, low.y + 1, p010), f.x), f.y);
+      lerp(video_chroma(uv_plane, chroma_pitch, width, height, low.x, low.y, p010, planar),
+           video_chroma(uv_plane, chroma_pitch, width, height, low.x + 1, low.y, p010, planar), f.x),
+      lerp(video_chroma(uv_plane, chroma_pitch, width, height, low.x, low.y + 1, p010, planar),
+           video_chroma(uv_plane, chroma_pitch, width, height, low.x + 1, low.y + 1, p010, planar), f.x), f.y);
   float luma = video_sample(y_plane, BufferIndex(y) * (y_pitch >> p010) + x, p010);
   if (p010 != 0u && full_range != 0u) {
     luma *= 1020.0f / 1023.0f;

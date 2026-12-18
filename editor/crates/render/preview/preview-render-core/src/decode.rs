@@ -224,8 +224,9 @@ impl Decoder {
     }
 
     fn image_for_frame(&mut self, source: &Arc<VideoFrame>) -> Result<DecodedImage, String> {
+        let frame = source.native();
         if matches!(
-            source.native().format(),
+            frame.format(),
             Pixel::CUDA
                 | Pixel::D3D11
                 | Pixel::VAAPI
@@ -239,12 +240,21 @@ impl Decoder {
         #[cfg(target_os = "android")]
         if self.session.uses_mediacodec() {
             shrimply_profiling::increment("Video decode / MediaCodec buffer frames for preview");
-            if source.native().format() == Pixel::NV12 {
+            if frame.format() == Pixel::NV12 {
                 return Ok(DecodedImage::Video(source.clone()));
             }
             return self.raster(source);
         }
         shrimply_profiling::increment("Video decode / Software frames for preview");
+        // Keep progressive 4:2:0 at its original size through upload. Negative
+        // strides need swscale's bottom-up handling before exposing byte slices.
+        if frame.format() == Pixel::YUV420P
+            && !frame.is_interlaced()
+            && frame.planes() >= 3
+            && (0..3).all(|i| i32::try_from(frame.stride(i)).is_ok())
+        {
+            return Ok(DecodedImage::Video(source.clone()));
+        }
         self.raster(source)
     }
 

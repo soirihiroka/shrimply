@@ -5,6 +5,10 @@ const HD_MINIMUM_HEIGHT: u32 = 720;
 pub fn video_color_space(frame: &ffmpeg::frame::Video) -> Result<ffmpeg::color::Space, String> {
     use ffmpeg::color::Space;
     match frame.color_space() {
+        // Match swscale's defaults for untagged planar input moved off the CPU.
+        Space::Unspecified if frame.format() == ffmpeg::format::Pixel::YUV420P => {
+            Ok(Space::BT470BG)
+        }
         Space::Unspecified if frame.height() >= HD_MINIMUM_HEIGHT => Ok(Space::BT709),
         Space::Unspecified => Ok(Space::SMPTE170M),
         space @ (Space::BT709
@@ -36,7 +40,11 @@ pub fn video_color(frame: &ffmpeg::frame::Video) -> Result<VideoColor, String> {
     let mut y = 0;
     let location = unsafe { (*frame.as_ptr()).chroma_location };
     let location = if location == sys::AVChromaLocation::AVCHROMA_LOC_UNSPECIFIED {
-        sys::AVChromaLocation::AVCHROMA_LOC_LEFT
+        if frame.format() == ffmpeg::format::Pixel::YUV420P {
+            sys::AVChromaLocation::AVCHROMA_LOC_CENTER
+        } else {
+            sys::AVChromaLocation::AVCHROMA_LOC_LEFT
+        }
     } else {
         location
     };
