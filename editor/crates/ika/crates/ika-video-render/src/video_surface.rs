@@ -18,12 +18,12 @@ pub fn decoder_backend(
     Ok(ika_video::DecoderBackend::Software)
 }
 
-fn yuv_layout(width: u32, height: u32, is_10bit: bool) -> (usize, usize, usize, usize) {
+fn yuv_layout(width: u32, height: u32, is_10bit: bool) -> (usize, usize, usize) {
     let bpp = if is_10bit { 2 } else { 1 };
     let y_pitch = (width as usize * bpp).next_multiple_of(4);
     let uv_pitch = (width.div_ceil(2) as usize * 2 * bpp).next_multiple_of(4);
     let uv_h = height.div_ceil(2) as usize;
-    (bpp, y_pitch, uv_pitch, uv_h)
+    (y_pitch, uv_pitch, uv_h)
 }
 
 impl Renderer {
@@ -54,9 +54,6 @@ impl Renderer {
         let frame = downloaded.as_ref().unwrap_or_else(|| source.native());
         let width = frame.width();
         let height = frame.height();
-        let count = (width as usize)
-            .checked_mul(height as usize)
-            .ok_or("Video dimensions overflow")?;
         let rgba_bytes = checked_rgba_bytes(width, height, "Video frame")?;
 
         match (frame.format(), video_color(frame)) {
@@ -75,7 +72,7 @@ impl Renderer {
                 Ok((output, submission))
             }
             (Pixel::NV12, Ok(color)) => {
-                let (_, y_pitch, uv_pitch, uv_h) = yuv_layout(width, height, false);
+                let (y_pitch, uv_pitch, uv_h) = yuv_layout(width, height, false);
                 let y_bytes = plane_bytes(frame, 0, width as usize, height as usize, y_pitch)?;
                 let uv_bytes =
                     plane_bytes(frame, 1, width.div_ceil(2) as usize * 2, uv_h, uv_pitch)?;
@@ -93,7 +90,7 @@ impl Renderer {
                     .set_val("coefficients", color.coefficients)?
                     .set_val("full_range", u32::from(color.full_range))?
                     .set_val("chroma_offset", color.chroma_offset)?;
-                let submission = self.dispatch(args, [count, 1, 1])?;
+                let submission = self.dispatch(args, [width as usize, height as usize, 1])?;
                 Ok((output, submission))
             }
             // Preserve the original bit depth and matrix through conversion to RGBA.
@@ -129,7 +126,7 @@ impl Renderer {
             destination.format()
         };
         let is_10bit = matches!(sw_format, Pixel::P010LE | Pixel::P010BE);
-        let (_, y_pitch, uv_pitch, ch) = yuv_layout(width, height, is_10bit);
+        let (y_pitch, uv_pitch, ch) = yuv_layout(width, height, is_10bit);
         let y_len = y_pitch * height as usize;
         let uv_len = uv_pitch * ch;
         let y_buf = self.allocate(y_len)?;

@@ -17,16 +17,15 @@ float2 sample_grid_bilinear(StructuredBuffer<float2> grid, uint gw, uint gh, flo
               lerp(grid[high.y * gw + low.x], grid[high.y * gw + high.x], f.x), f.y);
 }
 
-[shader("compute")][numthreads(COMPUTE_GROUP_SIZE, 1, 1)]
+[shader("compute")][numthreads(16, 16, 1)]
 void nv12_to_rgba(uint3 id : SV_DispatchThreadID,
                   StructuredBuffer<uint> y_plane, StructuredBuffer<uint> uv_plane,
                   uniform BufferIndex y_pitch, uniform BufferIndex uv_pitch,
                   uniform uint width, uniform uint height, RWStructuredBuffer<uint> output,
                   uniform int4 coefficients, uniform uint full_range,
                   uniform float2 chroma_offset) {
-  uint i = id.x;
-  if (i >= width * height) return;
-  uint x = i % width, y = i / width;
+  uint x = id.x, y = id.y;
+  if (x >= width || y >= height) return;
   float2 pos = (float2(x, y) - chroma_offset) * 0.5f;
   int2 low = int2(floor(pos));
   float2 f = pos - float2(low);
@@ -35,7 +34,7 @@ void nv12_to_rgba(uint3 id : SV_DispatchThreadID,
            video_chroma(uv_plane, uv_pitch, width, height, low.x + 1, low.y), f.x),
       lerp(video_chroma(uv_plane, uv_pitch, width, height, low.x, low.y + 1),
            video_chroma(uv_plane, uv_pitch, width, height, low.x + 1, low.y + 1), f.x), f.y);
-  output[i] = color_to_rgba(from_ycbcr(
+  output[y * width + x] = color_to_rgba(from_ycbcr(
       float(load_byte(y_plane, BufferIndex(y) * y_pitch + x)) / 255.0f,
       chroma, coefficients, full_range != 0u));
 }
