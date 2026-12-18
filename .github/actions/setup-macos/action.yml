@@ -19,19 +19,25 @@ runs:
       with:
         scope: macos
 
+    - uses: astral-sh/setup-uv@v7
+      if: runner.arch == 'X64'
+      with:
+        enable-cache: false
+
     - name: Install host build dependencies
       shell: bash
       run: |
-        brew install \
-          dylibbundler \
-          ffmpeg \
-          libvorbis \
-          libvpx \
-          llvm@22 \
-          nasm \
-          pkgconf \
-          ripgrep \
-          uv
+        packages=(dylibbundler libvorbis libvpx nasm pkgconf)
+        if [[ "$RUNNER_ARCH" == X64 ]]; then
+          # Use Xcode's libclang. Homebrew no longer bottles LLVM for Intel.
+          clang=$(xcrun --find clang)
+          echo "CLANG_PATH=$clang" >> "$GITHUB_ENV"
+          echo "LIBCLANG_PATH=$(dirname "$clang")/../lib" >> "$GITHUB_ENV"
+          packages+=(lame opus x264 x265)
+        else
+          packages+=(ffmpeg llvm@22 ripgrep uv)
+        fi
+        brew install "${packages[@]}"
 
     - name: Cache Rust toolchain
       uses: ./.github/actions/release-cache
@@ -64,8 +70,12 @@ runs:
         native_hash="$({
           xcodebuild -version
           xcrun --sdk macosx --show-sdk-build-version
-          brew list --versions ffmpeg llvm@22 pkgconf libvorbis libogg libvpx \
-            $(brew deps --installed ffmpeg) | LC_ALL=C sort
+          if [[ "$RUNNER_ARCH" == X64 ]]; then
+            brew list --versions pkgconf libvorbis libogg libvpx nasm lame opus x264 x265
+          else
+            brew list --versions ffmpeg llvm@22 pkgconf libvorbis libogg libvpx \
+              $(brew deps --installed ffmpeg) | LC_ALL=C sort
+          fi
           printf '%s\n' "$MACOSX_DEPLOYMENT_TARGET" "$ffmpeg_revision"
         } | shasum -a 256 | cut -d ' ' -f 1)"
         echo "native=$native_hash" >> "$GITHUB_OUTPUT"

@@ -94,7 +94,7 @@ test -s "${contents}/Resources/Shrimply.icns"
 codesign --verify --deep --strict "${MACOS_APP}"
 test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "${contents}/Info.plist")" = "${binary}"
 for executable in "${contents}/MacOS/"*; do
-  lipo -verify_arch "$arch" "$executable"
+  lipo "$executable" -verify_arch "$arch"
 done
 status=0
 message=$("${contents}/MacOS/shrimply-red-worker" verify braw missing 2>&1) || status=$?

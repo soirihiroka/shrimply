@@ -155,7 +155,7 @@ MACOS_FFMPEG := $(abspath $(CARGO_TARGET_DIR)/macos-ffmpeg)
 macos-ffmpeg:
 	MACOSX_DEPLOYMENT_TARGET=$(MACOS_DEPLOYMENT_TARGET) uv run --no-project --python 3.13 python packaging/macos-ffmpeg.py "$(MACOS_FFMPEG)"
 
-MACOS_BUILD_ENV = $(HOST_MEDIA_ENV) RUSTFLAGS="-C prefer-dynamic -C link-arg=-Wl,-rpath,$(RUST_LIBDIR)" LIBRARY_PATH="$(MACOS_FFMPEG)/install/lib:$$(brew --prefix)/lib" PKG_CONFIG="$$(brew --prefix pkgconf)/bin/pkg-config" CLANG_PATH="$$(brew --prefix llvm@22)/bin/clang" LIBCLANG_PATH="$$(brew --prefix llvm@22)/lib"
+MACOS_BUILD_ENV = $(HOST_MEDIA_ENV) RUSTFLAGS="-C prefer-dynamic -C link-arg=-Wl,-rpath,$(RUST_LIBDIR)" LIBRARY_PATH="$(MACOS_FFMPEG)/install/lib:$$(brew --prefix)/lib" PKG_CONFIG="$$(brew --prefix pkgconf)/bin/pkg-config" CLANG_PATH="$(or $(CLANG_PATH),$$(brew --prefix llvm@22)/bin/clang)" LIBCLANG_PATH="$(or $(LIBCLANG_PATH),$$(brew --prefix llvm@22)/lib)"
 
 macos-icon:
 	mkdir -p "$(MACOS_ICON_DIR)"
