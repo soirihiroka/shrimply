@@ -54,11 +54,16 @@ The short controlled project isolates decoder regressions. Release QA also requi
 4. On a physical Android device verify edge-to-edge video in both orientations. Status and navigation bars must hide, a swipe must reveal them temporarily without shifting playback, and Back and the exit button must each restore both bars, safe insets and touch targets. Repeat after backgrounding and resuming.
 5. Flag any workload that repeatedly exceeds 1000/60 ms at warm p95. Report each failing device, scenario and pass, including lesser throughput for seek and export separately. Use 1000 divided by p95 milliseconds for the equivalent rate. Keep 24/30 fps source pacing, average throughput, UI redraws and the toolbar reading separate from 60 fps playback evidence. If presentation telemetry is unavailable, report the gap.
 
-## Performance targets on the RTX 3060 Ti Linux workstation
+## Performance targets
 
-- Aim for **500+ fps** (2 ms per frame) during most interactive UI work and **100+ fps at warm p95** (10 ms) during playback, including demanding timelines. Keep the 60 fps checks above on all devices. Report every miss per theme, scenario and pass, including exceptions. Give counts meeting each target out of the total tested.
-- Use an isolated offscreen session with no refresh cap or a verified virtual refresh well above 500 Hz. Drive continuous input without sleeps between events. Measure completed interactions per second and p50/p95 frame times. Separate UI recording, GPU submission, completion, presentation waits and input queue delays. Report throughput and p95 separately. Do not infer 500 fps from a short CPU recording time.
-- Run `player benchmark` twice per project. Use the Warm pass’s GPU-completed `p95_delivery_interval_ns` for the 10,000,000 ns limit and report `p95_ns` (request latency) separately. Check for cleared, stale or repeated frames. Include accelerated multi-clip playback, complex layered scenes and the oversized project. Keep random seeks, export and real-time display cadence separate. A 60 Hz display cannot validate 100 fps capacity.
+| Device | Most UI interactions | Warm p95 playback, including demanding timelines |
+| --- | --- | --- |
+| RTX 3060 Ti Linux workstation | 500+ fps (2 ms) | 100+ fps (10 ms) |
+| Other devices, including phones | 70+ fps (about 14.29 ms) | 70+ fps (about 14.29 ms) |
+
+- Keep the 60 fps real-time checks above on every device. Report misses by device, theme, scenario and pass. Count passes meeting each target and report unverified cases separately.
+- Use an isolated offscreen session with no refresh cap or a verified virtual refresh well above the target. Drive continuous input without sleeps between events. Measure completed interactions per second and p50/p95 frame times. Separate UI recording, GPU submission, completion, presentation waits and input queue delays. Report throughput and p95 separately. A 60 Hz display alone cannot verify 70+ fps capacity.
+- Run `player benchmark` twice per project where available. Compare the Warm pass’s GPU-completed `p95_delivery_interval_ns` with 1,000,000,000 divided by the device’s playback target. Report `p95_ns` (request latency) separately. Check for cleared, stale or repeated frames. Include accelerated multi-clip playback, complex layered scenes and the oversized project. Keep random seeks, export and real-time display cadence separate.
 
 ## Measure UI performance in every theme
 
