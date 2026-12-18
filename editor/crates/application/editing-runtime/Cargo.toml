@@ -26,7 +26,6 @@ shrimply-profiling.workspace = true
 shrimply-project-service.workspace = true
 shrimply-project-protocol.workspace = true
 shrimply-project-types.workspace = true
-shrimply-property-model.workspace = true
 shrimply-video-recording = { workspace = true, features = ["stream"] }
 shrimply-project-document.workspace = true
 shrimply-project-evaluation.workspace = true

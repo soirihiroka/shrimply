@@ -8361,7 +8361,6 @@ dependencies = [
  "shrimply-project-protocol",
  "shrimply-project-service",
  "shrimply-project-types",
- "shrimply-property-model",
  "shrimply-resource-pipeline",
  "shrimply-rpc",
  "shrimply-timeline-edit",

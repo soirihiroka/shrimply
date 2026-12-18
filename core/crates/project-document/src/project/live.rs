@@ -153,10 +153,19 @@ pub struct LiveClip {
     pub source: LiveInput,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub recorded_settings_hash: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub recorded_frame: Option<RecordedFrame>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     recorded_telemetry: RecordedFeatureTelemetry,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub recorded_controls: BTreeMap<String, RecordedControl>,
+}
+
+/// Capture geometry is independent of the live slot and its animated transform.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+pub struct RecordedFrame {
+    pub size: [u32; 2],
+    pub rotation_degrees: i32,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -306,6 +315,7 @@ impl LiveClip {
 
     fn clear_recording(&mut self) {
         self.recorded_settings_hash = None;
+        self.recorded_frame = None;
         self.recorded_telemetry.clear();
         self.recorded_controls.clear();
     }

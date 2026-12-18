@@ -365,25 +365,6 @@ mod native {
         Some(item)
     }
 
-    pub fn live_clip_frame_transform(
-        item: &shrimply_project_document::VideoItem,
-        frame: &LivePreviewFrame,
-    ) -> panko::Mat3 {
-        let pixels =
-            panko::Vec2::new(frame.width as f32, frame.height as f32).max(panko::Vec2::ONE);
-        let bounds = shrimply_preview_interaction_nori::provider::live_frame_bounds(item, frame);
-        let oriented = frame.oriented_size(pixels);
-        Mat3::from_translation(bounds.min)
-            * Mat3::from_scale(bounds.size() / oriented)
-            * panko_geometry::ResolvedTransform2D {
-                position: oriented * 0.5,
-                anchor: pixels * 0.5,
-                rotation_degrees: frame.rotation_degrees as f32,
-                ..panko_geometry::ResolvedTransform2D::IDENTITY
-            }
-            .matrix()
-    }
-
     pub fn live_recording_transform(
         canvas_size: shrimply_project_document::project::CanvasSize,
         frame: &LivePreviewFrame,

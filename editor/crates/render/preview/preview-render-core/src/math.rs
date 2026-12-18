@@ -177,3 +177,24 @@ mod tests {
         assert!((0..2).all(|axis| waveform.size[axis] < padded.size[axis]));
     }
 }
+
+/// Use the same slot-to-frame mapping before and after recording. Keep the
+/// user's animated position, anchor, scale and rotation outside this mapping.
+pub(crate) fn live_clip_frame_transform(
+    item: &shrimply_project_document::VideoItem,
+    size: [u32; 2],
+    display: [u32; 2],
+    rotation: i32,
+) -> panko::Mat3 {
+    use shrimply_video_recording::live_preview::oriented_size;
+    let bounds =
+        shrimply_preview_interaction_nori::provider::live_frame_bounds(item, display, rotation);
+    panko_geometry::ResolvedTransform2D {
+        position: bounds.center(),
+        anchor: oriented_size(size, 0) * 0.5,
+        scale: bounds.size() / oriented_size(size, rotation),
+        rotation_degrees: rotation as f32,
+        ..panko_geometry::ResolvedTransform2D::IDENTITY
+    }
+    .matrix()
+}

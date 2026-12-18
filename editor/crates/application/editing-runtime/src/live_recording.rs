@@ -21,7 +21,7 @@ use shrimply_editor_state::live_state::{self, ActiveRecording, LiveCommand};
 use shrimply_editor_state::player_state::{self, ProjectChange, SharedPlayerState};
 use shrimply_project_document::project::{
     ItemAddress, ItemKind, ItemRef, LiveAutomation, LiveClipPlacement, LiveDeviceRef, Project,
-    commit_edit_checked,
+    RecordedFrame, commit_edit_checked,
 };
 use shrimply_project_evaluation::{TransformExpressionCache, VisualEvaluation, resolve};
 use shrimply_project_protocol::{
@@ -32,7 +32,6 @@ use shrimply_project_service::{ProjectClient, live as mesh_live};
 use shrimply_project_types::{
     DeviceFeatureValue, LiveDeviceDescriptor, LiveMediaKind, LiveTelemetryMap,
 };
-use shrimply_property_model::timeline_value::TimelineValue;
 use shrimply_resource_pipeline::CancelToken;
 use shrimply_timeline_edit::selection_state::{self, SharedSelectionState};
 use shrimply_video_recording::live_preview;
@@ -1166,26 +1165,24 @@ impl LiveRecordingCoordinator {
                     .map_or(&[][..], |d| d.features.as_slice());
                     let mut candidate = project.clone();
                     let is_video = match media {
-                        RecordedMedia::Video(mut media) => {
-                            candidate.video_item_mut(&completed.address).map(|item| {
+                        RecordedMedia::Video(mut media) => candidate
+                            .video_item_mut(&completed.address)
+                            .and_then(|item| {
+                                item.live_item_mut()?.recorded_frame = Some(RecordedFrame {
+                                    size: [media.width, media.height],
+                                    rotation_degrees: media.rotation_degrees,
+                                });
                                 item.file = Asset::from(media.path());
                                 item.source_duration = media.duration;
-                                item.source_width = media.width;
-                                item.source_height = media.height;
                                 item.alpha_mask_video = media.alpha_track_id;
-                                if media.rotation_degrees != 0 {
-                                    item.transform.rotation_degrees =
-                                        TimelineValue::new_const(media.rotation_degrees as f32);
-                                }
                                 item.time_offset = completed.source_offset;
                                 item.mark_live_recorded(
                                     std::mem::take(&mut media.recorded_telemetry),
                                     features,
                                 );
                                 media.keep();
-                                true
-                            })
-                        }
+                                Some(true)
+                            }),
                         RecordedMedia::Audio(media) => {
                             candidate.audio_item_mut(&completed.address).map(|item| {
                                 item.file = Asset::from(media.path.as_path());

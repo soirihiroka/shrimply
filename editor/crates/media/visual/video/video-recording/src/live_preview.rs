@@ -46,11 +46,12 @@ impl CapturedFrame {
     }
 }
 
-fn oriented_dimensions<T>((width, height): (T, T), rotation: i32) -> (T, T) {
+pub fn oriented_size([width, height]: [u32; 2], rotation: i32) -> Vec2 {
+    let size = Vec2::new(width as f32, height as f32).max(Vec2::ONE);
     if matches!(rotation.rem_euclid(360), 90 | 270) {
-        (height, width)
+        Vec2::new(size.y, size.x)
     } else {
-        (width, height)
+        size
     }
 }
 
@@ -81,28 +82,18 @@ pub struct LivePreviewFrame {
     pub pixels: LivePreviewPixels,
 }
 
-impl LivePreviewFrame {
-    pub fn oriented_size(&self, size: Vec2) -> Vec2 {
-        let (width, height) = oriented_dimensions((size.x, size.y), self.rotation_degrees);
-        Vec2::new(width, height)
-    }
-
-    pub fn bounds_in_clip(&self, (width, height): (u32, u32), fit_to_clip: bool) -> Rect {
-        let display = self.oriented_size(
-            Vec2::new(self.display_width as f32, self.display_height as f32).max(Vec2::ONE),
-        );
-        let clip = if width > 0 && height > 0 {
-            Vec2::new(width as f32, height as f32)
-        } else {
-            display
-        };
-        let size = if fit_to_clip {
-            display * (clip / display).min_element()
-        } else {
-            display
-        };
-        Rect::from_center_size(clip * 0.5, size)
-    }
+pub fn bounds_in_clip((width, height): (u32, u32), display: Vec2, fit_to_clip: bool) -> Rect {
+    let clip = if width > 0 && height > 0 {
+        Vec2::new(width as f32, height as f32)
+    } else {
+        display
+    };
+    let size = if fit_to_clip {
+        display * (clip / display).min_element()
+    } else {
+        display
+    };
+    Rect::from_center_size(clip * 0.5, size)
 }
 
 struct ActiveRecording {

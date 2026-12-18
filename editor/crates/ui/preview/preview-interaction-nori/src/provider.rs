@@ -421,12 +421,14 @@ fn prepare_snap_scene(
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-pub fn live_frame_bounds(
-    item: &VideoItem,
-    frame: &shrimply_video_recording::live_preview::LivePreviewFrame,
-) -> Rect {
+pub fn live_frame_bounds(item: &VideoItem, display: [u32; 2], rotation: i32) -> Rect {
     let screen = item.live_item().is_some_and(|clip| clip.source.is_screen());
-    frame.bounds_in_clip((item.source_width, item.source_height), !screen)
+    use shrimply_video_recording::live_preview::{bounds_in_clip, oriented_size};
+    bounds_in_clip(
+        (item.source_width, item.source_height),
+        oriented_size(display, rotation),
+        !screen,
+    )
 }
 
 pub fn item_source_size(item: &VideoItem, canvas: CanvasSize) -> [u32; 2] {
@@ -451,8 +453,15 @@ pub(crate) fn item_source_bounds(project: &Project, item: &VideoItem) -> Rect {
                 live_preview::item_frame(item.id)
             };
             if let Some(frame) = frame {
-                return live_frame_bounds(item, &frame);
+                return live_frame_bounds(
+                    item,
+                    [frame.display_width, frame.display_height],
+                    frame.rotation_degrees,
+                );
             }
+        }
+        if let Some(frame) = item.live_item().and_then(|clip| clip.recorded_frame) {
+            return live_frame_bounds(item, frame.size, frame.rotation_degrees);
         }
     }
     let [w, h] = item_source_size(item, project.canvas_size);

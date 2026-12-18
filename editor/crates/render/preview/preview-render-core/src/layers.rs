@@ -388,7 +388,12 @@ impl Scene {
                     frame = held.frame.clone();
                 }
                 let (width, height) = (frame.width, frame.height);
-                let extra = crate::live_clip_frame_transform(item, &frame);
+                let extra = crate::math::live_clip_frame_transform(
+                    item,
+                    [width, height],
+                    [frame.display_width, frame.display_height],
+                    frame.rotation_degrees,
+                );
                 Ok(Some(ResolvedSource {
                     source: Source::LivePreview(frame),
                     width,
@@ -413,7 +418,17 @@ impl Scene {
                     height,
                     presentation_time: image.presentation_time,
                     scale: image.display_scale,
-                    raster_transform_extra: None,
+                    raster_transform_extra: item
+                        .live_item()
+                        .and_then(|clip| clip.recorded_frame)
+                        .map(|frame| {
+                            crate::math::live_clip_frame_transform(
+                                item,
+                                [width, height],
+                                frame.size,
+                                frame.rotation_degrees,
+                            )
+                        }),
                 }))
             }
         }

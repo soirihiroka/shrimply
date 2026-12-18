@@ -88,6 +88,7 @@ pub use item_address::{
 pub use lifecycle::*;
 pub use live::{
     LiveAutomation, LiveClip, LiveClipPlacement, LiveClipState, LiveDeviceRef, LiveInput,
+    RecordedFrame,
 };
 #[cfg(not(target_arch = "wasm32"))]
 pub use ownership::{
