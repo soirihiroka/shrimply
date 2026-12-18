@@ -88,8 +88,9 @@ fn strip_run_host(path: &Path) -> PathBuf {
 }
 
 fn is_flatpak_export_binary(path: &Path) -> bool {
-    path.to_str()
-        .is_some_and(|s| s.contains("/flatpak/exports/bin/"))
+    path.parent()
+        .and_then(Path::to_str)
+        .is_some_and(|p| p.ends_with("/flatpak/exports/bin"))
 }
 
 fn flatpak_host_output(program: &str, args: &[OsString]) -> Result<std::process::Output, String> {
@@ -125,8 +126,16 @@ fn resolve_portal_origin(path: &Path) -> Option<PathBuf> {
 fn host_binary_exists(path: &Path) -> bool {
     if in_flatpak() && !path.starts_with("/app") {
         let host_path = strip_run_host(path);
-        return flatpak_host_output("test", &["-x".into(), host_path.into_os_string()])
-            .is_ok_and(|out| out.status.success());
+        return flatpak_host_output(
+            "sh",
+            &[
+                "-c".into(),
+                "[ -f \"$1\" ] && [ -x \"$1\" ]".into(),
+                "_".into(),
+                host_path.into_os_string(),
+            ],
+        )
+        .is_ok_and(|out| out.status.success());
     }
     path.is_file()
 }
@@ -157,23 +166,27 @@ fn shared_temp_dir(prefix: &str) -> Result<tempfile::TempDir, String> {
 }
 
 pub fn default_binary() -> Option<PathBuf> {
+    const FLATPAK_BROWSER_APPS: &[&str] = &[
+        "com.google.Chrome",
+        "org.chromium.Chromium",
+        "com.brave.Browser",
+        "com.microsoft.Edge",
+    ];
     if in_flatpak() {
-        let script = r#"
-for name in google-chrome google-chrome-stable chromium chromium-browser brave-browser microsoft-edge; do
-  p=$(command -v "$name" 2>/dev/null) && [ -x "$p" ] && printf '%s
-' "$p" && exit 0
-done
-for dir in /var/lib/flatpak/exports/bin "$HOME/.local/share/flatpak/exports/bin"; do
-  for app in com.google.Chrome org.chromium.Chromium com.brave.Browser com.microsoft.Edge; do
-    [ -x "$dir/$app" ] && printf '%s
-' "$dir/$app" && exit 0
-  done
-done
-exit 1
-"#;
+        let script = concat!(
+            "for name in google-chrome google-chrome-stable chromium chromium-browser brave-browser microsoft-edge; do ",
+            "p=$(command -v \"$name\" 2>/dev/null) && [ -f \"$p\" ] && [ -x \"$p\" ] && printf '%s\\n' \"$p\" && exit 0; ",
+            "done; ",
+            "for dir in /var/lib/flatpak/exports/bin \"$HOME/.local/share/flatpak/exports/bin\"; do ",
+            "for app in com.google.Chrome org.chromium.Chromium com.brave.Browser com.microsoft.Edge; do ",
+            "[ -f \"$dir/$app\" ] && [ -x \"$dir/$app\" ] && printf '%s\\n' \"$dir/$app\" && exit 0; ",
+            "done; done; exit 1",
+        );
         let output = flatpak_host_output("sh", &["-c".into(), script.into()]).ok()?;
         if output.status.success() {
-            let line = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+            let line = String::from_utf8_lossy(&output.stdout)
+                .trim_end_matches(['\r', '\n'])
+                .to_owned();
             if !line.is_empty() {
                 return Some(PathBuf::from(line));
             }
@@ -206,24 +219,18 @@ exit 1
             PathBuf::from("/usr/bin/chromium-browser"),
             PathBuf::from("/usr/bin/brave-browser"),
             PathBuf::from("/usr/bin/microsoft-edge"),
-            PathBuf::from("/var/lib/flatpak/exports/bin/com.google.Chrome"),
-            PathBuf::from("/var/lib/flatpak/exports/bin/org.chromium.Chromium"),
-            PathBuf::from("/var/lib/flatpak/exports/bin/com.brave.Browser"),
-            PathBuf::from("/var/lib/flatpak/exports/bin/com.microsoft.Edge"),
         ]);
+        let mut export_dirs = vec![PathBuf::from("/var/lib/flatpak/exports/bin")];
         if let Some(home) = std::env::var_os("HOME") {
-            let user_exports = PathBuf::from(home).join(".local/share/flatpak/exports/bin");
-            for app in [
-                "com.google.Chrome",
-                "org.chromium.Chromium",
-                "com.brave.Browser",
-                "com.microsoft.Edge",
-            ] {
-                candidates.push(user_exports.join(app));
+            export_dirs.push(PathBuf::from(home).join(".local/share/flatpak/exports/bin"));
+        }
+        for dir in export_dirs {
+            for app in FLATPAK_BROWSER_APPS {
+                candidates.push(dir.join(app));
             }
         }
     }
-    candidates.into_iter().find(|path| host_binary_exists(path))
+    candidates.into_iter().find(|path| path.is_file())
 }
 
 pub fn canonical_binary(path: &Path) -> Result<PathBuf, String> {
@@ -238,16 +245,22 @@ pub fn canonical_binary(path: &Path) -> Result<PathBuf, String> {
         if is_flatpak_export_binary(&host_path) {
             return Ok(host_path);
         }
-        if let Ok(output) =
-            flatpak_host_output("realpath", &["-e".into(), host_path.as_os_str().to_owned()])
-            && output.status.success()
+        if let Ok(output) = flatpak_host_output(
+            "realpath",
+            &["-e".into(), "--".into(), host_path.as_os_str().to_owned()],
+        ) && output.status.success()
         {
-            let resolved = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+            let resolved = String::from_utf8_lossy(&output.stdout)
+                .trim_end_matches(['\r', '\n'])
+                .to_owned();
             if !resolved.is_empty() {
                 return Ok(PathBuf::from(resolved));
             }
         }
         return Ok(host_path);
+    }
+    if !path.is_file() {
+        return Err(format!("Browser binary does not exist: {}", path.display()));
     }
     File::open(path).map_err(|error| format!("open browser binary: {error}"))?;
     if is_flatpak_export_binary(path) {
@@ -530,12 +543,13 @@ fn decode_error_payload(body: &[u8], fallback: &str) -> String {
 
 fn host_command(program: &Path, args: &[OsString]) -> Command {
     if in_flatpak() && !program.starts_with("/app") {
+        let host_program = strip_run_host(program);
         let mut command = Command::new("flatpak-spawn");
         command
             .arg("--host")
             .arg("--watch-bus")
             .arg("--")
-            .arg(program)
+            .arg(host_program)
             .args(args);
         return command;
     }

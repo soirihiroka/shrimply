@@ -299,14 +299,18 @@ define_preferences! {
             set_blender_binary(binary: Option<&Path>) => Some(binary.map(Path::to_path_buf));
         pub(crate) chrome_binary: Option<PathBuf>,
             |conn| {
-                #[cfg(not(target_arch = "wasm32"))]
-                let default_buf = shrimply_motion_canvas_core::default_binary();
-                #[cfg(not(target_arch = "wasm32"))]
-                let default = default_buf.as_deref().and_then(Path::to_str).unwrap_or("");
-                #[cfg(target_arch = "wasm32")]
-                let default = "";
-                let path = read_str(conn, "chrome_binary", default, |_| true);
-                (!path.is_empty()).then(|| PathBuf::from(path))
+                if let Some(saved) = conn.and_then(|c| read_raw(c, "chrome_binary").ok().flatten()) {
+                    (!saved.is_empty()).then(|| PathBuf::from(saved))
+                } else {
+                    #[cfg(not(target_arch = "wasm32"))]
+                    {
+                        shrimply_motion_canvas_core::default_binary()
+                    }
+                    #[cfg(target_arch = "wasm32")]
+                    {
+                        None
+                    }
+                }
             }
             => "chrome_binary", |v| v.as_deref().map_or_else(String::new, |p| p.to_string_lossy().into_owned()),
             set_chrome_binary(binary: Option<&Path>) => Some(binary.map(Path::to_path_buf));
