@@ -58,7 +58,7 @@ The short controlled project isolates decoder regressions. Release QA also requi
 
 | Device | Most UI interactions | Warm p95 playback, including demanding timelines |
 | --- | --- | --- |
-| RTX 3060 Ti Linux workstation | 500+ fps (2 ms) | 100+ fps (10 ms) |
+| Reference workstation | 500+ fps (2 ms) | 100+ fps (10 ms) |
 | Other devices, including phones | 70+ fps (about 14.29 ms) | 70+ fps (about 14.29 ms) |
 
 - Keep the 60 fps real-time checks above on every device. Report misses by device, theme, scenario and pass. Count passes meeting each target and report unverified cases separately.

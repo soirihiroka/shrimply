@@ -14,7 +14,7 @@ Before promoting to `main`, increase `workspace.package.version` in the root `Ca
 
 ## Format
 
-Add a `## Release Notes` section to the PR description. Anything outside that section (implementation details, test plans, checklists) is excluded from the published release. If no `## Release Notes` heading is present, the full PR description is published.
+Use only the `## Release Notes` section for the PR description. Keep personal hardware, device names, network addresses, local paths, benchmark results and QA narratives out of public PRs, comments and releases. Report test results privately to the user. Mention platform or hardware support only when describing a product feature or requirement.
 
 Include only the subsections that apply:
 
