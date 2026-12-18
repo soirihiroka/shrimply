@@ -21,7 +21,7 @@ case "${channel}" in
   tumbleweed)
     branch=main
     label="Shrimply Tumbleweed"
-    title="${version}"
+    title="${label} ${version}"
     prefix="shrimply"
     winget_id="Soirihiroka.Shrimply.Tumbleweed"
     macos_app="Shrimply.app"
