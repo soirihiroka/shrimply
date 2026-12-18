@@ -1,5 +1,5 @@
 #!/bin/sh
-# Install the editor's shared FFmpeg and private CLI without replacing a system ffmpeg.
+# Bundle shared FFmpeg libraries next to the supplied executables.
 set -eu
 source_prefix=$1
 bin_directory=$2
@@ -15,8 +15,7 @@ for library in "$lib_directory"/lib*.so*; do
         patchelf --set-rpath '$ORIGIN' "$library"
     fi
 done
-install -m755 "$source_prefix/bin/ffmpeg" "$bin_directory/shrimply-ffmpeg"
 relative_lib=$(realpath --relative-to="$bin_directory" "$lib_directory")
-for executable in shrimply-ffmpeg "$@"; do
+for executable do
     patchelf --add-rpath "\$ORIGIN/$relative_lib" "$bin_directory/$executable"
 done

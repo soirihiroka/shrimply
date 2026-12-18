@@ -17,6 +17,8 @@ on:
       - "editor/crates/ebi/Cargo.toml"
       - "editor/crates/ebi/Cargo.lock"
       - "editor/crates/ebi/Makefile"
+      - "external/ffmpeg"
+      - "packaging/linux/install-ffmpeg.sh"
       - "external/adwaita-icon-theme"
       - "external/icon-development-kit"
       - "rust-toolchain.toml"
@@ -96,11 +98,19 @@ jobs:
         with:
           scope: ebi-presenter
 
-      - name: Install Linux build dependencies
+      - name: Build Linux dependencies with the project FFmpeg
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y clang cmake libclang-dev libxkbcommon-dev libavcodec-dev libavformat-dev libavutil-dev libavfilter-dev libavdevice-dev libswscale-dev libswresample-dev lld ninja-build pkg-config
+          sudo apt-get install -y clang cmake libclang-dev libxkbcommon-dev lld ninja-build pkg-config \
+            nasm patchelf libdav1d-dev libgnutls28-dev libva-dev libvpx-dev
+          git submodule update --init --depth 1 external/ffmpeg
+          cd external/ffmpeg
+          prefix="$RUNNER_TEMP/ffmpeg"
+          ./configure --prefix="$prefix" --enable-shared --disable-static --disable-programs \
+            --disable-doc --disable-debug --enable-libdav1d --enable-gnutls --enable-libvpx
+          make -j"$(nproc)" install
+          echo "FFMPEG_DIR=$prefix" >> "$GITHUB_ENV"
 
       - name: Install macOS build dependencies
         if: runner.os == 'macOS'
@@ -118,12 +128,14 @@ jobs:
           install -m 755 editor/crates/ebi/target/release/ebi-presenter "$RUNNER_TEMP/$PACKAGE/"
           install -m 644 LICENSE "$RUNNER_TEMP/$PACKAGE/"
           install -m 644 editor/crates/ika-icons/catalogs/*-LICENSE "$RUNNER_TEMP/$PACKAGE/"
+          sh packaging/linux/install-ffmpeg.sh "$FFMPEG_DIR" "$RUNNER_TEMP/$PACKAGE" "$RUNNER_TEMP/$PACKAGE/lib" ebi-presenter
           tar -czf "dist/$PACKAGE.tar.gz" -C "$RUNNER_TEMP" "$PACKAGE"
           mkdir "$RUNNER_TEMP/unpacked"
           tar -xzf "dist/$PACKAGE.tar.gz" -C "$RUNNER_TEMP/unpacked"
           binary="$RUNNER_TEMP/unpacked/$PACKAGE/ebi-presenter"
           file "$binary" | grep -F 'x86-64'
           ldd "$binary" | tee "$RUNNER_TEMP/linkage.txt"
+          grep -F "$RUNNER_TEMP/unpacked/$PACKAGE/lib/libavcodec.so" "$RUNNER_TEMP/linkage.txt"
           if grep -Fq 'not found' "$RUNNER_TEMP/linkage.txt"; then exit 1; fi
           "$binary" --help
           "$binary" --version
