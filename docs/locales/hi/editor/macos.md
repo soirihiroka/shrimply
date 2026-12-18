@@ -3,10 +3,13 @@
 ## आवश्यकताएँ
 
 - **OS:** macOS 15 या बाद का संस्करण।
-- **हार्डवेयर:** Apple Silicon Mac।
-- **पैकेज मैनेजर:** [Homebrew](https://brew.sh)।
+- **हार्डवेयर:** Apple Silicon या Intel Mac।
 
-## Homebrew से इंस्टॉल करें
+## Intel Mac पर इंस्टॉल करें
+
+[रिलीज़](https://github.com/soirihiroka/shrimply/releases) से `macos-x86_64.zip` डाउनलोड करें, ज़िप खोलें और ऐप को Applications फ़ोल्डर में ले जाएँ।
+
+## Homebrew से इंस्टॉल करें (Apple Silicon)
 
 Shrimply कास्क इंस्टॉल करें:
 

@@ -3,10 +3,13 @@
 ## Yêu cầu
 
 - **Hệ điều hành:** macOS 15 trở lên.
-- **Phần cứng:** Máy Mac dùng chip Apple Silicon.
-- **Trình quản lý gói:** [Homebrew](https://brew.sh).
+- **Phần cứng:** Máy Mac dùng chip Apple Silicon hoặc Intel.
 
-## Cài đặt bằng Homebrew
+## Cài đặt trên máy Mac dùng Intel
+
+Tải tệp `macos-x86_64.zip` từ [trang phát hành](https://github.com/soirihiroka/shrimply/releases), giải nén rồi chuyển ứng dụng vào thư mục Ứng dụng.
+
+## Cài đặt bằng Homebrew (Apple Silicon)
 
 Cài đặt gói cask Shrimply:
 
