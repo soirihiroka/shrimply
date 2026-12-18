@@ -6,8 +6,8 @@ use crate::{
     button::Radius,
     canvas::{FontId, Rect, Stroke, TextAnchor, Vec2, ika_rect, vec2},
     math::{
-        centered_to_fraction, clamp_unit_disc, fraction_to_centered, hbar, inset_xy, is_empty,
-        lerp, rgb_to_wheel, square_at, wheel_puck_color, wheel_to_rgb,
+        centered_to_fraction, clamp_unit_disc, fraction_to_centered, hbar, inset_x, inset_xy,
+        is_empty, lerp, rgb_to_wheel, wheel_puck_color, wheel_to_rgb,
     },
     scale::Scale,
 };
@@ -20,7 +20,26 @@ use std::{
 
 const DOUBLE_CLICK_WINDOW: Duration = Duration::from_millis(360);
 const FINE_DRAG_SCALE: f32 = 0.2;
+const WHEEL_TRAVEL_RATIO: f32 = 0.85;
+const SLIDER_THUMB_RADIUS: f32 = 6.5;
 const EPSILON: f32 = 1e-4;
+
+const HUE_STOPS: [Color; 6] = [
+    Color::new(1.0, 0.16, 0.16, 1.0),
+    Color::new(1.0, 0.92, 0.16, 1.0),
+    Color::new(0.16, 0.92, 0.24, 1.0),
+    Color::new(0.16, 0.90, 0.96, 1.0),
+    Color::new(0.24, 0.36, 1.0, 1.0),
+    Color::new(0.94, 0.20, 0.94, 1.0),
+];
+
+fn hue_gradient_stops(start: usize) -> [(f32, Color); 7] {
+    std::array::from_fn(|i| (i as f32 / 6.0, HUE_STOPS[(start + i) % 6]))
+}
+
+fn bar_fraction(rect: Rect, x: f32) -> f32 {
+    ((x - rect.left()) / rect.width().max(1.0)).clamp(0.0, 1.0)
+}
 
 /// Which grading workspace tab is active.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -133,7 +152,6 @@ enum TrackStyle {
     Tint,
     Saturation,
     HueShift,
-    Luma,
 }
 
 impl GradingParam {
@@ -146,12 +164,7 @@ impl GradingParam {
         Self::Shadows,
         Self::HighlightRecovery,
     ];
-    const COLOR_ALL: [Self; 4] = [
-        Self::Saturation,
-        Self::Vibrance,
-        Self::HueShift,
-        Self::Mix,
-    ];
+    const COLOR_ALL: [Self; 4] = [Self::Saturation, Self::Vibrance, Self::HueShift, Self::Mix];
     const QUALIFIER_HUE: [Self; 2] = [Self::HueCenter, Self::HueRange];
 
     pub const fn label(self) -> &'static str {
@@ -203,21 +216,21 @@ impl GradingParam {
             Self::Tint => TrackStyle::Tint,
             Self::Saturation | Self::Vibrance => TrackStyle::Saturation,
             Self::HueShift => TrackStyle::HueShift,
-            Self::LumaMin | Self::LumaMax => TrackStyle::Luma,
-            Self::Exposure
-            | Self::Contrast
-            | Self::Midpoint
-            | Self::Highlights
-            | Self::Shadows => TrackStyle::Bipolar,
-            Self::HighlightRecovery | Self::Mix | Self::HueCenter | Self::HueRange => {
-                TrackStyle::Neutral
+            Self::Exposure | Self::Contrast | Self::Midpoint | Self::Highlights | Self::Shadows => {
+                TrackStyle::Bipolar
             }
+            Self::HighlightRecovery
+            | Self::Mix
+            | Self::HueCenter
+            | Self::HueRange
+            | Self::LumaMin
+            | Self::LumaMax => TrackStyle::Neutral,
         }
     }
 
     pub fn format(self, value: f32) -> String {
         match self {
-            Self::Kelvin => format!("{:.0} K", value),
+            Self::Kelvin => format!("{value:.0} K"),
             Self::Tint => format!("{value:+.1}"),
             Self::Exposure => format!("{value:+.2} EV"),
             Self::Contrast | Self::Midpoint | Self::Saturation => format!("{value:.2}"),
@@ -370,6 +383,10 @@ impl ColorGradingValues {
     }
 
     pub fn set_param(&mut self, param: GradingParam, value: f32) {
+        if param == GradingParam::HueCenter {
+            self.hue_center = value.clamp(0.0, 360.0);
+            return;
+        }
         let (min, _, max, _) = param.range();
         let v = value.clamp(min, max);
         match param {
@@ -385,7 +402,7 @@ impl ColorGradingValues {
             GradingParam::Vibrance => self.vibrance = v,
             GradingParam::HueShift => self.hue_shift = v,
             GradingParam::Mix => self.mix = v,
-            GradingParam::HueCenter => self.hue_center = v.rem_euclid(360.0),
+            GradingParam::HueCenter => unreachable!(),
             GradingParam::HueRange => self.hue_range = v,
             GradingParam::LumaMin => self.luma_min = v.min(self.luma_max),
             GradingParam::LumaMax => self.luma_max = v.max(self.luma_min),
@@ -495,12 +512,16 @@ pub struct ColorGradingState {
     luma_bar_bounds: Option<Rect>,
     wheel_drag: Option<WheelDrag>,
     luma_drag: Option<LumaHandle>,
+    suppress_drag: bool,
     last_press: Option<(GradingAction, Instant)>,
 }
 
 const PAD: f32 = 12.0;
 const GAP: f32 = 10.0;
 const HEADER_H: f32 = 32.0;
+const SECTION_HEADER_H: f32 = 18.0;
+const SECTION_HEADER_GAP: f32 = 6.0;
+const SECTION_STRIDE: f32 = SECTION_HEADER_H + SECTION_HEADER_GAP;
 const SLIDER_ROW_H: f32 = 44.0;
 const SPECTRUM_BAR_H: f32 = 28.0;
 const WHEEL_HEADER_H: f32 = 22.0;
@@ -510,8 +531,7 @@ const WHEEL_TILE_PAD: f32 = 10.0;
 
 #[derive(Clone, Copy)]
 enum WheelLayout {
-    Row4,
-    Grid2x2,
+    Grid(usize),
     Single,
 }
 
@@ -522,9 +542,9 @@ impl ColorGradingState {
 
     fn wheel_layout(inner_width: f32) -> WheelLayout {
         if inner_width >= 540.0 {
-            WheelLayout::Row4
+            WheelLayout::Grid(4)
         } else if inner_width >= 270.0 {
-            WheelLayout::Grid2x2
+            WheelLayout::Grid(2)
         } else {
             WheelLayout::Single
         }
@@ -532,7 +552,14 @@ impl ColorGradingState {
 
     fn wheel_tile_height(tile_width: f32) -> f32 {
         let disc = (tile_width - 2.0 * WHEEL_TILE_PAD).clamp(84.0, 156.0);
-        WHEEL_TILE_PAD * 2.0 + WHEEL_HEADER_H + 6.0 + disc + 8.0 + WHEEL_MASTER_H + 4.0 + WHEEL_RGB_H
+        WHEEL_TILE_PAD * 2.0
+            + WHEEL_HEADER_H
+            + 6.0
+            + disc
+            + 8.0
+            + WHEEL_MASTER_H
+            + 4.0
+            + WHEEL_RGB_H
     }
 
     /// Measure the exact logical height required to render at `width`.
@@ -541,36 +568,27 @@ impl ColorGradingState {
         let group = RowGroup::new(theme);
         let body_h = match self.tab {
             GradingTab::Wheels => match Self::wheel_layout(inner_w) {
-                WheelLayout::Row4 => {
-                    let tile_w = (inner_w - 3.0 * GAP) / 4.0;
-                    Self::wheel_tile_height(tile_w)
+                WheelLayout::Grid(cols) => {
+                    let rows = 4 / cols;
+                    let tile_w = (inner_w - GAP * (cols - 1) as f32) / cols as f32;
+                    Self::wheel_tile_height(tile_w) * rows as f32 + GAP * (rows - 1) as f32
                 }
-                WheelLayout::Grid2x2 => {
-                    let tile_w = (inner_w - GAP) / 2.0;
-                    Self::wheel_tile_height(tile_w) * 2.0 + GAP
-                }
-                WheelLayout::Single => {
-                    HEADER_H + GAP + Self::wheel_tile_height(inner_w)
-                }
+                WheelLayout::Single => HEADER_H + GAP + Self::wheel_tile_height(inner_w),
             },
             GradingTab::Light => {
-                18.0 + 6.0
+                SECTION_STRIDE
                     + group.extent(GradingParam::LIGHT_WB.len(), SLIDER_ROW_H)
                     + 14.0
-                    + 18.0
-                    + 6.0
+                    + SECTION_STRIDE
                     + group.extent(GradingParam::LIGHT_TONE.len(), SLIDER_ROW_H)
             }
             GradingTab::Color => group.extent(GradingParam::COLOR_ALL.len(), SLIDER_ROW_H),
             GradingTab::Qualifier => {
-                // Hue section: title + spectrum bar + 2 sliders
-                let hue_h = 18.0
-                    + 6.0
+                let hue_h = SECTION_STRIDE
                     + SPECTRUM_BAR_H
                     + 8.0
                     + group.extent(GradingParam::QUALIFIER_HUE.len(), SLIDER_ROW_H);
-                // Luma section: title + dual-handle bar + readout row + mix slider
-                let luma_h = 18.0 + 6.0 + SPECTRUM_BAR_H + 6.0 + 18.0 + 10.0 + SLIDER_ROW_H;
+                let luma_h = SECTION_STRIDE + SPECTRUM_BAR_H + 6.0 + 18.0 + 10.0 + SLIDER_ROW_H;
                 hue_h + 14.0 + luma_h
             }
         };
@@ -612,7 +630,10 @@ impl ColorGradingState {
     }
 
     /// Handle pointer press on a captured grading action (2D wheels, spectrum/luma bars,
-    /// and double-click-to-reset on wheels & sliders). Returns `true` if `values` changed.
+    /// and double-click-to-reset on wheels & sliders).
+    ///
+    /// Returns `true` when the press was consumed and the host should NOT fall through
+    /// to `Controls::drag_slider`.
     pub fn press(
         &mut self,
         values: &mut ColorGradingValues,
@@ -621,50 +642,22 @@ impl ColorGradingState {
         shift: bool,
     ) -> bool {
         let now = Instant::now();
-        let double_click = self
-            .last_press
-            .is_some_and(|(prev, at)| prev == action && now.saturating_duration_since(at) <= DOUBLE_CLICK_WINDOW);
+        let double_click = self.last_press.is_some_and(|(prev, at)| {
+            prev == action && now.saturating_duration_since(at) <= DOUBLE_CLICK_WINDOW
+        });
         self.last_press = if double_click {
             None
         } else {
             Some((action, now))
         };
+        self.suppress_drag = false;
 
-        if double_click {
+        if double_click && self.is_resettable(action) {
             self.wheel_drag = None;
             self.luma_drag = None;
-            return match action {
-                GradingAction::Wheel(wheel) => {
-                    let prev = values.wheel_rgb(wheel);
-                    values.reset_wheel_chroma(wheel);
-                    values.wheel_rgb(wheel) != prev
-                }
-                GradingAction::WheelMaster(wheel) => {
-                    let prev = values.wheel_rgb(wheel);
-                    values.reset_wheel_master(wheel);
-                    values.wheel_rgb(wheel) != prev
-                }
-                GradingAction::Param(param) => {
-                    let changed = !values.param_is_neutral(param);
-                    values.reset_param(param);
-                    changed
-                }
-                GradingAction::QualifierHueBar => {
-                    let changed = !values.param_is_neutral(GradingParam::HueCenter)
-                        || !values.param_is_neutral(GradingParam::HueRange);
-                    values.reset_param(GradingParam::HueCenter);
-                    values.reset_param(GradingParam::HueRange);
-                    changed
-                }
-                GradingAction::QualifierLumaBar => {
-                    let changed = !values.param_is_neutral(GradingParam::LumaMin)
-                        || !values.param_is_neutral(GradingParam::LumaMax);
-                    values.reset_param(GradingParam::LumaMin);
-                    values.reset_param(GradingParam::LumaMax);
-                    changed
-                }
-                _ => false,
-            };
+            self.suppress_drag = true;
+            self.reset_focused(values, action);
+            return true;
         }
 
         match action {
@@ -677,7 +670,6 @@ impl ColorGradingState {
                         anchor_point: current,
                         fine: true,
                     });
-                    false
                 } else {
                     let next = self.wheel_point_at(wheel, point);
                     self.wheel_drag = Some(WheelDrag {
@@ -687,31 +679,41 @@ impl ColorGradingState {
                         fine: false,
                     });
                     values.set_wheel_point(wheel, next);
-                    true
                 }
+                true
             }
-            GradingAction::QualifierHueBar => self.drag_hue_bar(values, point),
+            GradingAction::QualifierHueBar => {
+                self.drag_hue_bar(values, point);
+                true
+            }
             GradingAction::QualifierLumaBar => {
                 if let Some(rect) = self.luma_bar_bounds {
-                    let t = ((point.x - rect.left()) / rect.width().max(1.0)).clamp(0.0, 1.0);
+                    let t = bar_fraction(rect, point.x);
                     let d_min = (t - values.luma_min).abs();
                     let d_max = (t - values.luma_max).abs();
-                    let handle = if d_min <= d_max {
+                    let handle = if (d_min - d_max).abs() < EPSILON {
+                        if t > values.luma_max {
+                            LumaHandle::Max
+                        } else {
+                            LumaHandle::Min
+                        }
+                    } else if d_min < d_max {
                         LumaHandle::Min
                     } else {
                         LumaHandle::Max
                     };
                     self.luma_drag = Some(handle);
-                    self.drag_luma_bar(values, point)
-                } else {
-                    false
+                    self.drag_luma_bar(values, point);
                 }
+                true
             }
             _ => false,
         }
     }
 
     /// Handle pointer motion while a grading control is captured.
+    ///
+    /// Returns `true` when motion was consumed (including post-double-click drag suppression).
     pub fn drag(
         &mut self,
         values: &mut ColorGradingValues,
@@ -719,38 +721,41 @@ impl ColorGradingState {
         point: Vec2,
         shift: bool,
     ) -> bool {
+        if self.suppress_drag {
+            return true;
+        }
         match action {
             GradingAction::Wheel(wheel) => {
-                let Some(rect) = self.wheel_bounds[wheel.index()] else {
-                    return false;
+                let Some(mut drag) = self.wheel_drag.filter(|d| d.wheel == wheel) else {
+                    return true;
                 };
-                let radius = (rect.size().min_element() * 0.5).max(1.0);
-                if let Some(mut drag) = self.wheel_drag
-                    && drag.wheel == wheel
-                {
-                    if drag.fine != shift {
-                        let (current, _) = values.wheel_point_and_master(wheel);
-                        drag.anchor_pointer = point;
-                        drag.anchor_point = current;
-                        drag.fine = shift;
-                        self.wheel_drag = Some(drag);
-                    }
-                    let next = if drag.fine {
-                        let delta = (point - drag.anchor_pointer) / radius * FINE_DRAG_SCALE;
-                        clamp_unit_disc(drag.anchor_point + delta)
-                    } else {
-                        self.wheel_point_at(wheel, point)
-                    };
-                    values.set_wheel_point(wheel, next);
-                    true
-                } else {
-                    let next = self.wheel_point_at(wheel, point);
-                    values.set_wheel_point(wheel, next);
-                    true
+                let Some((center, travel_r)) = self.wheel_geometry(wheel) else {
+                    return true;
+                };
+                if drag.fine != shift {
+                    let (current, _) = values.wheel_point_and_master(wheel);
+                    drag.anchor_pointer = point;
+                    drag.anchor_point = current;
+                    drag.fine = shift;
+                    self.wheel_drag = Some(drag);
                 }
+                let next = if drag.fine {
+                    let delta = (point - drag.anchor_pointer) / travel_r * FINE_DRAG_SCALE;
+                    clamp_unit_disc(drag.anchor_point + delta)
+                } else {
+                    clamp_unit_disc((point - center) / travel_r)
+                };
+                values.set_wheel_point(wheel, next);
+                true
             }
-            GradingAction::QualifierHueBar => self.drag_hue_bar(values, point),
-            GradingAction::QualifierLumaBar => self.drag_luma_bar(values, point),
+            GradingAction::QualifierHueBar => {
+                self.drag_hue_bar(values, point);
+                true
+            }
+            GradingAction::QualifierLumaBar => {
+                self.drag_luma_bar(values, point);
+                true
+            }
             _ => false,
         }
     }
@@ -758,6 +763,7 @@ impl ColorGradingState {
     pub fn release(&mut self) {
         self.wheel_drag = None;
         self.luma_drag = None;
+        self.suppress_drag = false;
     }
 
     /// Apply a normalized `[0, 1]` slider fraction from `Controls::drag_slider` / `slider_scroll`.
@@ -767,6 +773,9 @@ impl ColorGradingState {
         action: GradingAction,
         fraction: f32,
     ) -> bool {
+        if self.suppress_drag {
+            return false;
+        }
         let fraction = fraction.clamp(0.0, 1.0);
         match action {
             GradingAction::WheelMaster(wheel) => {
@@ -792,33 +801,70 @@ impl ColorGradingState {
     ) -> bool {
         let step = if shift { 0.01 } else { 0.04 };
         match action {
-            GradingAction::Wheel(wheel) => {
+            GradingAction::Wheel(wheel) if dx != 0.0 || dy != 0.0 => {
                 let (pt, _) = values.wheel_point_and_master(wheel);
                 let next = clamp_unit_disc(pt + vec2(dx, dy) * step);
                 values.set_wheel_point(wheel, next);
                 true
             }
-            GradingAction::WheelMaster(wheel) => {
+            GradingAction::WheelMaster(wheel) if dx != 0.0 => {
                 let f = values.wheel_master_fraction(wheel);
                 values.set_wheel_master_fraction(wheel, (f + dx * step).clamp(0.0, 1.0));
                 true
             }
-            GradingAction::Param(param) => {
+            GradingAction::Param(GradingParam::HueCenter) if dx != 0.0 => {
+                let delta = dx * if shift { 1.0 } else { 5.0 };
+                values.hue_center = (values.hue_center + delta).rem_euclid(360.0);
+                true
+            }
+            GradingAction::Param(param) if dx != 0.0 => {
                 let f = values.param_fraction(param);
                 values.set_param_fraction(param, (f + dx * step).clamp(0.0, 1.0));
                 true
             }
-            GradingAction::QualifierHueBar => {
+            GradingAction::QualifierHueBar if dx != 0.0 => {
                 let delta = dx * if shift { 1.0 } else { 5.0 };
-                values.set_param(GradingParam::HueCenter, values.hue_center + delta);
+                values.hue_center = (values.hue_center + delta).rem_euclid(360.0);
+                true
+            }
+            GradingAction::QualifierLumaBar if dx != 0.0 || dy != 0.0 => {
+                if dx != 0.0 {
+                    // Shift the luma window while preserving its width.
+                    let width = values.luma_max - values.luma_min;
+                    let lo = (values.luma_min + dx * step).clamp(0.0, 1.0 - width);
+                    values.luma_min = lo;
+                    values.luma_max = (lo + width).clamp(lo, 1.0);
+                } else {
+                    // Up widens, down narrows symmetrically around center.
+                    let expand = -dy * step * 0.5;
+                    let mid = 0.5 * (values.luma_min + values.luma_max);
+                    let half = (0.5 * (values.luma_max - values.luma_min) + expand).clamp(0.0, 0.5);
+                    values.luma_min = (mid - half).clamp(0.0, 1.0);
+                    values.luma_max = (mid + half).clamp(values.luma_min, 1.0);
+                }
                 true
             }
             _ => false,
         }
     }
 
-    /// Keyboard backspace/delete reset for the currently focused grading control.
-    pub fn reset_focused(&mut self, values: &mut ColorGradingValues, action: GradingAction) -> bool {
+    fn is_resettable(&self, action: GradingAction) -> bool {
+        matches!(
+            action,
+            GradingAction::Wheel(_)
+                | GradingAction::WheelMaster(_)
+                | GradingAction::Param(_)
+                | GradingAction::QualifierHueBar
+                | GradingAction::QualifierLumaBar
+        )
+    }
+
+    /// Reset a focused or double-clicked grading control to its neutral value.
+    pub fn reset_focused(
+        &mut self,
+        values: &mut ColorGradingValues,
+        action: GradingAction,
+    ) -> bool {
         match action {
             GradingAction::Wheel(wheel) => {
                 let prev = values.wheel_rgb(wheel);
@@ -853,33 +899,33 @@ impl ColorGradingState {
         }
     }
 
+    fn wheel_geometry(&self, wheel: GradingWheel) -> Option<(Vec2, f32)> {
+        let rect = self.wheel_bounds[wheel.index()]?;
+        let travel_r = (rect.size().min_element() * 0.5 * WHEEL_TRAVEL_RATIO).max(1.0);
+        Some((rect.center(), travel_r))
+    }
+
     fn wheel_point_at(&self, wheel: GradingWheel, pointer: Vec2) -> Vec2 {
-        let Some(rect) = self.wheel_bounds[wheel.index()] else {
+        let Some((center, travel_r)) = self.wheel_geometry(wheel) else {
             return Vec2::ZERO;
         };
-        let radius = (rect.size().min_element() * 0.5).max(1.0);
-        clamp_unit_disc((pointer - rect.center()) / radius)
+        clamp_unit_disc((pointer - center) / travel_r)
     }
 
-    fn drag_hue_bar(&self, values: &mut ColorGradingValues, point: Vec2) -> bool {
-        let Some(rect) = self.hue_bar_bounds else {
-            return false;
-        };
-        let t = ((point.x - rect.left()) / rect.width().max(1.0)).clamp(0.0, 1.0);
-        values.set_param(GradingParam::HueCenter, t * 360.0);
-        true
-    }
-
-    fn drag_luma_bar(&self, values: &mut ColorGradingValues, point: Vec2) -> bool {
-        let (Some(rect), Some(handle)) = (self.luma_bar_bounds, self.luma_drag) else {
-            return false;
-        };
-        let t = ((point.x - rect.left()) / rect.width().max(1.0)).clamp(0.0, 1.0);
-        match handle {
-            LumaHandle::Min => values.set_param(GradingParam::LumaMin, t),
-            LumaHandle::Max => values.set_param(GradingParam::LumaMax, t),
+    fn drag_hue_bar(&self, values: &mut ColorGradingValues, point: Vec2) {
+        if let Some(rect) = self.hue_bar_bounds {
+            values.set_param(GradingParam::HueCenter, bar_fraction(rect, point.x) * 360.0);
         }
-        true
+    }
+
+    fn drag_luma_bar(&self, values: &mut ColorGradingValues, point: Vec2) {
+        if let (Some(rect), Some(handle)) = (self.luma_bar_bounds, self.luma_drag) {
+            let t = bar_fraction(rect, point.x);
+            match handle {
+                LumaHandle::Min => values.set_param(GradingParam::LumaMin, t),
+                LumaHandle::Max => values.set_param(GradingParam::LumaMax, t),
+            }
+        }
     }
 
     /// Paint and register all interactive controls for the Color Grading component.
@@ -896,10 +942,8 @@ impl ColorGradingState {
         let inner = inset_xy(bounds, PAD, PAD);
         RowGroup::new(&ui.theme).card(ui, bounds, true, |ui, _| {
             self.draw_header(ui, hbar(inner, inner.top(), HEADER_H), values, &action);
-            let body = Rect::from_min_max(
-                vec2(inner.left(), inner.top() + HEADER_H + 12.0),
-                inner.max,
-            );
+            let body =
+                Rect::from_min_max(vec2(inner.left(), inner.top() + HEADER_H + 12.0), inner.max);
             match self.tab {
                 GradingTab::Wheels => self.draw_wheels(ui, body, values, &action),
                 GradingTab::Light => self.draw_light(ui, body, values, &action),
@@ -919,25 +963,23 @@ impl ColorGradingState {
         let btn_w = HEADER_H;
         let btn_gap = 6.0;
         let tools_w = btn_w * 2.0 + btn_gap;
-        let tabs_rect = Rect::from_xywh(
-            rect.left(),
-            rect.top(),
-            (rect.width() - tools_w - 8.0).max(112.0),
-            rect.height(),
-        );
-        ui.draw(
-            ToggleGroup::new(
-                GradingTab::ALL.into_iter().map(|tab| {
-                    (
-                        Button::new(tab.title(), action(GradingAction::Tab(tab))),
-                        Icon::new(tab.icon()),
-                    )
-                }),
-                self.tab.index(),
-            )
-            .tabs(),
-            tabs_rect,
-        );
+        let tabs_w = (rect.width() - tools_w - 8.0).max(0.0);
+        if tabs_w > 0.0 {
+            let tabs_rect = Rect::from_xywh(rect.left(), rect.top(), tabs_w, rect.height());
+            ui.draw(
+                ToggleGroup::new(
+                    GradingTab::ALL.into_iter().map(|tab| {
+                        (
+                            Button::new(tab.title(), action(GradingAction::Tab(tab))),
+                            Icon::new(tab.icon()),
+                        )
+                    }),
+                    self.tab.index(),
+                )
+                .tabs(),
+                tabs_rect,
+            );
+        }
 
         let bypass_rect = Rect::from_xywh(rect.right() - tools_w, rect.top(), btn_w, btn_w);
         let reset_rect = Rect::from_xywh(rect.right() - btn_w, rect.top(), btn_w, btn_w);
@@ -982,27 +1024,13 @@ impl ColorGradingState {
         values: &ColorGradingValues,
         action: &impl Fn(GradingAction) -> A,
     ) {
-        let layout = Self::wheel_layout(area.width());
-        match layout {
-            WheelLayout::Row4 => {
-                let tile_w = (area.width() - 3.0 * GAP) / 4.0;
+        match Self::wheel_layout(area.width()) {
+            WheelLayout::Grid(cols) => {
+                let tile_w = (area.width() - GAP * (cols - 1) as f32) / cols as f32;
                 let tile_h = Self::wheel_tile_height(tile_w);
                 for (i, wheel) in GradingWheel::ALL.into_iter().enumerate() {
-                    let tile = Rect::from_xywh(
-                        area.left() + i as f32 * (tile_w + GAP),
-                        area.top(),
-                        tile_w,
-                        tile_h,
-                    );
-                    self.draw_wheel_tile(ui, tile, wheel, values, action);
-                }
-            }
-            WheelLayout::Grid2x2 => {
-                let tile_w = (area.width() - GAP) / 2.0;
-                let tile_h = Self::wheel_tile_height(tile_w);
-                for (i, wheel) in GradingWheel::ALL.into_iter().enumerate() {
-                    let col = (i % 2) as f32;
-                    let row = (i / 2) as f32;
+                    let col = (i % cols) as f32;
+                    let row = (i / cols) as f32;
                     let tile = Rect::from_xywh(
                         area.left() + col * (tile_w + GAP),
                         area.top() + row * (tile_h + GAP),
@@ -1018,7 +1046,10 @@ impl ColorGradingState {
                     ToggleGroup::new(
                         GradingWheel::ALL.into_iter().map(|wheel| {
                             (
-                                Button::new(wheel.label(), action(GradingAction::FocusWheel(wheel))),
+                                Button::new(
+                                    wheel.label(),
+                                    action(GradingAction::FocusWheel(wheel)),
+                                ),
                                 Icon::new("draw-circle-symbolic"),
                             )
                         }),
@@ -1057,14 +1088,15 @@ impl ColorGradingState {
             tile,
             radius,
             tile_bg,
-            colors.border.alpha_multiply(if colors.dark { 0.7 } else { 0.5 }),
+            colors
+                .border
+                .alpha_multiply(if colors.dark { 0.7 } else { 0.5 }),
         );
 
         let inner = inset_xy(tile, WHEEL_TILE_PAD, WHEEL_TILE_PAD);
         let header = hbar(inner, inner.top(), WHEEL_HEADER_H);
         let modified = !values.wheel_is_neutral(wheel);
 
-        // Title + subtle subtitle on wider tiles
         let title_w = (header.width() - 24.0).max(16.0);
         let title_font = FontId::supporting().semibold();
         ui.draw(
@@ -1086,7 +1118,6 @@ impl ColorGradingState {
             );
         }
 
-        // Per-wheel reset button (visible when modified)
         let reset_slot = Rect::from_xywh(header.right() - 22.0, header.top(), 22.0, 22.0);
         if modified {
             ui.draw(
@@ -1107,7 +1138,7 @@ impl ColorGradingState {
         }
 
         // 2D Color Wheel Disc
-        let disc_size = (inner.width()).clamp(84.0, 156.0);
+        let disc_size = inner.width().clamp(84.0, 156.0);
         let disc_top = header.bottom() + 6.0;
         let disc_rect = Rect::from_xywh(
             inner.center().x - disc_size * 0.5,
@@ -1120,7 +1151,11 @@ impl ColorGradingState {
         let (point, _) = values.wheel_point_and_master(wheel);
         let bypassed = self.bypassed;
         ui.interactive_control(
-            (action(GradingAction::Wheel(wheel)), wheel.label(), Role::Slider),
+            (
+                action(GradingAction::Wheel(wheel)),
+                wheel.label(),
+                Role::Slider,
+            ),
             disc_rect,
             false,
             false,
@@ -1129,7 +1164,6 @@ impl ColorGradingState {
                 let painter = &ui.painter;
                 let center = disc_rect.center();
                 let disc_r = disc_rect.width() * 0.5;
-                let px_scale = painter.canvas().pixel_scale().max_element().max(1.0);
                 let neutral_bg = if colors.dark {
                     colors.background.lerp(Color::WHITE, 0.08)
                 } else {
@@ -1142,13 +1176,11 @@ impl ColorGradingState {
                 } else {
                     colors.border.alpha_multiply(0.85)
                 };
+                // Pass None for clip corners since material_color_wheel computes analytic AA.
                 painter.canvas().material(
                     ika_rect(disc_rect),
-                    Corners::Round(disc_r),
+                    None,
                     ika::gpu::scene::materials::ColorWheel {
-                        center: [center.x, center.y],
-                        radius: disc_r,
-                        pixel_scale: px_scale,
                         surface: neutral_bg,
                         dark: colors.dark,
                         border: border_c,
@@ -1159,8 +1191,8 @@ impl ColorGradingState {
                     .material(),
                 );
 
-                // Puck position lives inside the inner 86% field so it never clips the outer ring.
-                let travel_r = (disc_r * 0.85).max(1.0);
+                // Puck position lives inside the inner field so it never clips the outer ring.
+                let travel_r = (disc_r * WHEEL_TRAVEL_RATIO).max(1.0);
                 let puck_pos = center + point * travel_r;
 
                 // Subtle origin dot + tether line when offset from neutral.
@@ -1171,9 +1203,9 @@ impl ColorGradingState {
                         Stroke::new(
                             1.5,
                             if colors.dark {
-                                Color::WHITE.alpha_multiply(0.55)
+                                Color::<f32>::WHITE.alpha_multiply(0.55)
                             } else {
-                                Color::BLACK.alpha_multiply(0.38)
+                                Color::<f32>::BLACK.alpha_multiply(0.38)
                             },
                         ),
                     );
@@ -1198,11 +1230,7 @@ impl ColorGradingState {
                 let shadow = Color::<f32>::BLACK.alpha_multiply(0.32);
                 painter.circle_filled(puck_pos + vec2(0.0, 1.5), puck_r + 1.0, shadow);
                 painter.circle_filled(puck_pos, puck_r, puck_fill);
-                painter.circle_stroke(
-                    puck_pos,
-                    puck_r,
-                    Stroke::new(2.0, Color::WHITE),
-                );
+                painter.circle_stroke(puck_pos, puck_r, Stroke::new(2.0, Color::WHITE));
                 painter.circle_stroke(
                     puck_pos,
                     puck_r + 1.0,
@@ -1210,21 +1238,21 @@ impl ColorGradingState {
                 );
 
                 if state.focused {
-                    painter.circle_stroke(
-                        center,
-                        disc_r + 2.0,
-                        Stroke::new(2.0, colors.primary),
-                    );
+                    painter.circle_stroke(center, disc_r + 2.0, Stroke::new(2.0, colors.primary));
                 }
             },
         );
 
-        // Master Luminance bipolar slider directly below disc
-        let master_rect = Rect::from_xywh(
-            inner.left(),
-            disc_rect.bottom() + 8.0,
-            inner.width(),
-            WHEEL_MASTER_H,
+        // Master Luminance bipolar slider directly below disc (inset horizontally by thumb radius
+        // so Scale::draw_with hit span matches visual track span 1:1).
+        let master_rect = inset_x(
+            Rect::from_xywh(
+                inner.left(),
+                disc_rect.bottom() + 8.0,
+                inner.width(),
+                WHEEL_MASTER_H,
+            ),
+            SLIDER_THUMB_RADIUS,
         );
         let master_frac = values.wheel_master_fraction(wheel);
         let master_label = match wheel {
@@ -1233,13 +1261,14 @@ impl ColorGradingState {
             GradingWheel::Gain => "Gain master",
             GradingWheel::Offset => "Offset master",
         };
-        Scale::new(master_label, action(GradingAction::WheelMaster(wheel)), master_frac).draw_with(
-            ui,
-            master_rect,
-            |ui, rect, frac| {
-                paint_gradient_slider(ui, rect, frac, TrackStyle::Bipolar, Some(0.5), bypassed);
-            },
-        );
+        Scale::new(
+            master_label,
+            action(GradingAction::WheelMaster(wheel)),
+            master_frac,
+        )
+        .draw_with(ui, master_rect, |ui, rect, frac| {
+            paint_gradient_slider(ui, rect, frac, TrackStyle::Bipolar, Some(0.5), bypassed);
+        });
 
         // Compact RGB channel numeric readout
         let rgb = values.wheel_rgb(wheel);
@@ -1276,13 +1305,8 @@ impl ColorGradingState {
             } else {
                 muted
             };
-            ui.painter.text(
-                slot.center(),
-                TextAnchor::Center,
-                &text,
-                readout_font,
-                ink,
-            );
+            ui.painter
+                .text(slot.center(), TextAnchor::Center, &text, readout_font, ink);
         }
     }
 
@@ -1294,16 +1318,9 @@ impl ColorGradingState {
         action: &impl Fn(GradingAction) -> A,
     ) {
         let group = RowGroup::new(&ui.theme);
-        let muted = ui.colors().foreground.alpha_multiply(ui.colors().dim_opacity);
         let mut y = area.top();
 
-        ui.draw(
-            Label::new("White Balance")
-                .font(FontId::supporting().semibold())
-                .color(muted),
-            hbar(area, y, 18.0),
-        );
-        y += 24.0;
+        draw_section_header(ui, area, &mut y, "White Balance");
         let wb_h = group.extent(GradingParam::LIGHT_WB.len(), SLIDER_ROW_H);
         group.show(
             ui,
@@ -1314,13 +1331,7 @@ impl ColorGradingState {
         );
         y += wb_h + 14.0;
 
-        ui.draw(
-            Label::new("Tone")
-                .font(FontId::supporting().semibold())
-                .color(muted),
-            hbar(area, y, 18.0),
-        );
-        y += 24.0;
+        draw_section_header(ui, area, &mut y, "Tone");
         let tone_h = group.extent(GradingParam::LIGHT_TONE.len(), SLIDER_ROW_H);
         group.show(
             ui,
@@ -1361,14 +1372,7 @@ impl ColorGradingState {
         let group = RowGroup::new(&ui.theme);
         let mut y = area.top();
 
-        // Hue Qualifier Section
-        ui.draw(
-            Label::new("Hue Window")
-                .font(FontId::supporting().semibold())
-                .color(muted),
-            hbar(area, y, 18.0),
-        );
-        y += 24.0;
+        draw_section_header(ui, area, &mut y, "Hue Window");
         let hue_bar = hbar(area, y, SPECTRUM_BAR_H);
         self.hue_bar_bounds = Some(ui.surface_bounds(hue_bar));
         self.draw_qualifier_hue_bar(ui, hue_bar, values, action(GradingAction::QualifierHueBar));
@@ -1384,14 +1388,7 @@ impl ColorGradingState {
         );
         y += hue_rows_h + 14.0;
 
-        // Luma Qualifier Section
-        ui.draw(
-            Label::new("Luminance Range")
-                .font(FontId::supporting().semibold())
-                .color(muted),
-            hbar(area, y, 18.0),
-        );
-        y += 24.0;
+        draw_section_header(ui, area, &mut y, "Luminance Range");
         let luma_bar = hbar(area, y, SPECTRUM_BAR_H);
         self.luma_bar_bounds = Some(ui.surface_bounds(luma_bar));
         self.draw_qualifier_luma_bar(
@@ -1448,25 +1445,17 @@ impl ColorGradingState {
             false,
             4.0,
             |ui, state| {
-                let p = &ui.painter;
                 let radius = 8.0;
-                p.linear_gradient(
+                ui.painter.linear_gradient(
                     bounds,
                     false,
                     Corners::Round(radius),
-                    [
-                        (0.0, Color::new(1.0, 0.16, 0.16, 1.0)),
-                        (1.0 / 6.0, Color::new(1.0, 0.92, 0.16, 1.0)),
-                        (2.0 / 6.0, Color::new(0.16, 0.92, 0.24, 1.0)),
-                        (3.0 / 6.0, Color::new(0.16, 0.90, 0.96, 1.0)),
-                        (4.0 / 6.0, Color::new(0.24, 0.36, 1.0, 1.0)),
-                        (5.0 / 6.0, Color::new(0.94, 0.20, 0.94, 1.0)),
-                        (1.0, Color::new(1.0, 0.16, 0.16, 1.0)),
-                    ],
+                    hue_gradient_stops(0),
                 );
-                // Dim hues outside the selected `[center - range/2, center + range/2]` window.
+                // Dim hues outside `[center - range/2, center + range/2]`.
                 if hue_range < 359.5 {
-                    let scrim = Color::<f32>::BLACK.alpha_multiply(if bypassed { 0.80 } else { 0.68 });
+                    let scrim =
+                        Color::<f32>::BLACK.alpha_multiply(if bypassed { 0.80 } else { 0.68 });
                     let half = (hue_range * 0.5).clamp(0.0, 180.0) / 360.0;
                     let c = (hue_center / 360.0).rem_euclid(1.0);
                     let lo = c - half;
@@ -1493,20 +1482,29 @@ impl ColorGradingState {
                         }
                     });
                 } else if bypassed {
-                    p.rect_filled(bounds, radius, Color::<f32>::BLACK.alpha_multiply(0.55));
+                    ui.painter.rect_filled(
+                        bounds,
+                        radius,
+                        Color::<f32>::BLACK.alpha_multiply(0.55),
+                    );
                 }
 
-                // Crisp center marker line
-                let cx = bounds.left() + (hue_center / 360.0).rem_euclid(1.0) * bounds.width();
-                p.line_segment(
-                    [vec2(cx, bounds.top() + 2.0), vec2(cx, bounds.bottom() - 2.0)],
+                let cx = bounds.left() + (hue_center / 360.0).clamp(0.0, 1.0) * bounds.width();
+                ui.painter.line_segment(
+                    [
+                        vec2(cx, bounds.top() + 2.0),
+                        vec2(cx, bounds.bottom() - 2.0),
+                    ],
                     Stroke::new(3.0, Color::<f32>::BLACK.alpha_multiply(0.45)),
                 );
-                p.line_segment(
-                    [vec2(cx, bounds.top() + 2.0), vec2(cx, bounds.bottom() - 2.0)],
+                ui.painter.line_segment(
+                    [
+                        vec2(cx, bounds.top() + 2.0),
+                        vec2(cx, bounds.bottom() - 2.0),
+                    ],
                     Stroke::new(1.5, Color::WHITE),
                 );
-                p.rect_stroke(
+                ui.painter.rect_stroke(
                     bounds,
                     radius,
                     Stroke::new(
@@ -1532,6 +1530,7 @@ impl ColorGradingState {
         let colors = ui.colors();
         let lo = values.luma_min.clamp(0.0, 1.0);
         let hi = values.luma_max.clamp(lo, 1.0);
+        let bypassed = self.bypassed;
         ui.interactive_control(
             (id, "Luminance qualifier range", Role::Slider),
             bounds,
@@ -1539,9 +1538,8 @@ impl ColorGradingState {
             false,
             6.0,
             |ui, state| {
-                let p = &ui.painter;
                 let radius = 8.0;
-                p.linear_gradient(
+                ui.painter.linear_gradient(
                     bounds,
                     false,
                     Corners::Round(radius),
@@ -1552,39 +1550,65 @@ impl ColorGradingState {
                 );
                 let x_lo = bounds.left() + lo * bounds.width();
                 let x_hi = bounds.left() + hi * bounds.width();
-                let scrim = Color::<f32>::BLACK.alpha_multiply(0.60);
+                let scrim = Color::<f32>::BLACK.alpha_multiply(if bypassed { 0.72 } else { 0.60 });
                 ui.with_rounded_clip(bounds, radius, |ui| {
                     if lo > 0.001 {
                         ui.painter.rect_filled(
-                            Rect::from_xywh(bounds.left(), bounds.top(), x_lo - bounds.left(), bounds.height()),
+                            Rect::from_xywh(
+                                bounds.left(),
+                                bounds.top(),
+                                x_lo - bounds.left(),
+                                bounds.height(),
+                            ),
                             0.0,
                             scrim,
                         );
                     }
                     if hi < 0.999 {
                         ui.painter.rect_filled(
-                            Rect::from_xywh(x_hi, bounds.top(), bounds.right() - x_hi, bounds.height()),
+                            Rect::from_xywh(
+                                x_hi,
+                                bounds.top(),
+                                bounds.right() - x_hi,
+                                bounds.height(),
+                            ),
                             0.0,
                             scrim,
                         );
                     }
+                    if bypassed {
+                        ui.painter
+                            .rect_filled(bounds, 0.0, colors.background.alpha_multiply(0.35));
+                    }
                 });
-                // Highlight active range top/bottom rail
+                let accent = if bypassed {
+                    colors.foreground.alpha_multiply(0.4)
+                } else {
+                    colors.primary
+                };
                 if x_hi - x_lo > 2.0 {
-                    p.rect_stroke(
+                    ui.painter.rect_stroke(
                         Rect::from_xywh(x_lo, bounds.top(), x_hi - x_lo, bounds.height()),
                         4.0,
-                        Stroke::new(2.0, colors.primary),
+                        Stroke::new(2.0, accent),
                     );
                 }
                 for x in [x_lo, x_hi] {
-                    let handle = square_at(vec2(x.clamp(bounds.left() + 6.0, bounds.right() - 6.0), bounds.center().y), 14.0);
-                    p.circle_filled(handle.center() + vec2(0.0, 1.0), 6.5, Color::<f32>::BLACK.alpha_multiply(0.32));
-                    p.circle_filled(handle.center(), 6.0, Color::WHITE);
-                    p.circle_stroke(handle.center(), 6.0, Stroke::new(1.5, colors.primary));
+                    let center = vec2(
+                        x.clamp(bounds.left() + 6.0, bounds.right() - 6.0),
+                        bounds.center().y,
+                    );
+                    ui.painter.circle_filled(
+                        center + vec2(0.0, 1.0),
+                        6.5,
+                        Color::<f32>::BLACK.alpha_multiply(0.32),
+                    );
+                    ui.painter.circle_filled(center, 6.0, Color::WHITE);
+                    ui.painter
+                        .circle_stroke(center, 6.0, Stroke::new(1.5, accent));
                 }
                 if state.focused {
-                    p.focus_ring(bounds, radius, colors.primary);
+                    ui.painter.focus_ring(bounds, radius, colors.primary);
                 }
             },
         );
@@ -1637,8 +1661,9 @@ impl ColorGradingState {
 
         if modified {
             let reset_rect = Rect::from_xywh(label_row.right() - 18.0, label_row.top(), 18.0, 18.0);
+            let reset_label = format!("Reset {}", param.label());
             ui.draw(
-                Button::new(param.label(), action(GradingAction::ResetParam(param)))
+                Button::new(&reset_label, action(GradingAction::ResetParam(param)))
                     .style(ButtonStyle::TEXT)
                     .radius(Radius::Full)
                     .child(Icon::new("edit-undo-symbolic").size(12.0)),
@@ -1646,16 +1671,46 @@ impl ColorGradingState {
             );
         }
 
-        let slider_rect = hbar(inner, label_row.bottom() + 2.0, (inner.bottom() - label_row.bottom() - 2.0).max(16.0));
+        let slider_rect = inset_x(
+            hbar(
+                inner,
+                label_row.bottom() + 2.0,
+                (inner.bottom() - label_row.bottom() - 2.0).max(16.0),
+            ),
+            SLIDER_THUMB_RADIUS,
+        );
         let (_, _, _, centered) = param.range();
         let neutral_tick = centered.then_some(0.5);
         let style = param.track_style();
         let bypassed = self.bypassed;
-        Scale::new(param.label(), action(GradingAction::Param(param)), values.param_fraction(param))
-            .draw_with(ui, slider_rect, |ui, rect, frac| {
-                paint_gradient_slider(ui, rect, frac, style, neutral_tick, bypassed);
-            });
+        Scale::new(
+            param.label(),
+            action(GradingAction::Param(param)),
+            values.param_fraction(param),
+        )
+        .draw_with(ui, slider_rect, |ui, rect, frac| {
+            paint_gradient_slider(ui, rect, frac, style, neutral_tick, bypassed);
+        });
     }
+}
+
+fn draw_section_header<A: Copy + Eq + Hash, T: Theme>(
+    ui: &mut Frame<'_, A, T>,
+    area: Rect,
+    y: &mut f32,
+    title: &str,
+) {
+    let muted = ui
+        .colors()
+        .foreground
+        .alpha_multiply(ui.colors().dim_opacity);
+    ui.draw(
+        Label::new(title)
+            .font(FontId::supporting().semibold())
+            .color(muted),
+        hbar(area, *y, SECTION_HEADER_H),
+    );
+    *y += SECTION_STRIDE;
 }
 
 fn paint_gradient_slider<A, T: Theme>(
@@ -1668,14 +1723,11 @@ fn paint_gradient_slider<A, T: Theme>(
 ) {
     let colors = ui.colors();
     let p = &ui.painter;
-    let thumb_r = 6.5_f32;
     let track_h = 6.0_f32;
-    let track_x0 = bounds.left() + thumb_r;
-    let track_x1 = (bounds.right() - thumb_r).max(track_x0 + 1.0);
     let track = Rect::from_xywh(
-        track_x0,
+        bounds.left(),
         bounds.center().y - track_h * 0.5,
-        track_x1 - track_x0,
+        bounds.width().max(1.0),
         track_h,
     );
     let radius = track_h * 0.5;
@@ -1710,7 +1762,14 @@ fn paint_gradient_slider<A, T: Theme>(
                 Corners::Round(radius),
                 [
                     (0.0, Color::new(0.24, 0.82, 0.44, 1.0)),
-                    (0.5, if colors.dark { Color::new(0.32, 0.34, 0.38, 1.0) } else { Color::new(0.84, 0.85, 0.88, 1.0) }),
+                    (
+                        0.5,
+                        if colors.dark {
+                            Color::new(0.32, 0.34, 0.38, 1.0)
+                        } else {
+                            Color::new(0.84, 0.85, 0.88, 1.0)
+                        },
+                    ),
                     (1.0, Color::new(0.92, 0.30, 0.78, 1.0)),
                 ],
             );
@@ -1728,31 +1787,7 @@ fn paint_gradient_slider<A, T: Theme>(
             );
         }
         TrackStyle::HueShift => {
-            p.linear_gradient(
-                track,
-                false,
-                Corners::Round(radius),
-                [
-                    (0.0, Color::new(0.16, 0.90, 0.96, 1.0)),
-                    (1.0 / 6.0, Color::new(0.24, 0.36, 1.0, 1.0)),
-                    (2.0 / 6.0, Color::new(0.94, 0.20, 0.94, 1.0)),
-                    (3.0 / 6.0, Color::new(1.0, 0.16, 0.16, 1.0)),
-                    (4.0 / 6.0, Color::new(1.0, 0.92, 0.16, 1.0)),
-                    (5.0 / 6.0, Color::new(0.16, 0.92, 0.24, 1.0)),
-                    (1.0, Color::new(0.16, 0.90, 0.96, 1.0)),
-                ],
-            );
-        }
-        TrackStyle::Luma => {
-            p.linear_gradient(
-                track,
-                false,
-                Corners::Round(radius),
-                [
-                    (0.0, Color::new(0.08, 0.08, 0.10, 1.0)),
-                    (1.0, Color::new(0.94, 0.94, 0.96, 1.0)),
-                ],
-            );
+            p.linear_gradient(track, false, Corners::Round(radius), hue_gradient_stops(3));
         }
         TrackStyle::Bipolar => {
             p.rect_filled(track, radius, track_bg);
@@ -1785,7 +1820,6 @@ fn paint_gradient_slider<A, T: Theme>(
         p.rect_filled(track, radius, colors.background.alpha_multiply(0.55));
     }
 
-    // Center / neutral detent tick
     if let Some(tick) = neutral_tick {
         let tx = track.left() + track.width() * tick;
         p.line_segment(
@@ -1794,17 +1828,16 @@ fn paint_gradient_slider<A, T: Theme>(
         );
     }
 
-    // Crisp thumb handle
     let thumb_center = vec2(track.left() + track.width() * frac, track.center().y);
     p.circle_filled(
         thumb_center + vec2(0.0, 1.0),
-        thumb_r + 0.5,
+        SLIDER_THUMB_RADIUS + 0.5,
         Color::<f32>::BLACK.alpha_multiply(0.28),
     );
-    p.circle_filled(thumb_center, thumb_r, Color::WHITE);
+    p.circle_filled(thumb_center, SLIDER_THUMB_RADIUS, Color::WHITE);
     p.circle_stroke(
         thumb_center,
-        thumb_r,
+        SLIDER_THUMB_RADIUS,
         Stroke::new(
             1.5,
             if colors.dark {

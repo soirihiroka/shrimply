@@ -144,9 +144,13 @@ impl Default for GradingDemo {
 }
 
 impl GradingDemo {
+    fn preview_height(available_width: f32) -> f32 {
+        (available_width * 0.42).clamp(150.0, 224.0)
+    }
+
     pub fn height(&self, theme: &impl Theme, available_width: f32) -> f32 {
         let card_w = self.width.max_width().min(available_width);
-        let preview_h = (available_width * 0.42).clamp(150.0, 224.0);
+        let preview_h = Self::preview_height(available_width);
         // Header + width switcher + preview + presets + component
         24.0 + 32.0 + 12.0 + preview_h + 12.0 + 32.0 + 14.0 + self.state.height(theme, card_w)
     }
@@ -229,8 +233,7 @@ impl GradingDemo {
     pub fn arrow_key(&mut self, action: GradingDemoAction, dx: f32, dy: f32, shift: bool) -> bool {
         match action {
             GradingDemoAction::Control(inner) => {
-                self.state
-                    .arrow_key(&mut self.values, inner, dx, dy, shift)
+                self.state.arrow_key(&mut self.values, inner, dx, dy, shift)
             }
             _ => false,
         }
@@ -238,9 +241,7 @@ impl GradingDemo {
 
     pub fn reset_focused(&mut self, action: GradingDemoAction) -> bool {
         match action {
-            GradingDemoAction::Control(inner) => {
-                self.state.reset_focused(&mut self.values, inner)
-            }
+            GradingDemoAction::Control(inner) => self.state.reset_focused(&mut self.values, inner),
             _ => false,
         }
     }
@@ -344,7 +345,7 @@ impl GradingDemo {
         y += 44.0;
 
         // Live GPU-composited graded preview frame with interactive Before/After wipe
-        let preview_h = (content_width * 0.42).clamp(150.0, 224.0);
+        let preview_h = Self::preview_height(content_width);
         let preview_rect = Rect::from_xywh(x0, y, content_width, preview_h);
         self.preview_rect = Some(ui.surface_bounds(preview_rect));
         let split = self.split;
@@ -375,41 +376,48 @@ impl GradingDemo {
                                 vec2(sx, preview_rect.top()),
                                 vec2(sx, preview_rect.bottom()),
                             ],
-                            Stroke::new(2.0, Color::WHITE.alpha_multiply(0.9)),
+                            Stroke::new(2.0, Color::<f32>::WHITE.alpha_multiply(0.9)),
                         );
                         let handle = vec2(sx, preview_rect.center().y);
-                        ui.painter
-                            .circle_filled(handle, 10.0, Color::<f32>::BLACK.alpha_multiply(0.45));
+                        ui.painter.circle_filled(
+                            handle,
+                            10.0,
+                            Color::<f32>::BLACK.alpha_multiply(0.45),
+                        );
                         ui.painter
                             .circle_stroke(handle, 10.0, Stroke::new(1.5, Color::WHITE));
                     }
                     // Subtle corner pill badges
-                    let badge = |ui: &Frame<'_, Action, ResolvedTheme>, text: &str, left: f32| {
-                        let font = FontId::supporting().semibold();
-                        let w = font.width(text).ceil() + 14.0;
-                        let pill = Rect::from_xywh(left, preview_rect.top() + 8.0, w, 20.0);
-                        ui.painter.rect_filled(
-                            pill,
-                            10.0,
-                            Color::<f32>::BLACK.alpha_multiply(0.55),
-                        );
-                        ui.painter.text(
-                            pill.center(),
-                            TextAnchor::Center,
-                            text,
-                            font,
-                            Color::WHITE,
-                        );
-                    };
+                    let badge =
+                        |ui: &Frame<'_, Action, ResolvedTheme>, text: &str, align_right: bool| {
+                            let font = FontId::supporting().semibold();
+                            let w = font.width(text).ceil() + 14.0;
+                            let left = if align_right {
+                                preview_rect.right() - w - 8.0
+                            } else {
+                                preview_rect.left() + 8.0
+                            };
+                            let pill = Rect::from_xywh(left, preview_rect.top() + 8.0, w, 20.0);
+                            ui.painter.rect_filled(
+                                pill,
+                                10.0,
+                                Color::<f32>::BLACK.alpha_multiply(0.55),
+                            );
+                            ui.painter.text(
+                                pill.center(),
+                                TextAnchor::Center,
+                                text,
+                                font,
+                                Color::WHITE,
+                            );
+                        };
                     if bypassed {
-                        badge(ui, "Bypassed · Original", preview_rect.left() + 8.0);
+                        badge(ui, "Bypassed · Original", false);
                     } else if split {
-                        badge(ui, "Before", preview_rect.left() + 8.0);
-                        let label = "Graded";
-                        let w = FontId::supporting().semibold().width(label).ceil() + 14.0;
-                        badge(ui, label, preview_rect.right() - w - 8.0);
+                        badge(ui, "Before", false);
+                        badge(ui, "Graded", true);
                     } else {
-                        badge(ui, "Graded", preview_rect.left() + 8.0);
+                        badge(ui, "Graded", false);
                     }
                 });
                 ui.painter
@@ -425,12 +433,13 @@ impl GradingDemo {
             let slot = Rect::from_xywh(x0 + idx as f32 * (btn_w + gap), y, btn_w, 32.0);
             let active = self.values == (preset.values)();
             ui.draw(
-                Button::new(preset.name, Action::Grading(GradingDemoAction::Preset(idx)))
-                    .style(if active {
+                Button::new(preset.name, Action::Grading(GradingDemoAction::Preset(idx))).style(
+                    if active {
                         ButtonStyle::PRIMARY
                     } else {
                         ButtonStyle::SURFACE
-                    }),
+                    },
+                ),
                 slot,
             );
         }
@@ -504,7 +513,10 @@ fn build_reference_scene() -> Vec<[f32; 3]> {
                 // Ocean + distant mountains + foreground foliage
                 let t = (v - 0.62) / 0.38;
                 let water = lerp3([0.14, 0.36, 0.44], [0.06, 0.14, 0.20], t);
-                let hill = 0.62 - 0.08 * (u * 5.2 + 0.6).sin().max(0.0) * (1.0 - (u - 0.72).abs() * 1.4).max(0.0);
+                let hill = 0.62
+                    - 0.08
+                        * (u * 5.2 + 0.6).sin().max(0.0)
+                        * (1.0 - (u - 0.72).abs() * 1.4).max(0.0);
                 if v < hill + 0.06 && u > 0.42 {
                     lerp3([0.16, 0.28, 0.20], [0.09, 0.18, 0.13], t)
                 } else {
@@ -560,6 +572,10 @@ fn build_reference_scene() -> Vec<[f32; 3]> {
     out
 }
 
+fn rec709_luma(rgb: [f32; 3]) -> f32 {
+    0.2126 * rgb[0] + 0.7152 * rgb[1] + 0.0722 * rgb[2]
+}
+
 fn lerp3(a: [f32; 3], b: [f32; 3], t: f32) -> [f32; 3] {
     [
         a[0] + (b[0] - a[0]) * t,
@@ -596,7 +612,7 @@ fn kelvin_tint_gains(kelvin: f32, tint: f32) -> [f32; 3] {
     let r = (1.0 + k_shift * 0.36).max(0.2);
     let b = (1.0 - k_shift * 0.42).max(0.2);
     let g = (1.0 - (tint / 100.0) * 0.30).max(0.2);
-    let norm = (0.2126 * r + 0.7152 * g + 0.0722 * b).max(1e-4);
+    let norm = rec709_luma([r, g, b]).max(1e-4);
     [r / norm, g / norm, b / norm]
 }
 
@@ -654,10 +670,11 @@ fn grade_pixel(src: [f32; 3], v: &ColorGradingValues, wb: [f32; 3]) -> [f32; 3] 
         if hi > knee {
             let clip_t = ((hi - knee) / (1.0 - knee)).clamp(0.0, 1.0);
             let target_hi = hi + (hi - mid) * 0.35 * clip_t * hr;
-            let comp = knee + (1.0 - knee) * ((target_hi - knee) / ((target_hi - knee) + (1.0 - knee)));
+            let comp =
+                knee + (1.0 - knee) * ((target_hi - knee) / ((target_hi - knee) + (1.0 - knee)));
             let scale = comp / hi.max(1e-5);
             let rec = [lin[0] * scale, lin[1] * scale, lin[2] * scale];
-            let luma = 0.2126 * rec[0] + 0.7152 * rec[1] + 0.0722 * rec[2];
+            let luma = rec709_luma(rec);
             let desat = ((hi - 0.88) / 0.35).clamp(0.0, 1.0) * 0.65 * hr;
             for c in 0..3 {
                 let d = rec[c] + (luma - rec[c]) * desat;
@@ -694,7 +711,7 @@ fn grade_pixel(src: [f32; 3], v: &ColorGradingValues, wb: [f32; 3]) -> [f32; 3] 
     }
     let sat = v.saturation.clamp(0.0, 2.0);
     if (sat - 1.0).abs() > 1e-4 {
-        let luma = 0.2126 * rgb[0] + 0.7152 * rgb[1] + 0.0722 * rgb[2];
+        let luma = rec709_luma(rgb);
         for c in 0..3 {
             rgb[c] = (luma + (rgb[c] - luma) * sat).clamp(0.0, 1.0);
         }
@@ -717,7 +734,7 @@ fn grade_pixel(src: [f32; 3], v: &ColorGradingValues, wb: [f32; 3]) -> [f32; 3] 
             weight *= (1.0 - smoothstep(radius * 0.8, radius.max(1e-4), dist))
                 * smoothstep(0.0, 0.02, hsv[1]);
         }
-        let luma = 0.2126 * src[0] + 0.7152 * src[1] + 0.0722 * src[2];
+        let luma = rec709_luma(src);
         if v.luma_min > 0.0 {
             weight *= smoothstep(v.luma_min - 0.05, v.luma_min, luma);
         }

@@ -2944,11 +2944,7 @@ impl App {
                     .grading
                     .drag(inner, point, self.modifiers.shift_key())
             {
-            } else if let Some(value) =
-                self.state
-                    .controls
-                    .drag_slider(point, self.modifiers.shift_key(), 0.1)
-            {
+            } else if let Some(value) = self.state.controls.drag_slider(point, false, 0.1) {
                 self.state.apply_slider(action, value);
             }
         }
@@ -3041,11 +3037,7 @@ impl App {
                         .grading
                         .press(inner, point, self.modifiers.shift_key())
                 {
-                } else if let Some(value) =
-                    self.state
-                        .controls
-                        .drag_slider(point, self.modifiers.shift_key(), 0.1)
-                {
+                } else if let Some(value) = self.state.controls.drag_slider(point, false, 0.1) {
                     self.state.apply_slider(action, value);
                 }
             } else if !pressed {
@@ -3530,19 +3522,7 @@ impl ApplicationHandler<HostEvent> for App {
                     self.request_redraw();
                 } else if self.state.dropdown.is_none()
                     && let Some(Action::Grading(inner)) = focused
-                    && matches!(
-                        event.logical_key,
-                        Key::Named(
-                            NamedKey::ArrowLeft
-                                | NamedKey::ArrowRight
-                                | NamedKey::ArrowUp
-                                | NamedKey::ArrowDown
-                                | NamedKey::Backspace
-                                | NamedKey::Delete
-                        )
-                    )
-                {
-                    let changed = match event.logical_key {
+                    && match event.logical_key {
                         Key::Named(NamedKey::ArrowLeft) => {
                             self.state.grading.arrow_key(inner, -1.0, 0.0, shift)
                         }
@@ -3559,22 +3539,9 @@ impl ApplicationHandler<HostEvent> for App {
                             self.state.grading.reset_focused(inner)
                         }
                         _ => false,
-                    };
-                    if changed {
-                        self.request_redraw();
-                        return;
                     }
-                    if matches!(
-                        event.logical_key,
-                        Key::Named(NamedKey::ArrowLeft | NamedKey::ArrowRight)
-                    ) {
-                        let reverse = matches!(event.logical_key, Key::Named(NamedKey::ArrowLeft));
-                        let dispatch = self
-                            .state
-                            .controls
-                            .dispatch(ControlEvent::GroupNext { reverse });
-                        self.handle_dispatch(dispatch);
-                    }
+                {
+                    self.request_redraw();
                 } else if self.state.dropdown.is_none()
                     && matches!(
                         event.logical_key,

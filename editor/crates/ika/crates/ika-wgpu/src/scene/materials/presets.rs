@@ -425,9 +425,6 @@ impl Ripple {
 /// Calibrated RGB color grading wheel matching the grading tight-frame axes.
 #[derive(Clone, Copy)]
 pub struct ColorWheel {
-    pub center: [f32; 2],
-    pub radius: f32,
-    pub pixel_scale: f32,
     pub surface: Color,
     pub dark: bool,
     pub border: Color,
@@ -442,7 +439,6 @@ impl ColorWheel {
         material(
             COLOR_WHEEL,
             &[
-                [self.center[0], self.center[1], self.radius, self.pixel_scale],
                 [sr, sg, sb, f32::from(self.dark)],
                 self.border.to_array(),
                 [self.hovered, self.pressed, f32::from(self.disabled), 0.],

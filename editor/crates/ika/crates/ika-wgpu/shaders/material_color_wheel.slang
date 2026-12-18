@@ -15,20 +15,21 @@ float3 wheel_hue(float2 dir) {
 }
 
 float4 material(SurfaceInput input) {
-    // param(0): (center.x, center.y, radius, pixel_scale)
-    // param(1): surface neutral color (rgb, dark_flag)
-    // param(2): border color (rgba)
-    // param(3): (hover_amount, pressed_amount, disabled_flag, 0.0)
-    let geom = param(0u);
-    let surface = param(1u);
-    let border = param(2u);
-    let state = param(3u);
+    // param(0): surface neutral color (rgb, dark_flag)
+    // param(1): border color (rgba)
+    // param(2): (hover_amount, pressed_amount, disabled_flag, 0.0)
+    let surface = param(0u);
+    let border = param(1u);
+    let state = param(2u);
 
-    let radius = max(geom.z, 1.0);
-    let px = 1.0 / max(radius * max(geom.w, 1.0), 1.0);
-    let p = (input.local - geom.xy) / radius;
+    let center = 0.5 * (input.bounds.xy + input.bounds.zw);
+    let extent = input.bounds.zw - input.bounds.xy;
+    let radius = max(0.5 * min(extent.x, extent.y), 1.0);
+    let local_px = max(max(length(ddx(input.local)), length(ddy(input.local))), 1e-4);
+    let px = local_px / radius;
+    let p = (input.local - center) / radius;
     let r = length(p);
-    let outer_alpha = 1.0 - smoothstep(1.0 - px * 1.2, 1.0 + px * 0.4, r);
+    let outer_alpha = 1.0 - smoothstep(1.0 - px * 1.1, 1.0 + px * 0.4, r);
     if (outer_alpha <= 0.001) {
         return float4(0.0);
     }
@@ -39,7 +40,7 @@ float4 material(SurfaceInput input) {
 
     // Subtle interior chroma field + vivid outer hue reference ring.
     let ring_inner = 0.87;
-    let ring_mask = smoothstep(ring_inner - px * 1.5, ring_inner + px * 1.5, r);
+    let ring_mask = smoothstep(ring_inner - px * 1.4, ring_inner + px * 1.4, r);
     let field_r = saturate(r / ring_inner);
     let chroma_curve = pow(field_r, 1.25);
 
