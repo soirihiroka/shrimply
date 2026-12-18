@@ -17,3 +17,5 @@ animate out earlier elements when advancing.
 ```ebi-scene
 scenes/presenter.ebi
 ```
+
+From the CLI, render a single stop with `ebi render deck.ebi --page 1 --output slide.png`, or export every page in one pass with `ebi pages deck.ebi --output slides/`.

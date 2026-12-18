@@ -16,6 +16,22 @@ pub struct Presentation {
 }
 
 impl Prepared {
+    /// Whether the evaluated outer sequence contains at least one explicit `page()` stop.
+    pub fn has_pages(&self) -> bool {
+        !self.animation.indefinite
+            && match self.plan.node.as_ref() {
+                Node::Page => true,
+                Node::Container(children) | Node::Scope { children, .. }
+                    if self.plan.style.flow == Flow::Sequence =>
+                {
+                    children
+                        .iter()
+                        .any(|child| matches!(child.node.as_ref(), Node::Page))
+                }
+                _ => false,
+            }
+    }
+
     /// Lower the same source for interactive playback, giving static pages distinct times.
     /// Source-time contracts have already been checked on the ordinary timeline.
     pub fn presentation(&self) -> Result<Presentation, Diagnostic> {
