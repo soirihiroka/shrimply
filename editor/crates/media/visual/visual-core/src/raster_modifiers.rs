@@ -6,7 +6,7 @@ use shrimply_project_document::project::{Asset, AssetSnapshot};
 use shrimply_project_document::project::{ItemAddress, Project, Time, VideoItem};
 use shrimply_project_evaluation::{TransformExpressionCache, VisualEvaluation};
 use shrimply_render_core::CubeLut;
-pub use shrimply_render_core::effects::SpatialState;
+pub use shrimply_render_core::effects::{PointOp, SpatialState};
 pub use shrimply_render_core::filters;
 pub fn project_lut(project: &Project, path: &str) -> Result<Option<Arc<CubeLut>>, String> {
     let path = path.trim();
@@ -111,6 +111,20 @@ pub struct Dithering {
 }
 
 impl Operation {
+    /// Convert this operation into a fused [`PointOp`] if it only reads pixel `(x, y)`.
+    pub fn point_op(&self, pixel_scale: Option<panko::Vec2>) -> Option<PointOp> {
+        match self {
+            Self::ColorSpaceTransform(e) => Some(PointOp::Cst(*e)),
+            Self::ColorGrading(e) => Some(PointOp::ColorGrading(*e)),
+            Self::Lut(e) => Some(PointOp::Lut(e.clone())),
+            Self::Pixel(effect) => {
+                let effect = pixel_scale.map_or(*effect, |scale| scaled(*effect, scale));
+                PointOp::from_pixel(effect)
+            }
+            _ => None,
+        }
+    }
+
     pub fn apply_spatial(&self, state: &mut shrimply_render_core::effects::SpatialState) -> bool {
         match self {
             Self::Transform(transform) => state.transform = transform.matrix * state.transform,

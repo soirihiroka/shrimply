@@ -1110,6 +1110,7 @@ impl App {
                 && state.apply_slider(&mut drag.values, action, fraction)
                 && let Err(error) = drag.apply_deferred(editor)
             {
+                self.ui.cancel_controls();
                 let _ = drag.finish(editor, false);
                 self.report(error);
                 return true;
@@ -1117,6 +1118,7 @@ impl App {
         } else if drag.values != before
             && let Err(error) = drag.apply_deferred(editor)
         {
+            self.ui.cancel_controls();
             let _ = drag.finish(editor, false);
             self.report(error);
             return true;
@@ -1133,6 +1135,10 @@ impl App {
         else {
             return false;
         };
+        if editor.document.target != drag.target {
+            self.finish_color_grading(false);
+            return true;
+        }
         let state = editor
             .inspector_state
             .grading_states
@@ -1188,6 +1194,7 @@ impl App {
         let Some(modifier_id) = control.target_id else {
             return Ok(());
         };
+        let editable = control.value_editable();
         if matches!(action, nori_ui::GradingAction::ToggleWhiteBalancePicker) {
             let picking = editor.inspector_state.grading_wb_pick != Some((index, modifier_id));
             editor.inspector_state.grading_wb_pick = picking.then_some((index, modifier_id));
@@ -1207,7 +1214,7 @@ impl App {
             .entry(modifier_id)
             .or_default();
         let changed = state.activate(&mut values, action);
-        if changed && control.value_editable() {
+        if changed && editable {
             let target = editor.document.target.clone();
             let arr = values.to_array();
             editor.inspector.set_color_grading(
@@ -1222,39 +1229,65 @@ impl App {
         Ok(())
     }
 
+    pub(super) fn clear_wb_pick(&mut self) {
+        if let Screen::Editor(editor) = &mut self.screen
+            && let Some((_, modifier_id)) = editor.inspector_state.grading_wb_pick.take()
+        {
+            if let Some(state) = editor.inspector_state.grading_states.get_mut(&modifier_id) {
+                state.picking_white_balance = false;
+            }
+            editor.layers.inspector.invalidate();
+        }
+    }
+
     pub(super) fn sample_preview_white_balance(
         &mut self,
         preview_rect: Rect,
         position: Vec2,
     ) -> bool {
-        let Screen::Editor(editor) = &mut self.screen else {
-            return false;
-        };
-        let Some((index, modifier_id)) = editor.inspector_state.grading_wb_pick else {
-            return false;
-        };
-        editor.inspector_state.grading_wb_pick = None;
-        if let Some(state) = editor.inspector_state.grading_states.get_mut(&modifier_id) {
-            state.picking_white_balance = false;
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = (preview_rect, position);
+            false
         }
-        editor.layers.inspector.invalidate();
-
         #[cfg(not(target_arch = "wasm32"))]
         {
+            let Screen::Editor(editor) = &mut self.screen else {
+                return false;
+            };
+            let Some((index, modifier_id)) = editor.inspector_state.grading_wb_pick else {
+                return false;
+            };
+            let surface_layout = editor.element_layout(preview_rect);
+            let local = position - preview_rect.min;
+            if !surface_layout.clip_rect.contains(local)
+                || !surface_layout.viewport.content_rect.contains(local)
+            {
+                return true;
+            }
+            editor.inspector_state.grading_wb_pick = None;
+            if let Some(state) = editor.inspector_state.grading_states.get_mut(&modifier_id) {
+                state.picking_white_balance = false;
+            }
+            editor.layers.inspector.invalidate();
+
             let Some(frame) = editor.frame.as_ref() else {
                 self.ui
                     .toasts
-                    .push("No preview frame is available to sample".into());
+                    .push("No preview frame is available to sample");
                 return true;
             };
             let Some(control) = editor.inspector_control(self.inspector_tab, index) else {
                 return true;
             };
-            if control.kind != ControlKind::ColorGrading || !control.value_editable() {
+            if control.kind != ControlKind::ColorGrading
+                || control.target_id != Some(modifier_id)
+                || !control.value_editable()
+            {
                 return true;
             }
             let Ok(rgba) = frame.capture_rgba() else {
-                self.ui.toasts.push("Failed to read preview frame".into());
+                self.ui.toasts.push("Failed to read preview frame");
                 return true;
             };
             let w = rgba.width as i32;
@@ -1262,14 +1295,13 @@ impl App {
             if w <= 0 || h <= 0 {
                 return true;
             }
-            // Fit preview frame aspect ratio inside preview_rect (letterboxed/pillarboxed).
-            let scale = (preview_rect.width() / w as f32).min(preview_rect.height() / h as f32);
-            let draw_w = w as f32 * scale;
-            let draw_h = h as f32 * scale;
-            let left = preview_rect.center().x - draw_w * 0.5;
-            let top = preview_rect.center().y - draw_h * 0.5;
-            let u = ((position.x - left) / draw_w.max(1.0)).clamp(0.0, 1.0);
-            let v = ((position.y - top) / draw_h.max(1.0)).clamp(0.0, 1.0);
+            let canvas_pt = surface_layout.viewport.screen_point_to_canvas(local);
+            let canvas_size = {
+                let project = editor.session.project.borrow();
+                vec2(project.canvas.width as f32, project.canvas.height as f32)
+            };
+            let u = (canvas_pt.x / canvas_size.x.max(1.0)).clamp(0.0, 1.0);
+            let v = (canvas_pt.y / canvas_size.y.max(1.0)).clamp(0.0, 1.0);
             let cx = ((u * (w - 1) as f32).round() as i32).clamp(0, w - 1);
             let cy = ((v * (h - 1) as f32).round() as i32).clamp(0, h - 1);
             let mut sum = [0.0_f32; 3];
@@ -1304,11 +1336,7 @@ impl App {
                     editor.reload_document();
                 }
             }
+            true
         }
-        #[cfg(target_arch = "wasm32")]
-        {
-            let _ = (index, preview_rect, position);
-        }
-        true
     }
 }

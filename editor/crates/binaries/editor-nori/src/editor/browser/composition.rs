@@ -13,7 +13,7 @@ use shrimply_components_nori::{LoadingDelay, MediaScreen, MediaStatus};
 use shrimply_inspector_core::InspectorTarget;
 use shrimply_playback_performance::{self as performance, RenderEvent};
 use shrimply_visual_core::raster_modifiers::{
-    self as raster, Operation as Raster, SpatialState, filters,
+    self as raster, Operation as Raster, PointOp, SpatialState, filters,
 };
 use shrimply_visual_core::transition::{PixelEffect as Effect, RasterTransition};
 use shrimply_visual_core::{
@@ -1211,14 +1211,11 @@ impl Composition<'_> {
                 let mut state = SpatialState::new(params, matrix);
                 enum BrowserStage {
                     Modifier(
-                        shrimply_render_core::effects::SpatialState,
+                        SpatialState,
                         shrimply_visual_core::raster_modifiers::Modifier,
-                        Option<shrimply_render_core::effects::SpatialState>,
+                        Option<SpatialState>,
                     ),
-                    PointChain(
-                        shrimply_render_core::effects::SpatialState,
-                        Vec<shrimply_render_core::effects::PointOp>,
-                    ),
+                    PointChain(SpatialState, Vec<PointOp>),
                 }
                 let mut stages: Vec<BrowserStage> = Vec::new();
                 for modifier in modifiers {
@@ -1231,35 +1228,20 @@ impl Composition<'_> {
                     {
                         continue;
                     }
-                    if modifier.alpha_mask.is_none() {
-                        let point_op = match &modifier.operation {
-                            Raster::ColorSpaceTransform(e) => {
-                                Some(shrimply_render_core::effects::PointOp::Cst(*e))
-                            }
-                            Raster::ColorGrading(e) => {
-                                Some(shrimply_render_core::effects::PointOp::ColorGrading(*e))
-                            }
-                            Raster::Lut(e) => {
-                                Some(shrimply_render_core::effects::PointOp::Lut(e.clone()))
-                            }
-                            Raster::Pixel(effect) => {
-                                shrimply_render_core::effects::PointOp::from_pixel(raster::scaled(
-                                    *effect,
-                                    canvas.pixel_scale(),
-                                ))
-                            }
-                            _ => None,
-                        };
-                        if let Some(op) = point_op {
-                            if let Some(BrowserStage::PointChain(_, chain)) = stages.last_mut() {
-                                chain.push(op);
-                            } else {
-                                let before = state;
-                                stages.push(BrowserStage::PointChain(before, vec![op]));
-                                state = before.materialization((size.width, size.height)).1;
-                            }
+                    if modifier.alpha_mask.is_none()
+                        && let Some(op) = modifier.operation.point_op(Some(canvas.pixel_scale()))
+                    {
+                        if op.is_identity() {
                             continue;
                         }
+                        if let Some(BrowserStage::PointChain(_, chain)) = stages.last_mut() {
+                            chain.push(op);
+                        } else {
+                            let before = state;
+                            stages.push(BrowserStage::PointChain(before, vec![op]));
+                            state = before.materialization((size.width, size.height)).1;
+                        }
+                        continue;
                     }
                     let before = state;
                     let spatial = modifier.operation.apply_spatial(&mut state);
@@ -1299,7 +1281,7 @@ impl Composition<'_> {
                     let (before, modifier, affected) = match stage {
                         BrowserStage::PointChain(before, ops) => {
                             if let Some(filter) = filters::point_pipeline(canvas.size(), &ops) {
-                                layers.compute(filter, source, &mut method);
+                                layers.push(1., LayerEffect::Compute(filter.into()));
                             }
                             layers.spatial(before, source, &mut method)?;
                             continue;
@@ -1355,31 +1337,12 @@ impl Composition<'_> {
                             d.amount,
                             &d.palette,
                         ),
-                        Raster::ColorSpaceTransform(cst) => {
-                            let Some(filter) = filters::point_pipeline(
-                                canvas.size(),
-                                &[shrimply_render_core::effects::PointOp::Cst(cst)],
-                            ) else {
-                                layers.spatial(before, source, &mut method)?;
-                                continue;
-                            };
-                            filter
-                        }
-                        Raster::ColorGrading(grade) => {
-                            let Some(filter) = filters::point_pipeline(
-                                canvas.size(),
-                                &[shrimply_render_core::effects::PointOp::ColorGrading(grade)],
-                            ) else {
-                                layers.spatial(before, source, &mut method)?;
-                                continue;
-                            };
-                            filter
-                        }
-                        Raster::Lut(lut) => {
-                            let Some(filter) = filters::point_pipeline(
-                                canvas.size(),
-                                &[shrimply_render_core::effects::PointOp::Lut(lut)],
-                            ) else {
+                        op @ (Raster::ColorSpaceTransform(_)
+                        | Raster::ColorGrading(_)
+                        | Raster::Lut(_)) => {
+                            let point_op = op.point_op(None).expect("color point op");
+                            let Some(filter) = filters::point_pipeline(canvas.size(), &[point_op])
+                            else {
                                 layers.spatial(before, source, &mut method)?;
                                 continue;
                             };

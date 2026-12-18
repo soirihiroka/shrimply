@@ -106,6 +106,7 @@ jobs:
           test -x "$FLATPAK_BUILD_DIR/files/bin/$FLATPAK_COMMAND"
           grep -Fx "Name=$FLATPAK_APP_NAME" "$FLATPAK_BUILD_DIR/export/$desktop"
           grep -Fx "Icon=$FLATPAK_APP_ID" "$FLATPAK_BUILD_DIR/export/$desktop"
+          cmp "assets/icons/$FLATPAK_APP_ID.svg" "$FLATPAK_BUILD_DIR/export/share/icons/hicolor/scalable/apps/$FLATPAK_APP_ID.svg"
           grep -Fx "Exec=$FLATPAK_COMMAND %f" "$FLATPAK_BUILD_DIR/export/$desktop"
           if grep -Fq 'Binary not found for Exec line' "$RUNNER_TEMP/flatpak-build.log"; then
             exit 1

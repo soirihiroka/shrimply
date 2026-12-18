@@ -118,25 +118,56 @@ pub(super) fn logo(ui: &Ui<'_>, bounds: Rect) {
         env!("CARGO_MANIFEST_DIR"),
         "/../../../../packaging/macos/Shrimply.icon/Assets/Shrimp.svg"
     ));
+    const MACOS_DEV_SHRIMP: &str = include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../../../packaging/macos/dev/Shrimply.icon/Assets/Shrimp.svg"
+    ));
     const MACOS_EYE: &str = include_str!(concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/../../../../packaging/macos/Shrimply.icon/Assets/Eye.svg"
     ));
-    const ANDROID_LOGO: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128"><defs><linearGradient id="shell" gradientUnits="userSpaceOnUse" x1="22" y1="18" x2="91" y2="102"><stop stop-color="#f6a054"/><stop offset=".48" stop-color="#fa745a"/><stop offset="1" stop-color="#f8468d"/></linearGradient></defs><g transform="translate(.5 4)"><path d="M12 18H78C99 18 116 37 116 60C116 83 100 102 80 102C91 102 99 92 99 81C99 69 91 61 80 61H48C28 61 12 42 12 18Z M12 77L80 102H34C21 102 12 92 12 77Z M48 77H59C71 77 80 88 80 102Z" fill="url(#shell)"/><circle cx="33.5" cy="34" r="4.5" fill="#302527"/></g></svg>"##;
+
+    fn is_dev() -> bool {
+        shrimply_editing_api::protocol::BuildVersion::release_channel() == Some("dev")
+    }
 
     thread_local! {
-        static ADWAITA: ika::svg::Svg = ika::svg::Svg::parse(
-            ika::icons::svg("dev.shrimply.Shrimply")
-                .expect("bundled Shrimply logo")
-                .as_bytes(),
-        )
-        .expect("valid Shrimply logo");
+        static ADWAITA: ika::svg::Svg = {
+            let icon = if is_dev() {
+                "dev.shrimply.Shrimply.Dev"
+            } else {
+                "dev.shrimply.Shrimply"
+            };
+            ika::svg::Svg::parse(
+                ika::icons::svg(icon)
+                    .expect("bundled Shrimply logo")
+                    .as_bytes(),
+            )
+            .expect("valid Shrimply logo")
+        };
         static MACOS: [ika::svg::Svg; 2] = [
-            ika::svg::Svg::parse(MACOS_SHRIMP.as_bytes()).expect("valid macOS shrimp logo"),
+            ika::svg::Svg::parse(
+                if is_dev() {
+                    MACOS_DEV_SHRIMP
+                } else {
+                    MACOS_SHRIMP
+                }
+                .as_bytes(),
+            )
+            .expect("valid macOS shrimp logo"),
             ika::svg::Svg::parse(MACOS_EYE.as_bytes()).expect("valid macOS eye logo"),
         ];
-        static ANDROID: ika::svg::Svg =
-            ika::svg::Svg::parse(ANDROID_LOGO.as_bytes()).expect("valid Android shrimp logo");
+        static ANDROID: ika::svg::Svg = {
+            let (stop0, stop1, stop2, eye) = if is_dev() {
+                ("#ffe866", "#f7c52a", "#e59212", "#30271e")
+            } else {
+                ("#f6a054", "#fa745a", "#f8468d", "#302527")
+            };
+            let svg = format!(
+                r#"<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128"><defs><linearGradient id="shell" gradientUnits="userSpaceOnUse" x1="22" y1="18" x2="91" y2="102"><stop stop-color="{stop0}"/><stop offset=".48" stop-color="{stop1}"/><stop offset="1" stop-color="{stop2}"/></linearGradient></defs><g transform="translate(.5 4)"><path d="M12 18H78C99 18 116 37 116 60C116 83 100 102 80 102C91 102 99 92 99 81C99 69 91 61 80 61H48C28 61 12 42 12 18Z M12 77L80 102H34C21 102 12 92 12 77Z M48 77H59C71 77 80 88 80 102Z" fill="url(#shell)"/><circle cx="33.5" cy="34" r="4.5" fill="{eye}"/></g></svg>"#
+            );
+            ika::svg::Svg::parse(svg.as_bytes()).expect("valid Android shrimp logo")
+        };
     }
     let canvas = ui.painter.canvas();
     match ui.theme.style {

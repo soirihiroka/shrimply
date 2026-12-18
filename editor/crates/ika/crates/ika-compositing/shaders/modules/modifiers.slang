@@ -152,6 +152,20 @@ float grain_hash(uint x) {
   return float(x) / float(0xffffffffu);
 }
 
+Color film_grain_color(Color c, uint2 pixel, float amount, float size,
+                       float colored, float seed) {
+  uint block = uint(max(rust_round(size), 1.0f));
+  uint base = pixel.x / block + (pixel.y / block) * 65537u + uint(seed);
+  float mono = (grain_hash(base) - 0.5f) * amount;
+  float mix_amount = clamp(colored, 0.0f, 1.0f);
+  float nr = (grain_hash(base + 17u) - 0.5f) * amount;
+  float ng = (grain_hash(base + 31u) - 0.5f) * amount;
+  float nb = (grain_hash(base + 47u) - 0.5f) * amount;
+  return color(c.r + mono * (1.0f - mix_amount) + nr * mix_amount,
+               c.g + mono * (1.0f - mix_amount) + ng * mix_amount,
+               c.b + mono * (1.0f - mix_amount) + nb * mix_amount, c.a);
+}
+
 [shader("compute")][numthreads(COMPUTE_GROUP_SIZE, 1, 1)]
 void film_grain(StructuredBuffer<uint> input, uniform uint width,
                 RWStructuredBuffer<uint> out, uniform BufferIndex out_len,
@@ -161,18 +175,9 @@ void film_grain(StructuredBuffer<uint> input, uniform uint width,
   uint i = linear_index(id);
   if (i >= out_len)
     return;
-  Color c = color_from_rgba(input[i]);
-  uint block = uint(max(rust_round(size), 1.0f));
-  uint base = (i % width) / block + ((i / width) / block) * 65537u + uint(seed);
-  float mono = (grain_hash(base) - 0.5f) * amount;
-  float mix_amount = clamp(colored, 0.0f, 1.0f);
-  float nr = (grain_hash(base + 17u) - 0.5f) * amount;
-  float ng = (grain_hash(base + 31u) - 0.5f) * amount;
-  float nb = (grain_hash(base + 47u) - 0.5f) * amount;
-  out[i] = color_to_rgba(
-      color(c.r + mono * (1.0f - mix_amount) + nr * mix_amount,
-            c.g + mono * (1.0f - mix_amount) + ng * mix_amount,
-            c.b + mono * (1.0f - mix_amount) + nb * mix_amount, c.a));
+  out[i] = color_to_rgba(film_grain_color(color_from_rgba(input[i]),
+                                          uint2(i % width, i / width), amount,
+                                          size, colored, seed));
 }
 
 [shader("compute")][numthreads(COMPUTE_GROUP_SIZE, 1, 1)]
@@ -524,23 +529,11 @@ void point_pipeline(StructuredBuffer<uint> input, RWStructuredBuffer<uint> out,
       c = vignette_color(c, id.xy, width, height, asfloat(op_words[p + 0u]),
                          asfloat(op_words[p + 1u]), asfloat(op_words[p + 2u]));
       break;
-    case POINT_OP_FILM_GRAIN: {
-      float amount = asfloat(op_words[p + 0u]);
-      float size = asfloat(op_words[p + 1u]);
-      float colored = asfloat(op_words[p + 2u]);
-      float seed = asfloat(op_words[p + 3u]);
-      uint block = uint(max(rust_round(size), 1.0f));
-      uint base = id.x / block + (id.y / block) * 65537u + uint(seed);
-      float mono = (grain_hash(base) - 0.5f) * amount;
-      float mix_amount = clamp(colored, 0.0f, 1.0f);
-      float nr = (grain_hash(base + 17u) - 0.5f) * amount;
-      float ng = (grain_hash(base + 31u) - 0.5f) * amount;
-      float nb = (grain_hash(base + 47u) - 0.5f) * amount;
-      c = color(c.r + mono * (1.0f - mix_amount) + nr * mix_amount,
-                c.g + mono * (1.0f - mix_amount) + ng * mix_amount,
-                c.b + mono * (1.0f - mix_amount) + nb * mix_amount, c.a);
+    case POINT_OP_FILM_GRAIN:
+      c = film_grain_color(c, id.xy, asfloat(op_words[p + 0u]),
+                           asfloat(op_words[p + 1u]), asfloat(op_words[p + 2u]),
+                           asfloat(op_words[p + 3u]));
       break;
-    }
     default:
       break;
     }

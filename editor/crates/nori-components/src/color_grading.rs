@@ -1415,7 +1415,7 @@ impl ColorGradingState {
         ui.draw(
             Button::new(&reset_label, action(GradingAction::ResetWheel(wheel)))
                 .style(ButtonStyle::TEXT)
-                .disabled(!modified)
+                .disabled(self.bypassed || !modified)
                 .child(Icon::new("edit-undo-symbolic").size(13.0)),
             reset_rect,
         );
@@ -1807,6 +1807,7 @@ impl ColorGradingState {
         label: &str,
         formatted: &str,
         modified: bool,
+        disabled: bool,
         reset_action: A,
     ) {
         let dim = ui
@@ -1842,6 +1843,7 @@ impl ColorGradingState {
             ui.draw(
                 Button::new(&reset_label, reset_action)
                     .style(ButtonStyle::TEXT)
+                    .disabled(disabled)
                     .child(Icon::new("edit-undo-symbolic").size(12.0)),
                 reset_rect,
             );
@@ -1881,6 +1883,7 @@ impl ColorGradingState {
             "Range",
             &formatted,
             modified,
+            self.bypassed,
             action(GradingAction::ResetLumaRange),
         );
         let slider_rect = Self::slider_track_rect(slot, header);
@@ -1935,6 +1938,7 @@ impl ColorGradingState {
             param.label(),
             &formatted,
             modified,
+            self.bypassed,
             action(GradingAction::ResetParam(param)),
         );
 

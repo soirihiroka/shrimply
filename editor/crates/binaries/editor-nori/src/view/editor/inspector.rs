@@ -682,6 +682,7 @@ fn document(
                 ),
             ));
         }
+        let wb_pick = ctx.state.grading_wb_pick;
         let mut controls = |ui: &mut Ui<'_>, rect: Rect| {
             let mut y = rect.bottom() - body + if card.is_some() { 4. } else { 0. };
             for (offset, control) in section.controls.iter().enumerate() {
@@ -712,7 +713,7 @@ fn document(
                 area,
                 Button::new(&title, Action::ExpandSection(id)),
                 expanded,
-                |ui, bounds| header_controls(ui, bounds, id, base, item, ctx.state, switch_size),
+                |ui, bounds| header_controls(ui, bounds, id, base, item, wb_pick, switch_size),
                 controls,
             );
         } else {
@@ -723,6 +724,7 @@ fn document(
 
 const ACTION_GAP: f32 = 4.;
 
+#[cfg(not(target_arch = "wasm32"))]
 fn color_grading_header_control(item: &InspectorItem) -> Option<(usize, uuid::Uuid, bool)> {
     item.section
         .controls
@@ -733,6 +735,11 @@ fn color_grading_header_control(item: &InspectorItem) -> Option<(usize, uuid::Uu
                 .then(|| c.target_id.map(|id| (offset, id, c.value_editable())))
                 .flatten()
         })
+}
+
+#[cfg(target_arch = "wasm32")]
+fn color_grading_header_control(_item: &InspectorItem) -> Option<(usize, uuid::Uuid, bool)> {
+    None
 }
 
 fn header_width(item: &InspectorItem, switch: f32) -> f32 {
@@ -757,7 +764,7 @@ fn header_controls(
     id: usize,
     base: usize,
     item: &InspectorItem,
-    state: &property::State,
+    wb_pick: Option<(usize, uuid::Uuid)>,
     switch: Vec2,
 ) {
     let mut x = bounds.left();
@@ -775,7 +782,7 @@ fn header_controls(
         );
     }
     if let Some((offset, modifier_id, editable)) = color_grading_header_control(item) {
-        let picking = state.grading_wb_pick == Some((base + offset, modifier_id));
+        let picking = wb_pick == Some((base + offset, modifier_id));
         let label = if picking {
             "Cancel white balance picker"
         } else {

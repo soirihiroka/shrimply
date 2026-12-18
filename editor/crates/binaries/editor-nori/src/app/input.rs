@@ -291,6 +291,14 @@ impl App {
             }
         };
         if let (Screen::Editor(editor), Some(layout)) = (&mut self.screen, layout.as_ref()) {
+            if editor.inspector_state.grading_wb_pick.is_some()
+                && layout.preview_contains(position)
+                && preview_capture.is_none()
+                && timeline_capture.is_none()
+            {
+                self.set_cursor(CursorIcon::Crosshair);
+                return;
+            }
             if editor.scope.tree.picking
                 && layout.preview_contains(position)
                 && preview_capture.is_none()
@@ -467,6 +475,7 @@ impl App {
         self.finish_scrub(false);
         self.finish_eq_band(false);
         self.finish_color_grading(false);
+        self.clear_wb_pick();
         self.ime(winit::event::Ime::Disabled);
         self.cancel_drag();
         self.ui.cancel_controls();
@@ -1936,13 +1945,10 @@ impl App {
             return;
         }
         if key == Key::Escape
-            && let Screen::Editor(editor) = &mut self.screen
-            && let Some((_, modifier_id)) = editor.inspector_state.grading_wb_pick.take()
+            && let Screen::Editor(editor) = &self.screen
+            && editor.inspector_state.grading_wb_pick.is_some()
         {
-            if let Some(state) = editor.inspector_state.grading_states.get_mut(&modifier_id) {
-                state.picking_white_balance = false;
-            }
-            editor.layers.inspector.invalidate();
+            self.clear_wb_pick();
             return;
         }
         let primary = modifiers.primary();

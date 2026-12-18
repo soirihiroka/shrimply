@@ -38,6 +38,7 @@ android {
     compileSdk = 37
     ndkVersion = "28.2.13676358"
     val isDevChannel = providers.gradleProperty("releaseChannel").orElse("").get() == "dev"
+    sourceSets["main"].res.srcDir(file(if (isDevChannel) "src/dev/res" else "src/tumbleweed/res"))
     defaultConfig {
         applicationId = if (isDevChannel) "dev.shrimply.app.dev" else "dev.shrimply.app"
         manifestPlaceholders["appLabel"] = if (isDevChannel) "Shrimply Dev" else "Shrimply"

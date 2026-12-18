@@ -14,7 +14,7 @@ use crate::{
     present::{SectionBuilder, UNIT, choice, enum_text},
 };
 
-fn evaluate_grading(value: &ColorGradingModifier, t: Time) -> [f32; 28] {
+fn evaluate_grading(value: &ColorGradingModifier, t: Time) -> [f32; 31] {
     [
         value.lift[0].value_at(t),
         value.lift[1].value_at(t),
@@ -44,17 +44,10 @@ fn evaluate_grading(value: &ColorGradingModifier, t: Time) -> [f32; 28] {
         value.hue_shift.value_at(t),
         value.mix.value_at(t),
         value.hue_center.value_at(t),
+        value.hue_range.value_at(t),
+        value.luma_min.value_at(t),
+        value.luma_max.value_at(t),
     ]
-}
-
-fn evaluate_grading_full(value: &ColorGradingModifier, t: Time) -> [f32; 31] {
-    let head = evaluate_grading(value, t);
-    let mut out = [0.0; 31];
-    out[..28].copy_from_slice(&head);
-    out[28] = value.hue_range.value_at(t);
-    out[29] = value.luma_min.value_at(t);
-    out[30] = value.luma_max.value_at(t);
-    out
 }
 
 pub(super) fn presentation(
@@ -64,7 +57,7 @@ pub(super) fn presentation(
     runtime: InspectorRuntime,
 ) -> InspectorSection {
     let mut b = SectionBuilder::new(format!("/modifiers/{index}/effect/effect/config"), runtime);
-    let vals = evaluate_grading_full(value, runtime.time);
+    let vals = evaluate_grading(value, runtime.local_time.unwrap_or(Time::ZERO));
     let mut control =
         InspectorControl::new(ControlKind::ColorGrading, b.path("grading"), "").target(modifier_id);
     control.components = vals.iter().map(|v| format!("{v}")).collect();
@@ -171,11 +164,12 @@ pub(super) fn lut_presentation(
             );
         }
     }
-    let has_embedded = matches!(
-        shrimply_visual_core::raster_modifiers::embedded_braw_lut_for_grade(source),
-        Ok(Some(_))
-    );
-    if !value.use_embedded_braw_lut || has_embedded {
+    let show_intensity = !value.use_embedded_braw_lut
+        || matches!(
+            shrimply_visual_core::raster_modifiers::embedded_braw_lut_for_grade(source),
+            Ok(Some(_))
+        );
+    if show_intensity {
         b.f32("intensity", "Intensity", &value.intensity, UNIT);
     }
     b.finish(None)
@@ -240,8 +234,7 @@ impl InspectorController {
         use shrimply_property_model::timeline_value::{
             CurveEditPolicy, CurveKeyframeInsert, edit_curve_value,
         };
-        let address = crate::timeline::video_item_address(target)
-            .ok_or("Select a visual clip to edit Color Grading")?;
+        let address = crate::timeline::video_item_address(target)?;
         let playhead = shrimply_editor_state::player_state::current_time(&self.player_state);
         let policy = CurveEditPolicy {
             unchanged_keyframe_is_noop: true,
@@ -249,10 +242,10 @@ impl InspectorController {
         };
         let mut project = self.project.borrow_mut();
         let t = project
-            .keyframe_time(&address, playhead)
+            .keyframe_time(address, playhead)
             .unwrap_or(Time::ZERO);
         let item = project
-            .video_item_mut(&address)
+            .video_item_mut(address)
             .ok_or("Clip is no longer available")?;
         let modifier = item
             .modifiers
@@ -298,7 +291,7 @@ impl InspectorController {
         edit(&mut cg.luma_min, vals[29], 0.0, 1.0);
         edit(&mut cg.luma_max, vals[30], 0.0, 1.0);
 
-        let snapshot = evaluate_grading_full(cg, t);
+        let snapshot = evaluate_grading(cg, t);
         let deferred = matches!(commit, InspectorCommit::Deferred);
         crate::model::commit_project(&project, commit);
         drop(project);

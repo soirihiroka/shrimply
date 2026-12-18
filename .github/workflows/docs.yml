@@ -8,7 +8,11 @@ on:
       - "project-server/**"
       - "packaging/android/**"
       - "packaging/linux/**"
-      - "packaging/macos/**"
+      - "packaging/macos/*.patch"
+      - "packaging/macos/*.plist"
+      - "packaging/macos/*.py"
+      - "packaging/macos/*.sh"
+      - "packaging/macos/README.md"
       - "packaging/windows/**"
       - "vendor/nonfree-codec/**"
       - "editor/crates/binaries/editor-android/**"
@@ -167,6 +171,7 @@ jobs:
       contents: write
     env:
       CARGO_BUILD_JOBS: 2
+      SHRIMPLY_RELEASE_CHANNEL: ${{ github.ref == 'refs/heads/main' && 'tumbleweed' || 'dev' }}
     steps:
       - uses: actions/checkout@v7
         with:

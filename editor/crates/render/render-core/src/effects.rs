@@ -298,11 +298,7 @@ pub fn encode_point_pipeline(ops: &[PointOp]) -> Option<EncodedPointPipeline> {
                     continue;
                 };
                 let (lut_size, is_3d, dmin, dinv) = e.lut_layout();
-                let texels = if lut.is_3d {
-                    lut.size.saturating_mul(lut.size).saturating_mul(lut.size)
-                } else {
-                    lut.size
-                };
+                let texels = u32::try_from(lut.table.len()).unwrap_or(0);
                 words.extend([
                     POINT_OP_LUT,
                     10,

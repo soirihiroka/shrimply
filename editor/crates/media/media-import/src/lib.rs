@@ -39,10 +39,7 @@ use shrimply_project_document::timeline_search;
 use shrimply_property_model::timeline_value::*;
 use shrimply_visual_modifiers::{ModifierEffect, scene_3d::Scene3dModifierEffect};
 #[cfg(not(target_arch = "wasm32"))]
-use shrimply_visual_modifiers::{
-    RasterModifierEffect,
-    color_grading::{ColorGradingModifier, ColorGradingTransfer},
-};
+use shrimply_visual_modifiers::{RasterModifierEffect, color_grading::ColorGradingTransfer};
 
 use shrimply_timeline_edit::{ItemKey, TrackKind, insert_sorted, next_group_id};
 
@@ -1015,29 +1012,31 @@ pub fn modifiers_for_import(info: &MediaInfo) -> Vec<VisualModifier> {
 
             match read_braw_input_transform(&mut reader) {
                 Ok(BrawInputTransform::Embedded) => {
-                    let mut lut = LutModifier::default();
-                    lut.use_embedded_braw_lut = true;
                     modifiers.push(VisualModifier::new(ModifierEffect::raster(
-                        RasterModifierEffect::Lut(lut),
+                        RasterModifierEffect::Lut(LutModifier {
+                            use_embedded_braw_lut: true,
+                            ..Default::default()
+                        }),
                     )));
                 }
                 Ok(BrawInputTransform::Convert { transfer, gamut }) => {
-                    let mut cst = ColorSpaceTransformModifier::default();
-                    cst.input_transfer = transfer;
-                    cst.input_gamut = gamut;
-                    cst.output_transfer = match transfer {
-                        ColorGradingTransfer::Rec709 => transfer,
-                        _ => ColorGradingTransfer::BmdExtendedVideo,
-                    };
                     modifiers.push(VisualModifier::new(ModifierEffect::raster(
-                        RasterModifierEffect::ColorSpaceTransform(cst),
+                        RasterModifierEffect::ColorSpaceTransform(ColorSpaceTransformModifier {
+                            input_transfer: transfer,
+                            input_gamut: gamut,
+                            output_transfer: match transfer {
+                                ColorGradingTransfer::Rec709 => transfer,
+                                _ => ColorGradingTransfer::BmdExtendedVideo,
+                            },
+                            ..Default::default()
+                        }),
                     )));
                 }
                 _ => {}
             }
         }
         modifiers.push(VisualModifier::new(ModifierEffect::raster(
-            RasterModifierEffect::ColorGrading(Box::new(ColorGradingModifier::default())),
+            RasterModifierEffect::ColorGrading(Box::default()),
         )));
         return modifiers;
     }

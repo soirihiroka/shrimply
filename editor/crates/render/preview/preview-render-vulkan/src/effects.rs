@@ -397,14 +397,7 @@ fn apply_modifiers(
     };
     for modifier in &layer.effects {
         if modifier.alpha_mask.is_none() {
-            let point_op = match &modifier.operation {
-                Operation::ColorSpaceTransform(e) => Some(PointOp::Cst(*e)),
-                Operation::ColorGrading(e) => Some(PointOp::ColorGrading(*e)),
-                Operation::Lut(e) => Some(PointOp::Lut(e.clone())),
-                Operation::Pixel(effect) => PointOp::from_pixel(*effect),
-                _ => None,
-            };
-            if let Some(op) = point_op {
+            if let Some(op) = modifier.operation.point_op(None) {
                 (state, input) =
                     flush_pixels(&mut pixel_batch, renderer, input, state, submissions)?;
                 point_batch.push(op);
@@ -471,33 +464,20 @@ fn apply_modifiers(
                     )?;
                     (state, out)
                 }
-                Operation::ColorSpaceTransform(effect) => apply_point_pipeline(
-                    renderer,
-                    sources,
-                    input,
-                    state,
-                    &[PointOp::Cst(*effect)],
-                    size,
-                    submissions,
-                )?,
-                Operation::ColorGrading(effect) => apply_point_pipeline(
-                    renderer,
-                    sources,
-                    input,
-                    state,
-                    &[PointOp::ColorGrading(*effect)],
-                    size,
-                    submissions,
-                )?,
-                Operation::Lut(effect) => apply_point_pipeline(
-                    renderer,
-                    sources,
-                    input,
-                    state,
-                    &[PointOp::Lut(effect.clone())],
-                    size,
-                    submissions,
-                )?,
+                op @ (Operation::ColorSpaceTransform(_)
+                | Operation::ColorGrading(_)
+                | Operation::Lut(_)) => {
+                    let point_op = op.point_op(None).expect("color point op");
+                    apply_point_pipeline(
+                        renderer,
+                        sources,
+                        input,
+                        state,
+                        &[point_op],
+                        size,
+                        submissions,
+                    )?
+                }
                 Operation::Sam2Mask(effect) if sam2_target == Some(&effect.target) => {
                     let (state, input) = materialize(renderer, input, state, size, submissions)?;
                     if sam2_proxy.is_none() {

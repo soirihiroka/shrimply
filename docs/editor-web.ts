@@ -45,8 +45,10 @@ export async function editorRuntimeKey() {
     "packaging/native_sources.py",
     "docs/editor-web.ts",
     "docs/wasm-tools.ts",
-    "docs/source/_static/shrimply.svg",
     "assets",
+    "packaging/macos/Shrimply.icon/Assets/Shrimp.svg",
+    "packaging/macos/Shrimply.icon/Assets/Eye.svg",
+    "packaging/macos/dev/Shrimply.icon/Assets/Shrimp.svg",
     "core",
     "editor",
     "vendor",
@@ -63,7 +65,7 @@ export async function editorRuntimeKey() {
     && !ignoredPrefixes.some((prefix) => path.startsWith(prefix))
     && existsSync(resolve(repository, path)),
   );
-  return hashRuntimeInputs(repository, submodules, files);
+  return hashRuntimeInputs(repository, submodules, files, [Bun.env.SHRIMPLY_RELEASE_CHANNEL]);
 }
 
 async function buildEditor() {
@@ -163,7 +165,8 @@ export async function stagePages() {
   }
 
   const index = renderHostedIndex(await Bun.file(indexPath).text(), parts.map(part => `${part}?v=${version}`))
-    .replace("./shrimply-nori.js", `./shrimply-nori.js?v=${version}`);
+    .replace("./shrimply-nori.js", `./shrimply-nori.js?v=${version}`)
+    .replace("./shrimply.svg", `./shrimply.svg?v=${version}`);
   await Bun.write(join(pagesDir, "index.html"), index);
 
   for (const relative of new Bun.Glob("**/*").scanSync({ cwd: pagesDir, onlyFiles: true })) {

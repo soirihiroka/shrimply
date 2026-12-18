@@ -181,15 +181,20 @@ impl WindowBuilder {
             };
         }
         #[cfg(windows)]
-        if let Some(parent) = &self.parent {
-            use winit::{
-                platform::windows::WindowAttributesExtWindows,
-                raw_window_handle::{HasWindowHandle, RawWindowHandle},
-            };
-            if let RawWindowHandle::Win32(handle) =
-                parent.window_handle().expect("live owner").as_raw()
-            {
-                attributes = attributes.with_owner_window(handle.hwnd.get());
+        {
+            use winit::platform::windows::{IconExtWindows, WindowAttributesExtWindows};
+            if let Ok(icon) = winit::window::Icon::from_resource(1, None) {
+                attributes = attributes
+                    .with_window_icon(Some(icon.clone()))
+                    .with_taskbar_icon(Some(icon));
+            }
+            if let Some(parent) = &self.parent {
+                use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+                if let RawWindowHandle::Win32(handle) =
+                    parent.window_handle().expect("live owner").as_raw()
+                {
+                    attributes = attributes.with_owner_window(handle.hwnd.get());
+                }
             }
         }
         #[cfg(target_arch = "wasm32")]

@@ -350,8 +350,14 @@ Color apply_color_grading_f32(Color source, StructuredBuffer<uint> op_words, uin
 
   // Lift / Gamma / Gain / Offset (DaVinci primary wheels).
   rgb = rgb * gain + (1.0f - rgb) * lift + offset;
-  float3 safe_gamma = max(gamma, float3(0.05f));
-  rgb = sign(rgb) * pow(abs(rgb), 1.0f / safe_gamma);
+  if (any(abs(gamma - float3(1.0f)) > 1e-4f)) {
+    float3 inv_gamma = 1.0f / max(gamma, float3(0.05f));
+    float3 a = abs(rgb);
+    rgb = float3(
+        a.x > 1e-7f ? (rgb.x < 0.0f ? -pow(a.x, inv_gamma.x) : pow(a.x, inv_gamma.x)) : 0.0f,
+        a.y > 1e-7f ? (rgb.y < 0.0f ? -pow(a.y, inv_gamma.y) : pow(a.y, inv_gamma.y)) : 0.0f,
+        a.z > 1e-7f ? (rgb.z < 0.0f ? -pow(a.z, inv_gamma.z) : pow(a.z, inv_gamma.z)) : 0.0f);
+  }
 
   // Per-zone tonal saturation (Lift / Gamma / Gain left circular arcs).
   if (abs(lift_sat - 1.0f) > 1e-4f || abs(gamma_sat - 1.0f) > 1e-4f ||
