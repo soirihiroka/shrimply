@@ -284,6 +284,7 @@ fn supports_speed(item: &VideoItem) -> bool {
             | VideoItemContent::Manim(_)
             | VideoItemContent::Ebi(_)
             | VideoItemContent::Blender(_)
+            | VideoItemContent::MotionCanvas(_)
             | VideoItemContent::LayeredImage(_)
             | VideoItemContent::FoldedSequence(_)
     ) && !item.is_static_visual_media()

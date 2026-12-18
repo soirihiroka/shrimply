@@ -319,6 +319,7 @@ mod native {
         pub(crate) manim_updates: Vec<shrimply_manim_state::Update>,
         loading: bool,
         pub(crate) blender: HashMap<uuid::Uuid, shrimply_visual_core::blender::Source>,
+        pub(crate) motion_canvas: HashMap<uuid::Uuid, shrimply_visual_core::motion_canvas::Source>,
         pub(crate) blender_images:
             HashMap<uuid::Uuid, (Arc<shrimply_visual_core::blender::Frame>, Raster)>,
         pub(crate) gaussians: HashMap<uuid::Uuid, shrimply_visual_core::gaussian::Source>,
@@ -622,6 +623,7 @@ mod native {
             self.loading = false;
             self.loading_delay = Default::default();
             self.blender.clear();
+            self.motion_canvas.clear();
             self.blender_images.clear();
             self.gaussians.clear();
             self.objs.clear();
@@ -651,8 +653,12 @@ mod native {
             retain_items(&mut self.blender, project, |i, _| {
                 matches!(i.content, VideoItemContent::Blender(_))
             });
-            self.blender_images
-                .retain(|id, _| self.blender.contains_key(id));
+            retain_items(&mut self.motion_canvas, project, |i, _| {
+                matches!(i.content, VideoItemContent::MotionCanvas(_))
+            });
+            self.blender_images.retain(|id, _| {
+                self.blender.contains_key(id) || self.motion_canvas.contains_key(id)
+            });
             retain_items(&mut self.gaussians, project, |i, s| s.matches(i));
             retain_items(&mut self.objs, project, |i, _| {
                 matches!(i.content, VideoItemContent::Obj(_))

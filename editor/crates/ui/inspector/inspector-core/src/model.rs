@@ -1230,6 +1230,7 @@ pub(crate) fn video_title(item: &shrimply_project_document::project::VideoItem) 
         VideoItemContent::Manim(_) => "Manim",
         VideoItemContent::Ebi(_) => "Ebi",
         VideoItemContent::Blender(_) => "Blender",
+        VideoItemContent::MotionCanvas(_) => "Motion Canvas",
         VideoItemContent::LayeredImage(_) => "Layered Image",
         VideoItemContent::Obj(_) => "OBJ",
         VideoItemContent::Gaussian(_) => "3D Gaussian Splat",

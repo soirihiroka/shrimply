@@ -34,6 +34,7 @@ pub mod ebi;
 
 native_mods! {
     pub mod blender;
+    pub mod motion_canvas;
     pub mod camera_reconstruction;
     pub mod ebi;
     pub mod gaussian;

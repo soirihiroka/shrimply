@@ -4299,3 +4299,18 @@ ar = "اللونية CIE"
 vi = "Sắc độ CIE"
 hi = "CIE क्रोमैटिसिटी"
 he = "כרומטיות CIE"
+
+["Motion Canvas"]
+en = "Motion Canvas"
+
+["Chrome Binary"]
+en = "Chrome Binary"
+
+["Choose Chrome or Chromium Binary"]
+en = "Choose Chrome or Chromium Binary"
+
+["Checking browser…"]
+en = "Checking browser…"
+
+["Could not configure browser"]
+en = "Could not configure browser"

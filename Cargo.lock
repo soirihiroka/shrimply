@@ -8224,6 +8224,7 @@ dependencies = [
  "shrimply-editing-api",
  "shrimply-editing-runtime",
  "shrimply-export-core",
+ "shrimply-motion-canvas-core",
  "shrimply-preferences-core",
  "shrimply-preview-render-core",
  "shrimply-preview-render-vulkan",
@@ -8353,6 +8354,7 @@ dependencies = [
  "shrimply-editor-state",
  "shrimply-local-ipc",
  "shrimply-manim-bridge",
+ "shrimply-motion-canvas-core",
  "shrimply-path-core",
  "shrimply-preview-render-vulkan",
  "shrimply-profiling",
@@ -8443,6 +8445,7 @@ dependencies = [
  "shrimply-keyframe-graph-nori",
  "shrimply-local-ipc",
  "shrimply-media-import",
+ "shrimply-motion-canvas-core",
  "shrimply-otio-parser",
  "shrimply-path-core",
  "shrimply-playback-performance",
@@ -8589,6 +8592,7 @@ dependencies = [
  "shrimply-manim-bridge",
  "shrimply-media-import",
  "shrimply-media-info",
+ "shrimply-motion-canvas-core",
  "shrimply-path-core",
  "shrimply-pdf",
  "shrimply-preview-provider-nori",
@@ -8807,6 +8811,7 @@ dependencies = [
  "shrimply-dependency-queue",
  "shrimply-layered-image-loader",
  "shrimply-media-info",
+ "shrimply-motion-canvas-core",
  "shrimply-pdf",
  "shrimply-project-document",
  "shrimply-property-model",
@@ -8854,6 +8859,19 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 2.0.119",
+]
+
+[[package]]
+name = "shrimply-motion-canvas-core"
+version = "0.2.2"
+dependencies = [
+ "panko-core",
+ "serde",
+ "serde_json",
+ "shrimply-i18n",
+ "shrimply-trust-core",
+ "tempfile",
+ "uuid",
 ]
 
 [[package]]
@@ -9034,6 +9052,7 @@ dependencies = [
  "shrimply-components-nori",
  "shrimply-compute-client",
  "shrimply-i18n",
+ "shrimply-motion-canvas-core",
  "shrimply-npm",
  "shrimply-path-core",
  "shrimply-project-document",
@@ -9776,6 +9795,7 @@ dependencies = [
  "shrimply-layered-image-loader",
  "shrimply-media-import",
  "shrimply-mesh-flow-stabilization",
+ "shrimply-motion-canvas-core",
  "shrimply-paint-render",
  "shrimply-path-core",
  "shrimply-project-document",

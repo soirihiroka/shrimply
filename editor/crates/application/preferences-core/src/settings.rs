@@ -642,13 +642,12 @@ impl Preferences {
             }
             C::SetText { id, value } => {
                 require_available(id)?;
-                if id != Id::BlenderBinary {
-                    return Err("Preference value has the wrong type".into());
+                let path = (!value.is_empty()).then(|| Path::new(&value));
+                match id {
+                    Id::BlenderBinary => preferences::set_blender_binary(store, path),
+                    Id::ChromeBinary => preferences::set_chrome_binary(store, path),
+                    _ => return Err("Preference value has the wrong type".into()),
                 }
-                preferences::set_blender_binary(
-                    store,
-                    (!value.is_empty()).then(|| Path::new(&value)),
-                );
             }
             C::SetColor { id, color } => {
                 require_available(id)?;

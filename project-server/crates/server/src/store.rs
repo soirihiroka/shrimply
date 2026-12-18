@@ -213,6 +213,7 @@ impl PreparedDocument {
         let typed: Project = decode(payload).map_err(Failure::bad_request)?;
         typed.validate_text_files().map_err(Failure::BadRequest)?;
         typed.validate_asset_files().map_err(Failure::BadRequest)?;
+        typed.validate_shared().map_err(Failure::BadRequest)?;
         let media = document_media(&typed)?;
         let (root, objects) = Objects::pack(&document, previous).await?;
         Ok(Self {

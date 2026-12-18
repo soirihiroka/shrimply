@@ -58,6 +58,14 @@ pub(super) async fn call(
         }
         return project_history::execute(document::active_project_path(), call, canceled).await;
     }
+    if context.remote.is_some()
+        && matches!(
+            call.name.as_str(),
+            "get_manim_clip" | "set_manim_clip" | "reload_manim_source"
+        )
+    {
+        return Err("Manim clips are only supported in local projects".into());
+    }
     if call.dry_run {
         return preview::dry_run(
             &call,

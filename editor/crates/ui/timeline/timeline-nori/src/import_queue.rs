@@ -322,12 +322,20 @@ mod desktop {
         ) -> Self {
             let project = project.clone();
             let files = files.clone();
+            let active_project = project::active_project_path();
             let job =
                 shrimply_dependency_queue::enqueue_setup("Inspect project media", move |_| {
                     let project = project.indexed_assets()?;
                     files
                         .paths()
                         .map(|path| {
+                            if let Some(asset) = project.asset_files.get(path) {
+                                imports::validate_shared_source_as(
+                                    asset.path(),
+                                    std::path::Path::new(path),
+                                    &active_project,
+                                )?;
+                            }
                             imports::approve_bin_inspection(&project, path)?;
                             let info = imports::inspect_bin_file(&project, path, duration)
                                 .map_err(|error| format!("{path}: {error}"))?;
@@ -631,6 +639,10 @@ mod desktop {
             default_duration: Time,
         ) -> Result<ImportStart, String> {
             crate::external_content::validate_dropped_files(&paths)?;
+            let active_project = project::active_project_path();
+            for path in &paths {
+                imports::validate_shared_source(path, &active_project)?;
+            }
             destination.sync_sources = destination.sync_sources && shared_project();
             Ok(self.push(
                 AssetOrigin::Imported,
@@ -664,7 +676,9 @@ mod desktop {
             if paths.is_empty() {
                 return Err("no import files were selected".into());
             }
+            let active_project = project::active_project_path();
             for path in &paths {
+                imports::validate_shared_source(path, &active_project)?;
                 let is_vtt = import::file_kind(path).ok_or("unsupported file type")?
                     == import::FileKind::Vtt;
                 if (kind == TrackKind::Caption) != is_vtt {

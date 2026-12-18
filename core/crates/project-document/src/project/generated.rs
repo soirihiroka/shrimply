@@ -31,6 +31,7 @@ pub enum VisualSource {
     #[serde(rename = "sanim", alias = "ebi")]
     Ebi(Box<EbiItem>),
     Blender(Box<BlenderItem>),
+    MotionCanvas(Box<MotionCanvasItem>),
     #[serde(alias = "psd")]
     LayeredImage(Box<LayeredImageItem>),
     Text(Box<TextItem>),
@@ -136,6 +137,14 @@ snake_enum! {
 impl BlenderPreviewDownsample {
     pub const fn factor(self) -> u32 {
         self as u32
+    }
+}
+
+default_struct! {
+    #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+    pub struct MotionCanvasItem {
+        pub scene: String,
+        pub preview_downsample: BlenderPreviewDownsample = BlenderPreviewDownsample::X2,
     }
 }
 
@@ -387,6 +396,7 @@ impl VisualItem {
                 | VisualSource::Svg
                 | VisualSource::Pdf(_)
                 | VisualSource::Blender(_)
+                | VisualSource::MotionCanvas(_)
                 | VisualSource::LayeredImage(_)
                 | VisualSource::Obj(_)
                 | VisualSource::Gaussian(_)

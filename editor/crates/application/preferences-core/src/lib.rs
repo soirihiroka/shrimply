@@ -297,6 +297,19 @@ define_preferences! {
             }
             => "blender_binary", |v| v.as_deref().map_or_else(String::new, |p| p.to_string_lossy().into_owned()),
             set_blender_binary(binary: Option<&Path>) => Some(binary.map(Path::to_path_buf));
+        pub(crate) chrome_binary: Option<PathBuf>,
+            |conn| {
+                #[cfg(not(target_arch = "wasm32"))]
+                let default_buf = shrimply_motion_canvas_core::default_binary();
+                #[cfg(not(target_arch = "wasm32"))]
+                let default = default_buf.as_deref().and_then(Path::to_str).unwrap_or("");
+                #[cfg(target_arch = "wasm32")]
+                let default = "";
+                let path = read_str(conn, "chrome_binary", default, |_| true);
+                (!path.is_empty()).then(|| PathBuf::from(path))
+            }
+            => "chrome_binary", |v| v.as_deref().map_or_else(String::new, |p| p.to_string_lossy().into_owned()),
+            set_chrome_binary(binary: Option<&Path>) => Some(binary.map(Path::to_path_buf));
     }
 }
 
@@ -390,7 +403,7 @@ impl PreferencePage {
                 "Integrations",
                 "application-x-executable-symbolic",
                 Color::ACCENT_PURPLE,
-                &["Command Line", "Blender", "Google AI"],
+                &["Command Line", "Blender", "Motion Canvas", "Google AI"],
             ),
             Self::Servers => (
                 "servers",
@@ -488,9 +501,11 @@ macro_rules! define_preference_ids {
                         _ => true,
                     },
                     #[cfg(not(target_arch = "wasm32"))]
-                    available: self != Self::WebGpuPower && (self != Self::BlenderBinary || shrimply_blender_core::SUPPORTED),
+                    available: self != Self::WebGpuPower
+                        && (self != Self::BlenderBinary || shrimply_blender_core::SUPPORTED)
+                        && (self != Self::ChromeBinary || shrimply_motion_canvas_core::SUPPORTED),
                     #[cfg(target_arch = "wasm32")]
-                    available: self != Self::BlenderBinary,
+                    available: !matches!(self, Self::BlenderBinary | Self::ChromeBinary),
                 }
             }
         }
@@ -520,6 +535,7 @@ define_preference_ids! {
     TemporalDecoderPoolSize => ("temporal-decoder-pool-size", Performance, "Decoding", "Temporal Decoder Pool Size", "Maximum number of active video decoder sessions", []),
     GpuHostMemory => ("gpu-host-memory", Performance, "Memory", "GPU Memory Budget", "Maximum memory for GPU buffers and caches in GiB (0 uses automatic GPU limits)", []),
     BlenderBinary => ("blender-binary", Integrations, "Blender", "Blender Binary", "", []),
+    ChromeBinary => ("chrome-binary", Integrations, "Motion Canvas", "Chrome Binary", "", []),
 }
 
 impl PreferenceId {
@@ -1033,6 +1049,19 @@ pub(crate) fn validate_blender_binary(path: &Path) -> Result<PathBuf, String> {
 pub(crate) fn apply_blender_binary(store: &SharedPreferences, path: Option<PathBuf>) {
     set_blender_binary(store, path.as_deref());
     shrimply_blender_core::set_binary(snapshot(store).blender_binary);
+}
+
+#[cfg(not(any(target_os = "android", target_arch = "wasm32")))]
+pub(crate) fn validate_chrome_binary(path: &Path) -> Result<PathBuf, String> {
+    let path = shrimply_motion_canvas_core::canonical_binary(path)?;
+    shrimply_motion_canvas_core::probe(&path)?;
+    Ok(path)
+}
+
+#[cfg(not(any(target_os = "android", target_arch = "wasm32")))]
+pub(crate) fn apply_chrome_binary(store: &SharedPreferences, path: Option<PathBuf>) {
+    set_chrome_binary(store, path.as_deref());
+    shrimply_motion_canvas_core::set_binary(snapshot(store).chrome_binary);
 }
 
 #[cfg(not(target_arch = "wasm32"))]

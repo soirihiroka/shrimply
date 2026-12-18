@@ -4,8 +4,8 @@ Configure external applications, AI backends, camera RAW decoders, and code
 completions under **Settings → Integrations** (to install `shrimply` and `ebi`
 on your `PATH`, see [CLI](cli.md)):
 
-- [Blender](integrations/blender.md): render `.blend` scenes directly on video tracks and pick scenes, view layers, and cameras in the Inspector.
-- [Manim](integrations/manim.md): run ManimGL Python scenes on the timeline and expose parameters as Inspector controls.
+- [Blender](integrations/blender.md): render `.blend` scenes directly on video tracks and pick scenes, view layers, and cameras in the Inspector (local desktop projects only; not compatible with [Project Server](../servers/project-server.md)).
+- [Manim](integrations/manim.md): run ManimGL Python scenes on the timeline and expose parameters as Inspector controls (local desktop projects only; not compatible with [Project Server](../servers/project-server.md)).
 - [Nonfree Codecs](integrations/nonfree-codecs.md): decode RED R3D (`.r3d`) and Blackmagic RAW (`.braw`) clips on desktop.
 - [Local AI](integrations/local-ai.md): speech transcription and synthesis, voice conversion, video and audio generation, SAM 2 segmentation, 3D camera tracking, and preview OCR via a self-hosted [Inference Server](../servers/compute-server.md).
 - [Google AI](integrations/google-ai.md): cloud video and audio generation using a Google AI API key.

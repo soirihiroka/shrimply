@@ -23,6 +23,7 @@ windows = { workspace = true, features = ["Win32_System_SystemInformation", "Win
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 shrimply-asset.workspace = true
 shrimply-blender-core = { workspace = true }
+shrimply-motion-canvas-core = { workspace = true }
 shrimply-path-core.workspace = true
 shrimply-recent-projects = { workspace = true }
 shrimply-rpc = { workspace = true, features = ["db"] }

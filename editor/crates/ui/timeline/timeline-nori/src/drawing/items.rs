@@ -31,6 +31,7 @@ pub fn video_item_icon(content: &VideoItemContent) -> Icon {
         VideoItemContent::Manim(_) => "manim-symbolic",
         VideoItemContent::Ebi(_) => "code-symbolic",
         VideoItemContent::Blender(_) => "blender-symbolic",
+        VideoItemContent::MotionCanvas(_) => "code-symbolic",
         VideoItemContent::FoldedSequence(_) => "layers-and-objects-symbolic",
     })
 }

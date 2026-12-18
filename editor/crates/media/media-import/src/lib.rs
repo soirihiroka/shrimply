@@ -74,6 +74,7 @@ pub enum VisualMediaKind {
     Manim,
     Ebi,
     Blender,
+    MotionCanvas,
     LayeredImage,
     Obj,
     Gaussian,
@@ -153,7 +154,7 @@ pub fn approve_inspection(path: &Path) -> Result<(), String> {
     if matches!(
         file_kind(path),
         Some(FileKind::Visual(
-            VisualMediaKind::Manim | VisualMediaKind::Blender
+            VisualMediaKind::Manim | VisualMediaKind::Blender | VisualMediaKind::MotionCanvas
         ))
     ) {
         shrimply_trust_core::approve_import(vec![path.to_owned()])?;
@@ -253,6 +254,10 @@ pub fn file_kind(path: &Path) -> Option<FileKind> {
     let extension = media_extension(path)?;
     if ebi_lang::is_source_extension(extension) {
         return Some(FileKind::Visual(Ebi));
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    if shrimply_motion_canvas_core::is_project_file(path) {
+        return Some(FileKind::Visual(MotionCanvas));
     }
     Some(match extension.to_ascii_lowercase().as_str() {
         "mp4" | "m4v" | "mov" | "mkv" | "webm" | "mxf" | "avi" | "mpg" | "mpeg" | "ts" | "m2ts"
@@ -562,14 +567,20 @@ pub fn inspect_asset(
             info.caption_cues = caption_cues;
             Ok(info)
         }
-        FileKind::Visual(kind @ (VisualMediaKind::Manim | VisualMediaKind::Blender)) => {
+        FileKind::Visual(
+            kind @ (VisualMediaKind::Manim
+            | VisualMediaKind::Blender
+            | VisualMediaKind::MotionCanvas),
+        ) => {
             shrimply_trust_core::require(path)?;
-            let duration = if kind == VisualMediaKind::Blender {
-                Time {
+            let duration = match kind {
+                VisualMediaKind::Blender => Time {
                     seconds: shrimply_blender_core::file_duration(path)?,
-                }
-            } else {
-                default_visual_duration
+                },
+                VisualMediaKind::MotionCanvas => Time {
+                    seconds: shrimply_motion_canvas_core::file_duration(path)?,
+                },
+                _ => default_visual_duration,
             };
             snapshot.verify_current()?;
             Ok(MediaInfo::single_visual(
@@ -978,6 +989,7 @@ impl VisualMediaKind {
             VisualMediaKind::Manim => VideoItemContent::Manim(Box::default()),
             VisualMediaKind::Ebi => VideoItemContent::Ebi(Box::default()),
             VisualMediaKind::Blender => VideoItemContent::Blender(Box::default()),
+            VisualMediaKind::MotionCanvas => VideoItemContent::MotionCanvas(Box::default()),
             VisualMediaKind::LayeredImage => {
                 VideoItemContent::LayeredImage(Box::new(LayeredImageItem {
                     layers: layers.to_vec(),

@@ -243,20 +243,39 @@ impl Scene {
                     }
                 }
             }
-            VideoItemContent::Blender(_) => {
-                let source = match self.blender.entry(item.id) {
-                    Entry::Occupied(entry) => entry.into_mut(),
-                    Entry::Vacant(entry) => entry.insert(
-                        shrimply_visual_core::blender::Source::new(item, project.canvas_size)?,
-                    ),
+            VideoItemContent::Blender(_) | VideoItemContent::MotionCanvas(_) => {
+                let status = if matches!(item.content, VideoItemContent::Blender(_)) {
+                    let source = match self.blender.entry(item.id) {
+                        Entry::Occupied(entry) => entry.into_mut(),
+                        Entry::Vacant(entry) => entry.insert(
+                            shrimply_visual_core::blender::Source::new(item, project.canvas_size)?,
+                        ),
+                    };
+                    source.poll(
+                        item,
+                        project.canvas_size,
+                        content_time,
+                        self.requested_accuracy.content_accurate(),
+                        self.source_waker.as_ref(),
+                    )?
+                } else {
+                    let source = match self.motion_canvas.entry(item.id) {
+                        Entry::Occupied(entry) => entry.into_mut(),
+                        Entry::Vacant(entry) => {
+                            entry.insert(shrimply_visual_core::motion_canvas::Source::new(
+                                item,
+                                project.canvas_size,
+                            )?)
+                        }
+                    };
+                    source.poll(
+                        item,
+                        project.canvas_size,
+                        content_time,
+                        self.requested_accuracy.content_accurate(),
+                        self.source_waker.as_ref(),
+                    )?
                 };
-                let status = source.poll(
-                    item,
-                    project.canvas_size,
-                    content_time,
-                    self.requested_accuracy.content_accurate(),
-                    self.source_waker.as_ref(),
-                )?;
                 let frame = match status {
                     shrimply_visual_core::blender::Status::Empty => return Ok(None),
                     shrimply_visual_core::blender::Status::Loading => {
@@ -683,6 +702,7 @@ impl Scene {
                             && matches!(
                                 item.content,
                                 VideoItemContent::Blender(_)
+                                    | VideoItemContent::MotionCanvas(_)
                                     | VideoItemContent::Manim(_)
                                     | VideoItemContent::Ebi(_)
                             ) =>

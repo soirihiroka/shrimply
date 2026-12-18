@@ -4120,3 +4120,12 @@ ar = "Blender غير مدعوم على Android"
 vi = "Blender không được hỗ trợ trên Android"
 hi = "Android पर Blender समर्थित नहीं है"
 he = "Blender אינו נתמך ב-Android"
+
+["Motion Canvas is not supported on Android"]
+en = "Motion Canvas is not supported on Android"
+
+["Could not load Motion Canvas"]
+en = "Could not load Motion Canvas"
+
+["Reload Motion Canvas project and scene metadata"]
+en = "Reload Motion Canvas project and scene metadata"

@@ -131,6 +131,7 @@ impl crate::InspectorController {
                 | pdf
                 | self.poll_ebi_parameters()
                 | crate::video::blender::poll_metadata()
+                | crate::video::motion_canvas::poll_metadata()
                 | crate::manim_parameters::poll_scenes()
                 | self.poll_metadata()
                 | self.visual_sources.borrow_mut().poll()

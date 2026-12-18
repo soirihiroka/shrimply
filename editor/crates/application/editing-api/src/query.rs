@@ -795,6 +795,7 @@ fn video_source_kind(content: &VideoItemContent) -> &'static str {
         VideoItemContent::Manim(_) => "manim",
         VideoItemContent::Ebi(_) => "ebi",
         VideoItemContent::Blender(_) => "blender",
+        VideoItemContent::MotionCanvas(_) => "motion_canvas",
         VideoItemContent::LayeredImage(_) => "layered_image",
         VideoItemContent::Text(_) => "text",
         VideoItemContent::Shape(_) => "shape",

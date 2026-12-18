@@ -783,7 +783,7 @@ impl InspectorController {
             recent_servers,
         );
         #[cfg(not(target_arch = "wasm32"))]
-        let (mut manim_cards, blender_meta) = {
+        let (mut manim_cards, blender_meta, motion_canvas_meta) = {
             let project = self.project.borrow();
             let item = project
                 .video_item(address)
@@ -798,7 +798,17 @@ impl InspectorController {
                     ),
                 )
             });
-            (manim, blender)
+            let motion_canvas =
+                matches!(item.content, VideoItemContent::MotionCanvas(_)).then(|| {
+                    (
+                        item.file.path().to_string_lossy().into_owned(),
+                        crate::video::motion_canvas::metadata(
+                            &item.file,
+                            shrimply_motion_canvas_core::binary().as_deref(),
+                        ),
+                    )
+                });
+            (manim, blender, motion_canvas)
         };
         #[cfg(not(target_arch = "wasm32"))]
         if let Some((_, Some(scene))) = &manim_cards {
@@ -814,6 +824,15 @@ impl InspectorController {
         if let Some((_, crate::video::blender::MetadataState::Ready(metadata))) = &blender_meta {
             self.sync_blender_metadata(target, metadata)
                 .unwrap_or_else(|error| panic!("could not synchronize Blender metadata: {error}"));
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some((_, crate::video::motion_canvas::MetadataState::Ready(metadata))) =
+            &motion_canvas_meta
+        {
+            self.sync_motion_canvas_metadata(target, metadata)
+                .unwrap_or_else(|error| {
+                    panic!("could not synchronize Motion Canvas metadata: {error}")
+                });
         }
         #[cfg(not(target_arch = "wasm32"))]
         let video_gen_card = self
@@ -839,6 +858,11 @@ impl InspectorController {
                 && let VideoItemContent::Blender(blender) = &item.content
             {
                 visual_cards.push(crate::video::blender::card(blender, asset, metadata));
+            }
+            if let Some((asset, metadata)) = &motion_canvas_meta
+                && let VideoItemContent::MotionCanvas(mc) = &item.content
+            {
+                visual_cards.push(crate::video::motion_canvas::card(mc, asset, metadata));
             }
         }
         let ebi = self.ebi_presentation(item).map(|(card, inspection)| {

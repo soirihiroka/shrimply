@@ -17,6 +17,8 @@ use crate::{
 pub mod blender;
 pub mod ebi_inspection;
 #[cfg(not(target_arch = "wasm32"))]
+pub mod motion_canvas;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod pdf;
 pub mod playback;
 #[cfg(not(target_arch = "wasm32"))]
@@ -25,6 +27,7 @@ pub mod source_images;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ReloadKind {
     Blender,
+    MotionCanvas,
     Manim,
 }
 
@@ -37,6 +40,12 @@ pub fn reload_asset(asset: &str, kind: ReloadKind) -> Result<(), String> {
             source
                 .mark_dirty()
                 .map_err(|e| format!("could not mark Blender source dirty: {e}"))
+        }
+        ReloadKind::MotionCanvas => {
+            shrimply_motion_canvas_core::invalidate_metadata(source.path());
+            source
+                .mark_dirty()
+                .map_err(|e| format!("could not mark Motion Canvas source dirty: {e}"))
         }
         ReloadKind::Manim => crate::manim_parameters::reload_source(&source),
     }
@@ -214,6 +223,10 @@ impl InspectorController {
                     {
                         blender::set_field(item, path, text)
                             .map(|c| (Ok(c), path == blender::SCENE_PATH))
+                            .or_else(|| {
+                                motion_canvas::set_field(item, path, text)
+                                    .map(|c| (Ok(c), path == motion_canvas::SCENE_PATH))
+                            })
                     }
                     #[cfg(target_arch = "wasm32")]
                     None

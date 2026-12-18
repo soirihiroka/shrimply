@@ -63,6 +63,7 @@ shrimply-resource-pipeline.workspace = true
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 ika-video-render.workspace = true
 shrimply-blender-core.workspace = true
+shrimply-motion-canvas-core.workspace = true
 shrimply-editing-runtime.workspace = true
 shrimply-editor-state = { workspace = true, features = ["audio"] }
 shrimply-fcpxml-parser.workspace = true

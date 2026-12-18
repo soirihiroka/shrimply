@@ -150,16 +150,36 @@ pub fn remote_sessions_directory() -> PathBuf {
     config_directory().join("project-sessions")
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+fn remote_session_relative(target: &Path) -> Option<PathBuf> {
+    let sessions = remote_sessions_directory();
+    target
+        .strip_prefix(&sessions)
+        .or_else(|error| {
+            sessions
+                .canonicalize()
+                .map_err(|_| error)
+                .and_then(|canonical| target.strip_prefix(canonical))
+        })
+        .ok()
+        .map(Path::to_path_buf)
+}
+
+pub fn is_remote_session_path(target: &Path) -> bool {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        remote_session_relative(target).is_some()
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = target;
+        false
+    }
+}
+
 pub fn project_directory_for(target: &Path) -> PathBuf {
     #[cfg(not(target_arch = "wasm32"))]
-    let sessions = remote_sessions_directory();
-    #[cfg(not(target_arch = "wasm32"))]
-    if let Ok(relative) = target.strip_prefix(&sessions).or_else(|error| {
-        sessions
-            .canonicalize()
-            .map_err(|_| error)
-            .and_then(|canonical| target.strip_prefix(canonical))
-    }) {
+    if let Some(relative) = remote_session_relative(target) {
         return cache_directory()
             .expect("a remote project needs an app cache directory")
             .join("project-session-data")

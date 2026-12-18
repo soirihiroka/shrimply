@@ -14,6 +14,14 @@ use crate::{
 use super::ReloadKind;
 
 pub(super) const SCENE_PATH: &str = "/content/scene";
+pub(super) const PREVIEW_DOWNSAMPLES: &[(BlenderPreviewDownsample, &str)] = &[
+    (BlenderPreviewDownsample::Full, "Off (Full Resolution)"),
+    (BlenderPreviewDownsample::X2, "2×"),
+    (BlenderPreviewDownsample::X4, "4×"),
+    (BlenderPreviewDownsample::X8, "8×"),
+    (BlenderPreviewDownsample::X16, "16×"),
+    (BlenderPreviewDownsample::X32, "32×"),
+];
 const VIEW_LAYER_PATH: &str = "/content/view_layer";
 const CAMERA_PATH: &str = "/content/camera";
 
@@ -159,14 +167,7 @@ pub(crate) fn card(blender: &BlenderItem, asset: &str, metadata: &MetadataState)
             "/content/preview_downsample",
             "Preview Downsampling",
             blender.preview_downsample,
-            &[
-                (BlenderPreviewDownsample::Full, "Off (Full Resolution)"),
-                (BlenderPreviewDownsample::X2, "2×"),
-                (BlenderPreviewDownsample::X4, "4×"),
-                (BlenderPreviewDownsample::X8, "8×"),
-                (BlenderPreviewDownsample::X16, "16×"),
-                (BlenderPreviewDownsample::X32, "32×"),
-            ],
+            PREVIEW_DOWNSAMPLES,
             "blender-preview-downsampling",
         ),
     ]);

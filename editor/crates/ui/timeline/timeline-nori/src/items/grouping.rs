@@ -455,7 +455,10 @@ fn freeze_offset(item: &VideoItem, local_cut: Time, step: Time) -> Option<Freeze
     });
     if matches!(
         item.content,
-        VideoItemContent::Manim(_) | VideoItemContent::Ebi(_) | VideoItemContent::Blender(_)
+        VideoItemContent::Manim(_)
+            | VideoItemContent::Ebi(_)
+            | VideoItemContent::Blender(_)
+            | VideoItemContent::MotionCanvas(_)
     ) {
         let extent = (item.source_duration > Time::ZERO).then_some(item.source_duration);
         let offset = crate::project::generated_source_time_with_extent(item, sample_pos, extent)?;
