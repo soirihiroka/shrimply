@@ -1290,8 +1290,8 @@ impl App {
                 self.ui.toasts.push("Failed to read preview frame");
                 return true;
             };
-            let w = rgba.width as i32;
-            let h = rgba.height as i32;
+            let w = rgba.width;
+            let h = rgba.height;
             if w <= 0 || h <= 0 {
                 return true;
             }
