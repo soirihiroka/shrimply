@@ -28,16 +28,19 @@ jobs:
           import sys
           import tomllib
 
-          def version(ref):
-              manifest = subprocess.check_output(["git", "show", f"{ref}:Cargo.toml"], text=True)
+          def version(ref, path="Cargo.toml"):
+              manifest = subprocess.check_output(["git", "show", f"{ref}:{path}"], text=True)
               value = tomllib.loads(manifest)["workspace"]["package"]["version"]
               parts = value.split(".")
               if len(parts) != 3 or not all(re.fullmatch("0|[1-9][0-9]*", part) for part in parts):
-                  sys.exit("::error file=Cargo.toml::Tumbleweed requires a stable major.minor.patch version.")
+                  sys.exit(f"::error file={path}::Tumbleweed requires a stable major.minor.patch version.")
               return tuple(map(int, parts))
 
           base = version(os.environ["BASE_SHA"])
-          if version("HEAD") <= base:
+          head = version("HEAD")
+          if version("HEAD", "project-server/Cargo.toml") != head:
+              sys.exit("::error file=project-server/Cargo.toml::The project server and editor must have the same version.")
+          if head <= base:
               major, minor, patch = base
               sys.exit(f"::error file=Cargo.toml::Bump workspace.package.version to {major}.{minor}.{patch + 1} or higher for Tumbleweed.")
       - name: Verify PR release notes
