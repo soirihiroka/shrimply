@@ -2190,20 +2190,26 @@ impl App {
                     self.ui.dialog = None;
                 }
                 match outcome {
-                    Outcome::Complete(done) if self.ui.dialog.is_none() => {
-                        self.ui.dialog = Some(
-                            Dialog::single(
-                                done.title,
-                                "Show in Folder",
-                                Command::ShowFolder(done.path.clone()),
-                            )
-                            .message(done.path.display().to_string()),
-                        );
-                    }
                     Outcome::Complete(done) => {
-                        self.ui
-                            .toasts
-                            .push(format!("{} · {}", done.title, done.path.display()))
+                        #[cfg(target_os = "android")]
+                        let (action, display) = (
+                            "Open",
+                            done.path
+                                .file_name()
+                                .expect("export file")
+                                .to_string_lossy()
+                                .into_owned(),
+                        );
+                        #[cfg(not(target_os = "android"))]
+                        let (action, display) = ("Show in Folder", done.path.display().to_string());
+                        if self.ui.dialog.is_none() {
+                            self.ui.dialog = Some(
+                                Dialog::single(done.title, action, Command::ShowFolder(done.path))
+                                    .message(display),
+                            );
+                        } else {
+                            self.ui.toasts.push(format!("{} · {display}", done.title));
+                        }
                     }
                     Outcome::Cancelled => self
                         .ui
