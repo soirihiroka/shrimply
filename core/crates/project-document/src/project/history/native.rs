@@ -1000,7 +1000,6 @@ impl HistoryWorker {
                         self.flush_pending(true)
                     } else {
                         recovery::discard(&self.recovery_path);
-                        self.clear_pending();
                         Ok(())
                     };
                     let done = !matches!(result, Err(FlushError::Retry(_)));

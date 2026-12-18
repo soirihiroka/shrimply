@@ -1543,7 +1543,7 @@ impl App {
         dialog.choices.iter().any(|choice| {
             matches!(
                 choice.action,
-                Command::RetryClose | Command::PromptQuitWithoutSaving | Command::QuitWithoutSaving
+                Command::RetryClose | Command::QuitWithoutSaving
             )
         })
     }
@@ -1553,6 +1553,8 @@ impl App {
         {
             self.pending_launcher = None;
         }
+        self.deferred_alerts
+            .retain(|dialog| !Self::is_close_save_dialog(dialog));
         if self
             .ui
             .dialog
