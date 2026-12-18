@@ -4,7 +4,6 @@ on:
   push:
     branches: [main, dev]
     paths-ignore:
-      - "editor/crates/ebi/crates/ebi-presenter/**"
       - "editor/crates/ika/crates/ika-video/src/browser.rs"
       - "editor/crates/ebi/crates/ebi-web/**"
       - "editor/crates/ebi/editors/**"
@@ -18,7 +17,6 @@ on:
       - "compute-server/**"
       - ".github/workflows/compute-server.yml"
       - ".github/workflows/docs.yml"
-      - ".github/workflows/ebi-presenter.yml"
       - ".github/workflows/ebi-extensions.yml"
       - ".github/workflows/project-server.yml"
       - "**/*.md"

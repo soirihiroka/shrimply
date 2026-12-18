@@ -12,7 +12,7 @@ export const previewHeight = 360;
 
 function previewMarkup() {
   return `
-  <div class="ebi-preview">
+  <div class="ebi-preview" tabindex="-1">
     <canvas data-preview width="${previewWidth}" height="${previewHeight}" role="img" aria-label="Ebi animation preview"></canvas>
     <div class="ebi-loading">
       <svg class="ebi-spinner" viewBox="0 0 32 32" width="32" height="32" aria-hidden="true">
@@ -30,6 +30,13 @@ function previewMarkup() {
         <svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="${pauseIcon}"/></svg>
       </button>
       <input class="ebi-timeline" type="range" min="0" step="any" value="0" aria-label="Animation position" hidden>
+      <div class="ebi-pages" hidden>
+        <button type="button" data-previous aria-label="Previous page">←</button>
+        <span data-page aria-live="polite"></span>
+        <button type="button" data-next aria-label="Next page">→</button>
+        <button type="button" data-fullscreen>Fullscreen</button>
+      </div>
+      <button type="button" data-present>Present</button>
     </div>
     <output class="ebi-preview-status" role="status"></output>
   </div>

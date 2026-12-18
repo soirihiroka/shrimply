@@ -1154,21 +1154,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "ebi-presenter"
-version = "0.1.0"
-dependencies = [
- "ebi-core",
- "ebi-lang",
- "ebi-render",
- "ika",
- "panko",
- "panko-core",
- "pollster",
- "tokio",
- "winit",
-]
-
-[[package]]
 name = "ebi-render"
 version = "0.1.0"
 dependencies = [

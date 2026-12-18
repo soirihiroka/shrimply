@@ -208,6 +208,7 @@ pub struct Player {
     renderer: Renderer,
     video_wake: Arc<Mutex<VideoWake>>,
     scene: Option<Scene>,
+    stops: Vec<ebi_lang::PageStop>,
     presented: Option<Arc<Recording>>,
 }
 
@@ -244,6 +245,7 @@ impl Player {
             renderer,
             video_wake,
             scene: None,
+            stops: Vec::new(),
             presented: None,
         })
     }
@@ -256,15 +258,63 @@ impl Player {
         Ok(())
     }
 
-    /// Preview an already evaluated scene on this player's canvas.
-    pub fn show(&mut self, evaluation: &Evaluation) -> Result<f64, JsError> {
-        let duration = to_f64(evaluation.animation.duration).map_err(js_err)?;
-        self.scene = Some(
-            self.renderer
-                .prepare(evaluation.animation.clone())
-                .map_err(js_err)?,
-        );
+    /// Opt into manual page stops without changing the normal animation timeline.
+    pub fn show(
+        &mut self,
+        evaluation: &Evaluation,
+        presentation: Option<bool>,
+    ) -> Result<f64, JsError> {
+        let (animation, stops) = if presentation.unwrap_or(false) {
+            let deck = evaluation.prepared.presentation().map_err(js_err)?;
+            (deck.animation, deck.stops)
+        } else {
+            (evaluation.prepared.animation.clone(), Vec::new())
+        };
+        let duration = to_f64(animation.duration).map_err(js_err)?;
+        self.scene = Some(self.renderer.prepare(animation).map_err(js_err)?);
+        self.stops = stops;
+        self.presented = None;
         Ok(duration)
+    }
+
+    #[wasm_bindgen(getter)]
+    pub fn page_count(&self) -> usize {
+        self.stops.len()
+    }
+
+    /// Draw toward a zero-based page, or jump to its exact stop if elapsed_ms is omitted.
+    /// Returns true once the stop has been painted, including its video samples.
+    pub async fn draw_page(
+        &mut self,
+        page: usize,
+        elapsed_ms: Option<f64>,
+    ) -> Result<bool, JsError> {
+        let stop = self
+            .stops
+            .get(page)
+            .ok_or_else(|| JsError::new("Page out of range"))?
+            .at;
+        let mut time = stop;
+        if let Some(milliseconds) = elapsed_ms {
+            let from = if page == 0 {
+                0.into()
+            } else {
+                self.stops[page - 1].resume
+            };
+            let elapsed = playback_elapsed(milliseconds)?;
+            if ebi_core::math::temporal::end(from, elapsed.seconds).map_err(js_err)? < stop {
+                let animation = self.animation()?;
+                let frame = playback_frame_index(animation, elapsed)?;
+                time = ebi_core::math::temporal::end(
+                    from,
+                    animation.frame_time(frame).map_err(js_err)?,
+                )
+                .map_err(js_err)?;
+            }
+        }
+        let reached = time == stop;
+        self.draw_at(time, !reached, reached).await?;
+        Ok(reached)
     }
 
     /// Prepare first-use material pipelines and initial video samples.
@@ -337,26 +387,7 @@ impl Player {
         };
         let playing = playing.unwrap_or(false);
         let wait_for_frame = wait_for_frame.unwrap_or(!playing);
-        let mode = if playing {
-            VideoMode::Playback
-        } else if wait_for_frame {
-            VideoMode::Export
-        } else {
-            VideoMode::Scrub
-        };
-        if !wait_for_frame {
-            return self.draw_with_bakes(time, mode).await;
-        }
-        let deadline = js_sys::Date::now() + VIDEO_WAIT_TIMEOUT_MS;
-        while js_sys::Date::now() < deadline {
-            self.video_wake.lock().expect("video wake").ready = false;
-            if self.draw_with_bakes(time, mode).await? {
-                self.graphics.playback.wait_for_pending(0).await?;
-                return Ok(true);
-            }
-            wait_for_video_progress(&self.video_wake).await?;
-        }
-        Err(JsError::new("timed out presenting an Ebi frame"))
+        self.draw_at(time, playing, wait_for_frame).await
     }
 
     #[wasm_bindgen(getter)]
@@ -437,6 +468,34 @@ async fn wait_for_video_progress(wake: &Arc<Mutex<VideoWake>>) -> Result<(), JsE
 impl Player {
     fn animation(&self) -> Result<&Animation, JsError> {
         Ok(loaded_scene(&self.scene, "Load an Ebi module before drawing")?.animation())
+    }
+
+    async fn draw_at(
+        &mut self,
+        time: Fraction,
+        playing: bool,
+        wait_for_frame: bool,
+    ) -> Result<bool, JsError> {
+        let mode = if playing {
+            VideoMode::Playback
+        } else if wait_for_frame {
+            VideoMode::Export
+        } else {
+            VideoMode::Scrub
+        };
+        if !wait_for_frame {
+            return self.draw_with_bakes(time, mode).await;
+        }
+        let deadline = js_sys::Date::now() + VIDEO_WAIT_TIMEOUT_MS;
+        while js_sys::Date::now() < deadline {
+            self.video_wake.lock().expect("video wake").ready = false;
+            if self.draw_with_bakes(time, mode).await? {
+                self.graphics.playback.wait_for_pending(0).await?;
+                return Ok(true);
+            }
+            wait_for_video_progress(&self.video_wake).await?;
+        }
+        Err(JsError::new("timed out presenting an Ebi frame"))
     }
 
     async fn draw_with_bakes(&mut self, time: Fraction, mode: VideoMode) -> Result<bool, JsError> {

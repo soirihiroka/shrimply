@@ -1,6 +1,6 @@
 # Ebi Presenter
 
-`ebi-presenter deck.ebi` を使って、有限の 2D スライドデッキを直接開きます。
+Ebi のウェブプレビューで **Present** を選ぶと、長さが有限のプレゼンテーションを開始できます。**Fullscreen** で全画面表示にし、**Done** でタイムラインに戻ります。
 
 * 開くと再生が始まり、最初の `page()` の停止位置で一時停止します。
 * <kbd>Right</kbd>、<kbd>Page Down</kbd>、または <kbd>Space</kbd> で次の停止位置へ進みます。
@@ -9,7 +9,7 @@
 
 再生を一時停止したい箇所の外側のアニメーションシーケンスに `page()` を配置してください。また、最後の `page()` の後にアニメーションがある場合、その末尾でもプレゼンターは停止します。通常の Ebi レンダリングでは `page()` は長さゼロとして扱われます。時間指定の待機には `wait(duration)` を使用してください。レイヤーはページをまたいで維持されるため、進む際には前の要素を非表示にするかアニメーションで退場させてください。
 
-```ebi
+```ebi-demo-open
 let first = <Text font_size={64pt}>First page</Text>
 first
 page()
@@ -22,10 +22,3 @@ let third = <Text font_size={64pt}>Third page</Text>
 third
 page()
 ```
-
-## リリースアーカイブ
-
-`ebi-presenter-v` で始まるタグにより、GitHub Releases にリリースアーカイブが公開されます。
-
-* **Linux (x86_64)** は Vulkan および Wayland または X11 を備えた Ubuntu 26.04 を対象としています。
-* **macOS (Apple Silicon)**：`lib/` にネイティブライブラリが含まれています。このディレクトリは実行ファイルと同じ場所に置いてください。

@@ -1,6 +1,6 @@
 # Ebi Presenter
 
-`ebi-presenter deck.ebi` के साथ सीधे एक सीमित 2D स्लाइड डेक खोलें।
+Ebi के वेब पूर्वावलोकन में सीमित अवधि की प्रस्तुति शुरू करने के लिए **Present** चुनें। पूर्ण स्क्रीन के लिए **Fullscreen** और टाइमलाइन पर लौटने के लिए **Done** चुनें।
 
 * खुलते ही प्लेबैक शुरू हो जाता है और पहले `page()` स्टॉप पर रुक जाता है।
 * <kbd>Right</kbd>, <kbd>Page Down</kbd>, या <kbd>Space</kbd> अगले स्टॉप पर ले जाता है।
@@ -14,7 +14,7 @@
 उपयोग करें। लेयर पृष्ठों के पार बनी रहती हैं, इसलिए आगे बढ़ते समय पहले के एलिमेंट
 को छिपाएँ या एनीमेट करके हटाएँ।
 
-```ebi
+```ebi-demo-open
 let first = <Text font_size={64pt}>First page</Text>
 first
 page()
@@ -27,12 +27,3 @@ let third = <Text font_size={64pt}>Third page</Text>
 third
 page()
 ```
-
-## रिलीज़ आर्काइव
-
-`ebi-presenter-v` से शुरू होने वाले टैग GitHub Releases पर रिलीज़ आर्काइव प्रकाशित
-करते हैं:
-
-* **Linux (x86_64)** Vulkan और Wayland या X11 के साथ Ubuntu 26.04 को लक्षित करता है।
-* **macOS (Apple Silicon)**: इसमें `lib/` में नेटिव लाइब्रेरी शामिल हैं; उस
-  डायरेक्टरी को निष्पादन योग्य फ़ाइल के साथ रखें।

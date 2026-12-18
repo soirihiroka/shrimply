@@ -3,7 +3,9 @@ import { pauseIcon, playIcon } from "./playground-markup";
 export type Evaluation = { readonly metadata: string; free(): void };
 export type Player = {
   resize(width: number, height: number): void;
-  show(evaluation: Evaluation): number;
+  show(evaluation: Evaluation, presentation?: boolean): number;
+  readonly page_count: number;
+  draw_page(page: number, elapsedMs?: number): Promise<boolean>;
   prepare_playback(milliseconds?: number): Promise<void>;
   draw_async(milliseconds: number, playing?: boolean, waitForFrame?: boolean, frameIndex?: bigint): Promise<boolean>;
   draw_inspector(runs: string): Uint32Array;
@@ -86,6 +88,12 @@ export function mountPreview(
   let canvas = panel.querySelector<HTMLCanvasElement>("[data-preview]")!;
   const playbar = panel.querySelector<HTMLElement>(".ebi-playbar")!;
   const playback = panel.querySelector<HTMLButtonElement>("[data-playback]")!;
+  const present = playbar.querySelector<HTMLButtonElement>("[data-present]")!;
+  const pages = playbar.querySelector<HTMLElement>(".ebi-pages")!;
+  const pageLabel = pages.querySelector<HTMLElement>("[data-page]")!;
+  const previous = pages.querySelector<HTMLButtonElement>("[data-previous]")!;
+  const next = pages.querySelector<HTMLButtonElement>("[data-next]")!;
+  const fullscreen = pages.querySelector<HTMLButtonElement>("[data-fullscreen]")!;
   const icon = playback.querySelector("path")!;
   const timeline = panel.querySelector<HTMLInputElement>(".ebi-timeline")!;
   const status = panel.querySelector<HTMLOutputElement>("output")!;
@@ -147,7 +155,7 @@ export function mountPreview(
   function showControls() {
     clearHideTimer();
     panel.setAttribute("data-controls-visible", "");
-    if (!paused && !hoveringPlaybar && !scrubbing) {
+    if ((!paused || page) && !hoveringPlaybar && !scrubbing) {
       hideTimer = window.setTimeout(hideControls, 3000);
     }
   }
@@ -183,10 +191,45 @@ export function mountPreview(
     return [Math.floor(width * scale), Math.floor(height * scale)] as const;
   }
 
+  type Page = { index: number; moving: boolean; started?: number };
+  let page: Page | undefined;
+  let drawnPage: Page | undefined;
+  let pageCount = 0;
   let videoPending = false;
+
+  function updatePages() {
+    if (!page) return;
+    pageLabel.textContent = (page.index + 1) + " / " + pageCount;
+    previous.disabled = page.index === 0;
+    next.disabled = page.moving || page.index + 1 >= pageCount;
+  }
+
+  function turn(direction: number) {
+    if (!page || (direction > 0 ? next.disabled : previous.disabled)) return;
+    page = { index: page.index + direction, moving: direction > 0 };
+    updatePages();
+    previewBox.focus({ preventScroll: true });
+    schedule();
+  }
+
+  function exitFullscreen() {
+    if (document.fullscreenElement === previewBox) void document.exitFullscreen();
+  }
+
+  function togglePresentation() {
+    if (page) exitFullscreen();
+    page = page ? undefined : { index: 0, moving: true };
+    applied = undefined;
+    videoPending = failed = false;
+    status.textContent = "";
+    previewBox.focus({ preventScroll: true });
+    showControls();
+    schedule();
+  }
+
   function schedule() {
     if (!activeSignal.aborted && onScreen && requested && !failed && !frame && !drawing &&
-        (applied !== requested || dirtySize || seekTime !== undefined || videoPending || !paused && !playback.hidden)) {
+        (applied !== requested || dirtySize || page !== drawnPage || page?.moving || seekTime !== undefined || videoPending || !paused && !playback.hidden)) {
       frame = requestAnimationFrame((now) => {
         frame = 0;
         drawing = draw(now).finally(() => {
@@ -199,25 +242,34 @@ export function mountPreview(
 
   async function draw(now: number) {
     const evaluation = requested!;
+    const target = page;
+    const stale = () => activeSignal.aborted || requested !== evaluation || target !== page;
     let renderer: Player | undefined;
     let seek: number | undefined;
     try {
       if (!applied) setRenderStage("Starting graphics…");
       renderer = await preparePlayer();
-      if (activeSignal.aborted || requested !== evaluation) return;
+      if (stale()) return;
       const firstFrame = applied !== evaluation;
       if (firstFrame) {
         setRenderStage("Preparing graphics…");
-        const nextDuration = 1000 * renderer.show(evaluation);
+        const nextDuration = 1000 * renderer.show(evaluation, !!target);
         const nextIndefinite = renderer.indefinite;
-        const start = seekTime ?? position;
+        const start = target ? 0 : seekTime ?? position;
         await renderer.prepare_playback(applied ? undefined : nextIndefinite ? start : Math.min(start, nextDuration));
-        if (activeSignal.aborted || requested !== evaluation) return;
+        if (stale()) return;
         duration = nextDuration;
         indefinite = nextIndefinite;
         frameCount = indefinite ? 0 : Number(renderer.frame_count);
-        playback.hidden = !indefinite && duration <= 0;
-        playbar.setAttribute("aria-hidden", String(playback.hidden));
+        playback.hidden = !!target || !indefinite && duration <= 0;
+        present.hidden = indefinite;
+        present.textContent = target ? "Done" : "Present";
+        pages.hidden = !target;
+        fullscreen.hidden = !document.fullscreenEnabled;
+        pageCount = renderer.page_count;
+        videoPending = false;
+        updatePages();
+        playbar.setAttribute("aria-hidden", "false");
         timeline.hidden = indefinite || playback.hidden;
         position = indefinite ? position : Math.min(position, duration);
         seekTime = indefinite ? seekTime ?? position : Math.min(seekTime ?? position, duration);
@@ -234,6 +286,21 @@ export function mountPreview(
           renderer.resize(width, height);
         }
       }
+      if (target) {
+        seekTime = undefined;
+        const tick = performance.now();
+        const elapsed = target.moving ? tick - (target.started ??= tick) : undefined;
+        const reached = await renderer.draw_page(target.index, elapsed);
+        if (stale()) return;
+        drawnPage = target;
+        if (reached) {
+          target.moving = false;
+          updatePages();
+        }
+        if (firstFrame) ready();
+        return;
+      }
+      drawnPage = undefined;
       seek = seekTime;
       seekTime = undefined;
       const playing = !paused && !playback.hidden;
@@ -259,11 +326,11 @@ export function mountPreview(
       if (clock && !painted && renderer.video_pending) {
         // A decoder reply just after rAF can still make this display deadline.
         await new Promise<void>((resolve) => setTimeout(resolve, step / 8));
-        if (activeSignal.aborted || requested !== evaluation || seekTime !== undefined ||
+        if (stale() || seekTime !== undefined ||
             clock !== playbackClock || Math.round((performance.now() - clock.startedAt) / step) > tick) return;
         painted = await renderer.draw_async(time, true, false, frameIndex);
       }
-      if (activeSignal.aborted || requested !== evaluation) return;
+      if (stale()) return;
       videoPending = renderer.video_pending;
       if (!painted) {
         if (resizing) {
@@ -279,15 +346,12 @@ export function mountPreview(
       position = time;
       if (!redrawing) lastFrame = playbackFrame ?? Number(renderer.frame_index(time));
       if (!indefinite) lastFrame = Math.min(lastFrame, frameCount - 1);
-      if (firstFrame) {
-        panel.setAttribute("data-preview-ready", "");
-        if (!preparing) stopLoading();
-      }
+      if (firstFrame) ready();
       if (seekTime === undefined && !timeline.hidden) setPosition(time);
     } catch (error) {
       videoPending = false;
       if (!renderer) player = undefined;
-      if (activeSignal.aborted || requested !== evaluation) return;
+      if (stale()) return;
       if (renderer?.needs_recovery) {
         player = applied = undefined;
         freePlayer(canvas, renderer);
@@ -315,13 +379,21 @@ export function mountPreview(
           return;
         }
       }
-      failed = true;
-      hidePlaybar();
+      if (target) togglePresentation();
+      else {
+        failed = true;
+        hidePlaybar();
+      }
       if (!preparing) stopLoading();
       status.textContent = describe(error);
     } finally {
       if (!activeSignal.aborted && requested !== evaluation) seekTime ??= seek;
     }
+  }
+
+  function ready() {
+    panel.setAttribute("data-preview-ready", "");
+    if (!preparing) stopLoading();
   }
 
   function resize() {
@@ -353,9 +425,33 @@ export function mountPreview(
   document.addEventListener("visibilitychange", () => { playbackClock = undefined; }, { signal: activeSignal });
   addEventListener("resize", resize, { signal: activeSignal });
   watchPixelDensity();
+  present.addEventListener("click", togglePresentation, { signal: activeSignal });
+  previous.addEventListener("click", () => turn(-1), { signal: activeSignal });
+  next.addEventListener("click", () => turn(1), { signal: activeSignal });
+  fullscreen.addEventListener("click", () => {
+    if (document.fullscreenElement === previewBox) exitFullscreen();
+    else void previewBox.requestFullscreen().catch((error) => { status.textContent = describe(error); });
+    previewBox.focus({ preventScroll: true });
+  }, { signal: activeSignal });
+  previewBox.addEventListener("fullscreenchange", () => {
+    fullscreen.textContent = document.fullscreenElement === previewBox ? "Exit fullscreen" : "Fullscreen";
+  }, { signal: activeSignal });
+  previewBox.addEventListener("keydown", (event) => {
+    if (!page || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+    if (event.key === " " && event.target instanceof HTMLButtonElement) return;
+    switch (event.key) {
+      case "ArrowRight": case "PageDown": case " ": if (!event.repeat) turn(1); break;
+      case "ArrowLeft": case "PageUp": if (!event.repeat) turn(-1); break;
+      case "F11": if (!event.repeat && !fullscreen.hidden) fullscreen.click(); break;
+      case "Escape": exitFullscreen(); break;
+      default: return;
+    }
+    event.preventDefault();
+    event.stopPropagation();
+  }, { signal: activeSignal });
   playback.addEventListener("click", () => setPaused(!paused), { signal: activeSignal });
   playbar.addEventListener("keydown", (event) => {
-    if (event.key !== " " || event.target === playback || playback.hidden ||
+    if (event.key !== " " || event.target instanceof HTMLButtonElement || playback.hidden ||
         event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
     event.preventDefault();
     if (!event.repeat) playback.click();
@@ -404,6 +500,8 @@ export function mountPreview(
   function dispose(showInactive = true): Promise<void> {
     if (disposed) return disposed;
     signal.removeEventListener("abort", onOuterAbort);
+    exitFullscreen();
+    fullscreen.textContent = "Fullscreen";
     session.abort();
     observer.disconnect();
     visibility.disconnect();
@@ -430,6 +528,7 @@ export function mountPreview(
 
   function show(evaluation: Evaluation) {
     preparing = false;
+    if (page) page = { index: 0, moving: true };
     requested = evaluation;
     failed = false;
     recovering = false;

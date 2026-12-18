@@ -1,6 +1,6 @@
 # Ebi Presenter
 
-Sonlu bir 2B slayt destesini doğrudan `ebi-presenter deck.ebi` ile açın.
+Ebi web önizlemesinde sonlu süreli bir sunum başlatmak için **Present** seçeneğini kullanın. Tam ekran için **Fullscreen**, zaman çizelgesine dönmek için **Done** seçeneğine basın.
 
 * Oynatma açılışta başlar ve ilk `page()` durağında duraklar.
 * <kbd>Sağ</kbd>, <kbd>Page Down</kbd> veya <kbd>Boşluk</kbd> bir sonraki durağa ilerler.
@@ -14,7 +14,7 @@ durur. Normal Ebi işleme `page()` çağrısını sıfır süreli olarak ele al�
 beklemeler için `wait(duration)` kullanın. Katmanlar sayfalar arasında kalıcıdır; bu
 nedenle ilerlerken önceki öğeleri gizleyin veya animasyonla dışarı çıkarın.
 
-```ebi
+```ebi-demo-open
 let first = <Text font_size={64pt}>First page</Text>
 first
 page()
@@ -27,12 +27,3 @@ let third = <Text font_size={64pt}>Third page</Text>
 third
 page()
 ```
-
-## Yayın arşivleri
-
-`ebi-presenter-v` ile başlayan etiketler GitHub Releases üzerinde yayın arşivleri
-yayımlar:
-
-* **Linux (x86_64)** Vulkan ve Wayland veya X11 ile Ubuntu 26.04'ü hedefler.
-* **macOS (Apple Silicon)**: `lib/` içinde yerel kütüphaneler içerir; bu dizini
-  çalıştırılabilir dosyanın yanında tutun.

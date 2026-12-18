@@ -1,6 +1,6 @@
 # Ebi Presenter
 
-Abra uma apresentação de slides 2D finita diretamente com `ebi-presenter deck.ebi`.
+Na prévia web do Ebi, escolha **Present** para iniciar uma apresentação de duração finita. Use **Fullscreen** para entrar em tela cheia e **Done** para voltar à linha do tempo.
 
 * A reprodução começa ao abrir e pausa na primeira parada `page()`.
 * <kbd>Direita</kbd>, <kbd>Page Down</kbd> ou <kbd>Espaço</kbd> avança para a próxima parada.
@@ -9,7 +9,7 @@ Abra uma apresentação de slides 2D finita diretamente com `ebi-presenter deck.
 
 Coloque `page()` na sequência de animação externa onde quer que a reprodução deva pausar. O apresentador também para ao final de qualquer animação após o último `page()`. A renderização comum do Ebi trata `page()` como duração zero. Use `wait(duration)` para pausas temporizadas. As camadas persistem entre as páginas, portanto oculte ou anime a saída dos elementos anteriores ao avançar.
 
-```ebi
+```ebi-demo-open
 let first = <Text font_size={64pt}>First page</Text>
 first
 page()
@@ -22,10 +22,3 @@ let third = <Text font_size={64pt}>Third page</Text>
 third
 page()
 ```
-
-## Pacotes de lançamento
-
-Tags que começam com `ebi-presenter-v` publicam pacotes de lançamento no GitHub Releases:
-
-* **Linux (x86_64)** tem como alvo o Ubuntu 26.04 com Vulkan e Wayland ou X11.
-* **macOS (Apple Silicon)**: inclui bibliotecas nativas em `lib/`; mantenha esse diretório ao lado do executável.

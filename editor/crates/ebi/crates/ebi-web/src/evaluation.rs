@@ -1,5 +1,5 @@
 use crate::{Graphics, fonts, js_err};
-use ebi_core::{Animation, Diagnostic, Fraction, Type, Value, Viewport, text::utf16_at_byte};
+use ebi_core::{Diagnostic, Fraction, Type, Value, Viewport, text::utf16_at_byte};
 use ebi_data::{font::WebFont, inspect};
 use ebi_lang::Prepared;
 use ebi_render::TextureBake;
@@ -19,7 +19,7 @@ pub fn load_editor_font() -> js_sys::Promise {
 
 #[wasm_bindgen]
 pub struct Evaluation {
-    pub(super) animation: Animation,
+    pub(super) prepared: Prepared,
     metadata: String,
 }
 
@@ -121,7 +121,7 @@ impl Evaluator {
             })
             .collect();
         Ok(Evaluation {
-            animation: prepared.animation,
+            prepared,
             metadata: json!({ "result": result, "inputs": inputs }).to_string(),
         })
     }

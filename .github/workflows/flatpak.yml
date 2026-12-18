@@ -30,7 +30,6 @@ on:
       - "Cargo.toml"
       - "Makefile"
       - "rust-toolchain.toml"
-      - "!editor/crates/ebi/crates/ebi-presenter/**"
       - "!editor/crates/ika/crates/ika-video/src/browser.rs"
       - "!editor/crates/ebi/crates/ebi-web/**"
       - "!editor/crates/ebi/editors/**"

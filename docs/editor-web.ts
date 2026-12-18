@@ -28,7 +28,6 @@ const submodules = [
 const ignoredPrefixes = [
   "vendor/nonfree-codec/",
   "editor/crates/binaries/editor-android/",
-  "editor/crates/ebi/crates/ebi-presenter/",
   "editor/crates/ebi/editors/",
 ];
 

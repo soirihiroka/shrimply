@@ -1,6 +1,6 @@
 # Ebi Presenter
 
-Öffne ein begrenztes 2D-Foliendeck direkt mit `ebi-presenter deck.ebi`.
+Wähle in der Ebi-Webvorschau **Present** für eine Präsentation mit endlicher Dauer. **Fullscreen** öffnet das Vollbild und **Done** führt zur Zeitleiste zurück.
 
 * Die Wiedergabe startet beim Öffnen und pausiert am ersten `page()`-Halt.
 * <kbd>Rechts</kbd>, <kbd>Bild ab</kbd> oder <kbd>Leertaste</kbd> springt zum nächsten Halt.
@@ -9,7 +9,7 @@
 
 Platziere `page()` in der äußeren Animationssequenz überall dort, wo die Wiedergabe pausieren soll. Der Presenter hält außerdem am Ende jeder Animation nach dem letzten `page()` an. Beim regulären Rendern in Ebi wird `page()` mit einer Dauer von null behandelt. Verwende `wait(duration)` für zeitgesteuerte Pausen. Ebenen bleiben über Seiten hinweg bestehen; blende frühere Elemente beim Weiterschalten also aus oder animiere sie hinaus.
 
-```ebi
+```ebi-demo-open
 let first = <Text font_size={64pt}>First page</Text>
 first
 page()
@@ -22,10 +22,3 @@ let third = <Text font_size={64pt}>Third page</Text>
 third
 page()
 ```
-
-## Release-Archive
-
-Tags, die mit `ebi-presenter-v` beginnen, veröffentlichen Release-Archive auf GitHub Releases:
-
-* **Linux (x86_64)** zielt auf Ubuntu 26.04 mit Vulkan und entweder Wayland oder X11 ab.
-* **macOS (Apple Silicon)**: enthält native Bibliotheken unter `lib/`; belasse dieses Verzeichnis neben der ausführbaren Datei.

@@ -1,6 +1,6 @@
 # Ebi Presenter
 
-`ebi-presenter deck.ebi`로 유한한 2D 슬라이드 덱을 바로 열 수 있습니다.
+Ebi 웹 미리보기에서 **Present** 를 선택하면 재생 시간이 유한한 프레젠테이션을 시작합니다. **Fullscreen** 으로 전체 화면을 열고 **Done** 으로 타임라인에 돌아갑니다.
 
 * 열면 재생이 시작되고 첫 번째 `page()` 정지 지점에서 일시 중지됩니다.
 * <kbd>Right</kbd>, <kbd>Page Down</kbd> 또는 <kbd>Space</kbd> 키를 누르면 다음 정지 지점으로 이동합니다.
@@ -14,7 +14,7 @@
 정지가 필요하면 `wait(duration)`을 사용하세요. 레이어는 페이지가 바뀌어도
 유지되므로, 다음으로 넘어갈 때 이전 요소를 숨기거나 애니메이션으로 내보내세요.
 
-```ebi
+```ebi-demo-open
 let first = <Text font_size={64pt}>First page</Text>
 first
 page()
@@ -27,12 +27,3 @@ let third = <Text font_size={64pt}>Third page</Text>
 third
 page()
 ```
-
-## 릴리스 아카이브
-
-`ebi-presenter-v`로 시작하는 태그는 GitHub Releases에 릴리스 아카이브를
-게시합니다:
-
-* **Linux (x86_64)**: Vulkan 및 Wayland 또는 X11을 사용하는 Ubuntu 26.04를 대상으로 합니다.
-* **macOS (Apple Silicon)**: `lib/`에 네이티브 라이브러리가 포함되어 있으므로 해당
-  디렉터리를 실행 파일 옆에 유지하세요.

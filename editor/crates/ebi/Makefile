@@ -59,10 +59,10 @@ list-bench:
 
 .PHONY: check test fmt fmt-check bench frame-cache-bench state-cache-bench runtime-hot-bench reflection-bench run build
 check: fmt
-	$(CARGO) clippy --workspace --exclude ebi-presenter --all-targets -- -D warnings
+	$(CARGO) clippy --workspace --all-targets -- -D warnings
 	$(MAKE) test CARGO="$(CARGO)"
 test:
-	$(CARGO) test --workspace --exclude ebi-presenter --no-fail-fast
+	$(CARGO) test --workspace --no-fail-fast
 fmt:
 	$(CARGO) fmt
 fmt-check:
@@ -113,13 +113,7 @@ absolute-layout-bench:
 run:
 	$(CARGO) run -p ebi-cli -- $(ARGS)
 build:
-	$(CARGO) build --workspace --exclude ebi-lsp --exclude ebi-presenter --release
-
-.PHONY: presenter-check presenter-release
-presenter-check:
-	$(CARGO) clippy -p ebi-presenter --all-targets $(ARGS) -- -D warnings
-presenter-release:
-	$(CARGO) build --locked --release -p ebi-presenter
+	$(CARGO) build --workspace --exclude ebi-lsp --release
 
 .PHONY: lsp-build lsp-check lsp-bench lsp-utility-bench lsp-install
 lsp-install: lsp-build

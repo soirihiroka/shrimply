@@ -1,6 +1,6 @@
 # Ebi Presenter
 
-Ouvrez directement une présentation 2D finie avec `ebi-presenter deck.ebi`.
+Dans l’aperçu web d’Ebi, sélectionnez **Present** pour lancer une présentation de durée finie. **Fullscreen** active le plein écran et **Done** revient à la chronologie.
 
 * La lecture démarre à l’ouverture et se met en pause au premier arrêt `page()`.
 * <kbd>Droite</kbd>, <kbd>Page suivante</kbd> ou <kbd>Espace</kbd> avance jusqu’à l’arrêt suivant.
@@ -14,7 +14,7 @@ se mettre en pause. Le présentateur s’arrête également à la fin de toute a
 `wait(duration)` pour les pauses minutées. Les calques persistent d’une page à l’autre : masquez ou
 animez la sortie des éléments précédents lors de l’avancement.
 
-```ebi
+```ebi-demo-open
 let first = <Text font_size={64pt}>First page</Text>
 first
 page()
@@ -27,12 +27,3 @@ let third = <Text font_size={64pt}>Third page</Text>
 third
 page()
 ```
-
-## Archives de version
-
-Les étiquettes commençant par `ebi-presenter-v` publient des archives de version sur GitHub
-Releases :
-
-* **Linux (x86_64)** cible Ubuntu 26.04 avec Vulkan et Wayland ou X11.
-* **macOS (Apple Silicon)** : inclut des bibliothèques natives dans `lib/` ; conservez ce
-  répertoire à côté de l’exécutable.

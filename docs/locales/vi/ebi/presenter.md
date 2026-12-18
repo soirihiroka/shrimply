@@ -1,6 +1,6 @@
 # Ebi Presenter
 
-Mở trực tiếp một bộ trang chiếu 2D hữu hạn bằng lệnh `ebi-presenter deck.ebi`.
+Trong bản xem trước Ebi trên web, chọn **Present** để bắt đầu bài trình chiếu có thời lượng hữu hạn. Chọn **Fullscreen** để hiển thị toàn màn hình và **Done** để quay về dòng thời gian.
 
 * Quá trình phát bắt đầu ngay khi mở và tạm dừng ở điểm dừng `page()` đầu tiên.
 * Nhấn <kbd>Right</kbd>, <kbd>Page Down</kbd> hoặc <kbd>Space</kbd> để chuyển
@@ -17,7 +17,7 @@ lượng bằng 0. Hãy dùng `wait(duration)` để giữ hình theo thời gia
 Các lớp vẫn tồn tại xuyên suốt các trang, vì vậy hãy ẩn hoặc tạo hoạt ảnh đưa
 các phần tử cũ ra ngoài khi chuyển trang.
 
-```ebi
+```ebi-demo-open
 let first = <Text font_size={64pt}>First page</Text>
 first
 page()
@@ -30,12 +30,3 @@ let third = <Text font_size={64pt}>Third page</Text>
 third
 page()
 ```
-
-## Gói phát hành
-
-Các thẻ (tag) bắt đầu bằng `ebi-presenter-v` sẽ xuất bản các gói lưu trữ phát
-hành lên GitHub Releases:
-
-* **Linux (x86_64)** nhắm tới Ubuntu 26.04 với Vulkan và Wayland hoặc X11.
-* **macOS (Apple Silicon)**: bao gồm các thư viện gốc trong `lib/`; hãy giữ thư
-  mục đó đặt cạnh tệp thực thi.
