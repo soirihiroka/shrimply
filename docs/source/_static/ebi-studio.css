@@ -43,6 +43,52 @@ body:has(.ebi-studio) {
   white-space: nowrap;
 }
 
+.studio-local-folder {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  max-width: 16rem;
+  min-height: 28px;
+  padding: 0 4px 0 10px;
+  border-radius: 999px;
+  background: color-mix(in srgb, currentColor 7%, transparent);
+  font-size: .8rem;
+  font-weight: 600;
+}
+.studio-watch-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background: light-dark(#26a269, #57e389);
+  flex: none;
+}
+.studio-local-folder-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.studio-local-folder-close {
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border-radius: 999px;
+  --control-fill: transparent;
+  --control-hover: color-mix(in srgb, currentColor 10%, transparent);
+  --control-pressed: color-mix(in srgb, currentColor 20%, transparent);
+  color: var(--muted);
+  flex: none;
+}
+.studio-local-folder-close:hover {
+  color: var(--text);
+}
+.studio-local-folder-close .icon {
+  width: 12px;
+  height: 12px;
+}
+
 .studio-spacer {
   flex: 1;
 }
@@ -139,6 +185,11 @@ body:has(.ebi-studio) {
   overflow: auto;
   padding: 0 6px 6px;
   scrollbar-width: thin;
+}
+.studio-tree-empty {
+  padding: 12px 8px;
+  color: var(--muted);
+  font-size: .8rem;
 }
 
 .studio-docs-link {

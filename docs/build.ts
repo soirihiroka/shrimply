@@ -1,3 +1,4 @@
+import { build as viteBuild } from "vite";
 import { existsSync } from "node:fs";
 import { rm } from "node:fs/promises";
 import { basename, posix, resolve, sep } from "node:path";
@@ -357,15 +358,30 @@ export async function renderSite() {
 }
 
 async function bundleScripts() {
-  const scripts = await Bun.build({
-    entrypoints: [import.meta.dir + "/browser.ts", import.meta.dir + "/install.ts", import.meta.dir + "/ebi-studio.ts"],
-    target: "browser",
-    format: "iife",
-    define: { EBI_RUNTIME_PATHS: JSON.stringify(runtimePaths) },
-    minify: true,
-  });
-  if (!scripts.success) throw new AggregateError(scripts.logs, "Could not build the documentation scripts");
-  return new Map(scripts.outputs.map((script) => ["/docs/_static/" + basename(script.path), script]));
+  const entries = ["browser", "install", "ebi-studio"] as const;
+  const outputs = await Promise.all(entries.map(async (name) => {
+    const built = await viteBuild({
+      root: import.meta.dir,
+      configFile: false,
+      logLevel: "warn",
+      define: { EBI_RUNTIME_PATHS: JSON.stringify(runtimePaths) },
+      build: {
+        write: false,
+        emptyOutDir: false,
+        lib: {
+          entry: resolve(import.meta.dir, name + ".ts"),
+          formats: ["iife"],
+          name: "shrimply_" + name.replaceAll("-", "_"),
+          fileName: () => name + ".js",
+        },
+      },
+    });
+    const bundles = Array.isArray(built) ? built : [built];
+    const chunk = bundles.flatMap((b) => ("output" in b ? b.output : [])).find((o) => o.type === "chunk");
+    if (!chunk || chunk.type !== "chunk") throw new Error(`Could not build documentation script ${name}.ts`);
+    return [`/docs/_static/${name}.js`, chunk.code] as const;
+  }));
+  return new Map(outputs);
 }
 
 if (import.meta.main) {

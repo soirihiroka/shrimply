@@ -1,4 +1,7 @@
+/// <reference types="vite/client" />
 import { initDropdowns } from "./dropdown";
+import { normalizePath, type LocalWatchMode, type LocalWorkerRequest, type LocalWorkerResponse } from "./ebi-local-protocol";
+import LocalFsWorker from "./ebi-local-worker?worker&inline";
 import type { StudioTemplate as Template } from "./ebi-studio-templates";
 import { connectEditor, type ConnectedEditor, type EditorModel } from "../editor/crates/ebi/web/editor";
 import { el } from "../editor/crates/ebi/web/dom";
@@ -30,6 +33,9 @@ type PersistedWorkspace = {
   aspect?: AspectKey;
   projectName: string;
 };
+type LocalFsWindow = Window & {
+  showDirectoryPicker?: (options?: { id?: string; mode?: "read" | "readwrite" }) => Promise<FileSystemDirectoryHandle>;
+};
 
 const encoder = new TextEncoder();
 const decoder = new TextDecoder("utf-8", { fatal: true });
@@ -57,18 +63,6 @@ function extensionOf(path: string) {
 function isEbiPath(path: string) {
   const ext = extensionOf(path);
   return ext === "ebi" || ext === "sanim";
-}
-
-function normalizePath(raw: string): string | null {
-  const cleaned = raw.trim().replaceAll("\\", "/").replace(/^\/+|\/+$/g, "");
-  if (!cleaned) return null;
-  const parts: string[] = [];
-  for (const part of cleaned.split("/")) {
-    if (!part || part === ".") continue;
-    if (part === "..") return null;
-    parts.push(part);
-  }
-  return parts.length ? parts.join("/") : null;
 }
 
 function hasPathCollision(files: ReadonlyMap<string, Uint8Array>, candidate: string, ignore?: string) {
@@ -202,6 +196,10 @@ async function readDroppedEntry(entry: FileSystemEntry, prefix: string, out: [st
   }
 }
 
+function bytesEqual(a: Uint8Array | undefined, b: Uint8Array) {
+  return !!a && a.byteLength === b.byteLength && a.every((byte, i) => byte === b[i]);
+}
+
 async function startStudio(root: HTMLElement) {
   const session = new AbortController();
   const { signal } = session;
@@ -211,6 +209,10 @@ async function startStudio(root: HTMLElement) {
   const aspectMenu = root.querySelector<HTMLDetailsElement>("[data-aspect-menu]")!;
   const aspectLabel = root.querySelector<HTMLElement>("[data-aspect-label]")!;
   const presentBtn = root.querySelector<HTMLButtonElement>("[data-present]")!;
+  const openFolderBtn = root.querySelector<HTMLButtonElement>("[data-open-folder]")!;
+  const localFolderBadge = root.querySelector<HTMLElement>("[data-local-folder]")!;
+  const localFolderName = root.querySelector<HTMLElement>("[data-local-folder-name]")!;
+  const disconnectFolderBtn = root.querySelector<HTMLButtonElement>("[data-disconnect-folder]")!;
   const importZipBtn = root.querySelector<HTMLButtonElement>("[data-import-zip]")!;
   const exportZipBtn = root.querySelector<HTMLButtonElement>("[data-export-zip]")!;
   const importZipInput = root.querySelector<HTMLInputElement>("[data-import-zip-input]")!;
@@ -260,6 +262,14 @@ async function startStudio(root: HTMLElement) {
   let binaryUrl: string | undefined;
   let creatingFile = false;
   let renamingPath: string | undefined;
+  const localFsWindow = window as LocalFsWindow;
+  const supportsLocalFolder = typeof localFsWindow.showDirectoryPicker === "function" && window.top === window;
+  let localFolderTitle: string | undefined;
+  let localWorker: Worker | undefined;
+  let localGeneration = 0;
+  let nextLocalOpId = 1;
+  const dirtyLocalPaths = new Set<string>();
+  const pendingLocalWrites = new Map<number, { path: string; bytes: Uint8Array }>();
 
   function showToast(message: string) {
     clearTimeout(toastTimer);
@@ -305,18 +315,161 @@ async function startStudio(root: HTMLElement) {
     }
   }
 
+  function isLocalFolderActive() {
+    return localFolderTitle !== undefined && localWorker !== undefined;
+  }
+
+  function postToLocalWorker(message: LocalWorkerRequest) {
+    localWorker?.postMessage(message);
+  }
+
+  function updateLocalBadgeTitle(name: string, mode: LocalWatchMode) {
+    localFolderBadge.title = mode === "observer"
+      ? `Watching local folder "${name}"`
+      : `Watching local folder "${name}" (background check)`;
+  }
+
+  function detachLocalFolder(notify = false) {
+    if (!localWorker && !localFolderTitle) return;
+    const name = localFolderTitle ?? "local folder";
+    localGeneration++;
+    if (localWorker) {
+      localWorker.postMessage({ type: "stop" } satisfies LocalWorkerRequest);
+      localWorker.terminate();
+      localWorker = undefined;
+    }
+    localFolderTitle = undefined;
+    dirtyLocalPaths.clear();
+    pendingLocalWrites.clear();
+    localFolderBadge.hidden = true;
+    localFolderName.textContent = "";
+    if (notify) {
+      persistWorkspace();
+      showToast(`Disconnected from "${name}".`);
+    }
+  }
+
+  function applyWorkerDiff(changedEntries: [string, Uint8Array][], deletedPaths: string[]) {
+    const changed = new Map<string, Uint8Array>();
+    const deleted: string[] = [];
+
+    for (const path of deletedPaths) {
+      if (dirtyLocalPaths.has(path) || !files.has(path)) continue;
+      deleted.push(path);
+    }
+    for (const [path, bytes] of changedEntries) {
+      if (dirtyLocalPaths.has(path)) continue;
+      if (bytesEqual(files.get(path), bytes)) continue;
+      changed.set(path, bytes);
+    }
+    if (!changed.size && !deleted.length) return;
+
+    for (const path of deleted) {
+      disposeModel(path);
+      files.delete(path);
+      openTabs = openTabs.filter((tab) => tab !== path);
+    }
+    for (const [path, bytes] of changed) {
+      disposeModel(path);
+      files.set(path, bytes);
+    }
+    filesVersion++;
+    pickEntryPath();
+    if (!files.has(activePath)) {
+      activePath = openTabs[openTabs.length - 1] ?? (files.has(entryPath) ? entryPath : [...files.keys()].sort()[0] ?? "");
+      openFile(activePath);
+    } else if (changed.has(activePath)) {
+      openFile(activePath);
+    } else {
+      updateFileHeader();
+      if (!creatingFile && !renamingPath) renderTree();
+    }
+    scheduleEvaluate(true);
+  }
+
+  async function openLocalFolder() {
+    if (!localFsWindow.showDirectoryPicker) return;
+    let dir: FileSystemDirectoryHandle;
+    try {
+      dir = await localFsWindow.showDirectoryPicker({ id: "ebi-studio", mode: "readwrite" });
+    } catch (error) {
+      if (error instanceof DOMException && error.name === "AbortError") return;
+      showToast(describe(error));
+      return;
+    }
+
+    detachLocalFolder(false);
+    const gen = ++localGeneration;
+    const folderName = dir.name || "ebi-project";
+    const worker = new LocalFsWorker();
+    localWorker = worker;
+
+    worker.addEventListener("message", (event: MessageEvent<LocalWorkerResponse>) => {
+      const msg = event.data;
+      if (signal.aborted || msg.gen !== localGeneration) return;
+      if (msg.type === "snapshot") {
+        localFolderTitle = folderName;
+        localFolderName.textContent = folderName;
+        updateLocalBadgeTitle(folderName, msg.mode);
+        localFolderBadge.hidden = false;
+        replaceProject(msg.entries, folderName);
+        showToast(`Watching "${folderName}" (${files.size} file${files.size === 1 ? "" : "s"}).`);
+      } else if (msg.type === "diff") {
+        applyWorkerDiff(msg.changed, msg.deleted);
+      } else if (msg.type === "mode") {
+        if (localFolderTitle) updateLocalBadgeTitle(localFolderTitle, msg.mode);
+      } else if (msg.type === "ack") {
+        const pendingWrite = pendingLocalWrites.get(msg.id);
+        pendingLocalWrites.delete(msg.id);
+        if (pendingWrite && files.get(pendingWrite.path) === pendingWrite.bytes) {
+          dirtyLocalPaths.delete(pendingWrite.path);
+        }
+      } else if (msg.type === "error") {
+        if (msg.id !== undefined) pendingLocalWrites.delete(msg.id);
+        showToast(msg.message);
+      }
+    });
+
+    worker.addEventListener("error", (event) => {
+      if (signal.aborted || gen !== localGeneration) return;
+      showToast(event.message || "Local folder worker failed.");
+      detachLocalFolder(false);
+    });
+
+    worker.postMessage({
+      type: "start",
+      gen,
+      dir,
+      hidden: document.hidden,
+    } satisfies LocalWorkerRequest);
+  }
+
   function flushActiveModel() {
     if (!activeModel || !files.has(activeModel.path)) return;
     const next = encoder.encode(activeModel.model.source);
-    const prev = files.get(activeModel.path);
-    if (prev && prev.byteLength === next.byteLength && prev.every((b, i) => b === next[i])) return;
+    if (bytesEqual(files.get(activeModel.path), next)) return;
     files.set(activeModel.path, next);
+    if (isLocalFolderActive()) dirtyLocalPaths.add(activeModel.path);
     filesVersion++;
   }
 
   function persistWorkspace() {
     clearTimeout(saveTimer);
     flushActiveModel();
+    if (isLocalFolderActive()) {
+      const gen = localGeneration;
+      for (const path of [...dirtyLocalPaths]) {
+        const bytes = files.get(path);
+        if (!bytes) {
+          dirtyLocalPaths.delete(path);
+          continue;
+        }
+        const id = nextLocalOpId++;
+        pendingLocalWrites.set(id, { path, bytes });
+        postToLocalWorker({ type: "write", gen, id, path, bytes });
+      }
+      return;
+    }
     void saveWorkspace({
       files: [...files.entries()],
       entryPath,
@@ -328,6 +481,7 @@ async function startStudio(root: HTMLElement) {
   }
 
   function scheduleSave() {
+    if (isLocalFolderActive() && !dirtyLocalPaths.size) return;
     clearTimeout(saveTimer);
     saveTimer = window.setTimeout(persistWorkspace, 350);
   }
@@ -349,8 +503,8 @@ async function startStudio(root: HTMLElement) {
     projectName = name;
     entryPath = preferredEntry ?? "";
     pickEntryPath();
-    activePath = entryPath;
-    openTabs = [activePath];
+    activePath = files.has(entryPath) ? entryPath : "";
+    openTabs = activePath ? [activePath] : [];
     creatingFile = false;
     renamingPath = undefined;
     lastDiagnostic = undefined;
@@ -539,7 +693,17 @@ async function startStudio(root: HTMLElement) {
 
   function openFile(path: string) {
     const bytes = files.get(path);
-    if (!bytes) return;
+    if (!bytes) {
+      editorHandle?.setModel(undefined);
+      activeModel = undefined;
+      revokeBinaryUrl();
+      editorWidget.hidden = true;
+      binaryPane.hidden = true;
+      updateFileHeader();
+      if (!creatingFile && !renamingPath) renderTree();
+      renderStatus();
+      return;
+    }
     flushActiveModel();
     activePath = path;
     if (!openTabs.includes(path)) openTabs.push(path);
@@ -649,6 +813,10 @@ async function startStudio(root: HTMLElement) {
         creatingFile = false;
         files.set(path, encoder.encode(isEbiPath(path) ? "\n" : ""));
         filesVersion++;
+        if (isLocalFolderActive()) {
+          dirtyLocalPaths.add(path);
+          persistWorkspace();
+        }
         if (!files.has(entryPath) && isEbiPath(path)) entryPath = path;
         openFile(path);
         editorHandle?.focus();
@@ -658,6 +826,11 @@ async function startStudio(root: HTMLElement) {
         creatingFile = false;
         renderTree();
       }));
+    }
+
+    if (!files.size && !creatingFile) {
+      treeEl.append(el("div", "studio-tree-empty", undefined, isLocalFolderActive() ? "Empty folder — waiting for files." : "No files."));
+      return;
     }
 
     const tree = buildTree(files.keys());
@@ -758,6 +931,13 @@ async function startStudio(root: HTMLElement) {
     files.delete(from);
     files.set(to, bytes);
     filesVersion++;
+    if (isLocalFolderActive()) {
+      const id = nextLocalOpId++;
+      dirtyLocalPaths.delete(from);
+      dirtyLocalPaths.add(to);
+      pendingLocalWrites.set(id, { path: to, bytes });
+      postToLocalWorker({ type: "rename", gen: localGeneration, id, from, to, bytes });
+    }
     if (entryPath === from) entryPath = to;
     if (activePath === from) activePath = to;
     openTabs = openTabs.map((tab) => (tab === from ? to : tab));
@@ -768,7 +948,7 @@ async function startStudio(root: HTMLElement) {
   }
 
   function deleteFile(path: string) {
-    if (files.size <= 1) {
+    if (!isLocalFolderActive() && files.size <= 1) {
       showToast("Keep at least one file in the workspace.");
       return;
     }
@@ -776,10 +956,14 @@ async function startStudio(root: HTMLElement) {
     disposeModel(path);
     files.delete(path);
     filesVersion++;
+    if (isLocalFolderActive()) {
+      dirtyLocalPaths.delete(path);
+      postToLocalWorker({ type: "remove", gen: localGeneration, id: nextLocalOpId++, path });
+    }
     openTabs = openTabs.filter((tab) => tab !== path);
     pickEntryPath();
     if (activePath === path) {
-      activePath = openTabs[openTabs.length - 1] ?? (files.has(entryPath) ? entryPath : [...files.keys()].sort()[0]);
+      activePath = openTabs[openTabs.length - 1] ?? (files.has(entryPath) ? entryPath : [...files.keys()].sort()[0] ?? "");
     }
     openFile(activePath);
     scheduleEvaluate(true);
@@ -798,11 +982,13 @@ async function startStudio(root: HTMLElement) {
       }
       disposeModel(path);
       files.set(path, bytes);
+      if (isLocalFolderActive()) dirtyLocalPaths.add(path);
       firstAdded ??= path;
       added++;
     }
     if (!added) return;
     filesVersion++;
+    if (isLocalFolderActive()) persistWorkspace();
     pickEntryPath();
     if (firstAdded) openFile(firstAdded);
     scheduleEvaluate(true);
@@ -818,6 +1004,7 @@ async function startStudio(root: HTMLElement) {
       const bytes = new Uint8Array(await file.arrayBuffer());
       const unpacked = ebi.import_zip(bytes);
       const name = file.name.replace(/\.zip$/i, "") || "ebi-project";
+      detachLocalFolder(false);
       replaceProject(unpacked, name);
       showToast(`Imported ${files.size} file${files.size === 1 ? "" : "s"} from ${file.name}.`);
     } catch (error) {
@@ -874,6 +1061,13 @@ async function startStudio(root: HTMLElement) {
       const engine = evaluator;
       const version = filesVersion;
       const entry = entryPath;
+      if (!files.has(entry)) {
+        preview?.stopLoading();
+        lastDiagnostic = undefined;
+        applyActiveDiagnostic();
+        renderStatus();
+        return;
+      }
       syncEvaluatorFiles(engine);
       const outcome = await evaluateWithReflection(
         reflection,
@@ -999,6 +1193,7 @@ async function startStudio(root: HTMLElement) {
       templateMenu.open = false;
       const chosen = templates[item.dataset.templateOption!];
       if (!chosen) return;
+      detachLocalFolder(false);
       replaceProject(
         Object.entries(chosen.files).map(([path, content]) => [path, encoder.encode(content)] as [string, Uint8Array]),
         chosen.projectName,
@@ -1016,6 +1211,15 @@ async function startStudio(root: HTMLElement) {
         aspect = next;
         resetEvaluatorForAspect();
       }
+    }, { signal });
+  }
+
+  if (supportsLocalFolder) {
+    openFolderBtn.hidden = false;
+    openFolderBtn.addEventListener("click", () => void openLocalFolder(), { signal });
+    disconnectFolderBtn.addEventListener("click", () => detachLocalFolder(true), { signal });
+    document.addEventListener("visibilitychange", () => {
+      if (localWorker) postToLocalWorker({ type: "visibility", hidden: document.hidden });
     }, { signal });
   }
 
@@ -1150,6 +1354,7 @@ async function startStudio(root: HTMLElement) {
   }
 
   addEventListener("beforeunload", () => {
+    detachLocalFolder(false);
     session.abort();
     clearTimeout(evalTimer);
     clearTimeout(saveTimer);
