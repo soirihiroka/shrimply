@@ -13,7 +13,6 @@ if [[ -z "${channel}" ]]; then
 fi
 
 short_sha="${GITHUB_SHA:0:12}"
-timestamp="$(TZ=UTC git show -s --format=%cd --date=format-local:%Y%m%dT%H%M%SZ "${GITHUB_SHA}")"
 release_date="$(TZ=UTC git show -s --format=%cd --date='format-local:%Y-%m-%d %H:%M:%S UTC' "${GITHUB_SHA}")"
 version="$(python3 -c 'import sys, tomllib; print(tomllib.load(open(sys.argv[1], "rb"))["workspace"]["package"]["version"])' "${GITHUB_WORKSPACE}/Cargo.toml")"
 
@@ -21,6 +20,7 @@ case "${channel}" in
   tumbleweed)
     branch=main
     label="Shrimply Tumbleweed"
+    tag="${channel}-${version}"
     title="${label} ${version}"
     prefix="shrimply"
     winget_id="Soirihiroka.Shrimply.Tumbleweed"
@@ -32,6 +32,8 @@ case "${channel}" in
   dev)
     branch=dev
     label="Shrimply Dev"
+    timestamp="$(TZ=UTC git show -s --format=%cd --date=format-local:%Y%m%dT%H%M%SZ "${GITHUB_SHA}")"
+    tag="${channel}-${timestamp}-${version}-${short_sha}"
     title="${label} ${release_date} (${short_sha})"
     prefix="shrimply-dev"
     winget_id="Soirihiroka.Shrimply.Dev"
@@ -46,7 +48,6 @@ case "${channel}" in
     ;;
 esac
 
-tag="${channel}-${timestamp}-${version}-${short_sha}"
 release_api="repos/${GITHUB_REPOSITORY}/releases/tags/${tag}"
 if ! gh api "${release_api}" >/dev/null 2>&1; then
   latest="$(gh api "repos/${GITHUB_REPOSITORY}/git/ref/heads/${branch}" --jq '.object.sha')"
