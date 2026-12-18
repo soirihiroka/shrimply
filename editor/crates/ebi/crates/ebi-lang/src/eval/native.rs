@@ -123,6 +123,10 @@ impl Runtime<'_, '_> {
             let value = self.read_video_resource(args, span)?;
             args.insert("asset".into(), value);
         }
+        if name == "Asciinema" {
+            let value = self.read_asciinema_resource(args, span)?;
+            args.insert("asset".into(), value);
+        }
         if matches!(
             name,
             crate::code_view::NAME | "Code.patch" | "CodeRange.edit"
@@ -144,7 +148,7 @@ impl Runtime<'_, '_> {
             args.insert(if is_code { "document" } else { "to" }.into(), document);
         }
         if builtin.result == Type::Element && !args.contains_key("font") {
-            if is_code {
+            if is_code || name == "Asciinema" {
                 #[cfg(all(feature = "native-text", not(target_arch = "wasm32")))]
                 self.prepare_default_font(true, span);
             } else if builtin

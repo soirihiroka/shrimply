@@ -280,6 +280,7 @@ fn supports_speed(item: &VideoItem) -> bool {
             | VideoItemContent::Gif
             | VideoItemContent::AnimatedImage
             | VideoItemContent::Svg
+            | VideoItemContent::Asciinema(_)
             | VideoItemContent::Pdf(_)
             | VideoItemContent::Manim(_)
             | VideoItemContent::Ebi(_)
@@ -331,6 +332,9 @@ fn adapt_source_properties(source: &VideoItem, target: &mut VideoItem) {
     }
 
     match (&source.content, &mut target.content) {
+        (VideoItemContent::Asciinema(src), VideoItemContent::Asciinema(dst)) => {
+            **dst = src.as_ref().clone();
+        }
         (VideoItemContent::Svg, VideoItemContent::Svg) => {
             target.svg_color_overrides = source.svg_color_overrides.clone();
         }

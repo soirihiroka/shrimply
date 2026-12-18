@@ -7,7 +7,7 @@ edition = "2024"
 png.workspace = true
 shrimply-render-core = { workspace = true, features = ["webgpu"] }
 ika-fonts = { workspace = true, features = ["system"] }
-ika = { workspace = true, features = ["portable-text"] }
+ika = { workspace = true, features = ["portable-text", "asciinema-render"] }
 ebi-runtime.workspace = true
 ebi-core.workspace = true
 uuid.workspace = true

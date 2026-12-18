@@ -58,6 +58,7 @@ impl Still {
 pub struct Source {
     video: Option<video::Source>,
     image: Option<Still>,
+    asciinema: Option<std::sync::Arc<ika::asciinema::Recording>>,
     sound: Sound,
     pub(crate) file: File,
 }
@@ -96,6 +97,7 @@ impl Source {
         let mut source = Self {
             video: None,
             image: None,
+            asciinema: None,
             sound: Sound::default(),
             file: file.clone(),
         };
@@ -104,6 +106,20 @@ impl Source {
         let mut caption_cues = Vec::new();
         let mut asset = project::Asset::browser_file(&path, file.size() as u64);
         let visual_kind = match kind {
+            FileKind::Visual(VisualMediaKind::Asciinema) => {
+                let data = JsFuture::from(file.array_buffer()).await.map_err(error)?;
+                let bytes = js_sys::Uint8Array::new(&data).to_vec();
+                let recording = std::sync::Arc::new(ika::asciinema::Recording::parse(&bytes)?);
+                let [w, h] =
+                    ika::asciinema::natural_size(&recording, &ika::asciinema::Style::default());
+                duration = Time {
+                    seconds: recording.duration_fraction(),
+                };
+                size = Some([w.round().max(1.0) as u32, h.round().max(1.0) as u32]);
+                asset = project::Asset::from_bytes(&path, bytes);
+                source.asciinema = Some(recording);
+                Some(VisualMediaKind::Asciinema)
+            }
             FileKind::Visual(kind @ (VisualMediaKind::Image | VisualMediaKind::Svg)) => {
                 let (image, dimensions) = Still::open(&file, kind == VisualMediaKind::Svg).await?;
                 size = Some(dimensions);

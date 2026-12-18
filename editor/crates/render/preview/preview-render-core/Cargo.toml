@@ -24,7 +24,7 @@ ika.workspace = true
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 serde_json.workspace = true
-ika = { workspace = true, features = ["media"] }
+ika = { workspace = true, features = ["media", "asciinema"] }
 shrimply-profiling.workspace = true
 shrimply-dependency-queue.workspace = true
 shrimply-compute-client.workspace = true

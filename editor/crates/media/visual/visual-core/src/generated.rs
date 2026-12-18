@@ -62,6 +62,7 @@ pub enum CanvasContentKey {
     Text(crate::text::RasterKey),
     Shape(crate::shape::RasterKey),
     Svg(u64, [u32; 2]),
+    Asciinema(crate::asciinema::RasterKey),
     Paint(u64, Box<[u32]>),
 }
 

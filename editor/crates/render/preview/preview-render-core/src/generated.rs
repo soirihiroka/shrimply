@@ -45,6 +45,8 @@ pub(super) struct VectorRequest<'a> {
     pub transform: ComposedTransform2D,
     pub transition: Option<shrimply_visual_core::generated::GeneratedTransition>,
     pub svg: Option<media::SvgFrame>,
+    pub asciinema: Option<std::sync::Arc<ika::asciinema::Recording>>,
+    pub source_time: Time,
     pub morph_endpoint: bool,
 }
 
@@ -108,6 +110,8 @@ impl Scene {
             transform,
             transition,
             svg,
+            asciinema,
+            source_time,
             morph_endpoint,
         } = request;
         let render_size = shrimply_visual_core::generated::render_canvas(
@@ -195,6 +199,20 @@ impl Scene {
                     },
                 )?;
                 (prepared.visual, prepared.offset, prepared.morph_scene)
+            }
+            VideoItemContent::Asciinema(_) => {
+                if !masks.is_empty() {
+                    return Err("TextMask requires a text source".into());
+                }
+                let recording = asciinema.ok_or("Asciinema source was not prepared")?;
+                let prepared = shrimply_visual_core::asciinema::PreparedAsciinema::prepare(
+                    recording,
+                    item,
+                    source_time,
+                    &evaluation,
+                    &mut self.expressions,
+                )?;
+                (Box::new(prepared), identity, None)
             }
             VideoItemContent::Svg | VideoItemContent::Image => {
                 if !masks.is_empty() {

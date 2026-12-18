@@ -308,6 +308,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f2032f911046de80f0a198e0901378627c33f59ea0ac00e363d481118bd70a53"
 
 [[package]]
+name = "avt"
+version = "0.18.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7179c44abe2ac36173d4713bfed24136e5988f005c7fe2c4fcde621d3d4d29b9"
+dependencies = [
+ "rgb",
+ "unicode-width 0.1.14",
+]
+
+[[package]]
 name = "aws-lc-rs"
 version = "1.19.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2503,6 +2513,7 @@ name = "ika"
 version = "0.1.0"
 dependencies = [
  "ab_glyph_rasterizer",
+ "avt",
  "ika-2d",
  "ika-animation",
  "ika-compositing",
@@ -2517,7 +2528,10 @@ dependencies = [
  "objc2-core-graphics",
  "objc2-core-text",
  "panko",
+ "panko-core",
  "quick-xml 0.42.0",
+ "serde",
+ "serde_json",
  "shrimply-resource-pipeline",
  "svgtypes",
  "usvg",
@@ -5344,6 +5358,9 @@ name = "rgb"
 version = "0.8.53"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "47b34b781b31e5d73e9fbc8689c70551fd1ade9a19e3e28cfec8580a79290cc4"
+dependencies = [
+ "bytemuck",
+]
 
 [[package]]
 name = "ring"

@@ -245,7 +245,12 @@ pub struct Video {
     late: bool,
     isolated: nori_ui::Surface,
     pub(in crate::editor) rgb_scope: bool,
-    plotted: Option<(ika::gpu::waveform::Mode, Option<project::ItemAddress>)>,
+    plotted: Option<(
+        ika::gpu::waveform::Mode,
+        Option<project::ItemAddress>,
+        [u32; 2],
+        u32,
+    )>,
     last_preview: Option<(Time, Instant)>,
     scrub_images: Vec<u32>,
     pub(in crate::editor) performance: Option<performance::SharedCollector>,
@@ -273,6 +278,51 @@ fn target_selection(target: &InspectorTarget, root_only: bool) -> Option<Selecti
         }
         _ => None,
     }
+}
+
+fn collect_vector_operations(
+    item: &project::VideoItem,
+    evaluation: &VisualEvaluation,
+    expressions: &mut TransformExpressionCache,
+) -> Vec<generated::VectorOperation> {
+    let mut operations = Vec::new();
+    for modifier in item
+        .modifiers
+        .iter()
+        .filter(|v| v.enabled && !v.alpha_mask.as_ref().is_some_and(|mask| mask.enabled))
+    {
+        if let ModifierEffect::Vector(effect) = &modifier.effect {
+            operations.extend(vector_modifiers::operation(effect, evaluation, expressions));
+        }
+    }
+    operations
+}
+
+fn cached_browser_asciinema(
+    asset: &project::Asset,
+) -> Option<std::sync::Arc<ika::asciinema::Recording>> {
+    let bytes = asset
+        .browser_media::<Vec<u8>>()
+        .cloned()
+        .or_else(|| asset.read().ok())?;
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    std::hash::Hash::hash(&bytes, &mut hasher);
+    let key = std::hash::Hasher::finish(&hasher);
+    thread_local! {
+        static CACHE: std::cell::RefCell<HashMap<u64, std::sync::Arc<ika::asciinema::Recording>>> =
+            std::cell::RefCell::new(HashMap::new());
+    }
+    CACHE.with_borrow_mut(|cache| {
+        if let Some(hit) = cache.get(&key) {
+            return Some(hit.clone());
+        }
+        if cache.len() >= 32 {
+            cache.clear();
+        }
+        let rec = std::sync::Arc::new(ika::asciinema::Recording::parse(&bytes).ok()?);
+        cache.insert(key, rec.clone());
+        Some(rec)
+    })
 }
 
 fn vector_endpoint(item: &project::VideoItem, time: Time) -> bool {
@@ -380,30 +430,23 @@ impl Video {
         project: &Project,
         selection: &shrimply_timeline_edit::selection_state::SharedSelectionState,
         gpu: &mut GpuRenderer,
-        plot: &ika::gpu::waveform::Waveform,
-        mode: ika::gpu::waveform::Mode,
+        plot: &mut ika::gpu::waveform::Waveform,
+        options: ika::gpu::waveform::Options,
     ) -> Result<(), String> {
+        let mode = options.mode;
+        let size = options.size;
+        let scale_bits = options.scale.max(1.0).to_bits();
         let Some((state, _)) = self.rendered else {
-            if self.plotted != Some((mode, None)) {
-                plot.update(
-                    gpu.device(),
-                    gpu.queue(),
-                    None,
-                    ika::gpu::waveform::Options {
-                        mode,
-                        ..Default::default()
-                    },
-                )?;
-                self.plotted = Some((mode, None));
+            if self.plotted != Some((mode, None, size, scale_bits)) {
+                plot.update(gpu.device(), gpu.queue(), None, options)?;
+                self.plotted = Some((mode, None, size, scale_bits));
             }
             return Ok(());
         };
         let target = shrimply_preview_render_core::scope_clip(project, selection);
-        if self
-            .plotted
-            .as_ref()
-            .is_some_and(|(last, clip)| *last == mode && *clip == target)
-        {
+        if self.plotted.as_ref().is_some_and(|(last, clip, s, dpi)| {
+            *last == mode && *clip == target && *s == size && *dpi == scale_bits
+        }) {
             return Ok(());
         }
         // With no source-space operations, the scope can analyze the uploaded
@@ -424,13 +467,13 @@ impl Video {
             }
             Some((frame, *size))
         });
-        if let Some((frame, size)) = source
+        if let Some((frame, source_size)) = source
             && let BrowserVideo::External(image) = frame.data()
-            && size == [image.width(), image.height()]
+            && source_size == [image.width(), image.height()]
             && let Some(input) = frame.external_texture()
         {
-            plot.update_external(gpu.device(), gpu.queue(), input, mode)?;
-            self.plotted = Some((mode, target));
+            plot.update_external(gpu.device(), gpu.queue(), input, options)?;
+            self.plotted = Some((mode, target, size, scale_bits));
             return Ok(());
         }
         let source = source
@@ -481,14 +524,13 @@ impl Video {
             gpu.queue(),
             view,
             ika::gpu::waveform::Options {
-                mode,
                 premultiplied: source
                     .as_ref()
                     .is_none_or(|(_, premultiplied)| *premultiplied),
-                ..Default::default()
+                ..options
             },
         )?;
-        self.plotted = Some((mode, target));
+        self.plotted = Some((mode, target, size, scale_bits));
         Ok(())
     }
 
@@ -1136,7 +1178,10 @@ impl Composition<'_> {
             let has_modifiers = shape.is_some() || item.modifiers.iter().any(|m| m.enabled);
             let vector = matches!(
                 item.content,
-                VideoItemContent::Shape(_) | VideoItemContent::Text(_) | VideoItemContent::Paint(_)
+                VideoItemContent::Shape(_)
+                    | VideoItemContent::Text(_)
+                    | VideoItemContent::Paint(_)
+                    | VideoItemContent::Asciinema(_)
             );
             let mut transitions = transitions.rev().peekable();
             let mut outer = panko::Mat3::IDENTITY;
@@ -1486,20 +1531,7 @@ impl Composition<'_> {
                 match &item.content {
                     VideoItemContent::Shape(_) | VideoItemContent::Text(_) | VideoItemContent::Paint(_) => {
                         use ika::gpu::canvas::Operation;
-                        let mut operations = Vec::new();
-                        for modifier in item
-                            .modifiers
-                            .iter()
-                            .filter(|v| v.enabled && !v.alpha_mask.as_ref().is_some_and(|mask|mask.enabled))
-                        {
-                            if let ModifierEffect::Vector(effect) = &modifier.effect {
-                                operations.extend(vector_modifiers::operation(
-                                    effect,
-                                    &evaluation,
-                                    self.expressions,
-                                ));
-                            }
-                        }
+                        let mut operations = collect_vector_operations(item, &evaluation, self.expressions);
                         let masks = shrimply_visual_core::text::take_masks(&mut operations);
                         let prepared = generated::prepare_vector(
                             size,
@@ -1547,6 +1579,47 @@ impl Composition<'_> {
                             operations.insert(0, Operation::Opacity(opacity).into());
                         }
                         prepared.visual.draw_on(canvas, &operations)?;
+                        return Ok(());
+                    }
+                    VideoItemContent::Asciinema(_) => {
+                        let Some(source_time) = project::video_source_time_at(item, sample_time) else {
+                            return Ok(());
+                        };
+                        let recording = self
+                            .sources
+                            .files
+                            .get(item.file.path())
+                            .and_then(|s| s.asciinema.as_ref())
+                            .cloned()
+                            .or_else(|| cached_browser_asciinema(&item.file));
+                        let Some(recording) = recording else {
+                            if exporting {
+                                return Err(format!(
+                                    "Offline or unsupported asciinema source: {}",
+                                    item.file.display()
+                                ));
+                            }
+                            feedback(MediaScreen::Offline);
+                            return Ok(());
+                        };
+                        use ika::gpu::canvas::Operation;
+                        let mut operations =
+                            collect_vector_operations(item, &evaluation, self.expressions);
+                        if !shrimply_visual_core::text::take_masks(&mut operations).is_empty() {
+                            return Err("TextMask requires a text source".into());
+                        }
+                        let prepared = shrimply_visual_core::asciinema::PreparedAsciinema::prepare(
+                            recording,
+                            item,
+                            source_time,
+                            &evaluation,
+                            self.expressions,
+                        )?;
+                        operations.insert(0, Operation::Transform(matrix).into());
+                        if opacity < 1. {
+                            operations.insert(0, Operation::Opacity(opacity).into());
+                        }
+                        prepared.draw_on(canvas, &operations)?;
                         return Ok(());
                     }
                     VideoItemContent::FoldedSequence(reference) => {

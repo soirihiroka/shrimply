@@ -199,8 +199,10 @@ mod installed {
             )
             .flat_map(|t| &t.items)
         {
-            if let VideoItemContent::Text(text) = &item.content {
-                add(&text.font_families);
+            match &item.content {
+                VideoItemContent::Text(text) => add(&text.font_families),
+                VideoItemContent::Asciinema(ac) => add(&ac.font_families),
+                _ => {}
             }
             for modifier in &item.modifiers {
                 if let shrimply_visual_modifiers::ModifierEffect::Scene3d(effect) = &modifier.effect

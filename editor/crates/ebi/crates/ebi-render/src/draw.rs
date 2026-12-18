@@ -98,9 +98,38 @@ enum SvgStyle<'a> {
     Tint(&'a Paint),
 }
 
+struct AsciinemaFrame {
+    recording: Arc<ika::asciinema::Recording>,
+    time_seconds: f64,
+    style: ika::asciinema::Style,
+}
+
 enum MediaImage {
     Raster(Image),
     Svg(Arc<ika::svg::Svg>),
+    Asciinema(AsciinemaFrame),
+}
+
+fn cached_asciinema(
+    fingerprint: &str,
+    bytes: &[u8],
+) -> Result<Arc<ika::asciinema::Recording>, String> {
+    use std::cell::RefCell;
+    use std::collections::HashMap;
+    thread_local! {
+        static CACHE: RefCell<HashMap<String, Arc<ika::asciinema::Recording>>> = RefCell::new(HashMap::new());
+    }
+    CACHE.with_borrow_mut(|cache| {
+        if let Some(hit) = cache.get(fingerprint) {
+            return Ok(hit.clone());
+        }
+        if cache.len() >= 64 {
+            cache.clear();
+        }
+        let rec = Arc::new(ika::asciinema::Recording::parse(bytes)?);
+        cache.insert(fingerprint.to_owned(), rec.clone());
+        Ok(rec)
+    })
 }
 
 pub(crate) enum Surface {
@@ -717,6 +746,7 @@ impl Context {
                 (media::Kind::Bitmap, _) => "Image",
                 (media::Kind::Svg, _) => "SVG",
                 (media::Kind::Video, _) => "Video",
+                (media::Kind::Asciinema, _) => "Asciinema",
             },
         };
         let text = match element.geometry.as_ref() {
@@ -1593,6 +1623,18 @@ impl<'a> Drawing<'a> {
             let image = kernel.image(size)?;
             self.charge(image.work())?;
             MediaImage::Raster(Image::Shader(Arc::new(image)))
+        } else if let media::Source::Asciinema(ac) = asset.source() {
+            let elapsed = self
+                .video
+                .map_or(Fraction::from(0), |sample| sample.elapsed);
+            let time = math::media::asciinema_time(elapsed, ac)?;
+            let time_seconds = to_f64(time)?.max(0.0);
+            let recording = cached_asciinema(&ac.content_fingerprint(), &ac.bytes)?;
+            MediaImage::Asciinema(AsciinemaFrame {
+                recording,
+                time_seconds,
+                style: ac.style.clone(),
+            })
         } else if let media::Source::Video(video) = asset.source() {
             let time = self.video.ok_or("Video requires an Ebi timeline")?;
             let Some(image) = self.renderer.video.sample(
@@ -1616,6 +1658,7 @@ impl<'a> Drawing<'a> {
         let fitted = if *fit != media::Fit::Fill && kernel.is_none() {
             let source = match &image {
                 MediaImage::Svg(tree) => tree.size(),
+                MediaImage::Asciinema(ac) => ika::asciinema::natural_size(&ac.recording, &ac.style),
                 _ => [asset.width as f32, asset.height as f32],
             };
             let [w, h] = math::media::fit_size(*fit, source, [bounds.width(), bounds.height()]);
@@ -1623,7 +1666,10 @@ impl<'a> Drawing<'a> {
         } else {
             bounds
         };
-        let content = if radius > 0. || fitted != bounds || matches!(&image, MediaImage::Svg(_)) {
+        let content = if radius > 0.
+            || fitted != bounds
+            || matches!(&image, MediaImage::Svg(_) | MediaImage::Asciinema(_))
+        {
             context.clipped_box(bounds, Corners::Round(radius))
         } else {
             context.clone()
@@ -1644,6 +1690,7 @@ impl<'a> Drawing<'a> {
                     SvgStyle::Original(part.as_deref())
                 },
             ),
+            MediaImage::Asciinema(ac) => drawing.asciinema(&content, ac, fitted, opacity, hit),
         };
         let Some(stroke) = &element.stroke else {
             return draw(self, opacity, hit);
@@ -1694,13 +1741,47 @@ impl<'a> Drawing<'a> {
         if opacity <= 0. {
             return Ok(());
         }
+        self.draw_canvas(context, hit, |canvas| {
+            svg.draw_selected(canvas, bounds, opacity, brush.as_ref(), selection)
+        })
+    }
+
+    fn asciinema(
+        &mut self,
+        context: &Context,
+        ac: &AsciinemaFrame,
+        bounds: Rect,
+        opacity: f32,
+        hit: Arc<crate::Hit>,
+    ) -> Result<(), String> {
+        if opacity <= 0. {
+            return Ok(());
+        }
+        self.draw_canvas(context, hit, |canvas| {
+            ika::asciinema::draw(
+                canvas,
+                &ac.recording,
+                ac.time_seconds,
+                &ac.style,
+                bounds,
+                opacity,
+            )
+        })
+    }
+
+    fn draw_canvas(
+        &mut self,
+        context: &Context,
+        hit: Arc<crate::Hit>,
+        paint: impl FnOnce(&Canvas) -> Result<(), String>,
+    ) -> Result<(), String> {
         let size = [
             context.viewport.max.x.ceil() as u32,
             context.viewport.max.y.ceil() as u32,
         ];
         let canvas = Canvas::for_scene(size, context.transform, context.clips.clone(), self.work);
         canvas.set_depth_plane(context.depth, context.normal);
-        svg.draw_selected(&canvas, bounds, opacity, brush.as_ref(), selection)?;
+        paint(&canvas)?;
         let (list, remaining) = canvas.into_display_list()?;
         self.work = remaining;
         if list.bounds().is_some() {

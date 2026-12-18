@@ -54,6 +54,7 @@ enum Kind {
     Animation,
     Image,
     Svg,
+    Asciinema,
     Pdf(u32),
     LayeredImage,
 }
@@ -100,6 +101,7 @@ impl Request {
             VideoItemContent::Gif | VideoItemContent::AnimatedImage => Kind::Animation,
             VideoItemContent::Image => Kind::Image,
             VideoItemContent::Svg => Kind::Svg,
+            VideoItemContent::Asciinema(_) => Kind::Asciinema,
             VideoItemContent::Pdf(ref pdf) => Kind::Pdf(pdf.page),
             VideoItemContent::LayeredImage(_) => Kind::LayeredImage,
             _ => return None,
@@ -160,6 +162,7 @@ pub enum Frame {
     Offline(String),
     Image(ImageFrame),
     Svg(SvgFrame),
+    Asciinema(Arc<ika::asciinema::Recording>),
     LayeredImage(LayeredImageFrame),
 }
 
@@ -191,6 +194,7 @@ impl Frame {
                 .archive_bytes
                 .saturating_add(frame.document.layers.len().saturating_mul(64 * 1024)),
             Self::Svg(_) => 64 * 1024,
+            Self::Asciinema(rec) => rec.retained_bytes(),
             Self::Offline(error) => error.len(),
             Self::Loading(_) => 0,
         }
@@ -944,6 +948,7 @@ fn decode_still(source: &Source, key: &StillKey, bytes: Vec<u8>) -> Result<Frame
                 None,
             )
         }
+        Kind::Asciinema => Frame::Asciinema(Arc::new(ika::asciinema::Recording::parse(&bytes)?)),
         Kind::Svg => {
             let svg = shrimply_project_document::svg_color::apply_overrides(
                 std::str::from_utf8(&bytes).map_err(|e| e.to_string())?,

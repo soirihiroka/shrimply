@@ -68,11 +68,12 @@ pub use comment::{ClipMarker, CommentColor, CommentItem, CommentTrack};
 pub use conversion::from_shared_document as decode_shared_document;
 pub use generated::VisualSource as VideoItemContent;
 pub use generated::{
-    BlenderItem, BlenderPreviewDownsample, BlenderRenderMethod, DEFAULT_TEXT_FONT_FAMILY,
-    DynamicControl, EbiItem, FontFamily, FontVariation, KritaMode, LayerVisibility,
-    LayeredImageItem, MANIM_ANTI_ALIASING_KEY, ManimItem, ManimParameter, ManimParameterValue,
-    MotionCanvasItem, PdfItem, ShapeItem, ShapeKind, ShapeRoundingStrategy, TextDirection,
-    TextFontStyle, TextHorizontalAlign, TextItem, VisualSource,
+    AsciinemaCursorStyle, AsciinemaItem, AsciinemaTheme, BlenderItem, BlenderPreviewDownsample,
+    BlenderRenderMethod, DEFAULT_TEXT_FONT_FAMILY, DynamicControl, EbiItem, FontFamily,
+    FontVariation, KritaMode, LayerVisibility, LayeredImageItem, MANIM_ANTI_ALIASING_KEY,
+    ManimItem, ManimParameter, ManimParameterValue, MotionCanvasItem, PdfItem, ShapeItem,
+    ShapeKind, ShapeRoundingStrategy, TextDirection, TextFontStyle, TextHorizontalAlign, TextItem,
+    VisualSource,
 };
 #[cfg(feature = "editor")]
 pub use gesture::{
@@ -1165,6 +1166,7 @@ impl VideoItem {
         use shrimply_visual_modifiers::VisualKind as VK;
         match self.content {
             VideoItemContent::Svg
+            | VideoItemContent::Asciinema(_)
             | VideoItemContent::Ebi(_)
             | VideoItemContent::Text(_)
             | VideoItemContent::Shape(_)

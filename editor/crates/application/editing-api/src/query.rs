@@ -791,6 +791,7 @@ fn video_source_kind(content: &VideoItemContent) -> &'static str {
         VideoItemContent::Gif => "gif",
         VideoItemContent::AnimatedImage => "animated_image",
         VideoItemContent::Svg => "svg",
+        VideoItemContent::Asciinema(_) => "asciinema",
         VideoItemContent::Pdf(_) => "pdf",
         VideoItemContent::Manim(_) => "manim",
         VideoItemContent::Ebi(_) => "ebi",

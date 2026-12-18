@@ -386,6 +386,7 @@ fn clip_field(root: &Value, id: &str, value: &Value) -> bool {
         "shape",
         "background",
         "pdf",
+        "asciinema",
         "blender",
         "motion_canvas",
         "layered_image",

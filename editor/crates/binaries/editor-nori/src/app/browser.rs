@@ -799,7 +799,7 @@ async fn bind_project_resources(
             && !matches!(
                 file_kind(asset.path()),
                 Some(FileKind::Visual(
-                    VisualMediaKind::Image | VisualMediaKind::Svg
+                    VisualMediaKind::Image | VisualMediaKind::Svg | VisualMediaKind::Asciinema
                 ))
             )
         {

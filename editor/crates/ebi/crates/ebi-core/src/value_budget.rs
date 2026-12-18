@@ -394,6 +394,9 @@ impl Cursor<'_> {
                             crate::media::Source::Video(v) => {
                                 c.take(size_of_val(v) + v.revision.len())
                             }
+                            crate::media::Source::Asciinema(ac) => {
+                                c.take(size_of_val(ac.as_ref()) + ac.bytes.len())
+                            }
                         }
                     },
                 )?

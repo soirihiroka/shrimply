@@ -546,6 +546,7 @@ impl Scene {
                     | VideoItemContent::Text(_)
                     | VideoItemContent::Paint(_)
                     | VideoItemContent::Svg
+                    | VideoItemContent::Asciinema(_)
             ) || shrimply_visual_core::vectorize::Plan::modifier_for_item(item)
                 .is_some();
             let mask_screen = prepared
@@ -582,6 +583,11 @@ impl Scene {
                             Some(media::Frame::Svg(svg)) => Some(svg.clone()),
                             _ => None,
                         },
+                        asciinema: match self.media.frame(&address, media::Plane::Content) {
+                            Some(media::Frame::Asciinema(rec)) => Some(Arc::clone(rec)),
+                            _ => None,
+                        },
+                        source_time: prepared.time,
                     })
                 })
                 .transpose()?;

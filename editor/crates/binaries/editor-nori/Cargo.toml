@@ -13,7 +13,7 @@ name = "shrimply-nori"
 path = "src/main.rs"
 
 [target.'cfg(any(target_os = "linux", target_os = "android", windows, target_os = "macos", target_arch = "wasm32"))'.dependencies]
-ika = { workspace = true, features = ["icon-draw", "svg"] }
+ika = { workspace = true, features = ["icon-draw", "svg", "asciinema-render"] }
 nori = { workspace = true, features = ["surface"] }
 inventory = "0.3"
 toml = "1"

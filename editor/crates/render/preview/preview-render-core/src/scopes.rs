@@ -1,5 +1,5 @@
 use ika::gpu::{
-    audio_scope::{AudioScope, FLOOR_DB, LOW_HZ, Plot},
+    audio_scope::{AudioScope, FLOOR_DB, LOW_HZ, Plot, Request as AudioRequest},
     canvas::{Canvas, ImageSampling},
     waveform::Mode as RgbMode,
     wgpu::{Device, Queue, TextureView},
@@ -306,32 +306,29 @@ impl Pane {
         let bounds = Rect::from_xywh(0.0, 0.0, width, height);
         let mode = self.menu().1;
         if let Some(plot) = mode.audio() {
-            let texture = self
-                .audio
-                .plot
-                .as_ref()
-                .and_then(|(_, r)| r.as_ref().ok()?.as_ref())
-                .map(|input| {
+            let layout = self.audio.layout(bounds, mode, scale);
+            let texture = layout.as_ref().and_then(|layout| {
+                let input = self.audio.plot.as_ref()?.1.as_ref().ok()?.as_ref()?;
+                Some(
                     gpu_audio
                         .get_or_insert_with(|| AudioScope::new(device))
                         .update(
                             device,
                             queue,
-                            input.id,
-                            &input.samples,
-                            spectrogram::SAMPLE_RATE,
-                            plot,
-                        )
-                })
-                .transpose()?;
-            self.audio.draw(
-                &painter,
-                bounds,
-                viewport.foreground,
-                viewport.accent,
-                mode,
-                texture,
-            );
+                            AudioRequest {
+                                id: input.id,
+                                samples: &input.samples,
+                                rate: spectrogram::SAMPLE_RATE,
+                                plot,
+                                size: layout.size,
+                                scale,
+                            },
+                        ),
+                )
+            });
+            let texture = texture.transpose()?;
+            self.audio
+                .draw(&painter, bounds, viewport, mode, layout, texture);
         }
         Ok(canvas)
     }
@@ -546,6 +543,16 @@ impl Drop for AudioWork {
     }
 }
 
+struct AudioLayout {
+    rect: Rect,
+    size: [u32; 2],
+    window: Window,
+    high: String,
+    low: String,
+    start: String,
+    end: String,
+}
+
 #[derive(Default)]
 struct Audio {
     key: Option<(Option<uuid::Uuid>, u64)>,
@@ -685,25 +692,9 @@ impl Audio {
         changed
     }
 
-    fn draw(
-        &self,
-        painter: &Painter<'_>,
-        bounds: Rect,
-        color: Color,
-        accent: Color,
-        mode: Mode,
-        image: Option<&TextureView>,
-    ) {
+    fn layout(&self, bounds: Rect, mode: Mode, scale: f32) -> Option<AudioLayout> {
+        let (window, _) = self.plot.as_ref()?;
         let font = FontId::proportional(12.0);
-        let (Some((window, _)), Some(image)) = (&self.plot, image) else {
-            let message = match self.plot.as_ref() {
-                Some((_, Ok(None))) => text("No preview available"),
-                Some((_, Err(error))) => std::borrow::Cow::Borrowed(error.as_str()),
-                _ => text("Preparing audio…"),
-            };
-            painter.text_ellipsized(bounds, message, font, color);
-            return;
-        };
         let high_freq = format!("{} kHz", spectrogram::SAMPLE_RATE / 2000);
         let low_freq = format!("{LOW_HZ} Hz");
         let (high, low, start, end) = match mode {
@@ -729,38 +720,94 @@ impl Audio {
         let width = bounds.width() - font.width(&high).max(font.width(&low)) - 22.0;
         let height = bounds.height() - ROW_HEIGHT - 8.0;
         if width <= 0.0 || height <= 0.0 {
-            return;
+            return None;
         }
+        let min = (vec2(8.0, 8.0) * scale).round();
+        let max = (vec2(8.0 + width, 8.0 + height) * scale).round();
+        let size = [
+            (max.x - min.x).max(0.0) as u32,
+            (max.y - min.y).max(0.0) as u32,
+        ];
+        if size.contains(&0) {
+            return None;
+        }
+        Some(AudioLayout {
+            rect: Rect::from_min_max(min / scale, max / scale),
+            size,
+            window: *window,
+            high,
+            low,
+            start,
+            end,
+        })
+    }
+
+    fn draw(
+        &self,
+        painter: &Painter<'_>,
+        bounds: Rect,
+        viewport: Viewport,
+        mode: Mode,
+        layout: Option<AudioLayout>,
+        image: Option<&TextureView>,
+    ) {
+        let color = viewport.foreground;
+        let accent = viewport.accent;
+        let font = FontId::proportional(12.0);
+        let (Some(layout), Some(image)) = (layout, image) else {
+            let message = match self.plot.as_ref() {
+                Some((_, Ok(Some(_)))) => return,
+                Some((_, Ok(None))) => text("No preview available"),
+                Some((_, Err(error))) => std::borrow::Cow::Borrowed(error.as_str()),
+                None => text("Preparing audio…"),
+            };
+            painter.text_ellipsized(bounds, message, font, color);
+            return;
+        };
+        let rect = layout.rect;
         painter.canvas().image_view_premultiplied(
-            ika_rect(Rect::from_xywh(8.0, 8.0, width, height)),
+            ika_rect(rect),
             image,
             1.0,
             ImageSampling::Linear,
         );
-        if mode != Mode::Spectrum && (window.start..=window.end).contains(&self.position) {
+        if mode != Mode::Spectrum
+            && (layout.window.start..=layout.window.end).contains(&self.position)
+        {
             let fraction = time_ratio_f64(
-                self.position.saturating_sub(window.start),
-                window.end.saturating_sub(window.start),
+                self.position.saturating_sub(layout.window.start),
+                layout.window.end.saturating_sub(layout.window.start),
             );
-            let x = 8.0 + width * fraction as f32;
+            let x = rect.left() + rect.width() * fraction as f32;
             shrimply_preview_provider_nori::draw_control_line(
                 painter.canvas(),
-                vec2(x, 8.0),
-                vec2(x, height + 8.0),
+                vec2(x, rect.top()),
+                vec2(x, rect.bottom()),
                 accent,
             );
         }
         let y = if mode == Mode::StereoWaveform {
-            [height * 0.25, height * 0.75]
+            [
+                rect.top() + rect.height() * 0.25,
+                rect.top() + rect.height() * 0.75,
+            ]
         } else {
-            [8.0, height - 4.0]
+            [rect.top(), rect.bottom() - 12.0]
         };
-        painter.text_at(vec2(width + 14.0, y[0]), high, font, color);
-        painter.text_at(vec2(width + 14.0, y[1]), low, font, color);
-        painter.text_at(vec2(8.0, height + 12.0), start, font, color);
+        painter.text_at(vec2(rect.right() + 6.0, y[0]), layout.high, font, color);
+        painter.text_at(vec2(rect.right() + 6.0, y[1]), layout.low, font, color);
         painter.text_at(
-            vec2((width + 8.0 - font.width(&end)).max(8.0), height + 12.0),
-            end,
+            vec2(rect.left(), rect.bottom() + 4.0),
+            layout.start,
+            font,
+            color,
+        );
+        painter.text_at(
+            vec2(
+                (rect.right() - font.width(&layout.end)).max(rect.left()),
+                rect.bottom() + 4.0,
+            ),
+            layout.end,
             font,
             color,
         );

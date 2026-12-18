@@ -12,7 +12,7 @@ pub struct Frame {
 }
 
 pub(crate) fn contains(element: &Element) -> bool {
-    matches!(element.geometry.as_ref(), Geometry::Media { asset, .. } if asset.kind == media::Kind::Video)
+    matches!(element.geometry.as_ref(), Geometry::Media { asset, .. } if matches!(asset.kind, media::Kind::Video | media::Kind::Asciinema))
         || element
             .geometry
             .children()

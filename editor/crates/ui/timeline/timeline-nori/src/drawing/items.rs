@@ -27,6 +27,7 @@ pub fn video_item_icon(content: &VideoItemContent) -> Icon {
         VideoItemContent::Background(_) => "preferences-desktop-wallpaper-symbolic",
         VideoItemContent::Obj(_) | VideoItemContent::Gaussian(_) => "3d-box-symbolic",
         VideoItemContent::Svg => "draw-symbolic",
+        VideoItemContent::Asciinema(_) => "utilities-terminal-symbolic",
         VideoItemContent::Pdf(_) => "rich-text-symbolic",
         VideoItemContent::Manim(_) => "manim-symbolic",
         VideoItemContent::Ebi(_) => "code-symbolic",

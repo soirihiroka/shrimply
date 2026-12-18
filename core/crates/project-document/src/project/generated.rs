@@ -25,6 +25,7 @@ pub enum VisualSource {
     Gif,
     AnimatedImage,
     Svg,
+    Asciinema(Box<AsciinemaItem>),
     Pdf(Box<PdfItem>),
     Manim(Box<ManimItem>),
     // Keep shared projects readable by existing project servers.
@@ -260,6 +261,130 @@ timeline_struct! {
     }
 }
 
+snake_enum! {
+    #[derive(Hash)]
+    pub enum AsciinemaTheme {
+        #[default]
+        Auto,
+        Asciinema,
+        Dracula,
+        Monokai,
+        Nord,
+        SolarizedDark,
+        SolarizedLight,
+        GruvboxDark,
+        GruvboxLight,
+        CatppuccinMocha,
+        CatppuccinLatte,
+        OneDark,
+        TokyoNight,
+        Tango,
+        #[serde(rename = "github_dark")]
+        GitHubDark,
+        #[serde(rename = "github_light")]
+        GitHubLight,
+    }
+}
+
+impl AsciinemaTheme {
+    pub const ALL: &'static [Self] = &[
+        Self::Auto,
+        Self::Asciinema,
+        Self::Dracula,
+        Self::Monokai,
+        Self::Nord,
+        Self::SolarizedDark,
+        Self::SolarizedLight,
+        Self::GruvboxDark,
+        Self::GruvboxLight,
+        Self::CatppuccinMocha,
+        Self::CatppuccinLatte,
+        Self::OneDark,
+        Self::TokyoNight,
+        Self::Tango,
+        Self::GitHubDark,
+        Self::GitHubLight,
+    ];
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Asciinema => "asciinema",
+            Self::Dracula => "dracula",
+            Self::Monokai => "monokai",
+            Self::Nord => "nord",
+            Self::SolarizedDark => "solarized_dark",
+            Self::SolarizedLight => "solarized_light",
+            Self::GruvboxDark => "gruvbox_dark",
+            Self::GruvboxLight => "gruvbox_light",
+            Self::CatppuccinMocha => "catppuccin_mocha",
+            Self::CatppuccinLatte => "catppuccin_latte",
+            Self::OneDark => "one_dark",
+            Self::TokyoNight => "tokyo_night",
+            Self::Tango => "tango",
+            Self::GitHubDark => "github_dark",
+            Self::GitHubLight => "github_light",
+        }
+    }
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Auto => "Auto (Recording)",
+            Self::Asciinema => "Asciinema",
+            Self::Dracula => "Dracula",
+            Self::Monokai => "Monokai",
+            Self::Nord => "Nord",
+            Self::SolarizedDark => "Solarized Dark",
+            Self::SolarizedLight => "Solarized Light",
+            Self::GruvboxDark => "Gruvbox Dark",
+            Self::GruvboxLight => "Gruvbox Light",
+            Self::CatppuccinMocha => "Catppuccin Mocha",
+            Self::CatppuccinLatte => "Catppuccin Latte",
+            Self::OneDark => "One Dark",
+            Self::TokyoNight => "Tokyo Night",
+            Self::Tango => "Tango",
+            Self::GitHubDark => "GitHub Dark",
+            Self::GitHubLight => "GitHub Light",
+        }
+    }
+}
+
+snake_enum! {
+    #[derive(Hash)]
+    pub enum AsciinemaCursorStyle {
+        #[default]
+        Block,
+        Bar,
+        Underline,
+    }
+}
+
+impl AsciinemaCursorStyle {
+    pub const ALL: &'static [Self] = &[Self::Block, Self::Bar, Self::Underline];
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Block => "block",
+            Self::Bar => "bar",
+            Self::Underline => "underline",
+        }
+    }
+}
+
+timeline_struct! {
+    #[serde(default)]
+    pub struct AsciinemaItem {
+        plain theme: AsciinemaTheme = AsciinemaTheme::Auto,
+        plain font_families: Vec<FontFamily> = Vec::new(),
+        plain cursor_style: AsciinemaCursorStyle = AsciinemaCursorStyle::Block,
+        tl font_size: f32 = 16.0,
+        tl line_height: f32 = 1.33,
+        tl padding: f32 = 16.0,
+        tl show_cursor: TimelineBool = TimelineBool::True,
+        tl cursor_blink: TimelineBool = TimelineBool::True,
+    }
+}
+
 impl_visit_timelines!(LayeredImageItem, fields: [layers]);
 impl_visit_timelines!(LayerVisibility, ids: [id], fields: [visibility, transform]);
 
@@ -267,6 +392,7 @@ macro_rules! dispatch_visual_source_timelines {
     ($self:expr, $method:ident, $v:expr) => {
         match $self {
             Self::LayeredImage(x) => x.$method($v),
+            Self::Asciinema(x) => x.$method($v),
             Self::Text(x) => x.$method($v),
             Self::Shape(x) => x.$method($v),
             Self::Paint(x) => x.$method($v),
@@ -394,6 +520,7 @@ impl VisualItem {
                 | VisualSource::Gif
                 | VisualSource::AnimatedImage
                 | VisualSource::Svg
+                | VisualSource::Asciinema(_)
                 | VisualSource::Pdf(_)
                 | VisualSource::Blender(_)
                 | VisualSource::MotionCanvas(_)

@@ -70,6 +70,7 @@ pub enum VisualMediaKind {
     AnimatedImage,
     Gif,
     Svg,
+    Asciinema,
     Pdf,
     Manim,
     Ebi,
@@ -265,6 +266,7 @@ pub fn file_kind(path: &Path) -> Option<FileKind> {
         | "braw" | "r3d" => FileKind::Visual(Video),
         "gif" => FileKind::Visual(Gif),
         "svg" => FileKind::Visual(Svg),
+        "cast" => FileKind::Visual(Asciinema),
         "pdf" => FileKind::Visual(Pdf),
         "py" => FileKind::Visual(Manim),
         #[cfg(not(target_arch = "wasm32"))]
@@ -645,6 +647,23 @@ pub fn inspect_asset(
             info.video_fps = video_fps;
             Ok(info)
         }
+        FileKind::Visual(VisualMediaKind::Asciinema) => {
+            let bytes = snapshot.read_bounded(ika::media::MAX_SOURCE_BYTES)?;
+            let recording = ika::asciinema::Recording::parse(&bytes)?;
+            let [w, h] =
+                ika::asciinema::natural_size(&recording, &ika::asciinema::Style::default());
+            let duration = Time {
+                seconds: recording.duration_fraction(),
+            };
+            snapshot.verify_current()?;
+            Ok(MediaInfo::single_visual(
+                source,
+                snapshot,
+                duration,
+                VisualMediaKind::Asciinema,
+                UVec2::new(w.round().max(1.0) as u32, h.round().max(1.0) as u32),
+            ))
+        }
         FileKind::Visual(VisualMediaKind::Pdf) => {
             let pages = pdf_page_sizes(&snapshot)?;
             let first = *pages
@@ -985,6 +1004,7 @@ impl VisualMediaKind {
             VisualMediaKind::Gif => VideoItemContent::Gif,
             VisualMediaKind::AnimatedImage => VideoItemContent::AnimatedImage,
             VisualMediaKind::Svg => VideoItemContent::Svg,
+            VisualMediaKind::Asciinema => VideoItemContent::Asciinema(Box::default()),
             VisualMediaKind::Pdf => VideoItemContent::Pdf(Box::default()),
             VisualMediaKind::Manim => VideoItemContent::Manim(Box::default()),
             VisualMediaKind::Ebi => VideoItemContent::Ebi(Box::default()),

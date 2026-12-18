@@ -6,7 +6,7 @@ license.workspace = true
 
 [dependencies]
 chrono = { version = "0.4", default-features = false, features = ["alloc"] }
-ika = { workspace = true, features = ["animation", "compositing", "draw", "fonts", "icons", "image-codecs", "layout", "video"] }
+ika = { workspace = true, features = ["animation", "asciinema", "compositing", "draw", "fonts", "icons", "image-codecs", "layout", "video"] }
 nori.workspace = true
 shrimply-resource-pipeline.workspace = true
 imbl.workspace = true

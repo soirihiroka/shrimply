@@ -1226,6 +1226,7 @@ pub(crate) fn video_title(item: &shrimply_project_document::project::VideoItem) 
         VideoItemContent::Gif => "GIF",
         VideoItemContent::AnimatedImage => "Animated image",
         VideoItemContent::Svg => "SVG",
+        VideoItemContent::Asciinema(_) => "Asciinema",
         VideoItemContent::Pdf(_) => "PDF",
         VideoItemContent::Manim(_) => "Manim",
         VideoItemContent::Ebi(_) => "Ebi",

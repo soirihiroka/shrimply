@@ -76,17 +76,7 @@ impl Runtime<'_, '_> {
             self.snapshot.track_video(dependency.clone(), &version);
             let version = version?;
             self.record_resource(dependency, version.clone());
-            let offset = a
-                .opt_number("offset")?
-                .map_or(Fraction::from(0), |v| v.value);
-            let rate = a.opt_number("rate")?.map_or(Fraction::from(1), |v| v.value);
-            let repeat = a.bool_or("loop", false)?;
-            if [offset, rate]
-                .into_iter()
-                .any(|v| !ebi_core::math::finite(&v) || v < Fraction::from(0))
-            {
-                return Err("Video offset and rate must be finite and nonnegative".into());
-            }
+            let (offset, rate, repeat) = parse_playback_args(&a, "Video")?;
             let key = digest_json(&(SEMANTICS_VERSION, &path, &version, offset, rate, repeat))?;
             self.cached_asset(key, |_| {
                 #[cfg(not(target_arch = "wasm32"))]
@@ -104,6 +94,97 @@ impl Runtime<'_, '_> {
                         source: Some(source),
                     },
                     metadata.display_size(),
+                )?;
+                crate::media::resource(&path, Arc::new(asset))
+            })
+        })();
+        result.map_err(self.err("S306", span))
+    }
+
+    pub(super) fn read_asciinema_resource(
+        &mut self,
+        args: &crate::prelude::ArgMap,
+        span: Span,
+    ) -> Result<Value, Diagnostic> {
+        let path = {
+            let a = ebi_core::args::Args::new(args);
+            let src = a.str("src").map_err(self.err("S306", span))?;
+            self.resolve_path(src, true, false)
+                .map_err(self.err("S201", span))?
+        };
+        let (bytes, version) = self.read_tracked_bytes(path.clone(), span)?;
+        let result = (|| {
+            let a = ebi_core::args::Args::new(args);
+            let (offset, rate, repeat) = parse_playback_args(&a, "Asciinema")?;
+            let theme = match a.opt_str("theme")? {
+                None => ika::asciinema::ThemePreset::Auto,
+                Some(name) => ika::asciinema::ThemePreset::from_name(name)
+                    .ok_or_else(|| format!("unknown Asciinema theme '{name}'"))?,
+            };
+            let cursor_style = match a.opt_str("cursor_style")? {
+                None => ika::asciinema::CursorStyle::Block,
+                Some(name) => ika::asciinema::CursorStyle::from_name(name)
+                    .ok_or_else(|| format!("unknown Asciinema cursor_style '{name}'"))?,
+            };
+            let font = match a.get("font") {
+                None => None,
+                Some(Value::Font(f)) => Some(f.clone()),
+                Some(_) => return Err("Asciinema font must be a Font".into()),
+            };
+            let to_f32 = |name: &str, default: f32| -> Result<f32, String> {
+                match a.opt_number(name)? {
+                    None => Ok(default),
+                    Some(n) => Ok(ebi_core::math::to_f64(n.value)? as f32),
+                }
+            };
+            let style = ika::asciinema::Style {
+                theme,
+                font,
+                font_size: to_f32("font_size", ika::asciinema::DEFAULT_FONT_SIZE)?,
+                line_height: to_f32("line_height", ika::asciinema::DEFAULT_LINE_HEIGHT)?,
+                padding: to_f32("padding", ika::asciinema::DEFAULT_PADDING)?,
+                show_cursor: a.bool_or("cursor", true)?,
+                cursor_style,
+                cursor_blink: a.bool_or("cursor_blink", true)?,
+            };
+            let font_digest = style.font.as_ref().map(|f| match f {
+                ika::fonts::Font::Asset(b) => format!("asset:{}", ebi_core::digest(b)),
+                ika::fonts::Font::Family(names) => format!("family:{}", names.join(",")),
+            });
+            let key = digest_json(&(
+                SEMANTICS_VERSION,
+                "asciinema",
+                &path,
+                &version,
+                offset,
+                rate,
+                repeat,
+                style.theme,
+                font_digest,
+                style.font_size.to_bits(),
+                style.line_height.to_bits(),
+                style.padding.to_bits(),
+                style.show_cursor,
+                style.cursor_style,
+                style.cursor_blink,
+            ))?;
+            self.cached_asset(key, |_| {
+                let recording = ika::asciinema::Recording::parse(&bytes)?;
+                let duration = recording.duration_fraction();
+                let dims = recording
+                    .estimated_size(&style)
+                    .map(|side| side.round().max(1.0) as u32);
+                let asset = ebi_core::media::Asset::from_asciinema(
+                    ebi_core::media::Asciinema {
+                        bytes_fingerprint: ebi_core::digest(&bytes),
+                        bytes: bytes.clone(),
+                        duration,
+                        offset,
+                        rate,
+                        repeat,
+                        style,
+                    },
+                    dims,
                 )?;
                 crate::media::resource(&path, Arc::new(asset))
             })
@@ -191,4 +272,24 @@ impl Runtime<'_, '_> {
         }
         Ok(value)
     }
+}
+
+fn parse_playback_args(
+    a: &ebi_core::args::Args<'_>,
+    name: &str,
+) -> Result<(Fraction, Fraction, bool), String> {
+    let offset = a
+        .opt_number("offset")?
+        .map_or(Fraction::from(0), |v| v.value);
+    let rate = a.opt_number("rate")?.map_or(Fraction::from(1), |v| v.value);
+    let repeat = a.bool_or("loop", false)?;
+    if [offset, rate]
+        .into_iter()
+        .any(|v| !ebi_core::math::finite(&v) || v < Fraction::from(0))
+    {
+        return Err(format!(
+            "{name} offset and rate must be finite and nonnegative"
+        ));
+    }
+    Ok((offset, rate, repeat))
 }

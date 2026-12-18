@@ -13,6 +13,7 @@ use crate::{
     InspectorControlAction, InspectorController, InspectorItem, InspectorRuntime, InspectorTarget,
 };
 
+pub mod asciinema;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod blender;
 pub mod ebi_inspection;
@@ -235,6 +236,7 @@ impl InspectorController {
                     crate::visual_modifiers::set_visual_modifier_field(item, path, text)
                         .map(|r| (r, commit_immediately))
                 })
+                .or_else(|| asciinema::set_field(item, path, text).map(|r| (r, true)))
                 .or_else(|| crate::generated::set_field(item, path, text).map(|r| (r, true)))
         };
         if let Some((changed, inspector)) = direct {
@@ -492,6 +494,7 @@ pub(crate) fn visual_cards(
         }
         #[cfg(not(target_arch = "wasm32"))]
         VideoItemContent::Pdf(_) => items.push(pdf::card(item)),
+        VideoItemContent::Asciinema(ac) => items.push(asciinema::card(ac, runtime)),
         VideoItemContent::Background(bg) => items.push(crate::background::card(bg, runtime)),
         VideoItemContent::Obj(scene) => items.extend(crate::scene_3d::cards(
             project,

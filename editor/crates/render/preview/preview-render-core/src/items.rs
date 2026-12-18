@@ -211,6 +211,7 @@ impl Scene {
                 VideoItemContent::Media
                 | VideoItemContent::Gif
                 | VideoItemContent::AnimatedImage
+                | VideoItemContent::Asciinema(_)
                 | VideoItemContent::Live(_)
                     if !matches!(item.content, VideoItemContent::Live(_))
                         || item.has_recorded_live_media() =>

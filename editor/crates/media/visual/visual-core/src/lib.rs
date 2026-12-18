@@ -7,6 +7,7 @@ macro_rules! native_mods {
 }
 
 pub mod alpha_mask;
+pub mod asciinema;
 pub mod background;
 pub mod blur;
 pub mod clip_transition;

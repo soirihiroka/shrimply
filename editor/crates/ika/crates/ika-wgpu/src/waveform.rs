@@ -21,10 +21,23 @@ pub enum Mode {
     Cie,
 }
 
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Options {
     pub mode: Mode,
     pub premultiplied: bool,
+    pub size: [u32; 2],
+    pub scale: f32,
+}
+
+impl Default for Options {
+    fn default() -> Self {
+        Self {
+            mode: Mode::default(),
+            premultiplied: false,
+            size: [768, 256],
+            scale: 1.0,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -145,31 +158,108 @@ impl ImagePipelines {
     }
 }
 
+struct DrawStage {
+    layout: wgpu::BindGroupLayout,
+    histogram: wgpu::ComputePipeline,
+    vectorscope: wgpu::ComputePipeline,
+    cie: wgpu::ComputePipeline,
+    options: wgpu::Buffer,
+    bins: wgpu::Buffer,
+    bind_group: wgpu::BindGroup,
+}
+
+impl DrawStage {
+    fn submit(
+        &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        pipelines: &ImagePipelines,
+        bindings: &wgpu::BindGroup,
+        [width, height]: [u32; 2],
+        options: Options,
+    ) -> Result<(), String> {
+        let flags = u32::from(options.mode == Mode::Parade)
+            | (u32::from(options.premultiplied) << 2)
+            | (u32::from(options.mode == Mode::Cie) << 3);
+        let scale = options.scale.max(1.0);
+        queue.write_buffer(
+            &self.options,
+            0,
+            WaveformParameters::new(flags, scale).as_bytes(),
+        );
+        let mut encoder = device.create_command_encoder(&Default::default());
+        match options.mode {
+            Mode::Waveform | Mode::Parade => {
+                gpu::dispatch_compute(
+                    &mut encoder,
+                    None,
+                    &pipelines.waveform,
+                    bindings,
+                    [width, 1, 1],
+                );
+            }
+            Mode::Histogram => {
+                encoder.clear_buffer(&self.bins, 0, Some(Waveform::HISTOGRAM_BINS_BYTES));
+                gpu::dispatch_compute(
+                    &mut encoder,
+                    None,
+                    &pipelines.accumulate_histogram,
+                    bindings,
+                    [Waveform::ACCUM_GROUPS, Waveform::ACCUM_GROUPS, 1],
+                );
+                gpu::dispatch_compute(
+                    &mut encoder,
+                    None,
+                    &self.histogram,
+                    &self.bind_group,
+                    [width, 1, 1],
+                );
+            }
+            Mode::Vectorscope | Mode::Cie => {
+                encoder.clear_buffer(&self.bins, 0, None);
+                gpu::dispatch_compute(
+                    &mut encoder,
+                    None,
+                    &pipelines.accumulate_chroma,
+                    bindings,
+                    [Waveform::ACCUM_GROUPS, Waveform::ACCUM_GROUPS, 1],
+                );
+                let draw_pipeline = if options.mode == Mode::Cie {
+                    &self.cie
+                } else {
+                    &self.vectorscope
+                };
+                gpu::dispatch_compute(
+                    &mut encoder,
+                    None,
+                    draw_pipeline,
+                    &self.bind_group,
+                    [width.div_ceil(16), height.div_ceil(16), 1],
+                );
+            }
+        }
+        crate::submit(queue, encoder)?;
+        Ok(())
+    }
+}
+
 pub struct Waveform {
     pipelines: ImagePipelines,
     #[cfg(target_arch = "wasm32")]
-    external: std::cell::OnceCell<ImagePipelines>,
-    draw_histogram: wgpu::ComputePipeline,
-    draw_vectorscope: wgpu::ComputePipeline,
-    draw_cie: wgpu::ComputePipeline,
-    options: wgpu::Buffer,
-    bins: wgpu::Buffer,
+    external: Option<ImagePipelines>,
+    draw: DrawStage,
+    empty: wgpu::TextureView,
     empty_bg: wgpu::BindGroup,
-    histogram_draw_bg: wgpu::BindGroup,
-    square_draw_bg: wgpu::BindGroup,
-    cached_bg: std::sync::Mutex<Option<(wgpu::TextureView, wgpu::BindGroup)>>,
+    cached_bg: Option<(wgpu::TextureView, wgpu::BindGroup)>,
     output: wgpu::TextureView,
-    square_output: wgpu::TextureView,
+    output_size: [u32; 2],
 }
 
 impl Waveform {
     pub const BACKGROUND: panko::Color = panko::Color::BLACK;
 
-    const COLUMNS: u32 = 768;
     const LEVELS: u32 = 256;
-    const SQUARE_SIZE: u32 = 512;
     const ACCUM_GROUPS: u32 = 32;
-    const SQUARE_GROUPS: u32 = Self::SQUARE_SIZE / 16;
     const HISTOGRAM_BINS_BYTES: u64 = (Self::LEVELS as u64 * 3) * 4;
     const TOTAL_BINS_BYTES: u64 = (256 * 256 + 1) * 4;
 
@@ -191,6 +281,13 @@ impl Waveform {
                         format,
                         view_dimension: wgpu::TextureViewDimension::D2,
                     },
+                ),
+                gpu::bgl_buffer(
+                    bindings::PARAMETERS_BINDING,
+                    c,
+                    wgpu::BufferBindingType::Uniform,
+                    false,
+                    None,
                 ),
                 gpu::bgl_buffer(
                     bindings::BINS_BINDING,
@@ -245,33 +342,8 @@ impl Waveform {
             1,
             TextureUsages::TEXTURE_BINDING,
         );
-        let (_, output) = gpu::texture_view_2d(
-            device,
-            "Ika RGB scope plot",
-            [Self::COLUMNS, Self::LEVELS],
-            format,
-            1,
-            TextureUsages::STORAGE_BINDING | TextureUsages::TEXTURE_BINDING,
-        );
-        let (_, square_output) = gpu::texture_view_2d(
-            device,
-            "Ika square scope plot",
-            [Self::SQUARE_SIZE, Self::SQUARE_SIZE],
-            format,
-            1,
-            TextureUsages::STORAGE_BINDING | TextureUsages::TEXTURE_BINDING,
-        );
-        let draw_bg = |label, target| {
-            gpu::bind_group(
-                device,
-                label,
-                &draw_layout,
-                &[
-                    gpu::bg_tex(bindings::PLOT_BINDING, target),
-                    gpu::bg_buf(bindings::BINS_BINDING, &bins),
-                ],
-            )
-        };
+        let output_size = [1, 1];
+        let output = Self::create_output(device, output_size);
         let empty_bg = Self::input_bg(
             device,
             &pipelines.layout,
@@ -280,66 +352,140 @@ impl Waveform {
             &options,
             &bins,
         );
-        let histogram_draw_bg = draw_bg("Ika histogram draw", &output);
-        let square_draw_bg = draw_bg("Ika square scope draw", &square_output);
+        let bind_group = Self::create_draw_bg(device, &draw_layout, &output, &options, &bins);
         Self {
             pipelines,
             #[cfg(target_arch = "wasm32")]
-            external: Default::default(),
-            draw_histogram,
-            draw_vectorscope,
-            draw_cie,
-            options,
-            bins,
+            external: None,
+            draw: DrawStage {
+                layout: draw_layout,
+                histogram: draw_histogram,
+                vectorscope: draw_vectorscope,
+                cie: draw_cie,
+                options,
+                bins,
+                bind_group,
+            },
+            empty,
             empty_bg,
-            histogram_draw_bg,
-            square_draw_bg,
-            cached_bg: std::sync::Mutex::new(None),
+            cached_bg: None,
             output,
-            square_output,
+            output_size,
         }
+    }
+
+    fn create_output(device: &wgpu::Device, size: [u32; 2]) -> wgpu::TextureView {
+        gpu::texture_view_2d(
+            device,
+            "Ika video scope plot",
+            size,
+            wgpu::TextureFormat::Rgba8Unorm,
+            1,
+            TextureUsages::STORAGE_BINDING | TextureUsages::TEXTURE_BINDING,
+        )
+        .1
+    }
+
+    fn create_draw_bg(
+        device: &wgpu::Device,
+        layout: &wgpu::BindGroupLayout,
+        output: &wgpu::TextureView,
+        options: &wgpu::Buffer,
+        bins: &wgpu::Buffer,
+    ) -> wgpu::BindGroup {
+        gpu::bind_group(
+            device,
+            "Ika scope draw",
+            layout,
+            &[
+                gpu::bg_tex(bindings::PLOT_BINDING, output),
+                gpu::bg_buf(bindings::PARAMETERS_BINDING, options),
+                gpu::bg_buf(bindings::BINS_BINDING, bins),
+            ],
+        )
+    }
+
+    fn ensure_output(&mut self, device: &wgpu::Device, requested: [u32; 2]) -> [u32; 2] {
+        let limits = device.limits();
+        let max_dim = limits
+            .max_texture_dimension_2d
+            .min(limits.max_compute_workgroups_per_dimension);
+        let size = requested.map(|side| side.clamp(1, max_dim));
+        if self.output_size != size {
+            self.output = Self::create_output(device, size);
+            self.output_size = size;
+            self.empty_bg = Self::input_bg(
+                device,
+                &self.pipelines.layout,
+                wgpu::BindingResource::TextureView(&self.empty),
+                &self.output,
+                &self.draw.options,
+                &self.draw.bins,
+            );
+            self.draw.bind_group = Self::create_draw_bg(
+                device,
+                &self.draw.layout,
+                &self.output,
+                &self.draw.options,
+                &self.draw.bins,
+            );
+            self.cached_bg = None;
+        }
+        size
     }
 
     /// Analyze the first mip of a sampleable, single-sampled 2D color view
     /// with a floating-point sample type, including normalized color formats.
     /// The input and output must belong to the same device.
     pub fn update(
-        &self,
+        &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         input: Option<&wgpu::TextureView>,
         options: Options,
     ) -> Result<(), String> {
+        let size = self.ensure_output(device, options.size);
         match input {
             Some(view) => {
-                let mut cached = self.cached_bg.lock().expect("Ika scope binding");
-                if cached.as_ref().is_none_or(|(prev, _)| prev != view) {
-                    let bg = self.create_bg(
+                if self.cached_bg.as_ref().is_none_or(|(prev, _)| prev != view) {
+                    let bg = Self::input_bg(
                         device,
                         &self.pipelines.layout,
                         wgpu::BindingResource::TextureView(view),
+                        &self.output,
+                        &self.draw.options,
+                        &self.draw.bins,
                     );
-                    *cached = Some((view.clone(), bg));
+                    self.cached_bg = Some((view.clone(), bg));
                 }
-                let bg = &cached.as_ref().expect("cached scope bind group").1;
-                self.submit_bg(device, queue, &self.pipelines, bg, options)
+                let bg = &self.cached_bg.as_ref().expect("cached scope bind group").1;
+                self.draw
+                    .submit(device, queue, &self.pipelines, bg, size, options)
             }
             None => {
-                *self.cached_bg.lock().expect("Ika scope binding") = None;
-                self.submit_bg(device, queue, &self.pipelines, &self.empty_bg, options)
+                self.cached_bg = None;
+                self.draw.submit(
+                    device,
+                    queue,
+                    &self.pipelines,
+                    &self.empty_bg,
+                    size,
+                    options,
+                )
             }
         }
     }
 
     #[cfg(target_arch = "wasm32")]
     pub fn update_external(
-        &self,
+        &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         input: &wgpu::ExternalTexture,
-        mode: Mode,
+        options: Options,
     ) -> Result<(), String> {
-        let pipelines = self.external.get_or_init(|| {
+        let size = self.ensure_output(device, options.size);
+        let pipelines = self.external.get_or_insert_with(|| {
             let shader = gpu::wgsl_module(
                 device,
                 "Ika external video scopes",
@@ -347,21 +493,16 @@ impl Waveform {
             );
             ImagePipelines::new(device, &shader, wgpu::BindingType::ExternalTexture)
         });
-        let bindings = self.create_bg(
+        let bindings = Self::input_bg(
             device,
             &pipelines.layout,
             wgpu::BindingResource::ExternalTexture(input),
+            &self.output,
+            &self.draw.options,
+            &self.draw.bins,
         );
-        self.submit_bg(
-            device,
-            queue,
-            pipelines,
-            &bindings,
-            Options {
-                mode,
-                ..Default::default()
-            },
-        )
+        self.draw
+            .submit(device, queue, pipelines, &bindings, size, options)
     }
 
     fn input_bg(
@@ -385,94 +526,8 @@ impl Waveform {
         )
     }
 
-    fn create_bg(
-        &self,
-        device: &wgpu::Device,
-        layout: &wgpu::BindGroupLayout,
-        resource: wgpu::BindingResource<'_>,
-    ) -> wgpu::BindGroup {
-        Self::input_bg(
-            device,
-            layout,
-            resource,
-            &self.output,
-            &self.options,
-            &self.bins,
-        )
-    }
-
-    fn submit_bg(
-        &self,
-        device: &wgpu::Device,
-        queue: &wgpu::Queue,
-        pipelines: &ImagePipelines,
-        bindings: &wgpu::BindGroup,
-        options: Options,
-    ) -> Result<(), String> {
-        let flags = u32::from(options.mode == Mode::Parade)
-            | (u32::from(options.premultiplied) << 2)
-            | (u32::from(options.mode == Mode::Cie) << 3);
-        queue.write_buffer(&self.options, 0, WaveformParameters::new(flags).as_bytes());
-        let mut encoder = device.create_command_encoder(&Default::default());
-        match options.mode {
-            Mode::Waveform | Mode::Parade => {
-                gpu::dispatch_compute(
-                    &mut encoder,
-                    None,
-                    &pipelines.waveform,
-                    bindings,
-                    [Self::COLUMNS, 1, 1],
-                );
-            }
-            Mode::Histogram => {
-                encoder.clear_buffer(&self.bins, 0, Some(Self::HISTOGRAM_BINS_BYTES));
-                gpu::dispatch_compute(
-                    &mut encoder,
-                    None,
-                    &pipelines.accumulate_histogram,
-                    bindings,
-                    [Self::ACCUM_GROUPS, Self::ACCUM_GROUPS, 1],
-                );
-                gpu::dispatch_compute(
-                    &mut encoder,
-                    None,
-                    &self.draw_histogram,
-                    &self.histogram_draw_bg,
-                    [Self::COLUMNS, 1, 1],
-                );
-            }
-            Mode::Vectorscope | Mode::Cie => {
-                encoder.clear_buffer(&self.bins, 0, None);
-                gpu::dispatch_compute(
-                    &mut encoder,
-                    None,
-                    &pipelines.accumulate_chroma,
-                    bindings,
-                    [Self::ACCUM_GROUPS, Self::ACCUM_GROUPS, 1],
-                );
-                let draw_pipeline = if options.mode == Mode::Cie {
-                    &self.draw_cie
-                } else {
-                    &self.draw_vectorscope
-                };
-                gpu::dispatch_compute(
-                    &mut encoder,
-                    None,
-                    draw_pipeline,
-                    &self.square_draw_bg,
-                    [Self::SQUARE_GROUPS, Self::SQUARE_GROUPS, 1],
-                );
-            }
-        }
-        crate::submit(queue, encoder)?;
-        Ok(())
-    }
-
     /// Premultiplied traces and grid for compositing over the scope background.
-    pub fn view(&self, mode: Mode) -> &wgpu::TextureView {
-        match mode {
-            Mode::Vectorscope | Mode::Cie => &self.square_output,
-            Mode::Waveform | Mode::Parade | Mode::Histogram => &self.output,
-        }
+    pub fn view(&self) -> &wgpu::TextureView {
+        &self.output
     }
 }

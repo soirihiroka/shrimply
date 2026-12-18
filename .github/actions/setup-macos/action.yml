@@ -24,8 +24,38 @@ runs:
       with:
         enable-cache: false
 
+    - name: Resolve Intel Homebrew cache key
+      if: runner.arch == 'X64'
+      id: brew-x64
+      shell: bash
+      run: |
+        packages=(dylibbundler libogg libvorbis libvpx nasm mpg123 lame opus x264 x265)
+        key="$({
+          xcodebuild -version
+          xcrun --sdk macosx --show-sdk-build-version
+          printf '%s\n' "${packages[@]}"
+        } | shasum -a 256 | cut -d ' ' -f 1)"
+        {
+          echo "key=$key"
+          echo "packages=${packages[*]}"
+          echo "paths<<EOF"
+          printf 'Cellar/%s\n' "${packages[@]}"
+          echo "EOF"
+        } >> "$GITHUB_OUTPUT"
+
+    - name: Cache Intel Homebrew dependencies
+      if: runner.arch == 'X64'
+      uses: ./.github/actions/release-cache
+      with:
+        scope: macos-brew-X64
+        root: /usr/local
+        paths: ${{ steps.brew-x64.outputs.paths }}
+        key: ${{ steps.brew-x64.outputs.key }}
+
     - name: Install host build dependencies
       shell: bash
+      env:
+        CACHED_X64_PACKAGES: ${{ steps.brew-x64.outputs.packages }}
       run: |
         packages=(dylibbundler libvorbis libvpx nasm pkgconf)
         if [[ "$RUNNER_ARCH" == X64 ]]; then
@@ -34,10 +64,27 @@ runs:
           echo "CLANG_PATH=$clang" >> "$GITHUB_ENV"
           echo "LIBCLANG_PATH=$(dirname "$clang")/../lib" >> "$GITHUB_ENV"
           packages+=(lame opus x264 x265)
+          read -r -a cached <<< "$CACHED_X64_PACKAGES"
+          to_link=()
+          for pkg in "${cached[@]}"; do
+            [[ -d "/usr/local/Cellar/$pkg" ]] && to_link+=("$pkg")
+          done
+          if (( ${#to_link[@]} > 0 )); then
+            HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK=1 \
+              brew link --overwrite "${to_link[@]}"
+          fi
+          missing=()
+          for pkg in "${packages[@]}"; do
+            brew list --versions "$pkg" >/dev/null 2>&1 || missing+=("$pkg")
+          done
+          if (( ${#missing[@]} > 0 )); then
+            HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_UPGRADE=1 HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK=1 \
+              brew install "${missing[@]}"
+          fi
         else
           packages+=(ffmpeg llvm@22 ripgrep uv)
+          brew install "${packages[@]}"
         fi
-        brew install "${packages[@]}"
 
     - name: Cache Rust toolchain
       uses: ./.github/actions/release-cache
@@ -71,7 +118,7 @@ runs:
           xcodebuild -version
           xcrun --sdk macosx --show-sdk-build-version
           if [[ "$RUNNER_ARCH" == X64 ]]; then
-            brew list --versions pkgconf libvorbis libogg libvpx nasm lame opus x264 x265
+            brew list --versions libvorbis libogg libvpx nasm lame opus x264 x265
           else
             brew list --versions ffmpeg llvm@22 pkgconf libvorbis libogg libvpx \
               $(brew deps --installed ffmpeg) | LC_ALL=C sort

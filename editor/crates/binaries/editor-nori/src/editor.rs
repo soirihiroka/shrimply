@@ -70,7 +70,7 @@ pub struct Editor {
     scope_audio: Option<ika::gpu::audio_scope::AudioScope>,
     waveform: Option<ika::gpu::waveform::Waveform>,
     #[cfg(not(target_arch = "wasm32"))]
-    rgb_plot: Option<(Option<u64>, ika::gpu::waveform::Mode, bool)>,
+    rgb_plot: Option<(Option<u64>, ika::gpu::waveform::Mode, [u32; 2], u32)>,
     pub scopes_visible: bool,
     pub scope_width: f32,
     pub tree_fraction: f32,
