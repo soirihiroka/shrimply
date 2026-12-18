@@ -1,6 +1,8 @@
 let colors = [Color("blue2"), Color("orange2")]
 let sales = [[2, 4, 3, 5], [1, 2, 2, 3]]
 let quarters = ["Q1", "Q2", "Q3", "Q4"]
+let x_ticks = [1, 2, 3, 4]
+let y_ticks = [0, 2, 4, 6, 8, 10]
 let legend = <Legend
     labels={["Online", "In store"]}
     colors={colors}
@@ -27,10 +29,10 @@ let stacked = <BarChart
 
 let xs = LinearScale(domain = [1, 4], range = [-172pt, 42pt])
 let ys = LinearScale(domain = [0, 10], range = [68pt, -66pt])
-let grid = <Grid scale={ys} ticks={[0, 2, 4, 6, 8, 10]} spans={[[-172pt, 42pt]]} vertical={true} fill="light5"/>
+let grid = <Grid scale={ys} ticks={y_ticks} spans={[[-172pt, 42pt]]} vertical={true} />
 let x_axis = <Axis
     scale={xs}
-    ticks={[1, 2, 3, 4]}
+    ticks={x_ticks}
     labels={quarters}
     show_labels={true}
     font_size={10pt}
@@ -39,7 +41,7 @@ let x_axis = <Axis
 />
 let y_axis = <Axis
     scale={ys}
-    ticks={[0, 2, 4, 6, 8, 10]}
+    ticks={y_ticks}
     vertical={true}
     show_labels={true}
     font_size={10pt}
@@ -47,7 +49,7 @@ let y_axis = <Axis
     position={[42pt, 0pt]}
 />
 let areas = <StackedAreaPlot
-    x={[1, 2, 3, 4]}
+    x={x_ticks}
     values={sales}
     colors={colors}
     x_scale={xs}
@@ -69,9 +71,9 @@ let limits = [
     { x = 3, low = 4, high = 6 },
     { x = 4, low = 7, high = 9 },
 ]
-let errors = <ErrorBarPlot data={limits} x_scale={xs} y_scale={ys} width={1.5pt} cap_size={10pt} fill="light4"/>
-let steps = <LinePlot data={totals} x_scale={xs} y_scale={ys} interpolation="step" width={2.5pt} fill="blue2"/>
-let points = <Scatter data={totals} x_scale={xs} y_scale={ys} radius={4.5pt} fill="orange2"/>
+let errors = <ErrorBarPlot data={limits} x_scale={xs} y_scale={ys} width={1.5pt} cap_size={10pt} fill="light4" />
+let steps = <LinePlot data={totals} x_scale={xs} y_scale={ys} interpolation="step" fill="blue2" />
+let points = <Scatter data={totals} x_scale={xs} y_scale={ys} radius={4.5pt} fill="orange2" />
 let distribution = <ViolinPlot
     values={[3, 6, 5, 8]}
     scale={ys}
@@ -81,21 +83,31 @@ let distribution = <ViolinPlot
     fill="orange2"
 />
 
-let trend = [grid, x_axis, y_axis, areas, share]
-let trend_only = [legend, areas, share]
-let spread_only = [errors, steps, points, distribution]
-let spread = [grid, x_axis, y_axis, errors, steps, points, distribution]
+let axes = [grid, x_axis, y_axis]
+let trend = [areas, share]
+let spread = [errors, steps, points, distribution]
 
-legend.fade_in()
-grouped.fade_in()
+<Animation>
+    {legend.fade_in()}
+    {grouped.fade_in()}
+</Animation>
 wait(1.2s)
 grouped.fade_out()
 stacked.fade_in()
 wait(1.2s)
 stacked.fade_out()
-trend.fade_in()
+<Animation>
+    {axes.fade_in()}
+    {trend.fade_in()}
+</Animation>
 wait(1.4s)
-trend_only.fade_out()
-spread_only.fade_in()
+<Animation>
+    {legend.fade_out()}
+    {trend.fade_out()}
+</Animation>
+spread.fade_in()
 wait(1.6s)
-spread.fade_out()
+<Animation>
+    {axes.fade_out()}
+    {spread.fade_out()}
+</Animation>

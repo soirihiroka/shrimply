@@ -26,7 +26,6 @@ let ribbon = Path(
 )
 
 let arch = Path(
-    position = [0pt, 0pt],
     start = [-32pt, 34pt],
     segments = [
         { to = [-32pt, -2pt] },
@@ -105,19 +104,8 @@ let folder = <Icon
     width={folder_size}
     fill="blue2"
     position={[-135pt, 0pt]}
-    x_align={Align.Center}
-    y_align={Align.Center}
 />
-let mail = <Icon
-    name="mail"
-    set="fluent"
-    variant="filled"
-    w-56
-    fill="light1"
-    position={[0pt, 0pt]}
-    x_align={Align.Center}
-    y_align={Align.Center}
-/>
+let mail = <Icon name="mail" set="fluent" variant="filled" w-56 fill="light1" />
 let star = <Icon
     name="star"
     set="material"
@@ -127,8 +115,6 @@ let star = <Icon
     from-yellow1
     to-orange3
     position={[135pt, 0pt]}
-    x_align={Align.Center}
-    y_align={Align.Center}
 />
 
 folder
