@@ -7,6 +7,14 @@ use std::borrow::Cow;
 pub fn decoder_backend(
     _parameters: Option<&ffmpeg::codec::Parameters>,
 ) -> Result<ika_video::DecoderBackend, String> {
+    #[cfg(any(target_os = "linux", windows))]
+    if let Some(parameters) = _parameters {
+        return ika_video::HardwareDevice::for_codec(
+            parameters,
+            &[sys::AVHWDeviceType::AV_HWDEVICE_TYPE_CUDA],
+        )
+        .map(ika_video::DecoderBackend::Hardware);
+    }
     Ok(ika_video::DecoderBackend::Software)
 }
 
@@ -51,9 +59,9 @@ impl Renderer {
             .ok_or("Video dimensions overflow")?;
         let rgba_bytes = checked_rgba_bytes(width, height, "Video frame")?;
 
-        match frame.format() {
-            Pixel::RGBA => self.upload_rgba_plane(frame, width, height),
-            Pixel::RGBA64LE => {
+        match (frame.format(), video_color(frame)) {
+            (Pixel::RGBA, _) => self.upload_rgba_plane(frame, width, height),
+            (Pixel::RGBA64LE, _) => {
                 let row = width as usize * 8;
                 let packed = plane_bytes(frame, 0, row, height as usize, row)?;
                 let input = self.upload(&packed)?;
@@ -66,93 +74,35 @@ impl Renderer {
                 let submission = self.dispatch(args, [width as usize, height as usize, 1])?;
                 Ok((output, submission))
             }
-            Pixel::NV12 | Pixel::P010LE => {
-                let is_10bit = frame.format() == Pixel::P010LE;
-                let (bpp, y_pitch, uv_pitch, uv_h) = yuv_layout(width, height, is_10bit);
-                let y_bytes =
-                    plane_bytes(frame, 0, width as usize * bpp, height as usize, y_pitch)?;
-                let uv_bytes = plane_bytes(
-                    frame,
-                    1,
-                    width.div_ceil(2) as usize * 2 * bpp,
-                    uv_h,
-                    uv_pitch,
-                )?;
-                let mut stages = Vec::with_capacity(if is_10bit { 3 } else { 1 });
-                let (y_buf, uv_buf, y_p, uv_p) = if is_10bit {
-                    let (_, y8_pitch, uv8_pitch, _) = yuv_layout(width, height, false);
-                    let y_out_len = y8_pitch * height as usize;
-                    let uv_out_len = uv8_pitch * uv_h;
-                    let mut combined = Vec::with_capacity(y_bytes.len() + uv_bytes.len());
-                    combined.extend_from_slice(&y_bytes);
-                    combined.extend_from_slice(&uv_bytes);
-                    let combined_in = self.upload(&combined)?;
-                    let y_out = self.allocate(y_out_len)?;
-                    let uv_out = self.allocate(uv_out_len)?;
-                    for (out, out_len, y_count) in [
-                        (&y_out, y_out_len, y_out_len as u32),
-                        (&uv_out, uv_out_len, 0u32),
-                    ] {
-                        let mut args = self.arguments("p010_to_nv12")?;
-                        args.set_buffer("input", &combined_in)?
-                            .set_buffer("output", out)?
-                            .set_val("count", out_len as u32)?
-                            .set_val("y_count", y_count)?
-                            .set_val("uv_offset", y_bytes.len() as u32)?;
-                        stages.push((args, [out_len.div_ceil(4), 1, 1]));
-                    }
-                    (y_out, uv_out, y8_pitch as u32, uv8_pitch as u32)
-                } else {
-                    (
-                        self.upload(&y_bytes)?,
-                        self.upload(&uv_bytes)?,
-                        y_pitch as u32,
-                        uv_pitch as u32,
-                    )
-                };
+            (Pixel::NV12, Ok(color)) => {
+                let (_, y_pitch, uv_pitch, uv_h) = yuv_layout(width, height, false);
+                let y_bytes = plane_bytes(frame, 0, width as usize, height as usize, y_pitch)?;
+                let uv_bytes =
+                    plane_bytes(frame, 1, width.div_ceil(2) as usize * 2, uv_h, uv_pitch)?;
+                let y_buf = self.upload(&y_bytes)?;
+                let uv_buf = self.upload(&uv_bytes)?;
                 let output = self.allocate(rgba_bytes)?;
-                let color = video_color(frame)?;
                 let mut args = self.arguments("nv12_to_rgba")?;
                 args.set_buffer("y_plane", &y_buf)?
                     .set_buffer("uv_plane", &uv_buf)?
-                    .set_val("y_pitch", y_p)?
-                    .set_val("uv_pitch", uv_p)?
+                    .set_val("y_pitch", y_pitch as u32)?
+                    .set_val("uv_pitch", uv_pitch as u32)?
                     .set_val("width", width)?
                     .set_val("height", height)?
                     .set_buffer("output", &output)?
                     .set_val("coefficients", color.coefficients)?
-                    .set_val("full_range", u8::from(color.full_range))?
+                    .set_val("full_range", u32::from(color.full_range))?
                     .set_val("chroma_offset", color.chroma_offset)?;
-                stages.push((args, [count, 1, 1]));
-                let submission =
-                    self.dispatch_batch_extents(stages.iter().map(|(a, e)| (a, *e)))?;
+                let submission = self.dispatch(args, [count, 1, 1])?;
                 Ok((output, submission))
             }
-            other => {
-                let reuse = self
-                    .sw_scaler
-                    .as_ref()
-                    .is_some_and(|(fmt, w, h, _)| *fmt == other && *w == width && *h == height);
-                if !reuse {
-                    let scaler = ffmpeg::software::scaling::Context::get(
-                        other,
-                        width,
-                        height,
-                        Pixel::RGBA,
-                        width,
-                        height,
-                        ffmpeg::software::scaling::Flags::BILINEAR,
-                    )
-                    .map_err(|e| format!("Create video converter from {other:?}: {e}"))?;
-                    self.sw_scaler = Some((other, width, height, scaler));
-                }
-                let mut converted = ffmpeg::frame::Video::empty();
-                self.sw_scaler
-                    .as_mut()
-                    .unwrap()
-                    .3
-                    .run(frame, &mut converted)
-                    .map_err(|e| format!("Convert video frame from {other:?}: {e}"))?;
+            // Preserve the original bit depth and matrix through conversion to RGBA.
+            _ => {
+                let scaler = match &mut self.sw_scaler {
+                    Some(scaler) => scaler,
+                    empty @ None => empty.insert(ika_video::RgbFrameConverter::new(Pixel::RGBA)?),
+                };
+                let converted = scaler.convert(frame)?;
                 self.upload_rgba_plane(&converted, width, height)
             }
         }

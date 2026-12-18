@@ -40,25 +40,6 @@ void nv12_to_rgba(uint3 id : SV_DispatchThreadID,
       chroma, coefficients, full_range != 0u));
 }
 
-// Pack 4 NV12 bytes per invocation (coalesced 32-bit writes, zero atomics).
-[shader("compute")][numthreads(COMPUTE_GROUP_SIZE, 1, 1)]
-void p010_to_nv12(uint3 id : SV_DispatchThreadID,
-                  StructuredBuffer<uint> input, RWStructuredBuffer<uint> output,
-                  uniform BufferIndex count, uniform BufferIndex y_count,
-                  uniform BufferIndex uv_offset) {
-  uint base = id.x * 4u;
-  if (base >= count) return;
-  uint word = 0u;
-  for (uint k = 0u; k < 4u; ++k) {
-    uint idx = base + k;
-    if (idx < count) {
-      uint src = idx < y_count ? idx : uv_offset + idx - y_count;
-      word |= ((load_half(input, src) >> 8u) & 255u) << (k * 8u);
-    }
-  }
-  output[id.x] = word;
-}
-
 [shader("compute")][numthreads(16, 16, 1)]
 void rgba16_to_rgba8(uint3 id : SV_DispatchThreadID, StructuredBuffer<uint> input,
                      RWStructuredBuffer<uint> output, uniform uint width, uniform uint height) {

@@ -119,11 +119,7 @@ impl HardwareDevice {
     /// Hardware decoding for consumers which need addressable pixels. A MediaCodec
     /// device without an output surface delivers its decoded YUV buffers to FFmpeg.
     pub fn hardware_for_readback(parameters: &ffmpeg::codec::Parameters) -> Result<Self, String> {
-        use std::collections::HashMap;
-        use std::sync::{Mutex, OnceLock};
         use sys::AVHWDeviceType::*;
-        static CACHE: OnceLock<Mutex<HashMap<sys::AVHWDeviceType, HardwareDevice>>> =
-            OnceLock::new();
         #[cfg(target_os = "android")]
         let kinds = [AV_HWDEVICE_TYPE_MEDIACODEC];
         #[cfg(target_os = "macos")]
@@ -139,9 +135,21 @@ impl HardwareDevice {
             target_os = "macos"
         )))]
         let kinds = [];
+        Self::for_codec(parameters, &kinds)
+    }
+
+    pub fn for_codec(
+        parameters: &ffmpeg::codec::Parameters,
+        kinds: &[sys::AVHWDeviceType],
+    ) -> Result<Self, String> {
+        use std::collections::HashMap;
+        use std::sync::{Mutex, OnceLock};
+        use sys::AVHWDeviceType::*;
+        static CACHE: OnceLock<Mutex<HashMap<sys::AVHWDeviceType, HardwareDevice>>> =
+            OnceLock::new();
         let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
         let mut reasons = Vec::new();
-        for kind in kinds {
+        for &kind in kinds {
             if hardware_codec(parameters, kind).is_none() {
                 continue;
             }

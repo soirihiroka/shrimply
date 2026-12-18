@@ -440,12 +440,7 @@ pub struct Renderer {
     pub(crate) linear_sampler: wgpu::Sampler,
     pub(crate) export_staging: Option<(wgpu::Buffer, u64)>,
     pub(crate) export_hw_scratch: Vec<u8>,
-    pub(crate) sw_scaler: Option<(
-        ffmpeg_next::format::Pixel,
-        u32,
-        u32,
-        ffmpeg_next::software::scaling::Context,
-    )>,
+    pub(crate) sw_scaler: Option<ika_video::RgbFrameConverter>,
     batch: Mutex<Option<FrameBatch>>,
     batch_gen: std::sync::atomic::AtomicU64,
     uniforms: Mutex<UniformArena>,
