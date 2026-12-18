@@ -644,8 +644,18 @@ impl Preferences {
                 require_available(id)?;
                 let path = (!value.is_empty()).then(|| Path::new(&value));
                 match id {
-                    Id::BlenderBinary => preferences::set_blender_binary(store, path),
-                    Id::ChromeBinary => preferences::set_chrome_binary(store, path),
+                    Id::BlenderBinary => {
+                        #[cfg(not(any(target_os = "android", target_arch = "wasm32")))]
+                        preferences::apply_blender_binary(store, path.map(Path::to_path_buf));
+                        #[cfg(any(target_os = "android", target_arch = "wasm32"))]
+                        preferences::set_blender_binary(store, path);
+                    }
+                    Id::ChromeBinary => {
+                        #[cfg(not(any(target_os = "android", target_arch = "wasm32")))]
+                        preferences::apply_chrome_binary(store, path.map(Path::to_path_buf));
+                        #[cfg(any(target_os = "android", target_arch = "wasm32"))]
+                        preferences::set_chrome_binary(store, path);
+                    }
                     _ => return Err("Preference value has the wrong type".into()),
                 }
             }

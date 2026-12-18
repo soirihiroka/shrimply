@@ -224,8 +224,7 @@ impl InspectorController {
                         blender::set_field(item, path, text)
                             .map(|c| (Ok(c), path == blender::SCENE_PATH))
                             .or_else(|| {
-                                motion_canvas::set_field(item, path, text)
-                                    .map(|c| (Ok(c), path == motion_canvas::SCENE_PATH))
+                                motion_canvas::set_field(item, path, text).map(|c| (Ok(c), true))
                             })
                     }
                     #[cfg(target_arch = "wasm32")]

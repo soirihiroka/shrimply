@@ -1,33 +1,21 @@
-use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::path::Path;
+use std::sync::{Mutex, OnceLock};
 
 use shrimply_project_document::project::{Asset, MotionCanvasItem, Time, VideoItemContent};
 
 use crate::{
     BasicInspectorAction, InspectorItem, InspectorSection,
-    model_catalog::AsyncAssetCache,
     present::{enum_choice, json_fields},
 };
 
 use super::ReloadKind;
-use super::blender::PREVIEW_DOWNSAMPLES;
+use super::blender::{BinaryMetadataCache, PREVIEW_DOWNSAMPLES, SCENE_PATH, cached_metadata};
 
-pub(super) const SCENE_PATH: &str = "/content/scene";
+pub type MetadataState = super::blender::MetadataState<shrimply_motion_canvas_core::Metadata>;
 
-#[derive(Clone)]
-pub enum MetadataState {
-    Loading,
-    Ready(Arc<shrimply_motion_canvas_core::Metadata>),
-    Failed(String),
-}
-
-type MotionCanvasCache = AsyncAssetCache<
-    (PathBuf, Option<PathBuf>),
-    Result<Arc<shrimply_motion_canvas_core::Metadata>, String>,
->;
-
-fn cache() -> &'static Mutex<MotionCanvasCache> {
-    static CACHE: OnceLock<Mutex<MotionCanvasCache>> = OnceLock::new();
+fn cache() -> &'static Mutex<BinaryMetadataCache<shrimply_motion_canvas_core::Metadata>> {
+    static CACHE: OnceLock<Mutex<BinaryMetadataCache<shrimply_motion_canvas_core::Metadata>>> =
+        OnceLock::new();
     CACHE.get_or_init(Default::default)
 }
 
@@ -69,27 +57,13 @@ impl crate::InspectorController {
 }
 
 pub(crate) fn metadata(source: &Asset, binary: Option<&Path>) -> MetadataState {
-    let snapshot = match source.snapshot() {
-        Ok(s) => s,
-        Err(error) => return MetadataState::Failed(error),
-    };
-    let (path, binary) = (snapshot.path().to_path_buf(), binary.map(Path::to_path_buf));
-    match cache()
-        .lock()
-        .expect("Motion Canvas metadata cache poisoned")
-        .get_or_spawn((path.clone(), binary.clone()), snapshot, move || {
-            binary
-                .as_deref()
-                .ok_or_else(|| {
-                    "Choose a compatible Chrome or Chromium binary in Preferences".to_string()
-                })
-                .and_then(|bin| shrimply_motion_canvas_core::discover(bin, &path))
-                .map(Arc::new)
-        }) {
-        None => MetadataState::Loading,
-        Some(Ok(m)) => MetadataState::Ready(m),
-        Some(Err(e)) => MetadataState::Failed(e),
-    }
+    cached_metadata(
+        cache(),
+        source,
+        binary,
+        "Choose a compatible Chrome or Chromium binary in Preferences",
+        shrimply_motion_canvas_core::discover,
+    )
 }
 
 pub(crate) fn poll_metadata() -> bool {
@@ -188,7 +162,6 @@ fn ready_controls(
                 .iter()
                 .map(|s| (s.name.clone(), s.name.clone())),
         )
-        .sensitive(!metadata.scenes.is_empty())
         .immediate_commit("motion-canvas-scene"),
     );
 }

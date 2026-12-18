@@ -120,7 +120,9 @@ pub fn is_local_only_source(path: &Path) -> bool {
     matches!(
         native::file_kind(path),
         Some(native::FileKind::Visual(
-            native::VisualMediaKind::Manim | native::VisualMediaKind::Blender
+            native::VisualMediaKind::Manim
+                | native::VisualMediaKind::Blender
+                | native::VisualMediaKind::MotionCanvas
         ))
     )
 }
@@ -136,7 +138,7 @@ pub fn validate_shared_source_as(
 ) -> Result<(), String> {
     if is_local_only_source(source) && shrimply_path_core::is_remote_session_path(project_path) {
         return Err(format!(
-            "Shared projects do not support Blender or Manim scenes. Render {} to a media file before importing it.",
+            "Shared projects do not support Blender, Manim, or Motion Canvas scenes. Render {} to a media file before importing it.",
             display.display()
         ));
     }

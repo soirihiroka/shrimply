@@ -65,11 +65,9 @@ pub fn media_bin(project: &Project) -> InspectorSection {
         let kind = file_kind(asset.map_or(Path::new(path), project::Asset::path));
         let insertable = match kind {
             Some(FileKind::Visual(VisualMediaKind::Ebi)) => true,
-            Some(FileKind::Visual(VisualMediaKind::Manim | VisualMediaKind::Blender))
-                if !allow_local_only =>
-            {
-                false
-            }
+            Some(FileKind::Visual(
+                VisualMediaKind::Manim | VisualMediaKind::Blender | VisualMediaKind::MotionCanvas,
+            )) if !allow_local_only => false,
             Some(FileKind::Audio | FileKind::Vtt | FileKind::Visual(_)) => asset.is_some(),
             _ => false,
         };
@@ -83,9 +81,11 @@ pub fn media_bin(project: &Project) -> InspectorSection {
                     Some(FileKind::RemuxToMp4 | FileKind::Visual(VisualMediaKind::Video)) => {
                         "clapper-symbolic"
                     }
-                    Some(FileKind::Visual(VisualMediaKind::Ebi | VisualMediaKind::Manim)) => {
-                        "code-symbolic"
-                    }
+                    Some(FileKind::Visual(
+                        VisualMediaKind::Ebi
+                        | VisualMediaKind::Manim
+                        | VisualMediaKind::MotionCanvas,
+                    )) => "code-symbolic",
                     Some(FileKind::Visual(_)) => "image-symbolic",
                     Some(FileKind::Vtt) => "media-view-subtitles-symbolic",
                     None => "text-x-generic-symbolic",

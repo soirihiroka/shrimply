@@ -262,10 +262,7 @@ impl Scene {
                     let source = match self.motion_canvas.entry(item.id) {
                         Entry::Occupied(entry) => entry.into_mut(),
                         Entry::Vacant(entry) => {
-                            entry.insert(shrimply_visual_core::motion_canvas::Source::new(
-                                item,
-                                project.canvas_size,
-                            )?)
+                            entry.insert(shrimply_visual_core::motion_canvas::Source::new(item)?)
                         }
                     };
                     source.poll(

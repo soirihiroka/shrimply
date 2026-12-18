@@ -68,12 +68,9 @@ impl LoopbackServer {
                 match self.listener.accept() {
                     Ok((stream, _)) => {
                         let _ = stream.set_nodelay(true);
-                        stream
-                            .set_nonblocking(true)
-                            .and_then(|()| stream.set_write_timeout(Some(timeout)))
-                            .map_err(|error| {
-                                format!("configure Motion Canvas client socket: {error}")
-                            })?;
+                        stream.set_nonblocking(true).map_err(|error| {
+                            format!("configure Motion Canvas client socket: {error}")
+                        })?;
                         self.streams.push(stream);
                     }
                     Err(error) if error.kind() == ErrorKind::WouldBlock => break,
@@ -95,6 +92,7 @@ impl LoopbackServer {
                         stream
                             .set_nonblocking(false)
                             .and_then(|()| stream.set_read_timeout(Some(Duration::from_millis(50))))
+                            .and_then(|()| stream.set_write_timeout(Some(timeout)))
                             .map_err(|error| {
                                 format!("configure Motion Canvas client socket: {error}")
                             })?;
@@ -202,14 +200,14 @@ fn read_http_request(
     let mut reader = BufReader::new(stream);
     let mut request_line = String::new();
     loop {
+        if started.elapsed() >= timeout {
+            return Err("Motion Canvas browser did not respond before timeout".into());
+        }
         match reader.read_line(&mut request_line) {
             Ok(0) => return Ok(ReadOutcome::Closed),
             Ok(_) => break,
             Err(error) if matches!(error.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {
                 on_wait()?;
-                if started.elapsed() >= timeout {
-                    return Err("Motion Canvas browser did not respond before timeout".into());
-                }
             }
             Err(_) => return Ok(ReadOutcome::Closed),
         }
@@ -219,19 +217,30 @@ fn read_http_request(
     let target = parts.next().unwrap_or_default();
     let mut content_length = 0usize;
     let mut keep_alive = true;
+    let mut chunked = false;
     let mut header_bytes = request_line.len();
     loop {
         let mut line = String::new();
         let read = loop {
+            if started.elapsed() >= timeout {
+                return Err("Motion Canvas browser header timed out".into());
+            }
             match reader.read_line(&mut line) {
                 Ok(n) => break n,
                 Err(error)
                     if matches!(error.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) =>
                 {
                     on_wait()?;
-                    if started.elapsed() >= timeout {
-                        return Err("Motion Canvas browser header timed out".into());
-                    }
+                }
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        ErrorKind::ConnectionReset
+                            | ErrorKind::ConnectionAborted
+                            | ErrorKind::BrokenPipe
+                    ) =>
+                {
+                    return Ok(ReadOutcome::Closed);
                 }
                 Err(error) => {
                     return Err(format!("read Motion Canvas HTTP header: {error}"));
@@ -255,12 +264,20 @@ fn read_http_request(
                 content_length = value
                     .parse::<usize>()
                     .map_err(|_| "invalid Motion Canvas HTTP Content-Length".to_string())?;
-            } else if name.eq_ignore_ascii_case("connection") && value.eq_ignore_ascii_case("close")
+            } else if name.eq_ignore_ascii_case("connection")
+                && value
+                    .split(',')
+                    .any(|token| token.trim().eq_ignore_ascii_case("close"))
             {
                 keep_alive = false;
+            } else if name.eq_ignore_ascii_case("transfer-encoding")
+                && value.to_ascii_lowercase().contains("chunked")
+            {
+                chunked = true;
             }
         }
     }
+
     let (path, raw_query) = match target.split_once('?') {
         Some((p, q)) => (p.to_string(), q),
         None => (target.to_string(), ""),
@@ -274,32 +291,20 @@ fn read_http_request(
         })
         .collect::<Vec<_>>();
 
-    let max_body = if path == "/frame" {
-        MAX_FRAME_BYTES
-    } else {
-        MAX_JSON_BODY_BYTES
-    };
-    if content_length > max_body {
-        return Err("Motion Canvas HTTP request body exceeded maximum size".into());
+    // Authorize and handle preflight/unsupported transfer encodings before allocating body memory.
+    if chunked {
+        let resp = Responder {
+            stream: reader.into_inner(),
+            keep_alive: false,
+        };
+        let _ = resp.send_empty("411 Length Required");
+        return Ok(ReadOutcome::Closed);
     }
-    let mut body = vec![0_u8; content_length];
-    let mut offset = 0;
-    while offset < content_length {
-        match reader.read(&mut body[offset..]) {
-            Ok(0) => return Err("Motion Canvas browser disconnected mid-body".into()),
-            Ok(n) => offset += n,
-            Err(error) if matches!(error.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {
-                on_wait()?;
-                if started.elapsed() >= timeout {
-                    return Err("Motion Canvas browser body timed out".into());
-                }
-            }
-            Err(error) => return Err(format!("read Motion Canvas HTTP body: {error}")),
-        }
-    }
-    let stream = reader.into_inner();
-    if method == "OPTIONS" {
-        let resp = Responder { stream, keep_alive };
+    if method == "OPTIONS" && content_length == 0 {
+        let resp = Responder {
+            stream: reader.into_inner(),
+            keep_alive,
+        };
         return match resp.send_empty("204 No Content")? {
             Some(stream) => Ok(ReadOutcome::Preflight(stream)),
             None => Ok(ReadOutcome::Closed),
@@ -310,11 +315,40 @@ fn read_http_request(
         .any(|(k, v)| k == "token" && v == expected_token);
     if !token_ok {
         let resp = Responder {
-            stream,
+            stream: reader.into_inner(),
             keep_alive: false,
         };
         let _ = resp.send_empty("403 Forbidden");
         return Ok(ReadOutcome::Closed);
+    }
+
+    let max_body = if path == "/frame" {
+        MAX_FRAME_BYTES
+    } else {
+        MAX_JSON_BODY_BYTES
+    };
+    if content_length > max_body {
+        let resp = Responder {
+            stream: reader.into_inner(),
+            keep_alive: false,
+        };
+        let _ = resp.send_empty("413 Payload Too Large");
+        return Err("Motion Canvas HTTP request body exceeded maximum size".into());
+    }
+    let mut body = vec![0_u8; content_length];
+    let mut offset = 0;
+    while offset < content_length {
+        if started.elapsed() >= timeout {
+            return Err("Motion Canvas browser body timed out".into());
+        }
+        match reader.read(&mut body[offset..]) {
+            Ok(0) => return Err("Motion Canvas browser disconnected mid-body".into()),
+            Ok(n) => offset += n,
+            Err(error) if matches!(error.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {
+                on_wait()?;
+            }
+            Err(error) => return Err(format!("read Motion Canvas HTTP body: {error}")),
+        }
     }
     Ok(ReadOutcome::Request(
         HttpRequest {
@@ -323,7 +357,10 @@ fn read_http_request(
             query,
             body,
         },
-        Responder { stream, keep_alive },
+        Responder {
+            stream: reader.into_inner(),
+            keep_alive,
+        },
     ))
 }
 

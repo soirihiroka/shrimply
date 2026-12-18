@@ -73,17 +73,17 @@ async function run() {
   await renderer.playback.recalculate();
   await renderer.playback.reset();
 
-  let lastFrame = 0;
+  let lastFrame = -1;
   let recalculatedScenes = renderer.playback.onScenesRecalculated.current;
   if (!recalculatedScenes || recalculatedScenes.length === 0) {
     throw new Error('Motion Canvas project contains no scenes');
   }
 
-  const scenesMeta = [];
-  if (
+  const hasSyntheticAllScenes =
     recalculatedScenes.length > 1 &&
-    !recalculatedScenes.some(scene => scene.name === ALL_SCENES_NAME)
-  ) {
+    !recalculatedScenes.some(scene => scene.name === ALL_SCENES_NAME);
+  const scenesMeta = [];
+  if (hasSyntheticAllScenes) {
     scenesMeta.push({
       name: ALL_SCENES_NAME,
       frame_count: Math.max(1, renderer.playback.duration),
@@ -118,12 +118,9 @@ async function run() {
       `${__SHRIMPLY_API__}/next?token=${encodeURIComponent(__SHRIMPLY_TOKEN__)}`,
     );
     if (!nextRes.ok) {
-      break;
+      throw new Error(`Shrimply render poll failed (${nextRes.status})`);
     }
     const request = await nextRes.json();
-    if (request.kind === 'shutdown') {
-      break;
-    }
     if (request.kind !== 'render') {
       continue;
     }
@@ -131,8 +128,8 @@ async function run() {
     const downsample = Math.max(1, Number(request.downsample) || 1);
     const canvasWidth = Math.max(1, Number(request.canvas_width) || defaultSize.width);
     const canvasHeight = Math.max(1, Number(request.canvas_height) || defaultSize.height);
-    const resolutionScale = 1 / downsample;
-    const sizeKey = `${canvasWidth}x${canvasHeight}@${downsample}`;
+    const resolutionScale = Math.max(1 / downsample, 1 / canvasWidth, 1 / canvasHeight);
+    const sizeKey = `${canvasWidth}x${canvasHeight}@${resolutionScale}`;
 
     if (sizeKey !== activeSizeKey) {
       const size = new Vector2(canvasWidth, canvasHeight);
@@ -146,13 +143,15 @@ async function run() {
       await renderer.playback.recalculate();
       await renderer.playback.reset();
       recalculatedScenes = renderer.playback.onScenesRecalculated.current;
-      lastFrame = 0;
+      lastFrame = -1;
       activeSizeKey = sizeKey;
     }
 
     let rangeStart = 0;
     let rangeCount = Math.max(1, renderer.playback.duration);
-    if (request.scene && request.scene !== ALL_SCENES_NAME) {
+    const isAllScenes =
+      !request.scene || (hasSyntheticAllScenes && request.scene === ALL_SCENES_NAME);
+    if (!isAllScenes) {
       const found = recalculatedScenes.find(s => s.name === request.scene);
       if (!found) {
         throw new Error(`Motion Canvas scene "${request.scene}" was not found`);
@@ -195,7 +194,7 @@ async function run() {
       },
     );
     if (!postRes.ok) {
-      break;
+      throw new Error(`Shrimply rejected rendered frame (${postRes.status})`);
     }
   }
 }

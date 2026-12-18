@@ -18,8 +18,15 @@ const PROBE_TIMEOUT: Duration = Duration::from_secs(25);
 const VITE_START_TIMEOUT: Duration = Duration::from_secs(45);
 const BROWSER_READY_TIMEOUT: Duration = Duration::from_secs(60);
 const RENDER_TIMEOUT: Duration = Duration::from_secs(120);
+const MAX_DETECT_BYTES: u64 = 64 * 1024;
 const WORKER_SCRIPT: &str = include_str!("worker.mjs");
 const HARNESS_SCRIPT: &str = include_str!("harness.mjs");
+const VITE_CONFIG_FILES: &[&str] = &[
+    "vite.config.ts",
+    "vite.config.js",
+    "vite.config.mts",
+    "vite.config.mjs",
+];
 
 pub const SUPPORTED: bool = !cfg!(target_os = "android");
 
@@ -36,7 +43,7 @@ struct FileStamp {
 
 impl FileStamp {
     fn of(path: &Path) -> Self {
-        let meta = path.metadata().ok();
+        let meta = host_visible_path(path).metadata().ok();
         Self {
             path: path.to_path_buf(),
             modified: meta.as_ref().and_then(|m| m.modified().ok()),
@@ -70,43 +77,122 @@ pub fn binary() -> Option<PathBuf> {
         .clone()
 }
 
+fn in_flatpak() -> bool {
+    cfg!(target_os = "linux") && std::env::var_os("FLATPAK_ID").is_some()
+}
+
+/// Inside Flatpak, host `/usr/...` paths are visible under `/run/host/usr/...`.
+fn host_visible_path(path: &Path) -> PathBuf {
+    if in_flatpak()
+        && path.is_absolute()
+        && !path.starts_with("/app")
+        && !path.starts_with("/run/host")
+        && !path.is_file()
+    {
+        let mapped = Path::new("/run/host").join(path.strip_prefix("/").unwrap_or(path));
+        if mapped.is_file() {
+            return mapped;
+        }
+    }
+    path.to_path_buf()
+}
+
+fn host_binary_exists(path: &Path) -> bool {
+    host_visible_path(path).is_file()
+}
+
+fn strip_verbatim_prefix(path: PathBuf) -> PathBuf {
+    #[cfg(windows)]
+    if let Some(text) = path.to_str()
+        && let Some(stripped) = text.strip_prefix(r"\\?\")
+    {
+        return PathBuf::from(stripped);
+    }
+    path
+}
+
+fn shared_temp_dir(prefix: &str) -> Result<tempfile::TempDir, String> {
+    let builder = tempfile::Builder::new();
+    let mut builder = builder;
+    builder.prefix(prefix);
+    #[cfg(target_os = "linux")]
+    if in_flatpak() {
+        // The Flatpak manifest binds `--filesystem=/tmp`, so host Chrome/Node can read it.
+        return builder
+            .tempdir_in("/tmp")
+            .map_err(|error| format!("create Motion Canvas temp directory: {error}"));
+    }
+    builder
+        .tempdir()
+        .map_err(|error| format!("create Motion Canvas temp directory: {error}"))
+}
+
 pub fn default_binary() -> Option<PathBuf> {
-    let candidates: &[&str] = if cfg!(target_os = "macos") {
-        &[
-            "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
-            "/Applications/Chromium.app/Contents/MacOS/Chromium",
-            "/Applications/Brave Browser.app/Contents/MacOS/Brave Browser",
-            "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
-        ]
+    let mut candidates = Vec::<PathBuf>::new();
+    if cfg!(target_os = "macos") {
+        candidates.extend([
+            PathBuf::from("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"),
+            PathBuf::from("/Applications/Chromium.app/Contents/MacOS/Chromium"),
+            PathBuf::from("/Applications/Brave Browser.app/Contents/MacOS/Brave Browser"),
+            PathBuf::from("/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge"),
+        ]);
     } else if cfg!(windows) {
-        &[
-            r"C:\Program Files\Google\Chrome\Application\chrome.exe",
-            r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",
-            r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
-        ]
+        if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+            candidates.push(PathBuf::from(local).join(r"Google\Chrome\Application\chrome.exe"));
+        }
+        candidates.extend([
+            PathBuf::from(r"C:\Program Files\Google\Chrome\Application\chrome.exe"),
+            PathBuf::from(r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe"),
+            PathBuf::from(r"C:\Program Files\Microsoft\Edge\Application\msedge.exe"),
+            PathBuf::from(r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe"),
+        ]);
     } else {
-        &[
-            "/usr/bin/google-chrome",
-            "/usr/bin/google-chrome-stable",
-            "/usr/bin/chromium",
-            "/usr/bin/chromium-browser",
-            "/usr/bin/brave-browser",
-        ]
-    };
-    candidates
-        .iter()
-        .map(PathBuf::from)
-        .find(|path| path.is_file())
+        candidates.extend([
+            PathBuf::from("/usr/bin/google-chrome"),
+            PathBuf::from("/usr/bin/google-chrome-stable"),
+            PathBuf::from("/usr/bin/chromium"),
+            PathBuf::from("/usr/bin/chromium-browser"),
+            PathBuf::from("/usr/bin/brave-browser"),
+        ]);
+    }
+    candidates.into_iter().find(|path| host_binary_exists(path))
 }
 
 pub fn canonical_binary(path: &Path) -> Result<PathBuf, String> {
+    if in_flatpak() {
+        let visible = host_visible_path(path);
+        File::open(&visible).map_err(|error| format!("open browser binary: {error}"))?;
+        let canonical = visible
+            .canonicalize()
+            .map_err(|error| format!("resolve browser binary: {error}"))?;
+        return Ok(canonical
+            .strip_prefix("/run/host")
+            .map(|rel| Path::new("/").join(rel))
+            .unwrap_or(canonical));
+    }
     File::open(path).map_err(|error| format!("open browser binary: {error}"))?;
     path.canonicalize()
+        .map(strip_verbatim_prefix)
         .map_err(|error| format!("resolve browser binary: {error}"))
 }
 
+fn read_bounded_utf8(path: &Path, limit: u64) -> Option<String> {
+    let file = File::open(path).ok()?;
+    let mut bytes = Vec::new();
+    file.take(limit).read_to_end(&mut bytes).ok()?;
+    match std::str::from_utf8(&bytes) {
+        Ok(text) => Some(text.to_owned()),
+        Err(error) if error.error_len().is_none() => {
+            std::str::from_utf8(&bytes[..error.valid_up_to()])
+                .ok()
+                .map(str::to_owned)
+        }
+        Err(_) => None,
+    }
+}
+
 fn is_motion_canvas_package_json(path: &Path) -> bool {
-    let Ok(text) = fs::read_to_string(path) else {
+    let Some(text) = read_bounded_utf8(path, MAX_DETECT_BYTES) else {
         return false;
     };
     text.contains("@motion-canvas/core") || text.contains("@motion-canvas/vite-plugin")
@@ -138,15 +224,18 @@ fn is_text_script(path: &Path) -> bool {
         return false;
     }
     let slice = &sample[..read];
-    // Reject MPEG-TS transport streams (0x47 sync byte) and binary files.
-    if slice[0] == 0x47 || slice.contains(&0) {
+    // Reject MPEG-TS transport streams (0x47 sync byte every 188 bytes) and binary files.
+    if (read > 188 && slice[0] == 0x47 && slice[188] == 0x47) || slice.contains(&0) {
         return false;
     }
-    std::str::from_utf8(slice).is_ok()
+    match std::str::from_utf8(slice) {
+        Ok(_) => true,
+        Err(error) => error.error_len().is_none(),
+    }
 }
 
 pub fn is_project_file(path: &Path) -> bool {
-    if !SUPPORTED || !path.is_file() {
+    if !SUPPORTED {
         return false;
     }
     let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
@@ -154,13 +243,10 @@ pub fn is_project_file(path: &Path) -> bool {
     };
     let lower = name.to_ascii_lowercase();
     if lower == "package.json" {
-        return is_motion_canvas_package_json(path);
+        return path.is_file() && is_motion_canvas_package_json(path);
     }
-    if matches!(
-        lower.as_str(),
-        "vite.config.ts" | "vite.config.js" | "vite.config.mts" | "vite.config.mjs"
-    ) {
-        return find_project_root(path).is_some();
+    if VITE_CONFIG_FILES.contains(&lower.as_str()) {
+        return path.is_file() && find_project_root(path).is_some();
     }
     let Some(ext) = path.extension().and_then(|e| e.to_str()) else {
         return false;
@@ -171,15 +257,16 @@ pub fn is_project_file(path: &Path) -> bool {
     ) {
         return false;
     }
-    if !is_text_script(path) || find_project_root(path).is_none() {
+    if !path.is_file() || !is_text_script(path) || find_project_root(path).is_none() {
         return false;
     }
-    if lower.starts_with("project.") {
+    if matches!(
+        lower.as_str(),
+        "project.ts" | "project.js" | "project.mts" | "project.mjs"
+    ) {
         return true;
     }
-    fs::read_to_string(path)
-        .map(|text| text.contains("makeProject"))
-        .unwrap_or(false)
+    read_bounded_utf8(path, MAX_DETECT_BYTES).is_some_and(|text| text.contains("makeProject"))
 }
 
 struct ResolvedProject {
@@ -188,76 +275,96 @@ struct ResolvedProject {
 }
 
 fn parse_vite_project_entry(root: &Path) -> Option<PathBuf> {
-    for config_name in [
-        "vite.config.ts",
-        "vite.config.js",
-        "vite.config.mts",
-        "vite.config.mjs",
-    ] {
-        let config_path = root.join(config_name);
-        let Ok(text) = fs::read_to_string(&config_path) else {
+    for config_name in VITE_CONFIG_FILES {
+        let Ok(text) = fs::read_to_string(root.join(config_name)) else {
             continue;
         };
-        let Some(pos) = text.find("project") else {
-            continue;
-        };
-        let rest = &text[pos + "project".len()..];
-        let Some(colon) = rest.find(':') else {
-            continue;
-        };
-        let after = rest[colon + 1..].trim_start();
-        let after = after.strip_prefix('[').unwrap_or(after).trim_start();
-        let quote = after.bytes().next()?;
-        if quote != b'\'' && quote != b'"' {
-            continue;
-        }
-        let body = &after[1..];
-        let end = body.find(quote as char)?;
-        let candidate = root.join(&body[..end]);
-        if candidate.is_file() {
-            return Some(candidate);
+        let mut search_from = 0;
+        while let Some(offset) = text[search_from..].find("project") {
+            let pos = search_from + offset;
+            search_from = pos + "project".len();
+            // Skip line comments and partial identifier matches.
+            let line_start = text[..pos].rfind('\n').map_or(0, |i| i + 1);
+            if text[line_start..pos].contains("//") {
+                continue;
+            }
+            if pos > 0 && text.as_bytes()[pos - 1].is_ascii_alphanumeric() {
+                continue;
+            }
+            let rest = text[search_from..].trim_start();
+            let Some(after) = rest.strip_prefix(':') else {
+                continue;
+            };
+            let after = after.trim_start();
+            let after = after.strip_prefix('[').unwrap_or(after).trim_start();
+            let Some(&quote) = after.as_bytes().first() else {
+                continue;
+            };
+            if quote != b'\'' && quote != b'"' {
+                continue;
+            }
+            let body = &after[1..];
+            let Some(end) = body.find(quote as char) else {
+                continue;
+            };
+            let candidate = root.join(&body[..end]);
+            if candidate.is_file() {
+                return Some(candidate);
+            }
         }
     }
     None
 }
 
 fn resolve_project(path: &Path) -> Result<ResolvedProject, String> {
-    let canonical = path
-        .canonicalize()
-        .map_err(|error| format!("resolve Motion Canvas file {}: {error}", path.display()))?;
-    let root = find_project_root(&canonical).ok_or_else(|| {
-        format!(
-            "{} is not inside a Motion Canvas project (missing package.json with @motion-canvas/core)",
-            path.display()
-        )
-    })?;
+    let canonical = strip_verbatim_prefix(
+        path.canonicalize()
+            .map_err(|error| format!("resolve Motion Canvas file {}: {error}", path.display()))?,
+    );
+    let root = strip_verbatim_prefix(
+        find_project_root(&canonical)
+            .ok_or_else(|| {
+                format!(
+                    "{} is not inside a Motion Canvas project (missing package.json with @motion-canvas/core)",
+                    path.display()
+                )
+            })?
+            .canonicalize()
+            .map_err(|error| format!("resolve Motion Canvas root: {error}"))?,
+    );
     let file_name = canonical
         .file_name()
         .and_then(|n| n.to_str())
         .unwrap_or_default()
         .to_ascii_lowercase();
-    let entry_path = if file_name == "package.json" || file_name.starts_with("vite.config.") {
-        parse_vite_project_entry(&root)
-            .or_else(|| {
-                [
-                    "src/project.ts",
-                    "src/project.js",
-                    "src/project.mts",
-                    "src/project.mjs",
-                ]
-                .into_iter()
-                .map(|rel| root.join(rel))
-                .find(|p| p.is_file())
-            })
-            .ok_or_else(|| {
-                format!(
-                    "Could not locate src/project.ts in Motion Canvas project {}",
-                    root.display()
-                )
-            })?
-    } else {
-        canonical
-    };
+    let raw_entry =
+        if file_name == "package.json" || VITE_CONFIG_FILES.contains(&file_name.as_str()) {
+            parse_vite_project_entry(&root)
+                .or_else(|| {
+                    [
+                        "src/project.ts",
+                        "src/project.js",
+                        "src/project.mts",
+                        "src/project.mjs",
+                    ]
+                    .into_iter()
+                    .map(|rel| root.join(rel))
+                    .find(|p| p.is_file())
+                })
+                .ok_or_else(|| {
+                    format!(
+                        "Could not locate src/project.ts in Motion Canvas project {}",
+                        root.display()
+                    )
+                })?
+        } else {
+            canonical
+        };
+    let entry_path = strip_verbatim_prefix(
+        raw_entry
+            .canonicalize()
+            .map_err(|error| format!("resolve Motion Canvas entry: {error}"))?,
+    );
     let rel = entry_path.strip_prefix(&root).map_err(|_| {
         format!(
             "Motion Canvas entry {} is outside project root {}",
@@ -321,7 +428,6 @@ enum WireRequest<'a> {
         time_numerator: u64,
         time_denominator: u64,
     },
-    Shutdown,
 }
 
 #[derive(Deserialize)]
@@ -334,11 +440,21 @@ struct ErrorPayload {
     message: String,
 }
 
+fn decode_error_payload(body: &[u8], fallback: &str) -> String {
+    serde_json::from_slice::<ErrorPayload>(body)
+        .map(|p| p.message)
+        .unwrap_or_else(|_| fallback.into())
+}
+
 fn host_command(program: &Path, args: &[OsString]) -> Command {
-    #[cfg(target_os = "linux")]
-    if std::env::var_os("FLATPAK_ID").is_some() && !program.starts_with("/app") {
+    if in_flatpak() && !program.starts_with("/app") {
         let mut command = Command::new("flatpak-spawn");
-        command.arg("--host").arg("--").arg(program).args(args);
+        command
+            .arg("--host")
+            .arg("--watch-bus")
+            .arg("--")
+            .arg(program)
+            .args(args);
         return command;
     }
     let mut command = Command::new(program);
@@ -349,9 +465,19 @@ fn host_command(program: &Path, args: &[OsString]) -> Command {
 fn find_node_binary() -> Result<PathBuf, String> {
     if let Some(env_node) = std::env::var_os("NODE") {
         let path = PathBuf::from(env_node);
-        if path.is_file() {
+        if host_binary_exists(&path) {
             return Ok(path);
         }
+    }
+    if in_flatpak() {
+        for candidate in ["/usr/local/bin/node", "/usr/bin/node"] {
+            let path = PathBuf::from(candidate);
+            if host_binary_exists(&path) {
+                return Ok(path);
+            }
+        }
+        // Let host PATH resolve `node` via `flatpak-spawn --host`.
+        return Ok(PathBuf::from("node"));
     }
     if let Some(paths) = std::env::var_os("PATH") {
         let names: &[&str] = if cfg!(windows) {
@@ -379,46 +505,32 @@ fn find_node_binary() -> Result<PathBuf, String> {
 }
 
 fn browser_command(binary: &Path, profile_dir: &Path, url: &str) -> Command {
-    let is_firefox = binary
-        .file_name()
-        .and_then(|n| n.to_str())
-        .is_some_and(|n| n.to_ascii_lowercase().contains("firefox"));
-    let mut args = Vec::<OsString>::new();
-    if is_firefox {
-        args.push("--headless".into());
-        args.push("-profile".into());
-        args.push(profile_dir.as_os_str().to_owned());
-        args.push("--no-remote".into());
-        args.push(url.into());
-    } else {
-        args.push("--headless=new".into());
-        args.push(format!("--user-data-dir={}", profile_dir.display()).into());
-        args.push("--no-first-run".into());
-        args.push("--no-default-browser-check".into());
-        args.push("--disable-extensions".into());
-        args.push("--disable-background-networking".into());
-        args.push("--disable-sync".into());
-        args.push("--mute-audio".into());
-        args.push("--autoplay-policy=no-user-gesture-required".into());
-        args.push("--hide-scrollbars".into());
-        args.push(url.into());
-    }
+    let args: Vec<OsString> = vec![
+        "--headless=new".into(),
+        format!("--user-data-dir={}", profile_dir.display()).into(),
+        "--no-first-run".into(),
+        "--no-default-browser-check".into(),
+        "--disable-extensions".into(),
+        "--disable-background-networking".into(),
+        "--disable-sync".into(),
+        "--mute-audio".into(),
+        "--autoplay-policy=no-user-gesture-required".into(),
+        "--hide-scrollbars".into(),
+        url.into(),
+    ];
     host_command(binary, &args)
 }
 
 pub fn probe(binary: &Path) -> Result<(), String> {
     require_support()?;
-    if !binary.is_file() {
+    if !host_binary_exists(binary) {
         return Err(format!(
             "Browser binary does not exist: {}",
             binary.display()
         ));
     }
     let mut server = LoopbackServer::bind()?;
-    let profile_dir = tempfile::Builder::new()
-        .prefix("shrimply-mc-probe-")
-        .tempdir()
-        .map_err(|error| format!("create browser probe profile: {error}"))?;
+    let profile_dir = shared_temp_dir("shrimply-mc-probe-")?;
     let stderr_file = tempfile::Builder::new()
         .prefix("shrimply-mc-probe-stderr-")
         .tempfile()
@@ -500,9 +612,9 @@ pub fn discover(binary: &Path, project: &Path) -> Result<Metadata, String> {
     if let Some(metadata) = metadata_cache().get(&key).cloned() {
         return Ok(metadata);
     }
-    let mut session = Session::open(binary, project)?;
+    let session = Session::open(binary, project)?;
     let metadata = session.metadata.clone();
-    session.shutdown();
+    drop(session);
     let mut cache = metadata_cache();
     cache.retain(|cached, _| cached.binary.path != binary || cached.project.path != project);
     cache.insert(key, metadata.clone());
@@ -510,7 +622,40 @@ pub fn discover(binary: &Path, project: &Path) -> Result<Metadata, String> {
 }
 
 pub fn invalidate_metadata(project: &Path) {
-    metadata_cache().retain(|key, _| key.project.path != project);
+    let canonical = project.canonicalize().ok();
+    metadata_cache().retain(|key, _| {
+        key.project.path != project && canonical.as_deref() != Some(key.project.path.as_path())
+    });
+}
+
+fn check_children_alive(
+    vite: &mut Child,
+    browser: &mut Child,
+    vite_stderr: &tempfile::NamedTempFile,
+    browser_stderr: &tempfile::NamedTempFile,
+    browser_context: &str,
+) -> Result<(), String> {
+    vite.check_trust()?;
+    browser.check_trust()?;
+    if let Some(status) = vite
+        .try_wait()
+        .map_err(|error| format!("poll Motion Canvas Vite server: {error}"))?
+    {
+        return Err(with_worker_output(
+            format!("Motion Canvas Vite server exited: {status}"),
+            vite_stderr,
+        ));
+    }
+    if let Some(status) = browser
+        .try_wait()
+        .map_err(|error| format!("poll Motion Canvas browser: {error}"))?
+    {
+        return Err(with_worker_output(
+            format!("Motion Canvas browser exited {browser_context}: {status}"),
+            browser_stderr,
+        ));
+    }
+    Ok(())
 }
 
 pub struct Session {
@@ -527,7 +672,7 @@ impl Session {
     pub fn open(binary: &Path, project_file: &Path) -> Result<Self, String> {
         require_support()?;
         let project_file = shrimply_trust_core::require(project_file)?;
-        if !binary.is_file() {
+        if !host_binary_exists(binary) {
             return Err(format!(
                 "Browser binary does not exist: {}",
                 binary.display()
@@ -537,10 +682,7 @@ impl Session {
         let node = find_node_binary()?;
         let mut server = LoopbackServer::bind()?;
 
-        let temp_dir = tempfile::Builder::new()
-            .prefix("shrimply-motion-canvas-")
-            .tempdir()
-            .map_err(|error| format!("create Motion Canvas temp directory: {error}"))?;
+        let temp_dir = shared_temp_dir("shrimply-motion-canvas-")?;
         let worker_path = temp_dir.path().join("worker.mjs");
         let harness_path = temp_dir.path().join("harness.mjs");
         let ready_file = temp_dir.path().join("vite-ready.json");
@@ -607,7 +749,6 @@ impl Session {
                 ));
             }
             if started.elapsed() >= VITE_START_TIMEOUT {
-                vite.terminate();
                 return Err(with_worker_output(
                     "Motion Canvas Vite server did not start within 45 seconds",
                     &vite_stderr,
@@ -630,27 +771,13 @@ impl Session {
 
         let metadata = loop {
             let (req, resp) = server.next_request(BROWSER_READY_TIMEOUT, || {
-                vite.check_trust()?;
-                browser.check_trust()?;
-                if let Some(status) = vite
-                    .try_wait()
-                    .map_err(|error| format!("poll Motion Canvas Vite server: {error}"))?
-                {
-                    return Err(with_worker_output(
-                        format!("Motion Canvas Vite server exited: {status}"),
-                        &vite_stderr,
-                    ));
-                }
-                if let Some(status) = browser
-                    .try_wait()
-                    .map_err(|error| format!("poll Motion Canvas browser: {error}"))?
-                {
-                    return Err(with_worker_output(
-                        format!("Motion Canvas browser exited before loading project: {status}"),
-                        &browser_stderr,
-                    ));
-                }
-                Ok(())
+                check_children_alive(
+                    &mut vite,
+                    &mut browser,
+                    &vite_stderr,
+                    &browser_stderr,
+                    "before loading project",
+                )
             })?;
             match (req.method.as_str(), req.path.as_str()) {
                 ("POST", "/ready") => {
@@ -662,12 +789,10 @@ impl Session {
                 }
                 ("POST", "/error") => {
                     let _ = resp.send_empty("204 No Content");
-                    let payload = serde_json::from_slice::<ErrorPayload>(&req.body)
-                        .map(|p| p.message)
-                        .unwrap_or_else(|_| "Motion Canvas reported an error".into());
-                    vite.terminate();
-                    browser.terminate();
-                    return Err(payload);
+                    return Err(decode_error_payload(
+                        &req.body,
+                        "Motion Canvas reported an error",
+                    ));
                 }
                 _ => {
                     let stream = resp.send_empty("404 Not Found")?;
@@ -708,29 +833,13 @@ impl Session {
         let mut dispatched = false;
         loop {
             let (req, resp) = self.server.next_request(RENDER_TIMEOUT, || {
-                self.vite.check_trust()?;
-                self.browser.check_trust()?;
-                if let Some(status) = self
-                    .vite
-                    .try_wait()
-                    .map_err(|error| format!("poll Motion Canvas Vite server: {error}"))?
-                {
-                    return Err(with_worker_output(
-                        format!("Motion Canvas Vite server exited: {status}"),
-                        &self.vite_stderr,
-                    ));
-                }
-                if let Some(status) = self
-                    .browser
-                    .try_wait()
-                    .map_err(|error| format!("poll Motion Canvas browser: {error}"))?
-                {
-                    return Err(with_worker_output(
-                        format!("Motion Canvas browser exited while rendering: {status}"),
-                        &self.browser_stderr,
-                    ));
-                }
-                Ok(())
+                check_children_alive(
+                    &mut self.vite,
+                    &mut self.browser,
+                    &self.vite_stderr,
+                    &self.browser_stderr,
+                    "while rendering",
+                )
             })?;
             match (req.method.as_str(), req.path.as_str()) {
                 ("GET", "/next") if !dispatched => {
@@ -742,11 +851,13 @@ impl Session {
                     let width = req
                         .query_param("width")
                         .and_then(|v| v.parse::<u32>().ok())
-                        .ok_or("Motion Canvas frame is missing width")?;
+                        .filter(|&w| w > 0)
+                        .ok_or("Motion Canvas frame has invalid width")?;
                     let height = req
                         .query_param("height")
                         .and_then(|v| v.parse::<u32>().ok())
-                        .ok_or("Motion Canvas frame is missing height")?;
+                        .filter(|&h| h > 0)
+                        .ok_or("Motion Canvas frame has invalid height")?;
                     let expected = (u64::from(width) * u64::from(height)).checked_mul(4);
                     let byte_len = req.body.len() as u64;
                     if expected != Some(byte_len) || byte_len > MAX_FRAME_BYTES as u64 {
@@ -765,41 +876,16 @@ impl Session {
                 }
                 ("POST", "/error") => {
                     let _ = resp.send_empty("204 No Content");
-                    let message = serde_json::from_slice::<ErrorPayload>(&req.body)
-                        .map(|p| p.message)
-                        .unwrap_or_else(|_| "Motion Canvas reported a render error".into());
-                    return Err(message);
+                    return Err(decode_error_payload(
+                        &req.body,
+                        "Motion Canvas reported a render error",
+                    ));
                 }
                 _ => {
                     let stream = resp.send_empty("404 Not Found")?;
                     self.server.recycle(stream);
                 }
             }
-        }
-    }
-
-    pub fn shutdown(&mut self) {
-        if let Ok((req, resp)) = self
-            .server
-            .next_request(Duration::from_millis(200), || Ok(()))
-            && req.method == "GET"
-            && req.path == "/next"
-            && let Ok(bytes) = serde_json::to_vec(&WireRequest::Shutdown)
-        {
-            let _ = resp.send_json("200 OK", &bytes);
-        }
-        self.browser.terminate();
-        self.vite.terminate();
-    }
-}
-
-impl Drop for Session {
-    fn drop(&mut self) {
-        if self.browser.try_wait().ok().flatten().is_none() {
-            self.browser.terminate();
-        }
-        if self.vite.try_wait().ok().flatten().is_none() {
-            self.vite.terminate();
         }
     }
 }
