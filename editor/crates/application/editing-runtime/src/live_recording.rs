@@ -35,9 +35,13 @@ use shrimply_project_types::{
 use shrimply_property_model::timeline_value::TimelineValue;
 use shrimply_resource_pipeline::CancelToken;
 use shrimply_timeline_edit::selection_state::{self, SharedSelectionState};
-use shrimply_video_recording::live_preview::{self, CapturedFrame};
+use shrimply_video_recording::live_preview;
+#[cfg(not(target_os = "android"))]
+use shrimply_video_recording::live_preview::CapturedFrame;
+use shrimply_video_recording::live_stream::LiveVideoDecoder;
+#[cfg(not(target_os = "android"))]
 use shrimply_video_recording::live_stream::{
-    LiveVideoDecoder, LiveVideoEncoder, STREAM_MAX_LONG_EDGE, stream_dimensions,
+    LiveVideoEncoder, STREAM_MAX_LONG_EDGE, stream_dimensions,
 };
 use shrimply_video_recording::{FinishedVideoRecording, LiveVideoConfig};
 use uuid::Uuid;
@@ -48,7 +52,12 @@ use shrimply_video_recording::LiveSessionEvent;
 #[cfg(any(target_os = "linux", windows, target_os = "macos"))]
 use shrimply_video_recording::{LiveVideoSession, local_video_devices};
 
-#[cfg(not(any(target_os = "linux", windows, target_os = "macos")))]
+#[cfg(not(any(
+    target_os = "linux",
+    windows,
+    target_os = "macos",
+    target_os = "android"
+)))]
 mod video_stub {
     use super::*;
     pub(super) struct LiveVideoSession;
@@ -71,18 +80,31 @@ mod video_stub {
             Err(mpsc::TryRecvError::Empty)
         }
     }
-    #[cfg(not(target_os = "android"))]
     pub(super) fn local_video_devices(_: &[LiveDeviceDescriptor]) -> Vec<LiveDeviceDescriptor> {
         Vec::new()
     }
 }
-#[cfg(not(any(target_os = "linux", windows, target_os = "macos")))]
+#[cfg(not(any(
+    target_os = "linux",
+    windows,
+    target_os = "macos",
+    target_os = "android"
+)))]
 use video_stub::LiveVideoSession;
 
+#[cfg(target_os = "android")]
+pub mod android;
+#[cfg(target_os = "android")]
+use android::LiveVideoSession;
+
 const LIVE_STREAM_CANCEL_POLL: Duration = Duration::from_millis(100);
+#[cfg(not(target_os = "android"))]
 const LIVE_VIDEO_PACKET_POLL: Duration = Duration::from_millis(3);
+#[cfg(not(target_os = "android"))]
 const LIVE_VIDEO_FALLBACK_LONG_EDGE: u32 = 1280;
+#[cfg(not(target_os = "android"))]
 const LIVE_VIDEO_FRAME_BUDGET: Duration = Duration::from_nanos(1_000_000_000 / 45);
+#[cfg(not(target_os = "android"))]
 const LIVE_VIDEO_SLOW_FRAME_LIMIT: u8 = 8;
 const REMOTE_STREAM_RETRY_DELAY: Duration = Duration::from_millis(500);
 const INPUT_READY_TIMEOUT: Duration = Duration::from_secs(60);
@@ -364,6 +386,8 @@ impl LiveRecordingCoordinator {
                     self.handle_pick_screen(&project_cell.borrow(), &mesh, item_id);
                 }
                 LiveCommand::VideoSourceChanged(item_id) => {
+                    #[cfg(target_os = "android")]
+                    live_state::set_camera(None);
                     if let Some(pass) = self.recordings.get_mut(&item_id) {
                         pass.stop();
                     } else {
@@ -417,7 +441,12 @@ impl LiveRecordingCoordinator {
     #[cfg(not(target_os = "android"))]
     fn refresh_device_inventory(&mut self, mesh: &mesh_live::MeshSnapshot) {
         const DEVICE_DISCOVERY_INTERVAL: Duration = Duration::from_secs(2);
-        #[cfg(not(any(target_os = "linux", windows, target_os = "macos")))]
+        #[cfg(not(any(
+            target_os = "linux",
+            windows,
+            target_os = "macos",
+            target_os = "android"
+        )))]
         use video_stub::local_video_devices;
 
         if self
@@ -543,6 +572,19 @@ impl LiveRecordingCoordinator {
                 let Some(descriptor) = mesh_device(mesh, media, device, true) else {
                     continue;
                 };
+                #[cfg(target_os = "android")]
+                if media == LiveMediaKind::Video
+                    && !live_state::camera_enabled(item_id, &descriptor.id)
+                {
+                    if let Some(pass) = self.recordings.get_mut(&item_id)
+                        && !matches!(pass.phase, RecordingPhase::Finished(_))
+                    {
+                        pass.phase = RecordingPhase::Finished(Err(
+                            "Enable the camera in Live Input on the phone first".into(),
+                        ));
+                    }
+                    continue;
+                }
                 let mut peer_viewing = false;
                 if media == LiveMediaKind::Video && mesh.connected {
                     desired_sfu.insert(item_id, LiveStreamKind::Video);
@@ -763,6 +805,7 @@ impl LiveRecordingCoordinator {
             && !entry.key.is_screen
             && entry.overrides != overrides
         {
+            #[cfg(not(target_os = "android"))]
             if let Some(session) = &entry.session {
                 session.apply_features(overrides.clone());
             }
@@ -1185,6 +1228,8 @@ impl LiveRecordingCoordinator {
 
 impl Drop for LiveRecordingCoordinator {
     fn drop(&mut self) {
+        #[cfg(target_os = "android")]
+        live_state::set_camera(None);
         live_preview::set_recording_items(self.preview_owner, HashSet::new());
         live_state::set_recordings(HashMap::new());
         self.sfu_publishers.clear();
@@ -1316,7 +1361,10 @@ fn maybe_spawn_sfu_publisher(
 struct ActivePublishStream {
     _cancel: CancelOnDrop,
     force_keyframe: Arc<AtomicBool>,
+    #[cfg(not(target_os = "android"))]
     _tap: Option<Arc<live_preview::FrameTap>>,
+    #[cfg(target_os = "android")]
+    _tap: Option<Arc<android::Publisher>>,
     worker: thread::JoinHandle<()>,
 }
 
@@ -1336,6 +1384,11 @@ impl ActivePublishStream {
         });
         let enc_cancel = cancel.clone();
         let tap = match kind {
+            #[cfg(target_os = "android")]
+            LiveStreamKind::Video => {
+                Some(android::subscribe(item_id, wire_tx, force_keyframe.clone()))
+            }
+            #[cfg(not(target_os = "android"))]
             LiveStreamKind::Video => {
                 let (frame_tx, frame_rx) = async_channel::bounded::<(u64, CapturedFrame)>(1);
                 let start = Instant::now();
@@ -1389,6 +1442,7 @@ impl ActivePublishStream {
     }
 }
 
+#[cfg(not(target_os = "android"))]
 fn encode_video_loop(
     item_id: Uuid,
     cancel: CancelToken,
@@ -1498,6 +1552,7 @@ fn encode_video_loop(
                 peak_db: f32::NEG_INFINITY,
                 data: pkt.data.into(),
                 alpha_zlib: pkt.alpha_zlib.into(),
+                rotation_degrees: 0,
             };
             seq = seq.wrapping_add(1);
             if wire_tx.blocking_send(wire).is_err() {
@@ -1557,7 +1612,15 @@ fn spawn_remote_subscriber(
                             dec.decode(&frame.data, &frame.alpha_zlib, frame.keyframe, frame.pts_us)
                         && let Some(preview) = preview
                     {
-                        preview.publish_rgba((w, h), capture_size.unwrap_or((w, h)), rgba);
+                        if frame.keyframe {
+                            tracing::debug!(%item_id, w, h, sequence = frame.sequence, "Decoded live video keyframe");
+                        }
+                        preview.publish_rgba(
+                            (w, h),
+                            capture_size.unwrap_or((w, h)),
+                            rgba,
+                            frame.rotation_degrees as i32,
+                        );
                     }
                 }
             }

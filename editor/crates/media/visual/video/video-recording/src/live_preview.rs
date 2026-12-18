@@ -319,6 +319,7 @@ impl ItemCapture {
         (width, height): (u32, u32),
         (display_width, display_height): (u32, u32),
         rgba: Vec<u8>,
+        rotation_degrees: i32,
     ) {
         store_item_frame(
             self.item_id,
@@ -329,6 +330,7 @@ impl ItemCapture {
                 display_width,
                 display_height,
                 LivePreviewPixels::Rgba(rgba),
+                rotation_degrees,
             ),
         );
     }
@@ -397,6 +399,7 @@ fn build_frame(
     display_width: u32,
     display_height: u32,
     pixels: LivePreviewPixels,
+    rotation_degrees: i32,
 ) -> Option<Arc<LivePreviewFrame>> {
     if width == 0 || height == 0 {
         return None;
@@ -415,7 +418,7 @@ fn build_frame(
         height,
         display_width: display_width.max(1),
         display_height: display_height.max(1),
-        rotation_degrees: 0,
+        rotation_degrees,
         pixels,
     }))
 }
@@ -615,7 +618,7 @@ mod capture_pixels {
             let Some(rgba) = convert_to_rgba(width, height, stride, format, bytes) else {
                 return;
             };
-            self.publish_rgba((width, height), display_size, rgba);
+            self.publish_rgba((width, height), display_size, rgba, 0);
         }
     }
 

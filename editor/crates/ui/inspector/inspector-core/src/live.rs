@@ -230,6 +230,25 @@ fn card(
                 .value(live_state::is_mic_monitored(item_id).to_string()),
         );
     }
+    #[cfg(target_os = "android")]
+    if !has_file
+        && let Some(d) = descriptor
+        && d.device_type == "android_camera"
+        && device.targets_host(&mesh.local_host_id, mesh.project_id.is_some())
+    {
+        section.add(
+            InspectorControl::new(
+                ControlKind::Boolean,
+                "/live/camera",
+                if mesh.project_id.is_some() {
+                    "Share Camera with Project"
+                } else {
+                    "Enable Camera"
+                },
+            )
+            .value(live_state::camera_enabled(item_id, &d.id).to_string()),
+        );
+    }
     InspectorItem::new("live-input", "Live Input", section).actions(recording_actions(
         address,
         live,
@@ -442,6 +461,20 @@ impl InspectorController {
             let mut project = self.project.borrow_mut();
             let (live, media) =
                 live_item_mut(&mut project, address).ok_or("Live clip is unavailable")?;
+            #[cfg(target_os = "android")]
+            if path == "/live/camera" {
+                let mesh = shrimply_project_service::live::snapshot();
+                let device = &live.source.device;
+                let descriptor = mesh_device(&mesh, media, device)
+                    .filter(|d| {
+                        d.device_type == "android_camera"
+                            && device.targets_host(&mesh.local_host_id, mesh.project_id.is_some())
+                    })
+                    .ok_or("Choose a local camera first")?;
+                let enable = value.parse::<bool>().map_err(|e| e.to_string())?;
+                live_state::set_camera(enable.then(|| (address.item_id(), descriptor.id.clone())));
+                return Ok(());
+            }
             if path == "/live/device" {
                 let device = LiveDeviceRef::decode_key(value);
                 if live.source.device == device {

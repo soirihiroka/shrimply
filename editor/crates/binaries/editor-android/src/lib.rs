@@ -3,7 +3,7 @@
 use jni::{
     EnvUnowned,
     errors::ThrowRuntimeExAndDefault,
-    objects::{JObject, JString},
+    objects::{JByteArray, JObject, JString},
 };
 
 pub use shrimply_editor_nori::android_main;
@@ -109,4 +109,44 @@ pub extern "system" fn Java_dev_shrimply_app_NoriActivity_initialize<'caller>(
             Ok(())
         })
         .resolve::<ThrowRuntimeExAndDefault>();
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_shrimply_app_NoriActivity_cameraEvent<'local>(
+    mut unowned: EnvUnowned<'local>,
+    _: JObject<'local>,
+    token: i64,
+    message: JString<'local>,
+    value: i64,
+) {
+    unowned
+        .with_env(|env| -> jni::errors::Result<()> {
+            shrimply_editor_nori::camera::event(token as u64, &message.try_to_string(env)?, value);
+            shrimply_editor_nori::frame_ready();
+            Ok(())
+        })
+        .resolve::<ThrowRuntimeExAndDefault>();
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_shrimply_app_NoriActivity_cameraPacket<'local>(
+    mut unowned: EnvUnowned<'local>,
+    _: JObject<'local>,
+    token: i64,
+    pts_us: i64,
+    rotation: i32,
+    keyframe: bool,
+    data: JByteArray<'local>,
+) -> bool {
+    unowned
+        .with_env(|env| -> jni::errors::Result<bool> {
+            Ok(shrimply_editor_nori::camera::packet(
+                token as u64,
+                pts_us as u64,
+                rotation as u32,
+                keyframe,
+                env.convert_byte_array(data)?,
+            ))
+        })
+        .resolve::<ThrowRuntimeExAndDefault>()
 }

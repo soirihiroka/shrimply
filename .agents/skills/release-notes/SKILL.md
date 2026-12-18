@@ -10,7 +10,7 @@ description: >-
 
 Pull requests targeting `main` require user-facing release notes in the PR description. CI validates this automatically, and the notes are published as the GitHub Release body when `main` builds.
 
-Before promoting to `main`, increase `workspace.package.version` in the root `Cargo.toml` above the version on `main`. A patch bump is enough. Update `Cargo.lock` and increment `versionCode` in `packaging/android/app/build.gradle.kts` with the bump. Dev builds can keep the same version.
+Before promoting to `main`, increase `workspace.package.version` in the root `Cargo.toml` above the version on `main`. A patch bump is enough. Set the same version in `project-server/Cargo.toml`, update both lockfiles and increment `versionCode` in `packaging/android/app/build.gradle.kts` with the bump. Dev builds can keep the same version.
 
 ## Format
 

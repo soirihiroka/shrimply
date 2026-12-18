@@ -66,6 +66,50 @@ open class NoriActivity : NativeActivity() {
         videoEncoderNames: String,
     )
 
+    external fun cameraEvent(token: Long, message: String, value: Long)
+    external fun cameraPacket(token: Long, ptsUs: Long, rotation: Int, keyframe: Boolean, data: ByteArray): Boolean
+    private var camera: LiveCamera? = null
+
+    private fun cameraCommand(command: JSONObject) {
+        val token = command.getLong("token")
+        val value = command.getString("value")
+        val action = command.getString("action")
+        if (action == "open") {
+            if (isFinishing || isDestroyed || !window.decorView.isShown) {
+                cameraEvent(token, "error:Open the editor to use the camera", 0)
+                return
+            }
+            camera?.close()
+            camera = LiveCamera(this, token, value)
+            if (checkSelfPermission(android.Manifest.permission.CAMERA) == android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                camera?.open()
+            } else {
+                requestPermissions(arrayOf(android.Manifest.permission.CAMERA), CAMERA_PERMISSION)
+            }
+        } else {
+            val current = camera?.takeIf { it.token == token } ?: return
+            when (action) {
+                "record" -> current.record(File(value))
+                "finish" -> current.finish()
+                "close" -> { current.close(); camera = null }
+            }
+        }
+    }
+
+    override fun onRequestPermissionsResult(request: Int, permissions: Array<out String>, results: IntArray) {
+        super.onRequestPermissionsResult(request, permissions, results)
+        if (request == CAMERA_PERMISSION) camera?.open()
+    }
+
+    override fun onStop() {
+        camera?.let {
+            it.close()
+            cameraEvent(it.token, "error:Camera stopped while the editor was in the background", 0)
+        }
+        camera = null
+        super.onStop()
+    }
+
     private external fun frameReady()
     fun requestFrame() = window.decorView.postOnAnimation { frameReady() }
     private external fun requestBack()
@@ -155,6 +199,8 @@ open class NoriActivity : NativeActivity() {
                 window.setSystemGestureExclusionRects(rects)
             }
             "backIntercept" -> runOnUiThread { setBackIntercept(data == "true") }
+            "cameraList" -> return LiveCamera.devices(this).toString()
+            "camera" -> runOnUiThread { cameraCommand(JSONObject(data)) }
             "openOutput" -> {
                 val uri = requireNotNull(outputs[File(data)]) { "Missing export destination" }
                 return requireNotNull(contentResolver.openFileDescriptor(uri, "wt")).detachFd().toString()
@@ -435,6 +481,7 @@ open class NoriActivity : NativeActivity() {
 
         private const val DOCUMENT = 1
         private const val EDITOR = 2
+        private const val CAMERA_PERMISSION = 3
         private val INSET_TYPES =
             WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout() or WindowInsets.Type.ime()
         private val NON_CAPTION_INSET_TYPES =
