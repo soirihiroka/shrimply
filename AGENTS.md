@@ -44,6 +44,7 @@
 - Avoid writing tests unless requested.
 - Use `git mv` to move tracked files.
 - Only bump the project version when needed.
+- Use the `editor-qa` skill for packaged editor release verification and playback, decode or export regressions. Report unverified hardware paths explicitly.
 - Avoid editing `.shrimp` project files directly; use the Shrimply binary editing API:
   - Start with `shrimply cli search "describe the task"`, inspect command help or `shrimply schema`, and use `--dry-run` to preview edits.
   - Inform the user when the binary API is missing needed features.
