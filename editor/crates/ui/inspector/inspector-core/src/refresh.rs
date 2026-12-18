@@ -95,14 +95,13 @@ pub(crate) fn audio_path_change(
             audio_beats: true,
             ..base
         },
-        "/track_id" => ProjectChange {
+        "/track_id" | "/playback_speed" => ProjectChange {
             audio: true,
             audio_beats: true,
             audio_waveforms: true,
             ..base
         },
-        "/playback_speed"
-        | "/repeat_strategy"
+        "/repeat_strategy"
         | "/source/waveform"
         | "/source/frequency_hz"
         | "/source/pulse_width"
@@ -151,6 +150,7 @@ pub(crate) fn audio_scalar_graph_change(target: &InspectorTarget) -> Option<Proj
     match target {
         InspectorTarget::Item(ItemAddress::Audio { .. }) => Some(ProjectChange {
             audio: true,
+            audio_beats: true,
             audio_waveforms: true,
             live_preview: true,
             ..Default::default()

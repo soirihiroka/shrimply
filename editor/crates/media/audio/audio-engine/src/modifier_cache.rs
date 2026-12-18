@@ -7,7 +7,7 @@ use shrimply_audio_modifiers::{AudioModifierEffect, CacheFormat, CacheModifier};
 use shrimply_path_core::project_cache_directory;
 use shrimply_project_document::project::{
     AudioItem, AudioSource, AudioTrack, ItemAddress, Project, RepeatStrategy, Time,
-    default_playback_speed,
+    default_playback_speed_timeline,
 };
 use shrimply_resource_pipeline::JobContext;
 pub use shrimply_resource_pipeline::baked_cache::BakeStatus as Status;
@@ -105,7 +105,7 @@ pub(crate) fn effective_item(item: &AudioItem) -> Result<Option<AudioItem>, Stri
     effective.track_id = 0;
     effective.time_offset = Time::ZERO;
     effective.source_duration = entry.duration;
-    effective.playback_speed = default_playback_speed();
+    effective.playback_speed = default_playback_speed_timeline();
     effective.repeat_strategy = RepeatStrategy::Empty;
     effective.modifiers = item.modifiers[index + 1..].to_vec();
     Ok(Some(effective))

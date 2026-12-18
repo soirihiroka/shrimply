@@ -14,8 +14,8 @@ use uuid::Uuid;
 
 use super::item_address::{SequenceTrack, TimelineItem, interval_projection, map_sequence_time};
 use super::{
-    AudioItem, AudioSource, AudioTrack, CanvasSize, ItemAddress, Project, VisualItem, VisualSource,
-    VisualTrack, playback_speed_or_default,
+    AudioItem, AudioSource, AudioTrack, CanvasSize, ItemAddress, PlaybackSpeed, Project,
+    VisualItem, VisualSource, VisualTrack, playback_speed_const, playback_speed_or_default,
 };
 
 #[derive(Clone, Debug, Default, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize, Deserialize)]
@@ -293,17 +293,11 @@ impl LiveClipState {
 }
 
 impl LiveClip {
-    fn settings_hash(&self, playback_speed: Fraction, duration: Time) -> u64 {
-        fnv1a_json(&(
-            &self.source,
-            Time {
-                seconds: playback_speed,
-            },
-            duration,
-        ))
+    fn settings_hash(&self, playback_speed: &PlaybackSpeed, duration: Time) -> u64 {
+        fnv1a_json(&(&self.source, playback_speed, duration))
     }
 
-    fn state(&self, has_media: bool, speed: Fraction, duration: Time) -> LiveClipState {
+    fn state(&self, has_media: bool, speed: &PlaybackSpeed, duration: Time) -> LiveClipState {
         if !has_media {
             LiveClipState::Live
         } else if self.recorded_settings_hash == Some(self.settings_hash(speed, duration)) {
@@ -322,7 +316,7 @@ impl LiveClip {
 
     fn mark_recorded(
         &mut self,
-        speed: Fraction,
+        speed: &PlaybackSpeed,
         duration: Time,
         telemetry: RecordedFeatureTelemetry,
     ) {
@@ -334,12 +328,17 @@ impl LiveClip {
     fn convert_recorded_controls(
         &mut self,
         item_id: Uuid,
-        speed: Fraction,
+        speed: &PlaybackSpeed,
         source_offset: Time,
         animation_offset: Time,
         features: &[DeviceFeatureDescriptor],
     ) {
-        if super::playback_speed_is_zero(speed) || super::playback_speed_is_negative(speed) {
+        let Some(const_speed) = playback_speed_const(speed) else {
+            return;
+        };
+        if super::playback_speed_is_zero(const_speed)
+            || super::playback_speed_is_negative(const_speed)
+        {
             return;
         }
         self.recorded_telemetry.retain(|id, samples| {
@@ -351,7 +350,7 @@ impl LiveClip {
                 |time| {
                     animation_offset.saturating_add(super::unscaled_time_delta(
                         time.signed_sub(source_offset),
-                        speed,
+                        const_speed,
                     ))
                 },
             );
@@ -421,7 +420,7 @@ macro_rules! impl_live_media_item {
             pub fn live_state(&self) -> Option<LiveClipState> {
                 Some(self.live_item()?.state(
                     !self.file.as_os_str().is_empty(),
-                    self.playback_speed,
+                    &self.playback_speed,
                     self.end.saturating_sub(self.start),
                 ))
             }
@@ -445,9 +444,12 @@ macro_rules! impl_live_media_item {
                 telemetry: RecordedFeatureTelemetry,
                 features: &[DeviceFeatureDescriptor],
             ) {
-                let (duration, speed) = (self.end.saturating_sub(self.start), self.playback_speed);
+                let (duration, speed) = (
+                    self.end.saturating_sub(self.start),
+                    self.playback_speed.clone(),
+                );
                 if let Some(live) = self.live_item_mut() {
-                    live.mark_recorded(speed, duration, telemetry);
+                    live.mark_recorded(&speed, duration, telemetry);
                 }
                 self.convert_recorded_controls(features);
             }
@@ -455,12 +457,12 @@ macro_rules! impl_live_media_item {
             fn convert_recorded_controls(&mut self, features: &[DeviceFeatureDescriptor]) {
                 let (id, speed, offset, animation) = (
                     self.id,
-                    self.playback_speed,
+                    self.playback_speed.clone(),
                     self.time_offset,
                     ($anim_offset)(self),
                 );
                 if let Some(live) = self.live_item_mut() {
-                    live.convert_recorded_controls(id, speed, offset, animation, features);
+                    live.convert_recorded_controls(id, &speed, offset, animation, features);
                 }
             }
         }
@@ -527,7 +529,7 @@ pub struct LiveClipPlacement<'a> {
 
 trait LiveSequenceTrack: SequenceTrack {
     fn item_enabled(item: &Self::Item) -> bool;
-    fn live_info(item: &Self::Item) -> (Option<&LiveClip>, bool, Fraction);
+    fn live_info(item: &Self::Item) -> (Option<&LiveClip>, bool, &PlaybackSpeed);
     fn item_address(sequence_path: Vec<Uuid>, track_id: Uuid, item_id: Uuid) -> ItemAddress;
 }
 
@@ -535,11 +537,11 @@ impl LiveSequenceTrack for VisualTrack {
     fn item_enabled(_: &VisualItem) -> bool {
         true
     }
-    fn live_info(item: &VisualItem) -> (Option<&LiveClip>, bool, Fraction) {
+    fn live_info(item: &VisualItem) -> (Option<&LiveClip>, bool, &PlaybackSpeed) {
         (
             item.live_item(),
             item.has_recorded_live_media(),
-            item.playback_speed,
+            &item.playback_speed,
         )
     }
     fn item_address(sequence_path: Vec<Uuid>, track_id: Uuid, item_id: Uuid) -> ItemAddress {
@@ -555,11 +557,11 @@ impl LiveSequenceTrack for AudioTrack {
     fn item_enabled(item: &AudioItem) -> bool {
         item.enabled
     }
-    fn live_info(item: &AudioItem) -> (Option<&LiveClip>, bool, Fraction) {
+    fn live_info(item: &AudioItem) -> (Option<&LiveClip>, bool, &PlaybackSpeed) {
         (
             item.live_item(),
             item.has_recorded_live_media(),
-            item.playback_speed,
+            &item.playback_speed,
         )
     }
     fn item_address(sequence_path: Vec<Uuid>, track_id: Uuid, item_id: Uuid) -> ItemAddress {
@@ -625,6 +627,8 @@ impl Project {
                     let start = mapped_start.min(mapped_end);
                     let end = mapped_start.max(mapped_end);
                     let local_duration = local_end.saturating_sub(local_start);
+                    let nominal_speed = playback_speed_const(speed)
+                        .unwrap_or_else(|| super::playback_speed_at(speed, Time::ZERO));
                     clips.push(LiveClipPlacement {
                         address: T::item_address(path.clone(), track.id(), item.id()),
                         live,
@@ -633,9 +637,10 @@ impl Project {
                         visible_end,
                         start,
                         end,
-                        speed: playback_speed_or_default(speed)
+                        speed: playback_speed_or_default(nominal_speed)
                             * (local_duration.seconds / end.saturating_sub(start).seconds),
-                        forward: mapped_end > mapped_start && speed > panko_core::FRACTION_ZERO,
+                        forward: mapped_end > mapped_start
+                            && nominal_speed > panko_core::FRACTION_ZERO,
                     });
                 }
             }

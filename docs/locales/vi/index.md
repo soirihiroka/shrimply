@@ -3,7 +3,7 @@
 ## Trình chỉnh sửa
 
 <span id="run-shrimply"></span><span id="create-a-project"></span><span id="open-a-project"></span>
-- [Cài đặt](editor/install.md): cài đặt bằng Flatpak trên [Linux](editor/linux.md), Homebrew trên [macOS](editor/macos.md), WinGet trên [Windows](editor/windows.md), Obtainium trên [Android](editor/android.md), hoặc mở bản [Web](editor/web.md) tại [shrimply.pages.dev/editor](https://shrimply.pages.dev/editor/).
+- [Cài đặt](editor/install.md): cài đặt bằng Flatpak trên [Linux](editor/linux.md), Homebrew trên [macOS](editor/macos.md), WinGet trên [Windows](editor/windows.md), Obtainium trên [Android](editor/android.md), hoặc dùng thử bản [Web](editor/web.md) thử nghiệm tại [shrimply.pages.dev/editor](https://shrimply.pages.dev/editor/) (không khuyến nghị cho công việc thực tế).
 - [Không gian làm việc](editor/index.md): xem trước, Trình kiểm tra, Kho phương tiện, biểu đồ kiểm tra theo ngữ cảnh và theo dõi mức âm thanh.
 - [Phương tiện](editor/media.md): các định dạng được hỗ trợ, remux MKV/WebM, clip Krita, Ebi, 3D và phụ đề.
 - <span id="build-a-timeline"></span>[Dòng thời gian](editor/timeline.md): rãnh, thanh công cụ, chế độ kéo, bắt nhịp, ghi hình/thu âm và bộ phím tắt cài sẵn.

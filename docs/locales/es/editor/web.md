@@ -1,4 +1,6 @@
-# Web
+# Web (Experimental)
+
+El editor web es experimental y no se recomienda para trabajo real. Usa una compilación nativa para proyectos reales.
 
 ## Requisitos
 

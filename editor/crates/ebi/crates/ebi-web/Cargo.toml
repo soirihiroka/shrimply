@@ -28,6 +28,7 @@ panko.workspace = true
 wasm-bindgen.workspace = true
 wasm-bindgen-futures.workspace = true
 js-sys = "0.3"
+zip.workspace = true
 web-sys = { workspace = true, features = [
     "Blob", "Cache", "CacheStorage", "ClipboardEvent", "DataTransfer", "Document", "FontFace", "FontFaceSet", "Headers", "HtmlCanvasElement", "PointerEvent", "ReadableStream",
     "ReadableStreamDefaultReader", "Request", "RequestCache", "RequestInit", "RequestRedirect", "Response", "ResponseInit", "Window",

@@ -33,7 +33,7 @@ pub use edit::{
     edit_discrete_value, insert_curve_keyframe, remove_keyframes, set_expression_enabled,
     set_expression_source, set_keyframes_enabled,
 };
-use math::{scalar_value_at, text_value_at};
+use math::{fraction_value_at, scalar_value_at, text_value_at};
 pub use math::{text_edit_count, vector_value_at};
 pub use panko_interpolation::Interpolation;
 
@@ -289,6 +289,15 @@ impl<T: TimelineValueType> TimelineValue<T> {
 
     pub fn new_const(value: T) -> Self {
         Self::new(TimelineBase::Const(value))
+    }
+
+    pub fn set_const(&mut self, value: T) -> bool {
+        let next = TimelineBase::Const(value);
+        if self.base == next {
+            return false;
+        }
+        self.base = next;
+        true
     }
 
     pub fn fallback(&self) -> T {
@@ -667,6 +676,89 @@ macro_rules! scalar_type {
 scalar_type!(f32, 0.0);
 scalar_type!(u32, 0);
 scalar_type!(i64, 0);
+
+/// Exact rational value for keyframable timing properties such as playback speed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct TimelineFraction(pub Fraction);
+
+impl Default for TimelineFraction {
+    fn default() -> Self {
+        Self(FRACTION_ZERO)
+    }
+}
+
+impl From<Fraction> for TimelineFraction {
+    fn from(value: Fraction) -> Self {
+        Self(value)
+    }
+}
+
+impl From<TimelineFraction> for Fraction {
+    fn from(value: TimelineFraction) -> Self {
+        value.0
+    }
+}
+
+impl From<Fraction> for TimelineValue<TimelineFraction> {
+    fn from(value: Fraction) -> Self {
+        Self::new_const(TimelineFraction(value))
+    }
+}
+
+impl Serialize for TimelineFraction {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serialize_fraction(&self.0, serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for TimelineFraction {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        deserialize_fraction(deserializer).map(Self)
+    }
+}
+
+impl TimelineValueType for TimelineFraction {
+    type Keyframe = TimelineCurveKeyframe<Self>;
+
+    fn default_value() -> Self {
+        Self::default()
+    }
+
+    fn keyframe(time: Time, value: Self) -> Self::Keyframe {
+        TimelineCurveKeyframe {
+            id: Uuid::new_v4(),
+            time,
+            value,
+            interpolation_to_next: Interpolation::default(),
+        }
+    }
+
+    fn value_at(keyframes: &[Self::Keyframe], time: Time) -> Self {
+        fraction_value_at(keyframes, time)
+    }
+}
+
+impl TimelineScalar for TimelineFraction {
+    fn to_f64(&self) -> f64 {
+        fraction_as_f64(self.0)
+    }
+
+    fn from_f64(value: f64) -> Self {
+        Self(bounded_fraction_from_f64(value))
+    }
+}
+
+/// Convert a finite `f64` into a compact exact fraction (denominator <= 10_000)
+/// so rational arithmetic stays numerically stable and never overflows `u64`.
+pub fn bounded_fraction_from_f64(value: f64) -> Fraction {
+    const SCALE: f64 = 10_000.0;
+    const MAX_NUM: f64 = 1_000_000_000_000.0;
+    if !value.is_finite() {
+        return FRACTION_ZERO;
+    }
+    let scaled = (value * SCALE).round().clamp(-MAX_NUM, MAX_NUM) as i64;
+    fraction_new(scaled, SCALE as i64)
+}
 
 impl TimelineScalar for f32 {
     fn to_f64(&self) -> f64 {

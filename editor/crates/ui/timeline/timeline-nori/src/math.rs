@@ -198,18 +198,6 @@ pub fn item_rect(start: Time, end: Time, x: f64, view: crate::TimelineViewState)
     (left, width.max(crate::metrics::MIN_ITEM_PIXEL_WIDTH))
 }
 
-pub fn preview_media_time_offset(
-    offset: Time,
-    old_start: Time,
-    new_start: Time,
-    playback_speed: Fraction,
-) -> Time {
-    offset.saturating_add(crate::project::scaled_time_delta(
-        new_start.signed_sub(old_start),
-        playback_speed,
-    ))
-}
-
 pub fn frame_width(view: crate::TimelineViewState, frame_step_seconds: f64) -> f64 {
     if view.seconds_per_pixel <= 0.0 {
         1.0

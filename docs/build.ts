@@ -2,11 +2,12 @@ import { existsSync } from "node:fs";
 import { rm } from "node:fs/promises";
 import { basename, posix, resolve, sep } from "node:path";
 import { playgroundMarkup, type PlaygroundMode } from "../editor/crates/ebi/web/playground-markup";
+import { rawStudioTemplates, type StudioTemplate } from "./ebi-studio-templates";
 import { ebiCodeTools, offline, packages, playground } from "./ebi-web";
 import { highlightCode } from "./highlight";
 import { defaultLocale, localePrefix, locales, messages, type LocaleCode } from "./locales";
 import { pageTree, sections } from "./navigation";
-import { origin, renderLanding, renderPage, type Heading } from "./page";
+import { origin, renderEbiStudio, renderLanding, renderPage, type Heading } from "./page";
 
 export const source = import.meta.dir + "/source";
 export const localesDir = import.meta.dir + "/locales";
@@ -306,7 +307,21 @@ export async function renderSite() {
   const obtainium = englishPages.get("editor/android")?.obtainium;
   if (!flatpak || !homebrew || !powershell || !obtainium) throw new Error("Missing homepage installation instructions in the platform guides");
 
-  const documents = new Map<string, string>();
+  const studioTemplates: Record<string, StudioTemplate> = Object.fromEntries(
+    Object.entries(rawStudioTemplates).map(([id, tpl]) => [
+      id,
+      {
+        ...tpl,
+        files: Object.fromEntries(
+          Object.entries(tpl.files).map(([path, content]) => [
+            path,
+            path.endsWith(".ebi") ? formatEbi(content) : content,
+          ]),
+        ),
+      },
+    ]),
+  );
+  const documents = new Map<string, string>([["/ebi/index.html", renderEbiStudio(studioTemplates)]]);
   for (const { code: locale } of locales) {
     const prefix = localePrefix(locale);
     const pages = localePages.get(locale)!;
@@ -343,7 +358,7 @@ export async function renderSite() {
 
 async function bundleScripts() {
   const scripts = await Bun.build({
-    entrypoints: [import.meta.dir + "/browser.ts", import.meta.dir + "/install.ts"],
+    entrypoints: [import.meta.dir + "/browser.ts", import.meta.dir + "/install.ts", import.meta.dir + "/ebi-studio.ts"],
     target: "browser",
     format: "iife",
     define: { EBI_RUNTIME_PATHS: JSON.stringify(runtimePaths) },

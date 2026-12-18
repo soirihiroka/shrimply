@@ -3,9 +3,9 @@ use super::{
     CHANNELS,
     project::{
         AUDIO_TRACK_GAIN_MAX_DB, AUDIO_TRACK_GAIN_MIN_DB, AudioClipTransitionCurve, AudioItem,
-        AudioSource, AudioTrack, Project, RepeatStrategy, SequenceReference, Time,
-        audio_source_time_at, default_playback_speed, playback_speed_is_negative,
-        playback_speed_or_default, scaled_time_delta,
+        AudioSource, AudioTrack, Project, RepeatStrategy, SequenceReference, SpeedCurve, Time,
+        audio_source_time_at, playback_speed_const, playback_speed_is_default,
+        playback_speed_is_negative, repeat_source_secs, scaled_time_delta,
     },
 };
 use panko_core::time_from_sample_frame;
@@ -330,7 +330,7 @@ fn mix_folded_sequence_item(
             };
             let timeline_start = time_from_sample_frame(first, sample_rate);
             if timeline_start >= item.start
-                && playback_speed_or_default(item.playback_speed) == default_playback_speed()
+                && playback_speed_is_default(&item.playback_speed)
                 && let Some((start, _)) = contiguous_source_range(
                     item,
                     timeline_start,
@@ -341,15 +341,37 @@ fn mix_folded_sequence_item(
             }
             // At a loop boundary two adjacent output samples can be hours apart
             // in the source. Never allocate or decode the intervening silence.
-            let source_frames: Vec<_> = (0..count)
-                .map(|offset| {
-                    audio_source_time_at(
-                        item,
-                        time_from_sample_frame(first.saturating_add(offset as u64), sample_rate),
-                    )
-                    .map(|time| time.as_sample_frame(sample_rate))
-                })
-                .collect();
+            let source_frames: Vec<_> = if playback_speed_const(&item.playback_speed).is_some() {
+                (0..count)
+                    .map(|offset| {
+                        audio_source_time_at(
+                            item,
+                            time_from_sample_frame(
+                                first.saturating_add(offset as u64),
+                                sample_rate,
+                            ),
+                        )
+                        .map(|time| time.as_sample_frame(sample_rate))
+                    })
+                    .collect()
+            } else {
+                let curve = SpeedCurve::new(&item.playback_speed);
+                let sr = f64::from(sample_rate);
+                let start_secs = item.start.as_secs_f64();
+                let offset_secs = item.time_offset.as_secs_f64();
+                let dur_secs = item.source_duration.as_secs_f64();
+                (0..count)
+                    .map(|offset| {
+                        let local = first.saturating_add(offset as u64) as f64 / sr - start_secs;
+                        if curve.speed_at_secs(local).abs() <= 1e-4 {
+                            return None;
+                        }
+                        let elapsed = offset_secs + curve.integrate_secs(0.0, local);
+                        let src_secs = repeat_source_secs(dur_secs, elapsed, item.repeat_strategy)?;
+                        Some((src_secs * sr).max(0.0) as u64)
+                    })
+                    .collect()
+            };
             let mut window = Vec::new();
             let mut cursor = 0;
             while cursor < count {
@@ -456,14 +478,13 @@ pub(crate) fn contiguous_source_range(
     timeline_start: Time,
     timeline_end: Time,
 ) -> Option<(Time, Time)> {
+    let speed = playback_speed_const(&item.playback_speed)?;
     let map = |t: Time| {
-        item.time_offset.saturating_add(scaled_time_delta(
-            t.signed_sub(item.start),
-            item.playback_speed,
-        ))
+        item.time_offset
+            .saturating_add(scaled_time_delta(t.signed_sub(item.start), speed))
     };
     let (start, end) = (map(timeline_start), map(timeline_end));
-    let ordered = if playback_speed_is_negative(item.playback_speed) {
+    let ordered = if playback_speed_is_negative(speed) {
         start >= end
     } else {
         start <= end

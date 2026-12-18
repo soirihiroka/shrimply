@@ -48,8 +48,8 @@ button, input { font: inherit; }
 
 button { border: 0; cursor: pointer; }
 
-:where(button, .action-link, .site-brand, .site-header nav a, .site-nav a, .site-nav summary,
-  .edit-link, .language-toggle, .language-menu a, .toc summary, .install-panel > a, .bento-link, .landing-card, .related a, .installation label) {
+:where(button, .action-link, .studio-btn, .site-brand, .site-header nav a, .site-nav a, .site-nav summary,
+  .edit-link, .adw-dropdown-toggle, .adw-popover :is(a, button), .toc summary, .install-panel > a, .bento-link, .landing-card, .related a, .installation label) {
   --control-fill: color-mix(in srgb, currentColor 10%, transparent);
   --control-hover: color-mix(in srgb, currentColor 15%, transparent);
   --control-pressed: color-mix(in srgb, currentColor 30%, transparent);
@@ -62,13 +62,13 @@ button { border: 0; cursor: pointer; }
   &:active { background-color: var(--control-pressed); }
   &:focus-visible { outline-offset: -2px; }
 }
-:where(.site-brand, .site-header nav a, .site-nav a, .site-nav summary, .edit-link, .language-toggle, .language-menu a, .toc summary,
+:where(.studio-btn.ghost, .site-brand, .site-header nav a, .site-nav a, .site-nav summary, .edit-link, .adw-dropdown-toggle, .adw-popover :is(a, button), .toc summary,
   #nav-toggle, #search-toggle, .installation label) {
   --control-fill: transparent;
   --control-hover: color-mix(in srgb, currentColor 7%, transparent);
   --control-pressed: color-mix(in srgb, currentColor 16%, transparent);
 }
-:where(.site-header nav [aria-current], .site-nav [aria-current], .language-picker[open] > .language-toggle, .language-menu [aria-current],
+:where(.site-header nav [aria-current], .site-nav [aria-current], .adw-dropdown[open] > .adw-dropdown-toggle,
   #nav-toggle[aria-expanded="true"], #search-toggle[aria-expanded="true"]) {
   --control-fill: color-mix(in srgb, currentColor 10%, transparent);
   --control-hover: color-mix(in srgb, currentColor 13%, transparent);
@@ -343,35 +343,59 @@ button { border: 0; cursor: pointer; }
   color: var(--text);
 }
 .edit-link .icon, .language-toggle .icon { width: 1.12rem; height: 1.12rem; }
-.language-picker { position: relative; }
-.language-toggle { list-style: none; cursor: pointer; }
+.adw-dropdown { position: relative; }
+.adw-dropdown-toggle { list-style: none; cursor: pointer; user-select: none; }
+.adw-dropdown-toggle::-webkit-details-marker { display: none; }
 .site-header .language-toggle { width: var(--control-height); height: var(--control-height); }
-.language-menu {
+.adw-popover {
   position: absolute;
-  inset-block-start: calc(100% + .35rem);
+  inset-block-start: calc(100% + 6px);
   inset-inline-end: 0;
-  z-index: 2;
-  min-width: 11rem;
+  z-index: 10;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 11.5rem;
   max-height: min(22rem, 60dvh);
   overflow: auto;
-  margin: 0;
-  padding: .35rem;
-  list-style: none;
-  border: 1px solid var(--border);
+  padding: 6px;
   border-radius: 12px;
-  background: var(--surface);
-  box-shadow: 0 4px 16px light-dark(rgb(0 0 6 / 14%), rgb(0 0 6 / 45%));
+  background: light-dark(#ffffff, #36363a);
+  color: var(--text);
+  box-shadow: 0 0 0 1px light-dark(rgb(0 0 0 / 5%), rgb(0 0 6 / 36%)),
+              0 1px 5px 1px rgb(0 0 0 / 12%),
+              0 2px 14px 3px rgb(0 0 0 / 10%);
+  scrollbar-width: thin;
 }
-.language-menu a {
-  display: block;
-  padding: .38rem .65rem;
+.adw-popover :is(a, button) {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 32px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 6px;
   color: var(--text);
   font-size: .85rem;
   font-weight: 500;
+  text-align: start;
   text-decoration: none;
   white-space: nowrap;
 }
-.language-menu [aria-current] { font-weight: 700; }
+.adw-popover :is(a, button) .icon {
+  margin-inline-start: auto;
+  width: 14px;
+  height: 14px;
+  flex: none;
+  opacity: 0;
+}
+.adw-popover :is([aria-current="true"], [aria-pressed="true"]) {
+  font-weight: 650;
+}
+.adw-popover :is([aria-current="true"], [aria-pressed="true"]) .icon {
+  opacity: 1;
+}
 .toc {
   grid-area: toolbar;
   align-self: start;
@@ -401,8 +425,7 @@ button { border: 0; cursor: pointer; }
   border-inline-start: 2px solid var(--border);
 }
 .site-nav summary::-webkit-details-marker,
-.toc summary::-webkit-details-marker,
-.language-toggle::-webkit-details-marker { display: none; }
+.toc summary::-webkit-details-marker { display: none; }
 .toc details[open] > summary .icon { rotate: 90deg; }
 .toc li { margin-block: .25rem; }
 .toc li[data-level="3"] { padding-inline-start: .65rem; }
@@ -1059,11 +1082,6 @@ pre {
   margin-inline-start: 0;
 }
 .code-block[data-single-line] > .copy-code { align-self: center; }
-.ebi-editor > .copy-code {
-  position: absolute;
-  inset-block-start: .45rem;
-  inset-inline-end: 1rem;
-}
 .copy-code button {
   --control-fill: light-dark(#e9e9ed, #45454b);
   --control-hover: color-mix(in srgb, currentColor 9%, var(--control-fill));

@@ -172,8 +172,9 @@ fn apply_duration(
         shrimply_project_document::project::media_item_natural_end_position(
             item.start,
             item.animation_time_offset,
+            item.animation_time_offset,
             dur,
-            item.playback_speed,
+            &item.playback_speed,
             item.repeat_strategy,
         )
     };

@@ -13,8 +13,8 @@ use shrimply_property_model::{
     Color,
     timeline_value::{
         CurveEditPolicy, CurveKeyframeInsert, TextInterpolation, TimelineBase, TimelineBool,
-        TimelineCurveKeyframe, TimelineValue, TimelineValueType, add_curve_keyframe,
-        edit_curve_value,
+        TimelineCurveKeyframe, TimelineFraction, TimelineScalar, TimelineValue, TimelineValueType,
+        add_curve_keyframe, edit_curve_value,
     },
 };
 
@@ -293,26 +293,28 @@ impl InspectorController {
             true,
         )?;
         if control.kind == ControlKind::LayeredNumber {
-            let u32_mode = control.scalar_storage == ScalarStorage::UnsignedInteger;
             let changes: Vec<_> = moves
                 .iter()
                 .map(|m| AudioModifierKeyframeMove {
                     old_time: m.old_time,
                     time: m.time,
-                    displayed_value: if u32_mode {
-                        control.store_number(if control.integer {
-                            m.value.round()
-                        } else {
-                            m.value
-                        })
-                    } else {
-                        control.map_number_for_storage(m.value)
+                    displayed_value: match control.scalar_storage {
+                        ScalarStorage::UnsignedInteger => {
+                            control.store_number(if control.integer {
+                                m.value.round()
+                            } else {
+                                m.value
+                            })
+                        }
+                        ScalarStorage::Float | ScalarStorage::Fraction => {
+                            control.map_number_for_storage(m.value)
+                        }
                     },
                     store_multiplier: 1.0,
                 })
                 .collect();
-            return if u32_mode {
-                self.move_typed_keyframes(
+            return match control.scalar_storage {
+                ScalarStorage::UnsignedInteger => self.move_typed_keyframes(
                     target,
                     path,
                     &changes,
@@ -327,26 +329,39 @@ impl InspectorController {
                         }
                         Ok(val as u32)
                     },
-                )
-            } else {
-                let constraint = crate::NumberConstraint {
-                    integer: control.integer || control.number_constraint.integer,
-                    ..control.number_constraint
-                };
-                self.move_typed_keyframes(
+                ),
+                ScalarStorage::Fraction => self.move_typed_keyframes(
                     target,
                     path,
                     &changes,
-                    "scalar timeline",
+                    "fraction timeline",
                     commit,
                     |val| {
-                        let stored = constraint.clamp_f32(val as f32);
-                        stored
-                            .is_finite()
-                            .then_some(stored)
-                            .ok_or_else(|| "invalid scalar keyframe value".into())
+                        val.is_finite()
+                            .then(|| TimelineFraction::from_f64(val))
+                            .ok_or_else(|| "invalid fraction keyframe value".into())
                     },
-                )
+                ),
+                ScalarStorage::Float => {
+                    let constraint = crate::NumberConstraint {
+                        integer: control.integer || control.number_constraint.integer,
+                        ..control.number_constraint
+                    };
+                    self.move_typed_keyframes(
+                        target,
+                        path,
+                        &changes,
+                        "scalar timeline",
+                        commit,
+                        |val| {
+                            let stored = constraint.clamp_f32(val as f32);
+                            stored
+                                .is_finite()
+                                .then_some(stored)
+                                .ok_or_else(|| "invalid scalar keyframe value".into())
+                        },
+                    )
+                }
             };
         }
         let address = video_item_address(target)?;
@@ -465,6 +480,16 @@ impl InspectorController {
             "inspector-keyframe-add",
             false,
         )?;
+        if control.scalar_storage == ScalarStorage::Fraction {
+            return self.add_curve_kf::<TimelineFraction>(
+                target,
+                path,
+                time,
+                commit,
+                std::convert::identity,
+                |_| {},
+            );
+        }
         if control.scalar_storage == ScalarStorage::UnsignedInteger {
             let time = self.canonical_keyframe_time(scalar_item_address(target)?, time)?;
             return self.edit_json_timeline::<u32>(
@@ -599,6 +624,10 @@ impl InspectorController {
             "inspector-keyframe-delete",
             false,
         )?;
+        if control.scalar_storage == ScalarStorage::Fraction {
+            return self
+                .delete_discrete_kfs::<TimelineFraction>(target, path, times, false, None, commit);
+        }
         if control.scalar_storage == ScalarStorage::UnsignedInteger {
             return self.delete_discrete_kfs::<u32>(target, path, times, false, None, commit);
         }
@@ -681,17 +710,14 @@ impl InspectorController {
             false,
         )?;
         match control.kind {
-            ControlKind::LayeredNumber
-                if control.scalar_storage != ScalarStorage::UnsignedInteger =>
-            {
-                self.paste_kfs::<f32>(target, path, time, commit, |v, pasted| {
+            ControlKind::LayeredNumber if control.scalar_storage == ScalarStorage::Float => self
+                .paste_kfs::<f32>(target, path, time, commit, |v, pasted| {
                     if let TimelineBase::Keyframes(ks) = &mut v.base {
                         for k in ks.iter_mut().filter(|k| pasted.contains(&k.time)) {
                             k.value = control.number_constraint.clamp_f32(k.value);
                         }
                     }
-                })
-            }
+                }),
             ControlKind::LayeredDrawing => {
                 self.paste_kfs::<PaintDrawing>(target, path, time, commit, |v, pasted| {
                     if let TimelineBase::Keyframes(keys) = &mut v.base {

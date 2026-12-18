@@ -271,6 +271,78 @@ pub(crate) fn derivative_breakpoints(interpolation: Interpolation) -> &'static [
     }
 }
 
+const GAUSS_LEGENDRE_16: [(f64, f64); 8] = [
+    (0.09501250983763744, 0.18945061045506847),
+    (0.28160355077925892, 0.18260341504492361),
+    (0.45801677765722737, 0.16915651939500256),
+    (0.61787624440264377, 0.14959598881657682),
+    (0.75540440835500300, 0.12462897125553395),
+    (0.86563120238783176, 0.09515851168249290),
+    (0.94457502307323260, 0.06225352393864778),
+    (0.98940093499164994, 0.02715245941175406),
+];
+
+const BOUNCE_IN_OUT_INTEGRAL_SPLITS: [f64; 7] = [
+    BOUNCE_IN_FIRST * 0.5,
+    BOUNCE_IN_SECOND * 0.5,
+    BOUNCE_IN_THIRD * 0.5,
+    0.5,
+    (1.0 + BOUNCE_FIRST) * 0.5,
+    (1.0 + BOUNCE_SECOND) * 0.5,
+    (1.0 + BOUNCE_THIRD) * 0.5,
+];
+
+fn integral_splits(interpolation: Interpolation) -> &'static [f64] {
+    use Interpolation::*;
+    match interpolation {
+        QuadInOut | CubicInOut | QuartInOut | QuintInOut | ExpoInOut | CircInOut | BackInOut
+        | AnticipateOvershoot => &[0.5],
+        BounceInOut => &BOUNCE_IN_OUT_INTEGRAL_SPLITS,
+        ElasticIn | ElasticOut | ElasticInOut | Cycle => &[0.25, 0.5, 0.75],
+        Spring => &[SPRING_SETTLE_START],
+        other => derivative_breakpoints(other),
+    }
+}
+
+fn integrate_smooth(interpolation: Interpolation, lo: f64, hi: f64) -> f64 {
+    let half = 0.5 * (hi - lo);
+    let mid = 0.5 * (lo + hi);
+    let sum: f64 = GAUSS_LEGENDRE_16
+        .iter()
+        .map(|&(node, weight)| {
+            let offset = half * node;
+            weight * (value(interpolation, mid - offset) + value(interpolation, mid + offset))
+        })
+        .sum();
+    half * sum
+}
+
+pub(crate) fn integral(interpolation: Interpolation, from: f64, to: f64) -> f64 {
+    let a = from.clamp(0.0, 1.0);
+    let b = to.clamp(0.0, 1.0);
+    if a == b {
+        return 0.0;
+    }
+    let (lo, hi, sign) = if a < b { (a, b, 1.0) } else { (b, a, -1.0) };
+    let area = match interpolation {
+        Interpolation::Linear => 0.5 * (hi * hi - lo * lo),
+        Interpolation::Jump => 0.0,
+        Interpolation::Instant => hi - lo,
+        _ => {
+            let mut cursor = lo;
+            let mut total = 0.0;
+            for &split in integral_splits(interpolation) {
+                if split > cursor && split < hi {
+                    total += integrate_smooth(interpolation, cursor, split);
+                    cursor = split;
+                }
+            }
+            total + integrate_smooth(interpolation, cursor, hi)
+        }
+    };
+    sign * area
+}
+
 pub(crate) fn spring(time: f64, damping_ratio: f64) -> f64 {
     let phase = SPRING_FREQUENCY * time;
     let residual = if damping_ratio == 1.0 {

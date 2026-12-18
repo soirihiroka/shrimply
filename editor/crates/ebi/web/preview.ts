@@ -81,6 +81,7 @@ export function mountPreview(
   createPlayer: (canvas: HTMLCanvasElement) => Promise<Player>,
   refreshRate: Promise<number>,
   signal: AbortSignal,
+  initialPixelBudget = defaultPixelBudget,
 ) {
   const previewBox = panel.querySelector<HTMLElement>(".ebi-preview")!;
   let canvas = panel.querySelector<HTMLCanvasElement>("[data-preview]")!;
@@ -128,7 +129,7 @@ export function mountPreview(
   let dirtySize = true;
   let failed = false;
   let recovering = false;
-  let pixelBudget = defaultPixelBudget;
+  let pixelBudget = initialPixelBudget;
   let attemptedPixels = canvas.width * canvas.height;
   let onScreen = false;
   let preparing = false;
@@ -182,10 +183,15 @@ export function mountPreview(
     return player;
   }
 
+  const maxPreviewTextureDim = 4096;
   function backingSize() {
     const { width, height } = canvas.getBoundingClientRect();
-    const scale = inlinePixelScale(width, height, pixelBudget);
-    return [Math.floor(width * scale), Math.floor(height * scale)] as const;
+    if (width <= 0 || height <= 0) return [0, 0] as const;
+    const scale = Math.min(
+      inlinePixelScale(width, height, pixelBudget),
+      maxPreviewTextureDim / Math.max(width, height),
+    );
+    return [Math.round(width * scale), Math.round(height * scale)] as const;
   }
 
   type Page = { index: number; moving: boolean; started?: number };
@@ -419,6 +425,7 @@ export function mountPreview(
   }, { signal: activeSignal });
   previewBox.addEventListener("fullscreenchange", () => {
     fullscreen.ariaLabel = document.fullscreenElement === previewBox ? "Exit fullscreen" : "Fullscreen";
+    resize();
   }, { signal: activeSignal });
   previewBox.addEventListener("keydown", (event) => {
     if (!page || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
@@ -541,5 +548,20 @@ export function mountPreview(
     panel.removeAttribute("data-loading");
   }
 
-  return { prepareAnimation, show, stopLoading, dispose };
+  function present() {
+    if (page) {
+      page = { index: 0, moving: true };
+      updatePages();
+    } else if (!playback.hidden) {
+      seekTime = 0;
+      setPaused(false);
+    }
+    if (document.fullscreenEnabled && document.fullscreenElement !== previewBox) {
+      void previewBox.requestFullscreen().catch((error) => { status.textContent = describe(error); });
+    }
+    previewBox.focus({ preventScroll: true });
+    schedule();
+  }
+
+  return { prepareAnimation, show, stopLoading, present, dispose };
 }

@@ -1,7 +1,10 @@
 use crate::js_err;
+use ebi_core::code::Language;
 use ebi_editor::{surface::Editor, web};
+use ebi_lang::source::is_source_extension;
 use js_sys::Array;
 use nori_input::{PointerEvent, ScrollUnit};
+use std::path::Path;
 use wasm_bindgen::prelude::*;
 
 #[wasm_bindgen]
@@ -10,8 +13,23 @@ pub struct CodeEditor(pub(super) Editor);
 #[wasm_bindgen]
 impl CodeEditor {
     #[wasm_bindgen(constructor)]
-    pub fn new(source: String) -> Self {
-        Self(Editor::script(source))
+    pub fn new(source: String, path: Option<String>) -> Self {
+        let editor = match path.as_deref() {
+            None => Editor::script(source),
+            Some(path)
+                if Path::new(path)
+                    .extension()
+                    .and_then(|ext| ext.to_str())
+                    .is_some_and(is_source_extension) =>
+            {
+                Editor::script(source)
+            }
+            Some(path) => match Language::detect(path) {
+                Language::Ebi | Language::Auto => Editor::script(source),
+                language => Editor::external(source, language),
+            },
+        };
+        Self(editor)
     }
 
     #[wasm_bindgen(getter)]
@@ -65,6 +83,10 @@ impl CodeEditor {
             delta: [x, y].into(),
             unit: ScrollUnit::Pixel,
         })
+    }
+
+    pub fn text_cursor(&mut self, x: f32, y: f32) -> bool {
+        self.0.text_cursor([x, y].into())
     }
 
     pub fn clipboard(&mut self, event: web_sys::ClipboardEvent) {

@@ -3,7 +3,7 @@
 ## 편집기
 
 <span id="run-shrimply"></span><span id="create-a-project"></span><span id="open-a-project"></span>
-- [설치](editor/install.md): [Linux](editor/linux.md)에서는 Flatpak, [macOS](editor/macos.md)에서는 Homebrew, [Windows](editor/windows.md)에서는 WinGet, [Android](editor/android.md)에서는 Obtainium으로 설치하거나 [shrimply.pages.dev/editor](https://shrimply.pages.dev/editor/)에서 [웹](editor/web.md) 빌드를 실행하세요.
+- [설치](editor/install.md): [Linux](editor/linux.md)에서는 Flatpak, [macOS](editor/macos.md)에서는 Homebrew, [Windows](editor/windows.md)에서는 WinGet, [Android](editor/android.md)에서는 Obtainium으로 설치하거나 [shrimply.pages.dev/editor](https://shrimply.pages.dev/editor/)에서 실험적인 [웹](editor/web.md) 빌드를 체험해 보세요(실제 작업에는 권장하지 않음).
 - [작업 공간](editor/index.md): 미리 보기, 인스펙터, 미디어 빈, 컨텍스트 전환 스코프, 오디오 레벨 모니터링.
 - [미디어](editor/media.md): 지원 형식, MKV/WebM 리먹싱, Krita, Ebi, 3D 클립 및 자막.
 - <span id="build-a-timeline"></span>[타임라인](editor/timeline.md): 트랙, 도구 모음, 드래그 모드, 비트 스냅, 녹음 및 단축키 프리셋.

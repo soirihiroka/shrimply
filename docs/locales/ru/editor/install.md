@@ -1,8 +1,8 @@
 # Установка редактора
 
 Установите Shrimply через менеджер пакетов вашей платформы для получения
-автоматических обновлений или откройте [веб-редактор](https://shrimply.pages.dev/editor/)
-прямо в браузере:
+автоматических обновлений или попробуйте экспериментальный [веб-редактор](https://shrimply.pages.dev/editor/)
+в браузере (не рекомендуется для реальной работы):
 
 | Платформа | Установка или запуск | Требования | Бэкенд GPU и видео |
 | --- | --- | --- | --- |
@@ -10,4 +10,4 @@
 | [macOS](macos.md) | Homebrew или ZIP | macOS 15 или новее, Apple Silicon или Intel | Metal и VideoToolbox |
 | [Windows](windows.md) | WinGet | Windows 10 или новее (x86-64), GPU NVIDIA | Vulkan и NVDEC/NVENC |
 | [Android](android.md) | Obtainium | Android 13 или новее, 64-битный ARM (`arm64-v8a`) | Vulkan 1.1 и MediaCodec |
-| [Веб](web.md) | [shrimply.pages.dev/editor](https://shrimply.pages.dev/editor/) | Браузер с WebGPU и WebCodecs | WebGPU и WebCodecs |
+| [Веб (экспериментальный)](web.md) | [shrimply.pages.dev/editor](https://shrimply.pages.dev/editor/) | Браузер с WebGPU и WebCodecs | WebGPU и WebCodecs |

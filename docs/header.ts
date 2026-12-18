@@ -1,3 +1,5 @@
+import { closeDropdowns, initDropdowns } from "./dropdown";
+
 const localeStorageKey = "shrimply-docs-locale";
 
 function normalizeLocale(tag: string) {
@@ -42,7 +44,7 @@ function maybeRedirectLocale() {
   const saved = readStoredLocale();
   if (saved === "en") return;
   const links = new Map<string, HTMLAnchorElement>();
-  for (const link of document.querySelectorAll<HTMLAnchorElement>(".language-menu a[hreflang]")) {
+  for (const link of document.querySelectorAll<HTMLAnchorElement>(".language-picker a[hreflang]")) {
     links.set(link.getAttribute("hreflang")!, link);
   }
   let target = saved && links.has(saved) ? saved : undefined;
@@ -87,15 +89,9 @@ function closeExpanded() {
   expanded = undefined;
 }
 
-function closeLanguagePickers(except?: Node) {
-  for (const picker of document.querySelectorAll<HTMLDetailsElement>(".language-picker[open]")) {
-    if (!except || !picker.contains(except)) picker.open = false;
-  }
-}
-
 export function closeHeaderControls() {
   closeExpanded();
-  closeLanguagePickers();
+  closeDropdowns();
 }
 
 for (const toggle of [menu, searchToggle]) {
@@ -112,20 +108,21 @@ for (const toggle of [menu, searchToggle]) {
   });
 }
 
+initDropdowns();
+
 function dismissOutside(event: Event) {
   const target = event.target as Node;
-  const inPicker = target instanceof Element && Boolean(target.closest(".language-picker"));
-  if (expanded && (inPicker || (!header.contains(target) && !(expanded === menu && sidebar?.contains(target))))) {
+  const inDropdown = target instanceof Element && Boolean(target.closest(".adw-dropdown"));
+  if (expanded && (inDropdown || (!header.contains(target) && !(expanded === menu && sidebar?.contains(target))))) {
     closeExpanded();
   }
-  closeLanguagePickers(target);
 }
 
 document.addEventListener("focusin", dismissOutside);
 document.addEventListener("pointerdown", dismissOutside);
 document.addEventListener("click", (event) => {
   if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
-  const link = (event.target as Element | null)?.closest<HTMLAnchorElement>(".language-menu a");
+  const link = (event.target as Element | null)?.closest<HTMLAnchorElement>(".language-picker a");
   if (!link) return;
   const chosen = link.getAttribute("hreflang");
   if (chosen) writeStoredLocale(chosen);
@@ -137,14 +134,7 @@ document.addEventListener("click", (event) => {
   }
 });
 document.addEventListener("keydown", (event) => {
-  if (event.key !== "Escape") return;
-  const openPicker = document.querySelector<HTMLDetailsElement>(".language-picker[open]");
-  if (openPicker) {
-    openPicker.open = false;
-    openPicker.querySelector<HTMLElement>("summary")?.focus({ preventScroll: true });
-    return;
-  }
-  if (!expanded) return;
+  if (event.key !== "Escape" || !expanded) return;
   const toggle = expanded;
   closeExpanded();
   toggle.focus({ preventScroll: true });

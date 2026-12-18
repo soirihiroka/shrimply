@@ -386,6 +386,12 @@ pub(crate) struct Edit {
     property: Property,
 }
 
+fn is_fraction(control: &InspectorControl) -> bool {
+    control.kind == ControlKind::Fraction
+        || (control.kind == ControlKind::LayeredNumber
+            && control.scalar_storage == shrimply_inspector_core::ScalarStorage::Fraction)
+}
+
 pub(crate) fn selected(control: &InspectorControl) -> Option<usize> {
     control
         .values
@@ -405,7 +411,7 @@ pub(crate) fn value(control: &InspectorControl, axis: usize) -> std::borrow::Cow
     if control.kind.is_vector() {
         return (&control.components[axis]).into();
     }
-    if control.kind == ControlKind::Fraction {
+    if is_fraction(control) {
         let [n, d] = control.components.as_slice() else {
             panic!("fraction needs exact components")
         };
@@ -518,7 +524,7 @@ impl Property {
     ) -> Result<[panko_core::Fraction; 3], String> {
         let control = &self.control;
         let target = &self.target;
-        if control.kind == ControlKind::Fraction {
+        if is_fraction(control) {
             let spec = config(control);
             let value = number::clamped_value(next, spec.minimum, spec.maximum);
             inspector.set_basic_control_fraction(target, control, value)?;
@@ -579,7 +585,7 @@ impl Edit {
             value - spec.drag_step
         };
         let next = number::clamped_value(next, spec.minimum, spec.maximum);
-        let text = if control.kind == ControlKind::Fraction {
+        let text = if is_fraction(control) {
             next.to_string()
         } else {
             number::format_value(&spec, next)

@@ -3,7 +3,7 @@
 ## Editor
 
 <span id="run-shrimply"></span><span id="create-a-project"></span><span id="open-a-project"></span>
-- [Instalación](editor/install.md): instala con Flatpak en [Linux](editor/linux.md), Homebrew en [macOS](editor/macos.md), WinGet en [Windows](editor/windows.md), Obtainium en [Android](editor/android.md), o abre la versión [Web](editor/web.md) en [shrimply.pages.dev/editor](https://shrimply.pages.dev/editor/).
+- [Instalación](editor/install.md): instala con Flatpak en [Linux](editor/linux.md), Homebrew en [macOS](editor/macos.md), WinGet en [Windows](editor/windows.md), Obtainium en [Android](editor/android.md), o prueba la versión experimental [Web](editor/web.md) en [shrimply.pages.dev/editor](https://shrimply.pages.dev/editor/) (no recomendada para trabajo real).
 - [Espacio de trabajo](editor/index.md): vista previa, Inspector, Bandeja de medios, visores sensibles al contexto y monitorización de niveles de audio.
 - [Medios](editor/media.md): formatos compatibles, remuxing de MKV/WebM, clips de Krita, Ebi y 3D, y subtítulos.
 - <span id="build-a-timeline"></span>[Línea de tiempo](editor/timeline.md): pistas, barra de herramientas, modos de arrastre, ajuste al pulso, grabación y perfiles de atajos.

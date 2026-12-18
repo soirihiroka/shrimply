@@ -11,6 +11,7 @@ use wasm_bindgen_futures::JsFuture;
 
 const ENTRY: &str = "main.ebi";
 const ASYNC_PREPARE_BUDGET: usize = 128;
+const MAX_ZIP_ENTRIES: usize = 512;
 
 #[wasm_bindgen]
 pub fn load_editor_font() -> js_sys::Promise {
@@ -67,18 +68,45 @@ impl Evaluator {
         })
     }
 
+    pub fn set_file(&mut self, path: &str, bytes: &[u8]) -> Result<(), JsError> {
+        let path = normalize_local_path(path)?;
+        self.sources.invalidate_local(&path);
+        self.sources.local.files.insert(path, bytes.to_vec());
+        Ok(())
+    }
+
+    pub fn remove_file(&mut self, path: &str) -> Result<(), JsError> {
+        let path = normalize_local_path(path)?;
+        self.sources.invalidate_local(&path);
+        self.sources.local.files.remove(&path);
+        Ok(())
+    }
+
+    pub fn clear_files(&mut self) {
+        self.sources.clear_local();
+    }
+
     pub async fn evaluate(
         &mut self,
         source: String,
         overrides: &str,
     ) -> Result<Evaluation, JsValue> {
-        let overrides: BTreeMap<String, Json> = serde_json::from_str(overrides)
-            .map_err(|e| JsError::new(&format!("Invalid reflected input JSON: {e}")))?;
         self.sources
             .local
             .files
             .insert(ENTRY.into(), source.into_bytes());
-        let prepared = self.prepare_async(ENTRY, &overrides).await?;
+        self.evaluate_entry(ENTRY, overrides).await
+    }
+
+    pub async fn evaluate_entry(
+        &mut self,
+        entry: &str,
+        overrides: &str,
+    ) -> Result<Evaluation, JsValue> {
+        let entry = normalize_local_path(entry)?;
+        let overrides: BTreeMap<String, Json> = serde_json::from_str(overrides)
+            .map_err(|e| JsError::new(&format!("Invalid reflected input JSON: {e}")))?;
+        let prepared = self.prepare_async(&entry, &overrides).await?;
         let result = (!matches!(prepared.result, Value::Unit | Value::Animation(_)))
             .then(|| inspect::inspect(&prepared.result, self.engine.limits.data));
         let inputs: Vec<_> = prepared
@@ -153,7 +181,7 @@ impl Evaluator {
                     JsFuture::from(fonts::font(font)).await?;
                     continue;
                 }
-                return result.map_err(|d| self.diagnostic(path, d));
+                return result.map_err(|d| self.diagnostic(d));
             }
             for video in videos {
                 track_resource(
@@ -182,11 +210,11 @@ impl Evaluator {
         Err(JsError::new("Ebi preparation exceeded its asynchronous resource budget").into())
     }
 
-    fn diagnostic(&self, path: &str, diagnostic: Diagnostic) -> JsValue {
+    fn diagnostic(&self, diagnostic: Diagnostic) -> JsValue {
         let error: JsValue = JsError::new(&diagnostic.to_string()).into();
         let _ = js_sys::Reflect::set(&error, &"code".into(), &diagnostic.code.into());
-        if diagnostic.source == path
-            && let Some(bytes) = self.sources.local.files.get(path)
+        let _ = js_sys::Reflect::set(&error, &"source".into(), &diagnostic.source.as_str().into());
+        if let Some(bytes) = self.sources.local.files.get(diagnostic.source.as_str())
             && let Ok(source) = std::str::from_utf8(bytes)
             && diagnostic.span.end <= source.len()
         {
@@ -203,6 +231,111 @@ impl Evaluator {
 fn track_resource(seen: &mut BTreeSet<String>, key: &str, message: &str) -> Result<(), JsError> {
     if seen.len() >= fonts::RESOURCE_CACHE_ENTRIES || !seen.insert(key.to_owned()) {
         return Err(JsError::new(message));
+    }
+    Ok(())
+}
+
+#[wasm_bindgen]
+pub fn export_zip(entries: js_sys::Array) -> Result<Vec<u8>, JsError> {
+    use std::io::{Cursor, Write};
+    use wasm_bindgen::JsCast;
+    use zip::{CompressionMethod, ZipWriter, write::SimpleFileOptions};
+
+    let mut files = BTreeMap::new();
+    for item in entries.iter() {
+        let pair: js_sys::Array = item
+            .dyn_into()
+            .map_err(|_| JsError::new("ZIP entry must be a [path, bytes] pair"))?;
+        let raw_path = pair
+            .get(0)
+            .as_string()
+            .ok_or_else(|| JsError::new("ZIP entry path must be a string"))?;
+        let path = normalize_local_path(&raw_path)?;
+        let bytes = js_sys::Uint8Array::new(&pair.get(1)).to_vec();
+        files.insert(path, bytes);
+    }
+    check_path_collisions(&files)?;
+    let mut writer = ZipWriter::new(Cursor::new(Vec::new()));
+    let options = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
+    for (path, bytes) in &files {
+        writer.start_file(path, options).map_err(js_err)?;
+        writer.write_all(bytes).map_err(js_err)?;
+    }
+    Ok(writer.finish().map_err(js_err)?.into_inner())
+}
+
+#[wasm_bindgen]
+pub fn import_zip(bytes: &[u8]) -> Result<js_sys::Array, JsError> {
+    use std::io::{Cursor, Read};
+
+    let mut archive = zip::ZipArchive::new(Cursor::new(bytes)).map_err(js_err)?;
+    if archive.len() > MAX_ZIP_ENTRIES {
+        return Err(JsError::new("ZIP archive contains too many entries"));
+    }
+    let mut files = BTreeMap::new();
+    let mut total = 0usize;
+    let limit = ebi_data::Limits::default().max_bytes;
+    for index in 0..archive.len() {
+        let mut entry = archive.by_index(index).map_err(js_err)?;
+        if entry.is_dir() {
+            continue;
+        }
+        let path = normalize_local_path(&entry.name().map_err(js_err)?)?;
+        if path.starts_with("__MACOSX/") || path.ends_with("/.DS_Store") || path == ".DS_Store" {
+            continue;
+        }
+        let remaining = limit
+            .checked_sub(total)
+            .ok_or_else(|| JsError::new("ZIP archive exceeds its byte budget"))?;
+        let mut content = Vec::new();
+        entry
+            .by_ref()
+            .take(remaining as u64 + 1)
+            .read_to_end(&mut content)
+            .map_err(js_err)?;
+        if content.len() > remaining {
+            return Err(JsError::new("ZIP archive exceeds its byte budget"));
+        }
+        total += content.len();
+        files.insert(path, content);
+    }
+    if files.is_empty() {
+        return Err(JsError::new("ZIP archive contains no files"));
+    }
+    check_path_collisions(&files)?;
+    let out = js_sys::Array::new();
+    for (path, content) in files {
+        let pair = js_sys::Array::of2(
+            &JsValue::from_str(&path),
+            &js_sys::Uint8Array::from(content.as_slice()).into(),
+        );
+        out.push(&pair);
+    }
+    Ok(out)
+}
+
+fn normalize_local_path(path: &str) -> Result<String, JsError> {
+    let cleaned = path.replace('\\', "/");
+    let normalized = ebi_runtime::ebi_lang::source::resolve("", cleaned.trim_start_matches('/'))
+        .map_err(js_err)?;
+    if normalized.is_empty() {
+        return Err(JsError::new("File path cannot be empty"));
+    }
+    Ok(normalized)
+}
+
+fn check_path_collisions(files: &BTreeMap<String, Vec<u8>>) -> Result<(), JsError> {
+    let mut previous: Option<&str> = None;
+    for path in files.keys() {
+        if let Some(prev) = previous
+            && path.starts_with(prev)
+            && path.as_bytes().get(prev.len()) == Some(&b'/')
+        {
+            return Err(js_err(format_args!(
+                "File path '{prev}' conflicts with directory in '{path}'"
+            )));
+        }
+        previous = Some(path.as_str());
     }
     Ok(())
 }

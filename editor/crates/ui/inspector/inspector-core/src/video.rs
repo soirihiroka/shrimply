@@ -87,7 +87,7 @@ impl InspectorController {
         let mut updated = Cow::Borrowed(item);
         let (mut fractions_changed, mut speed_changed) = (false, false);
         for &(path, value) in &reset.fractions {
-            if playback::set_fraction(updated.to_mut(), path, value)? {
+            if playback::set_fraction(updated.to_mut(), path, value, None, true)? {
                 fractions_changed = true;
                 speed_changed |= path == "/playback_speed";
             }
@@ -280,11 +280,13 @@ impl InspectorController {
             return Err("video edit has no commit name".into());
         }
         let address = crate::timeline::video_item_address(target)?;
+        let playhead = shrimply_editor_state::player_state::current_time(&self.player_state);
         let mut project = self.project.borrow_mut();
+        let keyframe_time = project.keyframe_time(address, playhead);
         let item = project
             .video_item_mut(address)
             .ok_or("video item is no longer available")?;
-        if !playback::set_fraction(item, path, value)? {
+        if !playback::set_fraction(item, path, value, keyframe_time, false)? {
             return Ok(());
         }
         let duration = (path == "/playback_speed").then(|| project.duration());

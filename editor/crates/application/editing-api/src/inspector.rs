@@ -201,13 +201,33 @@ impl Target {
             Self::Clip(item) => {
                 if tts_field(&root, path) {
                     set_tts_input(item, project, path, &root)
-                } else if matches!(path, "/playback_speed" | "/repeat_strategy") {
-                    let mut req = SetClipPropertiesRequest::for_address(item.clone());
-                    if path == "/playback_speed" {
-                        req.playback_speed = Some(decode_ref(field)?);
-                    } else {
-                        req.repeat_strategy = Some(decode_ref(field)?);
+                } else if path == "/playback_speed" {
+                    let mut speed: shrimply_project_document::project::PlaybackSpeed =
+                        shrimply_property_model::timeline_value::deserialize_timeline_value(field)
+                            .map_err(crate::text)?;
+                    if speed.expression.as_ref().is_some_and(|e| e.enabled) {
+                        return Err("playback_speed does not support expressions".into());
                     }
+                    let valid = match &mut speed.base {
+                        shrimply_property_model::timeline_value::TimelineBase::Const(v) => {
+                            panko_core::fraction_is_finite(v.0)
+                        }
+                        shrimply_property_model::timeline_value::TimelineBase::Keyframes(kfs) => {
+                            kfs.sort_by_key(|k| k.time);
+                            kfs.iter()
+                                .all(|k| panko_core::fraction_is_finite(k.value.0))
+                        }
+                    };
+                    if !valid {
+                        return Err("playback_speed must be finite".into());
+                    }
+                    let mut root = root;
+                    *root.pointer_mut(path).expect("edited playback_speed") =
+                        crate::to_json(speed)?;
+                    item.replace(project, root)
+                } else if path == "/repeat_strategy" {
+                    let mut req = SetClipPropertiesRequest::for_address(item.clone());
+                    req.repeat_strategy = Some(decode_ref(field)?);
                     crate::edit::set_properties(project, &req).map(|_| ())
                 } else if path == "/frame_rate_limit" {
                     let limit: Option<ClipFrameRate> = decode_ref(field)?;

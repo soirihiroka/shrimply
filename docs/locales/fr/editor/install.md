@@ -1,8 +1,8 @@
 # Installation de l’éditeur
 
 Installez Shrimply via le gestionnaire de paquets de votre plateforme pour
-bénéficier des mises à jour automatiques, ou ouvrez l’[éditeur web](https://shrimply.pages.dev/editor/)
-directement dans votre navigateur :
+bénéficier des mises à jour automatiques, ou essayez l’[éditeur web](https://shrimply.pages.dev/editor/)
+expérimental dans votre navigateur (non recommandé pour un travail réel) :
 
 | Plateforme | Installer ou ouvrir | Configuration requise | Moteur GPU et vidéo |
 | --- | --- | --- | --- |
@@ -10,4 +10,4 @@ directement dans votre navigateur :
 | [macOS](macos.md) | Homebrew ou ZIP | macOS 15 ou ultérieur, Apple Silicon ou Intel | Metal et VideoToolbox |
 | [Windows](windows.md) | WinGet | Windows 10 ou ultérieur (x86-64), GPU NVIDIA | Vulkan et NVDEC/NVENC |
 | [Android](android.md) | Obtainium | Android 13 ou ultérieur, ARM 64 bits (`arm64-v8a`) | Vulkan 1.1 et MediaCodec |
-| [Web](web.md) | [shrimply.pages.dev/editor](https://shrimply.pages.dev/editor/) | Navigateur compatible WebGPU et WebCodecs | WebGPU et WebCodecs |
+| [Web (Expérimental)](web.md) | [shrimply.pages.dev/editor](https://shrimply.pages.dev/editor/) | Navigateur compatible WebGPU et WebCodecs | WebGPU et WebCodecs |

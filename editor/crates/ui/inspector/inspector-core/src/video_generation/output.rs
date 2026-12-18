@@ -161,15 +161,8 @@ impl InspectorController {
             let mut audio = previous_audio
                 .unwrap_or_else(|| AudioItem::builder(start, end).group_id(Some(group)).build());
             audio.start = start;
-            audio.end = end;
-            audio.time_offset = Time::ZERO;
-            audio.source_duration = source_duration;
-            audio.playback_speed = default_playback_speed();
-            audio.repeat_strategy = RepeatStrategy::Hold;
             audio.group_id = Some(group);
-            audio.source = AudioSource::Media;
-            audio.track_id = 0;
-            audio.file = generated.path().into();
+            apply_generated_audio_media(&mut audio, end, source_duration, generated.path());
             let inserted = if let Some(track_id) = audio_track {
                 candidate.insert_item(
                     &TrackAddress::Audio {
@@ -192,7 +185,10 @@ impl InspectorController {
         item.end = end;
         item.time_offset = Time::ZERO;
         item.source_duration = source_duration;
-        item.playback_speed = default_playback_speed();
+        item.playback_speed
+            .set_const(shrimply_property_model::timeline_value::TimelineFraction(
+                default_playback_speed(),
+            ));
         item.playback_fps = result.frame_rate;
         item.repeat_strategy = RepeatStrategy::Hold;
         if !had_output {
@@ -266,14 +262,7 @@ impl InspectorController {
         let item = candidate
             .audio_item_mut(address)
             .expect("validated generated audio item");
-        item.end = end;
-        item.time_offset = Time::ZERO;
-        item.source_duration = source_duration;
-        item.playback_speed = default_playback_speed();
-        item.repeat_strategy = RepeatStrategy::Hold;
-        item.source = AudioSource::Media;
-        item.track_id = 0;
-        item.file = generated.path().into();
+        apply_generated_audio_media(item, end, source_duration, generated.path());
         shrimply_project_document::project::commit_edit_checked(&candidate, "generate-audio")?;
         generated.keep();
         let duration = candidate.duration();
@@ -288,4 +277,23 @@ impl InspectorController {
         });
         Ok(())
     }
+}
+
+fn apply_generated_audio_media(
+    item: &mut AudioItem,
+    end: Time,
+    source_duration: Time,
+    path: &std::path::Path,
+) {
+    item.end = end;
+    item.time_offset = Time::ZERO;
+    item.source_duration = source_duration;
+    item.playback_speed
+        .set_const(shrimply_property_model::timeline_value::TimelineFraction(
+            default_playback_speed(),
+        ));
+    item.repeat_strategy = RepeatStrategy::Hold;
+    item.source = AudioSource::Media;
+    item.track_id = 0;
+    item.file = path.into();
 }

@@ -1,5 +1,7 @@
 import { createComponent, escape, renderToString, ssr } from "@solidjs/web";
 import { posix } from "node:path";
+import { previewMarkup, webglWarningMarkup } from "../editor/crates/ebi/web/playground-markup";
+import type { StudioTemplate } from "./ebi-studio-templates";
 import { highlightCode } from "./highlight";
 import { defaultLocale, localeInfo, localePrefix, locales, messages, type LocaleCode } from "./locales";
 import { children, pageTree, sections } from "./navigation";
@@ -41,12 +43,12 @@ const hostedDocsUrl = (path: string) => "/docs/" + path;
 const attr = (text: string) => escape(text, true);
 const template = (strings: TemplateStringsArray, ...nodes: unknown[]) => ssr([...strings], ...nodes);
 
-async function icon(path: string) {
+async function cleanSvg(path: string) {
   let svg = (await Bun.file(new URL(path, import.meta.url)).text())
     .replace(/^<\?xml[^>]*>\s*/, "")
     .replace(/<metadata[\s\S]*?<\/metadata>\s*/g, "")
     .replace(/<defs\b[^>]*>\s*<\/defs>\s*/g, "");
-  svg = svg
+  return svg
     .replace(/\s+id="([^"]*)"/g, (match, id: string) => (id && svg.includes(`#${id}`) ? match : ""))
     .replace(/<svg\b([^>]*)>/, (tag, attrs: string) => {
       if (/(?:^|\s)viewBox=/.test(attrs)) return tag;
@@ -54,7 +56,21 @@ async function icon(path: string) {
       const height = attrs.match(/(?:^|\s)height="([\d.]+)(?:px)?"/)?.[1];
       return width && height ? `<svg viewBox="0 0 ${width} ${height}"${attrs}>` : tag;
     });
-  return ssr(`<span class="icon" aria-hidden="true">${svg}</span>`);
+}
+
+async function icon(path: string) {
+  return ssr(`<span class="icon" aria-hidden="true">${await cleanSvg(path)}</span>`);
+}
+
+async function adwaitaSymbol(id: string, path: string) {
+  const svg = await cleanSvg(path);
+  const viewBox = svg.match(/viewBox="([^"]+)"/)?.[1] ?? "0 0 16 16";
+  const inner = svg
+    .replace(/^<svg\b[^>]*>/, "")
+    .replace(/<\/svg>\s*$/, "")
+    .replace(/(?<![:\w-])fill="(?!none)[^"]*"/g, 'fill="currentColor"')
+    .replace(/(?<![:\w-])stroke="(?!none)[^"]*"/g, 'stroke="currentColor"');
+  return `<symbol id="${id}" viewBox="${viewBox}">${inner}</symbol>`;
 }
 
 const adwaita = "../external/adwaita-icon-theme/Adwaita/symbolic/";
@@ -63,6 +79,7 @@ const [
   chevron, magnifier, pencil, appIcon, sidebarIcon, sourceIcon, installIcon, docsIcon, discussionIcon, translateIcon,
   openIcon, ebiIcon, integrationsIcon, importIcon, collabIcon, computeIcon, rawIcon, playIcon,
   camera3dIcon, sttIcon, ttsIcon, ocrIcon, videoGenIcon, audioGenIcon, cliIcon,
+  newFileIcon, openFileIcon, panDownIcon, checkIcon, exportIcon,
 ] = await Promise.all([
   icon(adwaita + "ui/pan-end-symbolic.svg"),
   icon(adwaita + "actions/system-search-symbolic.svg"),
@@ -89,7 +106,25 @@ const [
   icon(iconDevelopmentKit + "clapper.svg"),
   icon(iconDevelopmentKit + "music-note.svg"),
   icon(adwaita + "legacy/utilities-terminal-symbolic.svg"),
+  icon(adwaita + "actions/document-new-symbolic.svg"),
+  icon(adwaita + "actions/document-open-symbolic.svg"),
+  icon(adwaita + "ui/pan-down-symbolic.svg"),
+  icon(adwaita + "actions/object-select-symbolic.svg"),
+  icon(iconDevelopmentKit + "export.svg"),
 ]);
+
+const studioIconSprite = ssr(`<svg hidden aria-hidden="true">${(await Promise.all([
+  adwaitaSymbol("adw-pan-end", adwaita + "ui/pan-end-symbolic.svg"),
+  adwaitaSymbol("adw-folder", adwaita + "places/folder-symbolic.svg"),
+  adwaitaSymbol("adw-code", iconDevelopmentKit + "code.svg"),
+  adwaitaSymbol("adw-text-file", adwaita + "mimetypes/text-x-generic-symbolic.svg"),
+  adwaitaSymbol("adw-image-file", adwaita + "mimetypes/image-x-generic-symbolic.svg"),
+  adwaitaSymbol("adw-video-file", adwaita + "mimetypes/video-x-generic-symbolic.svg"),
+  adwaitaSymbol("adw-play", adwaita + "actions/media-playback-start-symbolic.svg"),
+  adwaitaSymbol("adw-edit", adwaita + "actions/document-edit-symbolic.svg"),
+  adwaitaSymbol("adw-trash", adwaita + "places/user-trash-symbolic.svg"),
+  adwaitaSymbol("adw-close", adwaita + "ui/window-close-symbolic.svg"),
+])).join("")}</svg>`);
 
 const fossVennArt = ssr(`<svg class="bento-open-art" aria-hidden="true" xmlns="http://www.w3.org/2000/svg" viewBox="88 0 184 184" preserveAspectRatio="xMidYMid meet"><defs><pattern id="foss-hatch" width="5" height="5" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><rect width="5" height="5" fill="#57e389"/><line x1="0" y1="0" x2="0" y2="5" stroke="#26a269" stroke-opacity=".35" stroke-width="2"/></pattern><pattern id="foss-dots" width="5.5" height="5.5" patternUnits="userSpaceOnUse"><rect width="5.5" height="5.5" fill="#f8e45c"/><circle cx="2.75" cy="2.75" r="1.2" fill="#e5a50a" fill-opacity=".55"/></pattern></defs><rect x="-600" y="-200" width="780" height="584" fill="url(#foss-hatch)"/><rect x="180" y="-200" width="780" height="584" fill="url(#foss-dots)"/><circle cx="180" cy="92" r="104" fill="#18181c"/><g fill="#ffffff" font-family="var(--font-mono)" font-size="17" font-weight="900"><text x="0" y="0" transform="translate(114.23 60.33) rotate(-64.29)" text-anchor="middle" dominant-baseline="central">F</text><text x="0" y="0" transform="translate(122.93 46.49) rotate(-51.43)" text-anchor="middle" dominant-baseline="central">R</text><text x="0" y="0" transform="translate(134.49 34.93) rotate(-38.57)" text-anchor="middle" dominant-baseline="central">E</text><text x="0" y="0" transform="translate(148.33 26.23) rotate(-25.71)" text-anchor="middle" dominant-baseline="central">E</text><text x="0" y="0" transform="translate(180.00 19.00) rotate(0.00)" text-anchor="middle" dominant-baseline="central">&amp;</text><text x="0" y="0" transform="translate(211.67 26.23) rotate(25.71)" text-anchor="middle" dominant-baseline="central">O</text><text x="0" y="0" transform="translate(225.51 34.93) rotate(38.57)" text-anchor="middle" dominant-baseline="central">P</text><text x="0" y="0" transform="translate(237.07 46.49) rotate(51.43)" text-anchor="middle" dominant-baseline="central">E</text><text x="0" y="0" transform="translate(245.77 60.33) rotate(64.29)" text-anchor="middle" dominant-baseline="central">N</text><text x="0" y="0" fill-opacity=".45" transform="translate(253.00 92.00) rotate(90.00)" text-anchor="middle" dominant-baseline="central">·</text><text x="0" y="0" transform="translate(245.77 123.67) rotate(115.71)" text-anchor="middle" dominant-baseline="central">F</text><text x="0" y="0" transform="translate(237.07 137.51) rotate(128.57)" text-anchor="middle" dominant-baseline="central">R</text><text x="0" y="0" transform="translate(225.51 149.07) rotate(141.43)" text-anchor="middle" dominant-baseline="central">E</text><text x="0" y="0" transform="translate(211.67 157.77) rotate(154.29)" text-anchor="middle" dominant-baseline="central">E</text><text x="0" y="0" transform="translate(180.00 165.00) rotate(180.00)" text-anchor="middle" dominant-baseline="central">&amp;</text><text x="0" y="0" transform="translate(148.33 157.77) rotate(205.71)" text-anchor="middle" dominant-baseline="central">O</text><text x="0" y="0" transform="translate(134.49 149.07) rotate(218.57)" text-anchor="middle" dominant-baseline="central">P</text><text x="0" y="0" transform="translate(122.93 137.51) rotate(231.43)" text-anchor="middle" dominant-baseline="central">E</text><text x="0" y="0" transform="translate(114.23 123.67) rotate(244.29)" text-anchor="middle" dominant-baseline="central">N</text><text x="0" y="0" fill-opacity=".45" transform="translate(107.00 92.00) rotate(270.00)" text-anchor="middle" dominant-baseline="central">·</text></g><g class="bento-open-shrimp"><path d="M12 18H78C99 18 116 37 116 60C116 83 100 102 80 102C91 102 99 92 99 81C99 69 91 61 80 61H48C28 61 12 42 12 18Z M12 77L80 102H34C21 102 12 92 12 77Z M48 77H59C71 77 80 88 80 102Z M38 34A4.5 4.5 0 1 0 29 34A4.5 4.5 0 1 0 38 34Z" fill="#ffa348" fill-rule="evenodd" transform="translate(180 92) scale(.54) translate(-64 -60)"/></g></svg>`);
 const aiSymbolicBg = ssr(`<svg class="bento-bg" aria-hidden="true" xmlns="http://www.w3.org/2000/svg"><defs><pattern id="ai-symbolic-pattern" width="216" height="144" patternUnits="userSpaceOnUse" patternTransform="rotate(-22)"><g fill="currentColor" fill-rule="evenodd"><g transform="translate(6 18) scale(1.25)"><path d="M19.245 5.364c1.322 1.36 1.877 3.216 2.11 5.817.622 0 1.2.135 1.592.654l.73.964c.21.278.323.61.323.955v2.62c0 .339-.173.669-.453.868C20.239 19.602 16.157 21.5 12 21.5c-4.6 0-9.205-2.583-11.547-4.258-.28-.2-.452-.53-.453-.868v-2.62c0-.345.113-.679.321-.956l.73-.963c.392-.517.974-.654 1.593-.654l.029-.297c.25-2.446.81-4.213 2.082-5.52 2.461-2.54 5.71-2.851 7.146-2.864h.198c1.436.013 4.685.323 7.146 2.864zm-7.244 4.328c-.284 0-.613.016-.962.05-.123.447-.305.85-.57 1.108-1.05 1.023-2.316 1.18-2.994 1.18-.638 0-1.306-.13-1.851-.464-.516.165-1.012.403-1.044.996a65.882 65.882 0 00-.063 2.884l-.002.48c-.002.563-.005 1.126-.013 1.69.002.326.204.63.51.765 2.482 1.102 4.83 1.657 6.99 1.657 2.156 0 4.504-.555 6.985-1.657a.854.854 0 00.51-.766c.03-1.682.006-3.372-.076-5.053-.031-.596-.528-.83-1.046-.996-.546.333-1.212.464-1.85.464-.677 0-1.942-.157-2.993-1.18-.266-.258-.447-.661-.57-1.108-.32-.032-.64-.049-.96-.05zm-2.525 4.013c.539 0 .976.426.976.95v1.753c0 .525-.437.95-.976.95a.964.964 0 01-.976-.95v-1.752c0-.525.437-.951.976-.951zm5 0c.539 0 .976.426.976.95v1.753c0 .525-.437.95-.976.95a.964.964 0 01-.976-.95v-1.752c0-.525.437-.951.976-.951zM7.635 5.087c-1.05.102-1.935.438-2.385.906-.975 1.037-.765 3.668-.21 4.224.405.394 1.17.657 1.995.657h.09c.649-.013 1.785-.176 2.73-1.11.435-.41.705-1.433.675-2.47-.03-.834-.27-1.52-.63-1.813-.39-.336-1.275-.482-2.265-.394zm6.465.394c-.36.292-.6.98-.63 1.813-.03 1.037.24 2.06.675 2.47.968.957 2.136 1.104 2.776 1.11h.044c.825 0 1.59-.263 1.995-.657.555-.556.765-3.187-.21-4.224-.45-.468-1.335-.804-2.385-.906-.99-.088-1.875.058-2.265.394zM12 7.615c-.24 0-.525.015-.84.044.03.16.045.336.06.526l-.001.159a2.94 2.94 0 01-.014.25c.225-.022.425-.027.612-.028h.366c.187 0 .387.006.612.028-.015-.146-.015-.277-.015-.409.015-.19.03-.365.06-.526a9.29 9.29 0 00-.84-.044z"/></g><g transform="translate(78 18) scale(1.25)"><path d="M19.713 2.825h-5.907c0-.251-.066-.503-.196-.728L12.819.728A1.46 1.46 0 0 0 11.559 0h-1.58c-.52 0-1 .275-1.26.728l-2.42 4.19a1.45 1.45 0 0 0 0 1.453l.791 1.37c.26.448.74.727 1.26.727h11.36c.52 0 1-.275 1.26-.728l.79-1.37a1.45 1.45 0 0 0 0-1.451l-.79-1.37a1.46 1.46 0 0 0-1.26-.728zM.195 9.905l2.951 5.115a1.46 1.46 0 0 0-.531.531l-.791 1.37a1.45 1.45 0 0 0 0 1.452l.79 1.37c.26.448.74.727 1.26.727h4.84c.52 0 1-.275 1.26-.728l.79-1.37a1.45 1.45 0 0 0 0-1.451L5.086 7.083a1.46 1.46 0 0 0-1.26-.728h-1.58c-.52 0-1 .276-1.26.728l-.79 1.37a1.45 1.45 0 0 0 0 1.452m15.888 13.367 2.951-5.115c.217.125.469.196.728.196h1.582c.52 0 1-.275 1.26-.728l.79-1.37a1.45 1.45 0 0 0 0-1.451l-2.42-4.191a1.46 1.46 0 0 0-1.259-.728h-1.582c-.52 0-1 .276-1.259.728l-5.678 9.838a1.45 1.45 0 0 0 0 1.452l.79 1.37c.26.448.74.727 1.26.727h1.582c.52 0 1-.275 1.26-.728z"/></g><g transform="translate(150 18) scale(1.25)"><path d="M11.995 20.216a1.892 1.892 0 100 3.785 1.892 1.892 0 000-3.785zm0 2.806a.927.927 0 11.927-.914.914.914 0 01-.927.914z"/><path clip-rule="evenodd" d="M21.687 14.144c.237.038.452.16.605.344a.978.978 0 01-.18 1.3l-8.24 6.082a1.892 1.892 0 00-1.147-1.508l8.28-6.08a.991.991 0 01.682-.138z"/><path clip-rule="evenodd" d="M10.122 21.842l-8.217-6.066a.952.952 0 01-.206-1.287.978.978 0 011.287-.206l8.28 6.08a1.893 1.893 0 00-1.144 1.479z"/><path d="M4.273 4.475a.978.978 0 01-.965-.965V1.09a.978.978 0 111.943 0v2.42a.978.978 0 01-.978.965zM4.247 13.034a.978.978 0 100-1.956.978.978 0 000 1.956zM4.247 10.19a.978.978 0 100-1.956.978.978 0 000 1.956zM4.247 7.332a.978.978 0 100-1.956.978.978 0 000 1.956z"/><path d="M19.718 7.307a.978.978 0 01-.965-.979v-2.42a.965.965 0 011.93 0v2.42a.964.964 0 01-.965.979zM19.743 13.047a.978.978 0 100-1.956.978.978 0 000 1.956zM19.743 10.151a.978.978 0 100-1.956.978.978 0 000 1.956zM19.743 2.068a.978.978 0 100-1.956.978.978 0 000 1.956z"/><path d="M11.995 15.917a.978.978 0 01-.965-.965v-2.459a.978.978 0 011.943 0v2.433a.976.976 0 01-.978.991zM11.995 18.762a.978.978 0 100-1.956.978.978 0 000 1.956zM11.995 10.64a.978.978 0 100-1.956.978.978 0 000 1.956zM11.995 7.783a.978.978 0 100-1.956.978.978 0 000 1.956z"/><path d="M15.856 10.177a.978.978 0 01-.965-.965v-2.42a.977.977 0 011.702-.763.979.979 0 01.241.763v2.42a.978.978 0 01-.978.965zM15.869 4.913a.978.978 0 100-1.956.978.978 0 000 1.956zM15.869 15.853a.978.978 0 100-1.956.978.978 0 000 1.956zM15.869 12.996a.978.978 0 100-1.956.978.978 0 000 1.956z"/><path d="M8.121 15.853a.978.978 0 100-1.956.978.978 0 000 1.956zM8.121 7.783a.978.978 0 100-1.956.978.978 0 000 1.956zM8.121 4.913a.978.978 0 100-1.957.978.978 0 000 1.957zM8.134 12.996a.978.978 0 01-.978-.94V9.611a.965.965 0 011.93 0v2.445a.966.966 0 01-.952.94z"/></g><g transform="translate(42 90) scale(1.25)"><path d="M16.278 2c1.156 0 2.093.927 2.093 2.07v12.501a.74.74 0 00.744.709.74.74 0 00.743-.709V9.099a2.06 2.06 0 012.071-2.049A2.06 2.06 0 0124 9.1v6.561a.649.649 0 01-.652.645.649.649 0 01-.653-.645V9.1a.762.762 0 00-.766-.758.762.762 0 00-.766.758v7.472a2.037 2.037 0 01-2.048 2.026 2.037 2.037 0 01-2.048-2.026v-12.5a.785.785 0 00-.788-.753.785.785 0 00-.789.752l-.001 15.904A2.037 2.037 0 0113.441 22a2.037 2.037 0 01-2.048-2.026V18.04c0-.356.292-.645.652-.645.36 0 .652.289.652.645v1.934c0 .263.142.506.372.638.23.131.514.131.744 0a.734.734 0 00.372-.638V4.07c0-1.143.937-2.07 2.093-2.07zm-5.674 0c1.156 0 2.093.927 2.093 2.07v11.523a.648.648 0 01-.652.645.648.648 0 01-.652-.645V4.07a.785.785 0 00-.789-.78.785.785 0 00-.789.78v14.013a2.06 2.06 0 01-2.07 2.048 2.06 2.06 0 01-2.071-2.048V9.1a.762.762 0 00-.766-.758.762.762 0 00-.766.758v3.8a2.06 2.06 0 01-2.071 2.049A2.06 2.06 0 010 12.9v-1.378c0-.357.292-.646.652-.646.36 0 .653.29.653.646V12.9c0 .418.343.757.766.757s.766-.339.766-.757V9.099a2.06 2.06 0 012.07-2.048 2.06 2.06 0 012.071 2.048v8.984c0 .419.343.758.767.758.423 0 .766-.339.766-.758V4.07c0-1.143.937-2.07 2.093-2.07z"/></g><g transform="translate(114 90) scale(1.25)"><path d="M6.897 4c1.915 0 3.516.932 5.43 3.376l.282-.373c.19-.246.383-.484.58-.71l.313-.35C14.588 4.788 15.792 4 17.225 4c1.273 0 2.469.557 3.491 1.516l.218.213c1.73 1.765 2.917 4.71 3.053 8.026l.011.392.002.25c0 1.501-.28 2.759-.818 3.7l-.14.23-.108.153c-.301.42-.664.758-1.086 1.009l-.265.142-.087.04a3.493 3.493 0 01-.302.118 4.117 4.117 0 01-1.33.208c-.524 0-.996-.067-1.438-.215-.614-.204-1.163-.56-1.726-1.116l-.227-.235c-.753-.812-1.534-1.976-2.493-3.586l-1.43-2.41-.544-.895-1.766 3.13-.343.592C7.597 19.156 6.227 20 4.356 20c-1.21 0-2.205-.42-2.936-1.182l-.168-.184c-.484-.573-.837-1.311-1.043-2.189l-.067-.32a8.69 8.69 0 01-.136-1.288L0 14.468c.002-.745.06-1.49.174-2.23l.1-.573c.298-1.53.828-2.958 1.536-4.157l.209-.34c1.177-1.83 2.789-3.053 4.615-3.16L6.897 4zm-.033 2.615l-.201.01c-.83.083-1.606.673-2.252 1.577l-.138.199-.01.018c-.67 1.017-1.185 2.378-1.456 3.845l-.004.022a12.591 12.591 0 00-.207 2.254l.002.188c.004.18.017.36.04.54l.043.291c.092.503.257.908.486 1.208l.117.137c.303.323.698.492 1.17.492 1.1 0 1.796-.676 3.696-3.641l2.175-3.4.454-.701-.139-.198C9.11 7.3 8.084 6.616 6.864 6.616zm10.196-.552l-.176.007c-.635.048-1.223.359-1.82.933l-.196.198c-.439.462-.887 1.064-1.367 1.807l.266.398c.18.274.362.56.55.858l.293.475 1.396 2.335.695 1.114c.583.926 1.03 1.6 1.408 2.082l.213.262c.282.326.529.54.777.673l.102.05c.227.1.457.138.718.138.176.002.35-.023.518-.073.338-.104.61-.32.813-.637l.095-.163.077-.162c.194-.459.29-1.06.29-1.785l-.006-.449c-.08-2.871-.938-5.372-2.2-6.798l-.176-.189c-.67-.683-1.444-1.074-2.27-1.074z"/></g><g transform="translate(186 90) scale(1.25)"><path d="M10.212 8.976V7.62c.127-.01.256-.017.388-.021 3.596-.117 5.957 3.184 5.957 3.184s-2.548 3.647-5.282 3.647a3.227 3.227 0 01-1.063-.175v-4.109c1.4.174 1.681.812 2.523 2.258l1.873-1.627a4.905 4.905 0 00-3.67-1.846 6.594 6.594 0 00-.729.044m0-4.476v2.025c.13-.01.259-.019.388-.024 5.002-.174 8.261 4.226 8.261 4.226s-3.743 4.69-7.643 4.69c-.338 0-.675-.031-1.007-.092v1.25c.278.038.558.057.838.057 3.629 0 6.253-1.91 8.794-4.169.421.347 2.146 1.193 2.501 1.564-2.416 2.083-8.048 3.763-11.24 3.763-.308 0-.603-.02-.894-.048V19.5H24v-15H10.21zm0 9.756v1.068c-3.356-.616-4.287-4.21-4.287-4.21a7.173 7.173 0 014.287-2.138v1.172h-.005a3.182 3.182 0 00-2.502 1.178s.615 2.276 2.507 2.931m-5.961-3.3c1.436-1.935 3.604-3.148 5.961-3.336V6.523C5.81 6.887 2 10.723 2 10.723s2.158 6.427 8.21 7.015v-1.166C5.77 16 4.25 10.958 4.25 10.958h-.002z"/></g></g></pattern></defs><rect width="100%" height="100%" fill="url(#ai-symbolic-pattern)"/></svg>`);
@@ -149,17 +184,42 @@ function installCommand(command: string, language = "bash") {
   return template`<pre><code class="language-${language}">${ssr(highlightCode(command, language))}</code></pre>`;
 }
 
+function AdwDropdown({
+  className,
+  toggleClassName,
+  ariaLabel,
+  title,
+  dataAttr,
+  summary,
+  children,
+}: {
+  className?: string;
+  toggleClassName?: string;
+  ariaLabel?: string;
+  title?: string;
+  dataAttr?: string;
+  summary: ReturnType<typeof template> | ReturnType<typeof ssr>;
+  children: ReturnType<typeof template>;
+}) {
+  return template`<details class="adw-dropdown${className ? " " + className : ""}"${dataAttr ? " " + dataAttr : ""}>
+    <summary class="adw-dropdown-toggle${toggleClassName ? " " + toggleClassName : ""}"${ariaLabel ? ` aria-label="${attr(ariaLabel)}"` : ""}${title ? ` title="${attr(title)}"` : ""}>${summary}</summary>
+    <div class="adw-popover">${children}</div>
+  </details>`;
+}
+
 function LanguagePicker({ locale, localeUrl, label }: {
   locale: LocaleCode;
   localeUrl: (code: LocaleCode) => string;
   label: string;
 }) {
-  return template`<details class="language-picker">
-    <summary class="language-toggle" aria-label="${attr(label)}" title="${attr(label)}">${translateIcon}</summary>
-    <ul class="language-menu">
-      ${locales.map((item) => template`<li><a href="${attr(localeUrl(item.code))}" hreflang="${item.code}" lang="${item.code}"${item.code === locale ? ' aria-current="true"' : ""}><bdi dir="${item.dir}">${escape(item.name)}</bdi></a></li>`)}
-    </ul>
-  </details>`;
+  return createComponent(AdwDropdown, {
+    className: "language-picker",
+    toggleClassName: "language-toggle",
+    ariaLabel: label,
+    title: label,
+    summary: translateIcon,
+    children: template`${locales.map((item) => template`<a href="${attr(localeUrl(item.code))}" hreflang="${item.code}" lang="${item.code}"${item.code === locale ? ' aria-current="true"' : ""}><bdi dir="${item.dir}">${escape(item.name)}</bdi>${checkIcon}</a>`)}`,
+  });
 }
 
 function SiteHeader({ locale, docsUrl, languagePicker }: {
@@ -627,4 +687,98 @@ export function renderPage(page: Page) {
 
 export function renderLanding(installation: Installation & { locale: LocaleCode }) {
   return render(() => createComponent(Landing, installation));
+}
+
+function EbiStudio({ templatesJson }: { templatesJson: string }) {
+  const studioAsset = (path: string) => "../docs/" + path;
+  return createComponent(SiteDocument, {
+    locale: defaultLocale,
+    title: "Ebi Editor · Shrimply",
+    assetUrl: studioAsset,
+    head: template`<meta name="description" content="Online Ebi animation and presentation editor with a virtual file system, live WebGPU/WebGL preview, and ZIP export.">
+  <link rel="stylesheet" href="${attr(studioAsset("_ebi/playground.css"))}">
+  <link rel="stylesheet" href="${attr(studioAsset("_static/ebi-studio.css"))}">
+  <script defer src="${attr(studioAsset("_static/ebi-studio.js"))}"></script>`,
+    children: template`${studioIconSprite}<div class="ebi-studio">
+    <header class="studio-header">
+      <button class="studio-btn ghost icon-only" type="button" data-toggle-files aria-label="Toggle files sidebar" aria-expanded="true" title="Toggle files">${sidebarIcon}</button>
+      <span class="studio-title">Ebi</span>
+      <div class="studio-spacer"></div>
+      <div class="studio-controls">
+        ${createComponent(AdwDropdown, {
+          toggleClassName: "studio-btn ghost",
+          title: "Load starter template",
+          dataAttr: "data-template-menu",
+          summary: template`<span>Starter</span>${panDownIcon}`,
+          children: template`<button type="button" data-template-option="presentation"><span>Presentation</span></button>
+            <button type="button" data-template-option="animation"><span>Animation</span></button>
+            <button type="button" data-template-option="data"><span>Data &amp; Modules</span></button>`,
+        })}
+        ${createComponent(AdwDropdown, {
+          toggleClassName: "studio-btn ghost",
+          title: "Aspect ratio",
+          dataAttr: "data-aspect-menu",
+          summary: template`<span data-aspect-label>16:9</span>${panDownIcon}`,
+          children: template`<button type="button" aria-pressed="true" data-aspect-option="16:9"><span>16:9</span>${checkIcon}</button>
+            <button type="button" aria-pressed="false" data-aspect-option="4:3"><span>4:3</span>${checkIcon}</button>
+            <button type="button" aria-pressed="false" data-aspect-option="1:1"><span>1:1</span>${checkIcon}</button>
+            <button type="button" aria-pressed="false" data-aspect-option="3:4"><span>3:4</span>${checkIcon}</button>
+            <button type="button" aria-pressed="false" data-aspect-option="9:16"><span>9:16</span>${checkIcon}</button>`,
+        })}
+        <button class="studio-btn ghost icon-only" type="button" data-present aria-label="Start presentation" title="Start presentation" disabled>${playIcon}</button>
+        <button class="studio-btn ghost icon-only" type="button" data-import-zip aria-label="Import ZIP" title="Import ZIP" disabled>${importIcon}</button>
+        <button class="studio-btn ghost icon-only" type="button" data-export-zip aria-label="Export ZIP" title="Export ZIP" disabled>${exportIcon}</button>
+      </div>
+      <input type="file" accept=".zip,application/zip" data-import-zip-input hidden>
+      <input type="file" multiple data-upload-input hidden>
+    </header>
+    <div class="studio-workspace">
+      <section class="studio-left" aria-label="Project files and code editor">
+        <aside class="studio-files" aria-label="Files">
+          <div class="studio-pane-head">
+            <h2>Files</h2>
+            <button class="studio-btn ghost icon-only" type="button" data-new-file aria-label="New file" title="New file">${newFileIcon}</button>
+            <button class="studio-btn ghost icon-only" type="button" data-upload-files aria-label="Upload files" title="Upload files">${openFileIcon}</button>
+          </div>
+          <div class="studio-tree" data-file-tree role="tree" aria-label="Project files"></div>
+          <a class="studio-btn ghost studio-docs-link" href="${attr(studioAsset("ebi/quickstart.html"))}">${docsIcon}<span>Docs</span></a>
+        </aside>
+        <div class="studio-editor-col">
+          <div class="studio-file-bar">
+            <div class="studio-tabs" data-tab-bar role="tablist" aria-label="Open files"></div>
+            <button class="studio-btn ghost icon-only" type="button" data-set-entry aria-label="Set as entry" title="Set as entry" hidden>${playIcon}</button>
+          </div>
+          <div class="studio-editor-host">
+            <div class="ebi-widget">
+              <div class="ebi-editor">
+                <canvas tabindex="0" role="textbox" aria-label="Source" aria-multiline="true" inert></canvas>
+                <div class="ebi-hover" role="tooltip" hidden></div>
+                <div class="ebi-editor-actions">${ssr(webglWarningMarkup())}</div>
+              </div>
+            </div>
+            <div class="studio-binary" data-binary-pane hidden></div>
+          </div>
+          <output class="studio-status" data-studio-status role="status"></output>
+        </div>
+      </section>
+      <div class="studio-splitter" role="separator" aria-orientation="vertical" aria-label="Resize editor and preview"></div>
+      <section class="studio-right ebi-widget" aria-label="Live preview">
+        <div class="studio-preview-wrap">
+          <div class="ebi-preview-slot" data-loading>${ssr(previewMarkup())}</div>
+        </div>
+        <section class="ebi-reflection" aria-label="Inputs" hidden>
+          <header><h3>Inputs</h3><button type="button" disabled>Reset</button></header>
+          <div class="ebi-input-list"></div>
+        </section>
+      </section>
+    </div>
+    <div class="studio-toast" data-studio-toast role="status" aria-live="polite" hidden></div>
+    <script type="application/json" id="studio-templates">${ssr(templatesJson)}</script>
+  </div>`,
+  });
+}
+
+export function renderEbiStudio(templates: Record<string, StudioTemplate>) {
+  const templatesJson = JSON.stringify(templates).replaceAll("<", "\\u003c");
+  return render(() => createComponent(EbiStudio, { templatesJson }));
 }

@@ -318,8 +318,12 @@ impl Scene {
         let mut first = None;
         for address in &self.context.selected {
             let speed = match project.item(address) {
-                Some(ItemRef::Video(i)) => i.playback_speed,
-                Some(ItemRef::Audio(i)) => i.playback_speed,
+                Some(ItemRef::Video(i)) => {
+                    project::playback_speed_at(&i.playback_speed, i.animation_time_offset)
+                }
+                Some(ItemRef::Audio(i)) => {
+                    project::playback_speed_at(&i.playback_speed, Time::ZERO)
+                }
                 _ => continue,
             };
             first.get_or_insert(speed);
@@ -348,8 +352,9 @@ impl Scene {
                 Some(ItemMut::Audio(i)) => &mut i.playback_speed,
                 _ => return Err("A clip was removed while the speed dialog was open".into()),
             };
-            changed |= *current != speed;
-            *current = speed;
+            changed |= current.set_const(
+                shrimply_property_model::timeline_value::TimelineFraction(speed),
+            );
         }
         if changed {
             self.commit_context_edit(edited, "selected-item-speed", None)?;

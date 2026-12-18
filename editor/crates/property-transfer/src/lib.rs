@@ -211,7 +211,7 @@ fn replace_video_properties(source: &VideoItem, target: &mut VideoItem) {
     clone_fields!(source => target; visibility, compositing);
 
     if supports_speed(source) && supports_speed(target) {
-        target.playback_speed = source.playback_speed;
+        target.playback_speed = source.playback_speed.clone();
     }
     target.frame_rate_limit = Some(ClipFrameRate(source.frame_rate_limit()));
 
@@ -257,7 +257,8 @@ fn replace_video_properties(source: &VideoItem, target: &mut VideoItem) {
 }
 
 fn replace_audio_properties(source: &AudioItem, target: &mut AudioItem) {
-    copy_fields!(source => target; enabled, playback_speed, repeat_strategy, speed_method);
+    copy_fields!(source => target; enabled, repeat_strategy, speed_method);
+    target.playback_speed = source.playback_speed.clone();
     if matches!(&source.source, AudioSource::Media | AudioSource::Tts(_))
         && matches!(&target.source, AudioSource::Media | AudioSource::Tts(_))
     {

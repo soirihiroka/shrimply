@@ -228,6 +228,7 @@ fn item_natural_end_edges(project: &Project, item: &ItemRef<'_>) -> Vec<Time> {
                 item.start,
                 item.end,
                 item.time_offset,
+                Time::ZERO,
             );
             (
                 item.start,
@@ -253,8 +254,9 @@ fn item_natural_span(project: &Project, item: &ItemRef<'_>) -> Option<(Time, Tim
         ItemRef::Audio(item) => media_real_span(
             item.start,
             item.time_offset,
+            Time::ZERO,
             item.source_duration,
-            item.playback_speed,
+            &item.playback_speed,
             item.repeat_strategy,
         ),
         ItemRef::Comment(_) | ItemRef::Caption(_) => None,

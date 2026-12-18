@@ -887,74 +887,83 @@ impl InspectorController {
         let refresh = matches!(path, "/content/shape")
             .then(|| crate::refresh::target_change(target, None, true))
             .or_else(|| crate::refresh::audio_path_change(target, path, kind));
-        self.edit_project_if_changed(target, kind, false, refresh, commit, |project| {
-            let mut root =
-                target_value(project, target).ok_or("inspector target is no longer available")?;
-            let base = root
-                .pointer_mut(path)
-                .and_then(|t| t.get_mut("base"))
-                .and_then(Value::as_object_mut)
-                .ok_or_else(|| {
-                    format!("inspector timeline value is no longer available: {path}")
-                })?;
-            let changed = if let Some(keyframes) =
-                base.get_mut("keyframes").and_then(Value::as_array_mut)
-            {
-                let InspectorTarget::Item(address) = target else {
-                    return Err("keyframes require an item inspector target".into());
-                };
-                let position = player_snapshot(&self.player_state).position;
-                let local_time = project
-                    .keyframe_time(address, position)
-                    .ok_or("the current item time is not available")?;
-                let frame_step = crate::keyframe_model::project_frame_step(project, Some(address));
-                let mut found = None;
-                for (i, kf) in keyframes.iter().enumerate() {
-                    let t: Time = serde_json::from_value(
-                        kf.get("time")
-                            .cloned()
-                            .ok_or("inspector keyframe time is missing")?,
-                    )
-                    .map_err(|e| format!("inspector keyframe time is invalid: {e}"))?;
-                    if crate::keyframe_model::same_frame(t, local_time, frame_step) {
-                        found = Some((i, t));
-                        break;
+        self.edit_project_if_changed(
+            target,
+            kind,
+            duration_path(path),
+            refresh,
+            commit,
+            |project| {
+                let mut root = target_value(project, target)
+                    .ok_or("inspector target is no longer available")?;
+                let base = root
+                    .pointer_mut(path)
+                    .and_then(|t| t.get_mut("base"))
+                    .and_then(Value::as_object_mut)
+                    .ok_or_else(|| {
+                        format!("inspector timeline value is no longer available: {path}")
+                    })?;
+                let changed = if let Some(keyframes) =
+                    base.get_mut("keyframes").and_then(Value::as_array_mut)
+                {
+                    let InspectorTarget::Item(address) = target else {
+                        return Err("keyframes require an item inspector target".into());
+                    };
+                    let position = player_snapshot(&self.player_state).position;
+                    let local_time = project
+                        .keyframe_time(address, position)
+                        .ok_or("the current item time is not available")?;
+                    let frame_step =
+                        crate::keyframe_model::project_frame_step(project, Some(address));
+                    let mut found = None;
+                    for (i, kf) in keyframes.iter().enumerate() {
+                        let t: Time = serde_json::from_value(
+                            kf.get("time")
+                                .cloned()
+                                .ok_or("inspector keyframe time is missing")?,
+                        )
+                        .map_err(|e| format!("inspector keyframe time is invalid: {e}"))?;
+                        if crate::keyframe_model::same_frame(t, local_time, frame_step) {
+                            found = Some((i, t));
+                            break;
+                        }
                     }
-                }
-                if let Some((i, old_time)) = found {
-                    let kf = keyframes[i]
-                        .as_object_mut()
-                        .ok_or("inspector keyframe is invalid")?;
-                    let changed = kf.get("value") != Some(&replacement) || old_time != local_time;
-                    kf.insert("value".into(), replacement);
-                    kf.insert("time".into(), crate::present::json(&local_time));
-                    crate::keyframe_model::sort_json_keyframes(keyframes)?;
-                    changed
+                    if let Some((i, old_time)) = found {
+                        let kf = keyframes[i]
+                            .as_object_mut()
+                            .ok_or("inspector keyframe is invalid")?;
+                        let changed =
+                            kf.get("value") != Some(&replacement) || old_time != local_time;
+                        kf.insert("value".into(), replacement);
+                        kf.insert("time".into(), crate::present::json(&local_time));
+                        crate::keyframe_model::sort_json_keyframes(keyframes)?;
+                        changed
+                    } else {
+                        keyframes.push(serde_json::json!({
+                            "id": uuid::Uuid::new_v4(), "time": local_time,
+                            "value": replacement, "interpolation_to_next": Interpolation::default(),
+                        }));
+                        crate::keyframe_model::sort_json_keyframes(keyframes)?;
+                        true
+                    }
                 } else {
-                    keyframes.push(serde_json::json!({
-                        "id": uuid::Uuid::new_v4(), "time": local_time,
-                        "value": replacement, "interpolation_to_next": Interpolation::default(),
-                    }));
-                    crate::keyframe_model::sort_json_keyframes(keyframes)?;
-                    true
+                    let current = base
+                        .get_mut("const")
+                        .ok_or("inspector timeline constant is invalid")?;
+                    let changed = *current != replacement;
+                    if changed {
+                        *current = replacement;
+                    }
+                    changed
+                };
+                if !changed {
+                    return Ok(false);
                 }
-            } else {
-                let current = base
-                    .get_mut("const")
-                    .ok_or("inspector timeline constant is invalid")?;
-                let changed = *current != replacement;
-                if changed {
-                    *current = replacement;
-                }
-                changed
-            };
-            if !changed {
-                return Ok(false);
-            }
-            bump_paint_revision(project, target, &mut root)?;
-            replace_target(project, target, root)?;
-            Ok(true)
-        })
+                bump_paint_revision(project, target, &mut root)?;
+                replace_target(project, target, root)?;
+                Ok(true)
+            },
+        )
     }
 
     pub fn apply_project_settings(

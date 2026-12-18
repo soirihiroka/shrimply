@@ -302,7 +302,7 @@ impl<'a> Converter<'a> {
         }
         item.time_offset = time_offset;
         item.source_duration = source_duration;
-        item.playback_speed = source.speed;
+        item.playback_speed = source.speed.into();
         item.track_id = source.video_track_id;
         item.file = source.path.into();
         item.source_width = source.width;

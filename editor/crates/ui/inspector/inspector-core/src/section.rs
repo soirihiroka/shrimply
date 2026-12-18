@@ -85,6 +85,7 @@ pub enum ScalarStorage {
     #[default]
     Float,
     UnsignedInteger,
+    Fraction,
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -451,6 +452,7 @@ pub struct InspectorControl {
     pub option_icons: Vec<String>,
     pub search_terms: Vec<String>,
     pub layered: LayeredState,
+    pub supports_expression: bool,
     pub automatic: Option<bool>,
     pub lock: bool,
     pub with_alpha: bool,
@@ -506,6 +508,7 @@ impl InspectorControl {
             width_characters: 8,
             with_alpha: true,
             store_multiplier: 1.0,
+            supports_expression: true,
             action_sensitive: true,
             ..Self::default()
         }
@@ -568,6 +571,7 @@ impl InspectorControl {
         read_only(editable = false),
         lock(lock = true),
         without_alpha(with_alpha = false),
+        without_expression(supports_expression = false),
     }
 
     pub fn accepted_range(mut self, minimum: f64, maximum: f64) -> Self {
@@ -597,6 +601,11 @@ impl InspectorControl {
     pub fn unsigned_integer_timeline(mut self) -> Self {
         self.scalar_storage = ScalarStorage::UnsignedInteger;
         self.integer()
+    }
+
+    pub fn fraction_timeline(mut self) -> Self {
+        self.scalar_storage = ScalarStorage::Fraction;
+        self
     }
 
     pub fn width_characters(mut self, width: i32) -> Self {

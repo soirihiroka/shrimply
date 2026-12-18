@@ -122,6 +122,8 @@ macro_rules! dispatch_layered {
         }
         if $control.scalar_storage == ScalarStorage::UnsignedInteger {
             go!(u32)
+        } else if $control.scalar_storage == ScalarStorage::Fraction {
+            go!(shrimply_property_model::timeline_value::TimelineFraction)
         } else {
             match $control.kind {
                 ControlKind::LayeredNumber => go!(f32),

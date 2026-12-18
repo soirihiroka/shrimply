@@ -334,14 +334,9 @@ impl Scene {
                         Some(project::ItemMut::Video(item))
                             if item.start <= local_pos
                                 && local_pos < item.end
-                                && !project::playback_speed_is_zero(item.playback_speed) =>
+                                && !project::playback_speed_is_const_zero(&item.playback_speed) =>
                         {
-                            let at = items::shifted_media_source_offset(
-                                item.time_offset,
-                                item.start,
-                                local_pos,
-                                item.playback_speed,
-                            );
+                            let at = project::video_unwrapped_source_time(item, local_pos);
                             item.markers
                                 .push(project::ClipMarker::new(at, String::new()));
                             added_clip_marker = true;
@@ -349,14 +344,9 @@ impl Scene {
                         Some(project::ItemMut::Audio(item))
                             if item.start <= local_pos
                                 && local_pos < item.end
-                                && !project::playback_speed_is_zero(item.playback_speed) =>
+                                && !project::playback_speed_is_const_zero(&item.playback_speed) =>
                         {
-                            let at = items::shifted_media_source_offset(
-                                item.time_offset,
-                                item.start,
-                                local_pos,
-                                item.playback_speed,
-                            );
+                            let at = project::audio_unwrapped_source_time(item, local_pos);
                             item.markers
                                 .push(project::ClipMarker::new(at, String::new()));
                             added_clip_marker = true;

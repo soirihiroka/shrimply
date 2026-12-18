@@ -3,7 +3,7 @@
 ## Редактор
 
 <span id="run-shrimply"></span><span id="create-a-project"></span><span id="open-a-project"></span>
-- [Установка](editor/install.md): установите через Flatpak в [Linux](editor/linux.md), Homebrew в [macOS](editor/macos.md), WinGet в [Windows](editor/windows.md), Obtainium на [Android](editor/android.md) или запустите [веб-версию](editor/web.md) на [shrimply.pages.dev/editor](https://shrimply.pages.dev/editor/).
+- [Установка](editor/install.md): установите через Flatpak в [Linux](editor/linux.md), Homebrew в [macOS](editor/macos.md), WinGet в [Windows](editor/windows.md), Obtainium на [Android](editor/android.md) или попробуйте экспериментальную [веб-версию](editor/web.md) на [shrimply.pages.dev/editor](https://shrimply.pages.dev/editor/) (не рекомендуется для реальной работы).
 - [Рабочая область](editor/index.md): предпросмотр, Инспектор, Библиотека медиа, контекстные видеоскопы и мониторинг уровней звука.
 - [Медиа](editor/media.md): поддерживаемые форматы, ремуксинг MKV/WebM, клипы Krita, Ebi и 3D, а также субтитры.
 - <span id="build-a-timeline"></span>[Таймлайн](editor/timeline.md): дорожки, панель инструментов, режимы перетаскивания, привязка к ритму, запись и наборы горячих клавиш.

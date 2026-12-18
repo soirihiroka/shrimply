@@ -488,6 +488,13 @@ pub(crate) fn clip_sort_key(address: &ClipAddress) -> (u8, Vec<Uuid>, Uuid, Uuid
     )
 }
 
+fn playback_speed_value(speed: &shrimply_project_document::project::PlaybackSpeed) -> Value {
+    match shrimply_project_document::project::playback_speed_const(speed) {
+        Some(value) => json!(exact(value)),
+        None => json!(speed),
+    }
+}
+
 fn exact(value: Fraction) -> ExactFraction {
     ExactFraction {
         numerator: fraction_numerator(value),
@@ -734,7 +741,7 @@ fn push_presentation<'a>(
                 kind,
                 file_label(i.source_path(), kind),
                 json!({
-                    "playback_speed": exact(i.playback_speed),
+                    "playback_speed": playback_speed_value(&i.playback_speed),
                     "repeat_strategy": i.repeat_strategy,
                     "content": kind,
                 }),
@@ -748,7 +755,7 @@ fn push_presentation<'a>(
                 json!({
                     "enabled": i.enabled,
                     "gain": i.gains().next_back(),
-                    "playback_speed": exact(i.playback_speed),
+                    "playback_speed": playback_speed_value(&i.playback_speed),
                     "repeat_strategy": i.repeat_strategy,
                 }),
             )

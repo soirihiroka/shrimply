@@ -3,7 +3,7 @@
 ## עורך
 
 <span id="run-shrimply"></span><span id="create-a-project"></span><span id="open-a-project"></span>
-- [התקנה](editor/install.md): התקנה עם Flatpak ב-[Linux](editor/linux.md), Homebrew ב-[macOS](editor/macos.md), WinGet ב-[Windows](editor/windows.md), Obtainium ב-[Android](editor/android.md), או הפעלת גרסת ה-[Web](editor/web.md) בכתובת [shrimply.pages.dev/editor](https://shrimply.pages.dev/editor/).
+- [התקנה](editor/install.md): התקנה עם Flatpak ב-[Linux](editor/linux.md), Homebrew ב-[macOS](editor/macos.md), WinGet ב-[Windows](editor/windows.md), Obtainium ב-[Android](editor/android.md), או התנסות בגרסת ה-[Web](editor/web.md) הניסיונית בכתובת [shrimply.pages.dev/editor](https://shrimply.pages.dev/editor/) (לא מומלץ לעבודה ממשית).
 - [סביבת העבודה](editor/index.md): תצוגה מקדימה, מפקח (Inspector), סל המדיה, מוניטורי סקופ תלויי-הקשר וניטור עוצמות שמע.
 - [מדיה](editor/media.md): פורמטים נתמכים, רימוקס MKV/WebM, קליפים של Krita, Ebi ותלת-ממד, וכתוביות.
 - <span id="build-a-timeline"></span>[ציר זמן](editor/timeline.md): רצועות, סרגל כלים, מצבי גרירה, הצמדה לקצב, הקלטה וקבוצות קיצורי דרך.

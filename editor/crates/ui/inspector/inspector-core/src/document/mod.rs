@@ -388,8 +388,8 @@ impl crate::InspectorController {
                         .parse::<f64>()
                         .map_err(|_| format!("invalid numeric inspector value: {value}"))?,
                 );
-                let json =
-                    if control.scalar_storage == crate::section::ScalarStorage::UnsignedInteger {
+                let json = match control.scalar_storage {
+                    crate::section::ScalarStorage::UnsignedInteger => {
                         if !stored.is_finite()
                             || stored.fract() != 0.0
                             || !(0.0..=f64::from(u32::MAX)).contains(&stored)
@@ -397,11 +397,22 @@ impl crate::InspectorController {
                             return Err("invalid unsigned integer timeline value".into());
                         }
                         Value::from(stored as u32)
-                    } else {
-                        serde_json::Number::from_f64(stored)
-                            .map(Value::Number)
-                            .ok_or("timeline value must be finite")?
-                    };
+                    }
+                    crate::section::ScalarStorage::Fraction => {
+                        if !stored.is_finite() {
+                            return Err("timeline value must be finite".into());
+                        }
+                        let f = shrimply_property_model::timeline_value::bounded_fraction_from_f64(
+                            stored,
+                        );
+                        crate::present::json(
+                            &shrimply_property_model::timeline_value::TimelineFraction(f),
+                        )
+                    }
+                    crate::section::ScalarStorage::Float => serde_json::Number::from_f64(stored)
+                        .map(Value::Number)
+                        .ok_or("timeline value must be finite")?,
+                };
                 self.set_timeline_base_with_commit(
                     target,
                     &control.path,
@@ -630,11 +641,26 @@ impl crate::InspectorController {
         {
             return r;
         }
+        if !panko_core::fraction_is_finite(value) {
+            return Err("inspector fraction must be finite".into());
+        }
         if (matches!(target, InspectorTarget::Item(ItemAddress::Video { .. }))
             || control.path.starts_with(crate::signals::INPUT))
             && !control.commit_name.is_empty()
         {
             self.set_video_fraction(target, &control.path, value, &control.commit_name)
+        } else if control.kind == ControlKind::LayeredNumber
+            && control.scalar_storage == crate::section::ScalarStorage::Fraction
+        {
+            let replacement = crate::present::json(
+                &shrimply_property_model::timeline_value::TimelineFraction(value),
+            );
+            self.set_timeline_base_with_commit(
+                target,
+                &control.path,
+                replacement,
+                control_commit(control),
+            )
         } else {
             self.set_fraction(target, &control.path, value)
         }
@@ -825,21 +851,28 @@ impl crate::InspectorController {
                 .timeline_time_to_sequence(&address.track(), playhead)
                 .map(|t| t.snapped(step))
                 .ok_or("Playhead is outside this sequence")?;
-            let (start, end, offset, speed) = match project.item(address) {
+            let (start, end, speed, is_video) = match project.item(address) {
                 Some(shrimply_project_document::project::ItemRef::Video(item)) => {
-                    (item.start, item.end, item.time_offset, item.playback_speed)
+                    (item.start, item.end, &item.playback_speed, true)
                 }
                 Some(shrimply_project_document::project::ItemRef::Audio(item)) => {
-                    (item.start, item.end, item.time_offset, item.playback_speed)
+                    (item.start, item.end, &item.playback_speed, false)
                 }
                 _ => return Err("Clip markers require a video or audio clip".into()),
             };
-            if shrimply_project_document::project::playback_speed_is_zero(speed) {
+            if shrimply_project_document::project::playback_speed_is_const_zero(speed) {
                 return Err("Cannot add a clip marker to a frozen clip".into());
             }
-            let max_pos = end.saturating_sub(step).max(start);
-            let clamped = local.clamp(start, max_pos);
-            shrimply_timeline_edit::edit::shifted_media_source_offset(offset, start, clamped, speed)
+            let clamped = local.clamp(start, end.saturating_sub(step).max(start));
+            match (is_video, project.item(address)) {
+                (true, Some(shrimply_project_document::project::ItemRef::Video(item))) => {
+                    shrimply_project_document::project::video_unwrapped_source_time(item, clamped)
+                }
+                (false, Some(shrimply_project_document::project::ItemRef::Audio(item))) => {
+                    shrimply_project_document::project::audio_unwrapped_source_time(item, clamped)
+                }
+                _ => unreachable!("validated clip item"),
+            }
         };
         self.edit_clip_markers(target, Some("add-clip-marker"), |markers| {
             markers.push(shrimply_project_document::project::ClipMarker::new(
@@ -1194,6 +1227,11 @@ impl crate::InspectorController {
                     if had_comp_mask {
                         clone.compositing.alpha_mask = Some(Default::default());
                     }
+                    clone.playback_speed.set_const(
+                        shrimply_property_model::timeline_value::TimelineFraction(
+                            shrimply_project_document::project::default_playback_speed(),
+                        ),
+                    );
                     clone.sample_method = Default::default();
                     clone.visibility =
                         shrimply_property_model::timeline_value::TimelineValue::new_const(
@@ -1243,6 +1281,11 @@ impl crate::InspectorController {
                 }
                 Some(ItemRef::Audio(item)) => {
                     let mut clone = item.clone();
+                    clone.playback_speed.set_const(
+                        shrimply_property_model::timeline_value::TimelineFraction(
+                            shrimply_project_document::project::default_playback_speed(),
+                        ),
+                    );
                     for m in &mut clone.modifiers {
                         m.effect = m.effect.default_same_kind();
                     }

@@ -5,7 +5,8 @@ use serde_json::Value;
 use shrimply_project_document::project::{ItemAddress, ItemKind, Project};
 use shrimply_property_model::timeline_value::{
     CurveEditPolicy, CurveKeyframeInsert, TimelineBase, TimelineCurveKeyframe, TimelineExpression,
-    TimelineValue, TimelineValueType, edit_curve_value, remove_keyframes,
+    TimelineFraction, TimelineScalar, TimelineValue, TimelineValueType, edit_curve_value,
+    remove_keyframes,
 };
 use uuid::Uuid;
 
@@ -20,6 +21,15 @@ enum NumericProperty {
     Integer(TimelineValue<i64>),
     Scalar(TimelineValue<f32>),
     Vector(TimelineValue<Vec2>),
+    Fraction(TimelineValue<TimelineFraction>),
+}
+
+fn is_fraction_property(path: &str, property: &Value) -> bool {
+    path == "/playback_speed"
+        || property.pointer("/base/const/numerator").is_some()
+        || property
+            .pointer("/base/keyframes/0/value/numerator")
+            .is_some()
 }
 
 pub(crate) fn apply(
@@ -35,13 +45,26 @@ pub(crate) fn apply(
                 keyframe_times(project, &req.address, req.keyframes.iter().map(|k| k.frame))?;
             let inputs = req.keyframes.iter().zip(frames.into_iter().map(|(_, t)| t));
             edit_property(project, &req.address, &req.property_path, |property| {
+                let raw = property.take();
                 let value = match req.keyframes[0].value {
-                    KeyframeValue::Scalar(_) => upsert(property.take(), inputs, |v| match v {
-                        KeyframeValue::Scalar(v) if v.is_finite() => Some(v),
-                        _ => None,
-                    })
-                    .map(NumericProperty::Scalar),
-                    KeyframeValue::Vec2(_) => upsert(property.take(), inputs, |v| match v {
+                    KeyframeValue::Scalar(_) => {
+                        if is_fraction_property(&req.property_path, &raw) {
+                            upsert(raw, inputs, |v| match v {
+                                KeyframeValue::Scalar(v) if v.is_finite() => {
+                                    Some(TimelineFraction::from_f64(f64::from(v)))
+                                }
+                                _ => None,
+                            })
+                            .map(NumericProperty::Fraction)
+                        } else {
+                            upsert(raw, inputs, |v| match v {
+                                KeyframeValue::Scalar(v) if v.is_finite() => Some(v),
+                                _ => None,
+                            })
+                            .map(NumericProperty::Scalar)
+                        }
+                    }
+                    KeyframeValue::Vec2(_) => upsert(raw, inputs, |v| match v {
                         KeyframeValue::Vec2(v) if v.x.is_finite() && v.y.is_finite() => {
                             Some(Vec2::new(v.x, v.y))
                         }
@@ -56,9 +79,18 @@ pub(crate) fn apply(
         EditOperation::DeleteKeyframes(req) => {
             let frames = keyframe_times(project, &req.address, req.frames.iter().copied())?;
             edit_property(project, &req.address, &req.property_path, |property| {
-                let mut value: NumericProperty = serde_json::from_value(property.take())
-                    .map_err(|_| "only numeric scalar and vec2 keyframes are supported")?;
+                let raw = property.take();
+                let mut value = if is_fraction_property(&req.property_path, &raw) {
+                    NumericProperty::Fraction(
+                        serde_json::from_value(raw)
+                            .map_err(|_| "only numeric scalar and vec2 keyframes are supported")?,
+                    )
+                } else {
+                    serde_json::from_value(raw)
+                        .map_err(|_| "only numeric scalar and vec2 keyframes are supported")?
+                };
                 match &mut value {
+                    NumericProperty::Fraction(v) => delete(v, &frames)?,
                     NumericProperty::Integer(v) => delete(v, &frames)?,
                     NumericProperty::Scalar(v) => delete(v, &frames)?,
                     NumericProperty::Vector(v) => delete(v, &frames)?,
@@ -68,6 +100,9 @@ pub(crate) fn apply(
             })?
         }
         EditOperation::UpsertPropertyExpression(req) => {
+            if strip_expr(&req.property_path) == "/playback_speed" {
+                return Err("playback_speed does not support expressions".into());
+            }
             if req.source.as_ref().is_some_and(|s| s.trim().is_empty())
                 || (req.source.is_none() && req.enabled.is_none())
             {

@@ -11,7 +11,7 @@ fn timing() -> GeneratedEventTiming {
         start: Time::from_seconds(10),
         end: Time::from_seconds(30),
         animation_time_offset: Time::ZERO,
-        playback_speed: Fraction::from(1),
+        playback_speed: Fraction::from(1).into(),
         repeat_strategy: RepeatStrategy::Hold,
     }
 }
@@ -35,7 +35,7 @@ fn ebi_event_projection_matches_exhaustive_repeat_oracle() {
         for speed in [-3, -1, 1, 2] {
             for offset in [-4, 0, 2, 7] {
                 let mut timing = timing();
-                timing.playback_speed = fraction_from_integer(speed);
+                timing.playback_speed = fraction_from_integer(speed).into();
                 timing.animation_time_offset = Time::from_seconds(offset);
                 timing.repeat_strategy = strategy;
                 let mut oracle = Vec::new();
@@ -57,7 +57,7 @@ fn ebi_event_projection_matches_exhaustive_repeat_oracle() {
                             let at = Time {
                                 seconds: timing.start.seconds
                                     + (source - timing.animation_time_offset.seconds)
-                                        / timing.playback_speed,
+                                        / fraction_from_integer(speed),
                             };
                             if at >= timing.start && at <= timing.end {
                                 oracle.push(at);
@@ -85,7 +85,7 @@ fn ebi_event_projection_matches_exhaustive_repeat_oracle() {
                             .min(),
                     ];
                     assert_eq!(
-                        generated_event_neighbors(timing, &events.index, events.duration, at),
+                        generated_event_neighbors(&timing, &events.index, events.duration, at),
                         expected,
                         "strategy={strategy:?} speed={speed} offset={offset} at={at:?}"
                     );
@@ -100,17 +100,17 @@ fn ebi_event_lookup_handles_empty_and_frozen_sources() {
     let mut timing = timing();
     assert_eq!(
         generated_event_neighbors(
-            timing,
+            &timing,
             &panko_core::events::Index::default(),
             Time::ZERO,
             timing.start
         ),
         [None, None]
     );
-    timing.playback_speed = Fraction::from(0);
+    timing.playback_speed = Fraction::from(0).into();
     let events = events();
     assert_eq!(
-        generated_event_neighbors(timing, &events.index, events.duration, timing.start),
+        generated_event_neighbors(&timing, &events.index, events.duration, timing.start),
         [None, None]
     );
 }
@@ -136,7 +136,7 @@ fn ebi_event_inner_clocks_remain_visible_in_late_clip_cycles() {
         seconds: Fraction::new(5_000_101u64, 10u64),
     };
     assert_eq!(
-        generated_event_neighbors(timing, &index, duration, at),
+        generated_event_neighbors(&timing, &index, duration, at),
         [
             Some(Time::from_seconds(500_010)),
             Some(Time {
@@ -145,12 +145,12 @@ fn ebi_event_inner_clocks_remain_visible_in_late_clip_cycles() {
         ]
     );
     timing.animation_time_offset = duration;
-    timing.playback_speed = Fraction::from(-1);
+    timing.playback_speed = Fraction::from(-1).into();
     let exact = Time {
         seconds: Fraction::new(43u64, 4u64),
     };
     assert_eq!(
-        generated_event_neighbors(timing, &index, duration, exact),
+        generated_event_neighbors(&timing, &index, duration, exact),
         [Some(exact); 2]
     );
 }
@@ -271,7 +271,7 @@ fn ebi_event_lookup_benchmark() {
     let started = std::time::Instant::now();
     for index in 0..100_000u64 {
         std::hint::black_box(generated_event_neighbors(
-            timing,
+            &timing,
             &events.index,
             events.duration,
             Time {
@@ -296,7 +296,7 @@ fn ebi_event_lookup_benchmark() {
     let started = std::time::Instant::now();
     for at in &queries {
         std::hint::black_box(generated_event_neighbors(
-            timing,
+            &timing,
             &events.index,
             events.duration,
             *at,

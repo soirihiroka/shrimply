@@ -1,7 +1,8 @@
 use hashbrown::HashMap;
 use serde::{Deserialize, Serialize};
 use shrimply_project_document::project::{
-    AudioItem, RepeatStrategy, Time, playback_speed_is_zero, scaled_time_delta, unscaled_time_delta,
+    AudioItem, RepeatStrategy, SpeedCurve, Time, playback_speed_const,
+    playback_speed_is_const_zero, safe_add_time, scaled_time_delta, unscaled_time_delta,
 };
 use uuid::Uuid;
 
@@ -50,20 +51,32 @@ pub fn timeline_markers(
     if analysis.sample_rate == 0
         || timeline_end <= timeline_start
         || source_duration <= 0
-        || playback_speed_is_zero(item.playback_speed)
+        || playback_speed_is_const_zero(&item.playback_speed)
     {
         return Vec::new();
     }
-    let raw_at = |t: Time| {
-        item.time_offset
-            .saturating_add(scaled_time_delta(
-                t.signed_sub(item.start),
-                item.playback_speed,
-            ))
-            .as_nanos_i128()
+    let const_speed = playback_speed_const(&item.playback_speed);
+    let curve = const_speed
+        .is_none()
+        .then(|| SpeedCurve::new(&item.playback_speed));
+    let k_start = timeline_start.signed_sub(item.start).as_secs_f64();
+    let k_end = timeline_end.signed_sub(item.start).as_secs_f64();
+    let offset_secs = item.time_offset.as_secs_f64();
+    let (raw_min, raw_max) = if let Some(speed) = const_speed {
+        let raw_at = |t: Time| {
+            item.time_offset
+                .saturating_add(scaled_time_delta(t.signed_sub(item.start), speed))
+                .as_nanos_i128()
+        };
+        let (a, b) = (raw_at(timeline_start), raw_at(timeline_end));
+        (a.min(b), a.max(b))
+    } else {
+        let (min_d, max_d) = curve.as_ref().unwrap().range_bounds(0.0, k_start, k_end);
+        (
+            Time::from_seconds_f64(offset_secs + min_d).as_nanos_i128(),
+            Time::from_seconds_f64(offset_secs + max_d).as_nanos_i128(),
+        )
     };
-    let (raw_start, raw_end) = (raw_at(timeline_start), raw_at(timeline_end));
-    let (raw_min, raw_max) = (raw_start.min(raw_end), raw_start.max(raw_end));
     let raw_anchor = item.time_offset.as_nanos_i128();
     let (first_beat, last_beat) = match item.repeat_strategy {
         RepeatStrategy::Empty | RepeatStrategy::Hold => (
@@ -94,11 +107,22 @@ pub fn timeline_markers(
                 continue;
             }
             let delta = Time::from_nanos_i128(source_nanos - raw_anchor);
-            let time = item
-                .start
-                .saturating_add(unscaled_time_delta(delta, item.playback_speed));
-            if time >= timeline_start && time <= timeline_end {
-                markers.push(Marker { time, kind });
+            if let Some(speed) = const_speed {
+                let time = item.start.saturating_add(unscaled_time_delta(delta, speed));
+                if time >= timeline_start && time <= timeline_end {
+                    markers.push(Marker { time, kind });
+                }
+            } else {
+                for k in curve
+                    .as_ref()
+                    .unwrap()
+                    .crossings(0.0, delta.as_secs_f64(), k_start, k_end)
+                {
+                    let time = safe_add_time(item.start, Time::from_seconds_f64(k));
+                    if time >= timeline_start && time <= timeline_end {
+                        markers.push(Marker { time, kind });
+                    }
+                }
             }
         }
     };

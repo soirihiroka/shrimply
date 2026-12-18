@@ -1,4 +1,6 @@
-# Web
+# Web (Sperimentale)
+
+L'editor web è sperimentale e non è consigliato per lavoro reale. Usa una build nativa per progetti reali.
 
 ## Requisiti
 

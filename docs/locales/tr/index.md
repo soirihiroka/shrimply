@@ -3,7 +3,7 @@
 ## Düzenleyici
 
 <span id="run-shrimply"></span><span id="create-a-project"></span><span id="open-a-project"></span>
-- [Kurulum](editor/install.md): [Linux](editor/linux.md) üzerinde Flatpak, [macOS](editor/macos.md) üzerinde Homebrew, [Windows](editor/windows.md) üzerinde WinGet, [Android](editor/android.md) üzerinde Obtainium ile kurun veya [shrimply.pages.dev/editor](https://shrimply.pages.dev/editor/) adresinden [Web](editor/web.md) sürümünü başlatın.
+- [Kurulum](editor/install.md): [Linux](editor/linux.md) üzerinde Flatpak, [macOS](editor/macos.md) üzerinde Homebrew, [Windows](editor/windows.md) üzerinde WinGet, [Android](editor/android.md) üzerinde Obtainium ile kurun veya [shrimply.pages.dev/editor](https://shrimply.pages.dev/editor/) adresinden deneysel [Web](editor/web.md) sürümünü deneyin (gerçek çalışmalar için önerilmez).
 - [Çalışma Alanı](editor/index.md): önizleme, Denetçi, Medya Havuzu, bağlama duyarlı skoplar ve ses düzeyi izleme.
 - [Medya](editor/media.md): desteklenen biçimler, MKV/WebM yeniden çoklama, Krita, Ebi, 3B klipler ve altyazılar.
 - <span id="build-a-timeline"></span>[Zaman Çizelgesi](editor/timeline.md): izler, araç çubuğu, sürükleme modları, ritme yaslama, kayıt ve kısayol ön ayarları.

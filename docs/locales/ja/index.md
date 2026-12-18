@@ -3,7 +3,7 @@
 ## エディター
 
 <span id="run-shrimply"></span><span id="create-a-project"></span><span id="open-a-project"></span>
-- [インストール](editor/install.md)：[Linux](editor/linux.md) は Flatpak、[macOS](editor/macos.md) は Homebrew、[Windows](editor/windows.md) は WinGet、[Android](editor/android.md) は Obtainium でインストールするか、[shrimply.pages.dev/editor](https://shrimply.pages.dev/editor/) で [Web](editor/web.md) ビルドを起動できます。
+- [インストール](editor/install.md)：[Linux](editor/linux.md) は Flatpak、[macOS](editor/macos.md) は Homebrew、[Windows](editor/windows.md) は WinGet、[Android](editor/android.md) は Obtainium でインストールするか、[shrimply.pages.dev/editor](https://shrimply.pages.dev/editor/) で実験的な [Web](editor/web.md) ビルドを試せます（実際の作業には非推奨）。
 - [ワークスペース](editor/index.md)：プレビュー、インスペクター、メディアビン、コンテキストに応じて切り替わるスコープ、オーディオレベル監視。
 - [メディア](editor/media.md)：対応フォーマット、MKV/WebM リマックス、Krita・Ebi・3D クリップ、字幕。
 - <span id="build-a-timeline"></span>[タイムライン](editor/timeline.md)：トラック、ツールレール、ドラッグモード、ビートスナップ、録音、ショートカットプリセット。
