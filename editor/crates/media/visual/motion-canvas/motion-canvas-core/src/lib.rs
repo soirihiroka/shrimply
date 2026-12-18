@@ -112,8 +112,7 @@ fn strip_verbatim_prefix(path: PathBuf) -> PathBuf {
 }
 
 fn shared_temp_dir(prefix: &str) -> Result<tempfile::TempDir, String> {
-    let builder = tempfile::Builder::new();
-    let mut builder = builder;
+    let mut builder = tempfile::Builder::new();
     builder.prefix(prefix);
     #[cfg(target_os = "linux")]
     if in_flatpak() {

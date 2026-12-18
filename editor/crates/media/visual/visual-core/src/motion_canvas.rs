@@ -78,7 +78,12 @@ impl Source {
         } else {
             mc.preview_downsample.factor()
         };
-        let key = (scene_name.clone(), canvas_size, source_time.seconds, downsample);
+        let key = (
+            scene_name.clone(),
+            canvas_size,
+            source_time.seconds,
+            downsample,
+        );
         if self.rendered.as_ref() == Some(&key)
             && let Some(frame) = &self.frame
         {

@@ -51,10 +51,10 @@ impl<S: Send + 'static> SessionHandle<S> {
             match self {
                 Self::Idle => {
                     let task_fn = open.take().expect("open closure used once")()?;
-                    *self = Self::Opening(shrimply_dependency_queue::enqueue_cpu(
-                        label,
-                        move |_| task_fn(),
-                    ));
+                    *self =
+                        Self::Opening(shrimply_dependency_queue::enqueue_cpu(label, move |_| {
+                            task_fn()
+                        }));
                 }
                 Self::Opening(task) => match task.poll_with_wake(wake) {
                     Poll::Ready(Ok(s)) => *self = Self::Ready(Box::new(s)),
