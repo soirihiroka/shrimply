@@ -10,6 +10,8 @@ description: >-
 
 Pull requests targeting `main` require user-facing release notes in the PR description. CI validates this automatically, and the notes are published as the GitHub Release body when `main` builds.
 
+Before promoting to `main`, increase `workspace.package.version` in the root `Cargo.toml` above the version on `main`. A patch bump is enough. Update `Cargo.lock` and increment `versionCode` in `packaging/android/app/build.gradle.kts` with the bump. Dev builds can keep the same version.
+
 ## Format
 
 Add a `## Release Notes` section to the PR description. Anything outside that section (implementation details, test plans, checklists) is excluded from the published release. If no `## Release Notes` heading is present, the full PR description is published.

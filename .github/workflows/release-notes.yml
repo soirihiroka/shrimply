@@ -16,6 +16,30 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
+          fetch-depth: 2
+      - name: Require a version bump for Tumbleweed
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        shell: python
+        run: |
+          import os
+          import re
+          import subprocess
+          import sys
+          import tomllib
+
+          def version(ref):
+              manifest = subprocess.check_output(["git", "show", f"{ref}:Cargo.toml"], text=True)
+              value = tomllib.loads(manifest)["workspace"]["package"]["version"]
+              parts = value.split(".")
+              if len(parts) != 3 or not all(re.fullmatch("0|[1-9][0-9]*", part) for part in parts):
+                  sys.exit("::error file=Cargo.toml::Tumbleweed requires a stable major.minor.patch version.")
+              return tuple(map(int, parts))
+
+          base = version(os.environ["BASE_SHA"])
+          if version("HEAD") <= base:
+              major, minor, patch = base
+              sys.exit(f"::error file=Cargo.toml::Bump workspace.package.version to {major}.{minor}.{patch + 1} or higher for Tumbleweed.")
       - name: Verify PR release notes
         env:
           PR_BODY: ${{ github.event.pull_request.body }}
