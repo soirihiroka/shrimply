@@ -2605,15 +2605,14 @@ impl App {
     ) -> bool {
         let behavior = self.appearance().style.scroll_behavior();
         let programmatic = reveal || self.ui.gesture.auto_scroll().is_some();
+        let touch_momentum =
+            input == nori_ui::ScrollInput::Momentum && self.ui.touch_scroll.animating();
         let Some(list) = self.scroll_target(Some(position)) else {
             return false;
         };
         list.scroll_view(delta, behavior, input, programmatic);
         // Once the edge absorbs a fling, only its own spring needs frames.
-        if input == nori_ui::ScrollInput::Momentum
-            && !list.can_fling()
-            && self.ui.touch_scroll.animating()
-        {
+        if touch_momentum && !list.can_fling() {
             list.end_momentum();
             self.ui.touch_scroll = Default::default();
         }

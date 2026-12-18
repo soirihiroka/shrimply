@@ -258,16 +258,16 @@ fn elements(tree: &mut Tree, ui: &mut Ui<'_>, bounds: Rect) {
                 || current_hover == Some(index);
 
             let mut spans: Vec<(String, Color)> = Vec::new();
-            let mut push_attr = |name: &str, value: &str| {
-                spans.push((format!(" {name}"), attr_name_color));
-                spans.push(("=".into(), punctuation));
-                spans.push((format!("\"{value}\""), attr_val_color));
+            let closing_tag = || {
+                [
+                    ("</".into(), punctuation),
+                    (kind.into(), tag_color),
+                    (">".into(), punctuation),
+                ]
             };
             let expanded = match entry.part {
                 RowPart::Close => {
-                    spans.push(("</".into(), punctuation));
-                    spans.push((kind.into(), tag_color));
-                    spans.push((">".into(), punctuation));
+                    spans.extend(closing_tag());
                     None
                 }
                 RowPart::Open => {
@@ -286,6 +286,11 @@ fn elements(tree: &mut Tree, ui: &mut Ui<'_>, bounds: Rect) {
                         spans.push(("<".into(), punctuation));
                         spans.push((kind.into(), tag_color));
                         if let Some(src) = source.as_ref() {
+                            let mut push_attr = |name: &str, value: &str| {
+                                spans.push((format!(" {name}"), attr_name_color));
+                                spans.push(("=".into(), punctuation));
+                                spans.push((format!("\"{value}\""), attr_val_color));
+                            };
                             if let Some(name) = src.element_name(&element.id) {
                                 push_attr("name", name);
                             }
@@ -302,9 +307,7 @@ fn elements(tree: &mut Tree, ui: &mut Ui<'_>, bounds: Rect) {
                             Some(false) => {
                                 spans.push((">".into(), punctuation));
                                 spans.push(("…".into(), colors.accent_slate_standalone));
-                                spans.push(("</".into(), punctuation));
-                                spans.push((kind.into(), tag_color));
-                                spans.push((">".into(), punctuation));
+                                spans.extend(closing_tag());
                             }
                         }
                     }
@@ -338,7 +341,7 @@ fn properties(tree: &mut Tree, ui: &mut Ui<'_>, bounds: Rect) {
         tree.properties.detach();
         return;
     };
-    let colors = &ui.theme.colors;
+    let colors = ui.theme.colors;
     let mut header = bounds;
     header.max.y = (bounds.top() + ROW_HEIGHT).min(bounds.bottom());
     ui.painter.rect_filled(header, 0., colors.sidebar_bg);

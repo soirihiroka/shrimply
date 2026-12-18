@@ -43,10 +43,10 @@ pub fn svg_layer(svg: Option<Arc<ika::svg::Svg>>, size: CanvasSize) -> Generated
     }
 }
 
+pub type LayerMetadata = (Vec<LayerEntry>, Option<panko_core::Time>, [u32; 2]);
+
 /// Portable source hierarchy used by the inspector without a renderer dependency.
-pub fn entries(
-    snapshot: &shrimply_asset::AssetSnapshot,
-) -> Result<(Vec<LayerEntry>, Option<panko_core::Time>, [u32; 2]), String> {
+pub fn entries(snapshot: &shrimply_asset::AssetSnapshot) -> Result<LayerMetadata, String> {
     let document = shrimply_layered_image_loader::load(snapshot)?;
     Ok((
         document.entries,
