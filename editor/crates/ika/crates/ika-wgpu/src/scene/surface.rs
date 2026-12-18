@@ -34,7 +34,7 @@ impl SurfacePresenter {
         configuration.format = format;
         // Keep COPY_SRC off by default so Metal uses framebufferOnly = YES
         // (lossless compression + direct scanout) and Vulkan/DX12 keep DCC/AFBC.
-        // Enable COPY_SRC on demand only while `snapshot_region` is active.
+        // Request it only for surface snapshots and direct backdrop sampling.
         configuration.usage.remove(wgpu::TextureUsages::COPY_SRC);
         let supports_copy_src = capabilities.usages.contains(wgpu::TextureUsages::COPY_SRC);
         if capabilities.present_modes.contains(&present_mode) {
@@ -74,6 +74,23 @@ impl SurfacePresenter {
         self.configuration.format
     }
 
+    /// Let small backdrop effects copy only their sample regions from the drawable.
+    /// Keep the offscreen path when the surface cannot be a copy source.
+    pub fn request_backdrop_copy(&mut self) {
+        if !self.supports_copy_src {
+            return;
+        }
+        self.idle_copy_frames = 0;
+        if !self
+            .configuration
+            .usage
+            .contains(wgpu::TextureUsages::COPY_SRC)
+        {
+            self.configuration.usage |= wgpu::TextureUsages::COPY_SRC;
+            self.configured = false;
+        }
+    }
+
     /// Request a GPU-only crop of the next presented frame for another
     /// surface on this device. The caller can reuse the view across frames.
     pub fn snapshot_region(
@@ -86,15 +103,7 @@ impl SurfacePresenter {
         if !self.supports_copy_src || size.contains(&0) {
             return None;
         }
-        self.idle_copy_frames = 0;
-        if !self
-            .configuration
-            .usage
-            .contains(wgpu::TextureUsages::COPY_SRC)
-        {
-            self.configuration.usage |= wgpu::TextureUsages::COPY_SRC;
-            self.configured = false;
-        }
+        self.request_backdrop_copy();
         let extent = wgpu::Extent3d {
             width: size[0],
             height: size[1],

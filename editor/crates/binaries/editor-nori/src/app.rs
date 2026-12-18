@@ -1594,12 +1594,20 @@ impl App {
         // Complete that phase before tracking the frame's signal reads.
         if self.ui.presenter.is_none() {
             self.prepare_inspector();
+            let appearance = self.appearance();
+            let glass =
+                appearance.style == Style::LiquidGlass && !appearance.glass.reduce_transparency;
+            // The glass transport only samples a strip of the video. Keep the same
+            // swapchain as controls hide and reappear during fullscreen playback.
+            if glass
+                && matches!(&self.screen, Screen::Editor(editor) if editor.fullscreen)
+                && let Some(presenter) = &mut gpu.presenter
+            {
+                presenter.request_backdrop_copy();
+            }
             #[cfg(not(target_arch = "wasm32"))]
             {
-                let appearance = self.appearance();
-                let pane = (matches!(self.screen, Screen::Launcher(_))
-                    && appearance.style == Style::LiquidGlass
-                    && !appearance.glass.reduce_transparency)
+                let pane = (matches!(self.screen, Screen::Launcher(_)) && glass)
                     .then(|| self.launcher_layout(self.logical_size()).sidebar);
                 gpu.backdrop.update(
                     self.window_host(),
