@@ -1,6 +1,5 @@
 package dev.shrimply.app
 
-import android.app.AlertDialog
 import android.app.NativeActivity
 import android.content.ClipData
 import android.content.ClipboardManager
@@ -16,7 +15,6 @@ import android.provider.OpenableColumns
 import android.view.View
 import android.view.WindowInsets
 import android.webkit.MimeTypeMap
-import android.widget.EditText
 import android.widget.Toast
 import android.window.BackEvent
 import android.window.OnBackAnimationCallback
@@ -26,11 +24,13 @@ import androidx.core.content.FileProvider
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.security.MessageDigest
 import java.util.concurrent.CompletableFuture
 
 // Each winit event loop owns one activity and one process.
 open class NoriActivity : NativeActivity() {
     private val projects by lazy { File(filesDir, "projects").apply { mkdirs() } }
+    private val outputs = java.util.concurrent.ConcurrentHashMap<File, Uri>()
     private val clipboard by lazy { requireNotNull(getSystemService(ClipboardManager::class.java)) }
     private var pending: CompletableFuture<String?>? = null
     @Volatile private var nextDialog: String? = null
@@ -155,10 +155,21 @@ open class NoriActivity : NativeActivity() {
                 window.setSystemGestureExclusionRects(rects)
             }
             "backIntercept" -> runOnUiThread { setBackIntercept(data == "true") }
+            "openOutput" -> {
+                val uri = requireNotNull(outputs[File(data)]) { "Missing export destination" }
+                return requireNotNull(contentResolver.openFileDescriptor(uri, "wt")).detachFd().toString()
+            }
+            "publishDocument" -> publishDocument(File(data))
             "external", "showFolder" -> {
                 val intent = Intent(Intent.ACTION_VIEW)
                 if (action == "showFolder") {
                     val file = File(data)
+                    outputs[file]?.let { document ->
+                        intent.setDataAndType(document, contentResolver.getType(document))
+                            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                        startActivity(intent)
+                        return null
+                    }
                     val uri = ProjectDocumentsProvider.directoryUri(this,
                         if (file.isDirectory) file else requireNotNull(file.parentFile))
                     intent.setDataAndType(uri, android.provider.DocumentsContract.Document.MIME_TYPE_DIR)
@@ -199,7 +210,14 @@ open class NoriActivity : NativeActivity() {
                     runCatching { choose(action, options) }.onFailure { complete(null); nori("error", it.toString()) }
                 }
                 val selected = result.get() ?: return null
-                return if (action == "open") importDocument(Uri.parse(selected)) else selected
+                val uri = Uri.parse(selected)
+                return when (action) {
+                    "save" -> saveDocument(uri, extension(options))
+                    "folder" -> requireNotNull(ProjectDocumentsProvider.sourceFile(this, uri)) {
+                        "Choose a folder in Shrimply for local file access"
+                    }.path
+                    else -> importDocument(uri)
+                }
             }
         }
         return null
@@ -269,44 +287,105 @@ open class NoriActivity : NativeActivity() {
         pending = null
     }
 
+    private fun extension(options: JSONObject): String? =
+        options.getJSONArray("extensions").let { if (it.length() == 1) it.getString(0) else null }
+
     private fun choose(action: String, options: JSONObject) {
-        val title = options.getString("title")
-        if (action == "open") {
-            val extensions = options.getJSONArray("extensions")
-            val mime = if (extensions.length() == 1) {
-                MimeTypeMap.getSingleton().getMimeTypeFromExtension(extensions.getString(0))
-            } else null
-            val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
+        val ext = extension(options)
+        val mime = ext?.let { MimeTypeMap.getSingleton().getMimeTypeFromExtension(it) }
+        val picker = when (action) {
+            "folder" -> Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).putExtra(
+                android.provider.DocumentsContract.EXTRA_INITIAL_URI,
+                ProjectDocumentsProvider.directoryUri(this, projects))
+            "save" -> {
+                val name = options.getString("name")
+                val suggested = if (ext != null && !name.endsWith(".$ext", true)) "$name.$ext" else name
+                Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
+                    .setType(mime ?: "application/octet-stream").putExtra(Intent.EXTRA_TITLE, suggested)
+            }
+            "open" -> Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
                 .setType(mime ?: "*/*")
-            startActivityForResult(Intent.createChooser(intent, title), DOCUMENT)
-            return
+            else -> error("Unknown file picker")
         }
-        val dialog = AlertDialog.Builder(this).setTitle(title)
-            .setOnCancelListener { complete(null) }
-            .setNegativeButton(android.R.string.cancel) { _, _ -> complete(null) }
-        if (action == "folder") {
-            val folders = listOf(projects) + projects.listFiles().orEmpty().filter { it.isDirectory }
-            dialog.setItems(folders.map { it.name }.toTypedArray()) { _, i -> complete(folders[i].path) }.show()
-            return
+        startActivityForResult(picker, DOCUMENT)
+    }
+
+    // A project needs a local directory for atomic checkpoints, locks and linked
+    // media. Keep its grant outside the directory exposed by our DocumentsProvider.
+    private fun documentId(uri: Uri) =
+        "document-" + java.util.UUID.nameUUIDFromBytes(uri.toString().toByteArray())
+
+    private fun binding(file: File): File? {
+        val folder = file.parentFile ?: return null
+        if (folder.parentFile != projects || !folder.name.startsWith("document-")) return null
+        return File(noBackupFilesDir, folder.name)
+    }
+
+    private fun saveDocument(uri: Uri, ext: String?): String {
+        val name = displayName(uri)
+        require(ext == null || name.endsWith(".$ext", true)) { "Choose a file ending in .$ext" }
+        val persistent = ext == null || ext == "shrimp"
+        if (persistent) {
+            contentResolver.takePersistableUriPermission(uri,
+                Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
         }
-        val directory = File(options.getString("directory")).canonicalFile
-            .takeIf { it.isDirectory && it.toPath().startsWith(projects.canonicalFile.toPath()) } ?: projects
-        val name = EditText(this).apply { setSingleLine(); setText(options.getString("name")) }
-        dialog.setMessage("Shrimply / ${directory.relativeTo(projects)}")
-            .setView(name).setPositiveButton(android.R.string.ok) { _, _ ->
-                val leaf = name.text.toString().trim()
-                if (leaf.isBlank() || leaf == "." || leaf == ".." || File(leaf).name != leaf) {
-                    complete(null)
-                    nori("error", "Invalid file name")
-                } else {
-                    val file = File(directory, leaf)
-                    if (!file.exists()) complete(file.path)
-                    else AlertDialog.Builder(this).setMessage("Replace $leaf?")
-                        .setPositiveButton(android.R.string.ok) { _, _ -> complete(file.path) }
-                        .setNegativeButton(android.R.string.cancel) { _, _ -> complete(null) }
-                        .setOnCancelListener { complete(null) }.show()
-                }
-            }.show()
+        val directory = if (persistent) {
+            File(projects, documentId(uri)).also {
+                check(it.mkdir()) { "A local copy already exists. Open it or choose another name." }
+            }
+        } else java.nio.file.Files.createTempDirectory(cacheDir.toPath(), "export-").toFile()
+        val file = File(directory, name)
+        if (persistent) {
+            requireNotNull(binding(file)).writeText(JSONObject().put("name", name).put("uri", uri).toString())
+        } else {
+            outputs[file] = uri
+        }
+        return file.path
+    }
+
+    private fun digest(stream: java.io.InputStream): String = stream.use { input ->
+        val hash = MessageDigest.getInstance("SHA-256")
+        val bytes = ByteArray(DEFAULT_BUFFER_SIZE)
+        while (true) {
+            val count = input.read(bytes)
+            if (count < 0) break
+            hash.update(bytes, 0, count)
+        }
+        android.util.Base64.encodeToString(hash.digest(), android.util.Base64.NO_WRAP)
+    }
+
+    private fun publishDocument(file: File) {
+        val output = outputs[file]
+        val link = binding(file)
+        val record = link?.let { JSONObject(it.readText()) }
+        val uri = output ?: run {
+            if (record == null || record.getString("name") != file.name) return
+            Uri.parse(record.getString("uri"))
+        }
+        if (record != null && record.has("digest")) {
+            val current = digest(requireNotNull(contentResolver.openInputStream(uri)))
+            check(current == record.getString("digest")) {
+                "The document changed outside Shrimply. Save a copy to keep both versions."
+            }
+        }
+        file.inputStream().use { input ->
+            requireNotNull(contentResolver.openOutputStream(uri, "wt")).use { input.copyTo(it) }
+        }
+        if (record != null && link != null) {
+            record.put("digest", digest(file.inputStream()))
+            val atomic = android.util.AtomicFile(link)
+            val stream = atomic.startWrite()
+            try {
+                stream.write(record.toString().toByteArray())
+                atomic.finishWrite(stream)
+            } catch (e: Exception) {
+                atomic.failWrite(stream)
+                throw e
+            }
+        } else {
+            file.delete()
+            file.parentFile?.delete()
+        }
     }
 
     override fun onActivityResult(request: Int, result: Int, intent: Intent?) {
@@ -317,11 +396,27 @@ open class NoriActivity : NativeActivity() {
         }
     }
 
-    private fun importDocument(uri: Uri): String {
-        ProjectDocumentsProvider.sourceFile(this, uri)?.let { return it.path }
+    private fun displayName(uri: Uri): String {
         val name = contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
             ?.use { if (it.moveToFirst()) it.getString(0) else null } ?: error("Missing file name")
         require(name.isNotBlank() && File(name).name == name && name != "." && name != "..")
+        return name
+    }
+
+    private fun importDocument(uri: Uri): String {
+        ProjectDocumentsProvider.sourceFile(this, uri)?.let { return it.path }
+        val name = displayName(uri)
+        if (name.endsWith(".shrimp", true)) {
+            val link = File(noBackupFilesDir, documentId(uri))
+            if (link.isFile) {
+                val record = JSONObject(link.readText())
+                val project = File(File(projects, link.name), record.getString("name"))
+                if (project.isFile && record.getString("uri") == uri.toString() &&
+                    record.optString("digest") == digest(requireNotNull(contentResolver.openInputStream(uri)))) {
+                    return project.path
+                }
+            }
+        }
         val target = File(java.nio.file.Files.createTempDirectory(projects.toPath(), "import-").toFile(), name)
         try {
             requireNotNull(contentResolver.openInputStream(uri)).use { input ->

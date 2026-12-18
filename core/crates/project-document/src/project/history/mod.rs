@@ -18,6 +18,17 @@ pub use status::{CommitStatus, connect_commit_status, poll as poll_commit_status
 #[cfg(not(target_arch = "wasm32"))]
 pub use storage::{create_new_project_file, create_project_file};
 
+#[cfg(target_os = "android")]
+pub static DOCUMENT_PUBLISHER: std::sync::OnceLock<fn(&Path) -> Result<(), String>> =
+    std::sync::OnceLock::new();
+
+#[cfg(target_os = "android")]
+pub fn publish_document(path: &Path) -> Result<(), String> {
+    DOCUMENT_PUBLISHER
+        .get()
+        .ok_or("Android file bridge is unavailable")?(path)
+}
+
 use super::*;
 
 use super::gesture::PROVISIONAL_EDIT;

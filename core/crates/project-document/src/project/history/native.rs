@@ -1170,6 +1170,8 @@ fn write_local_checkpoint(
         }
     }
     *receipt = Some(storage::write_checkpoint(path, &bytes)?);
+    #[cfg(target_os = "android")]
+    super::publish_document(path)?;
     if compare_checkpoint {
         recovery::discard(&recovery_path);
     }

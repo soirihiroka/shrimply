@@ -264,7 +264,16 @@ impl App {
                         project,
                         configuration.common,
                         preferences.temporal_decoder_pool_size as usize,
-                        &mut || std::fs::File::create(&path).map_err(|error| error.to_string()),
+                        &mut || {
+                            use std::os::fd::FromRawFd;
+                            let fd =
+                                nori_sys::android::call("openOutput", &path.to_string_lossy())?
+                                    .and_then(|s| s.parse::<i32>().ok())
+                                    .filter(|fd| *fd >= 0)
+                                    .ok_or("Android did not open the export destination")?;
+                            // ParcelFileDescriptor.detachFd transfers ownership to this File.
+                            Ok(unsafe { std::fs::File::from_raw_fd(fd) })
+                        },
                         cancelled,
                         progress,
                     )

@@ -1704,7 +1704,9 @@ impl App {
                 self.import_shortcuts(&source)?;
             }
             PathAction::ShortcutFile(shortcuts::FileAction::Export) => {
-                std::fs::write(path, self.export_shortcuts()?).map_err(|e| e.to_string())?;
+                std::fs::write(&path, self.export_shortcuts()?).map_err(|e| e.to_string())?;
+                #[cfg(target_os = "android")]
+                shrimply_project_document::project::publish_document(&path)?;
                 if self.ui.dialog.is_none() {
                     self.ui.dialog = self.ui.modal_parents.pop();
                 }
