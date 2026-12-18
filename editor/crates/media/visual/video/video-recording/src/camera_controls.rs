@@ -376,9 +376,12 @@ mod v4l2 {
         Ok(())
     }
 
-    pub(super) fn probe_features(device_id: &str) -> Result<Vec<DeviceFeatureDescriptor>, String> {
+    pub(super) fn probe_features(
+        device_id: &str,
+    ) -> Result<Option<Vec<DeviceFeatureDescriptor>>, String> {
         let handle = Handle::open(device_id)?;
         let raw = handle.fd.as_raw_fd();
+        let mut captures_video = false;
         let mut sizes = BTreeSet::new();
         let mut fps_set = BTreeSet::new();
         enum_ioctl(
@@ -390,6 +393,7 @@ mod v4l2 {
                 ..Default::default()
             },
             |fmt| {
+                captures_video = true;
                 enum_ioctl(
                     raw,
                     VIDIOC_ENUM_FRAMESIZES,
@@ -433,6 +437,10 @@ mod v4l2 {
                 );
             },
         );
+        // UVC metadata nodes can share the camera's name and controls.
+        if !captures_video {
+            return Ok(None);
+        }
         let mut all_fps: Vec<_> = fps_set.into_iter().collect();
         all_fps.sort_by(|a, b| {
             (u64::from(b.0) * u64::from(a.1)).cmp(&(u64::from(a.0) * u64::from(b.1)))
@@ -499,7 +507,7 @@ mod v4l2 {
             features.push(desc);
         }
 
-        Ok(features)
+        Ok(Some(features))
     }
 }
 
@@ -868,13 +876,15 @@ pub(crate) mod dshow {
         }
     }
 
-    pub(super) fn probe_features(device_id: &str) -> Result<Vec<DeviceFeatureDescriptor>, String> {
+    pub(super) fn probe_features(
+        device_id: &str,
+    ) -> Result<Option<Vec<DeviceFeatureDescriptor>>, String> {
         let (_com, cam, amp) = bind_controls(device_id)?;
         let mut features = Vec::new();
         probe_set(cam.as_ref(), &mut features);
         probe_set(amp.as_ref(), &mut features);
         drop((cam, amp));
-        Ok(features)
+        Ok(Some(features))
     }
 }
 
@@ -886,14 +896,18 @@ use v4l2 as platform;
 pub fn local_video_devices(previous: &[LiveDeviceDescriptor]) -> Vec<LiveDeviceDescriptor> {
     let mut devices = vec![screen_device_descriptor()];
     for (device_id, name) in crate::camera::devices() {
-        let features = platform::probe_features(&device_id).unwrap_or_else(|error| {
+        let Some(features) = platform::probe_features(&device_id).unwrap_or_else(|error| {
             tracing::debug!(camera = %device_id, %error, "Could not probe camera features");
-            previous
-                .iter()
-                .find(|d| d.media == LiveMediaKind::Video && d.id == device_id)
-                .map(|d| d.features.clone())
-                .unwrap_or_default()
-        });
+            Some(
+                previous
+                    .iter()
+                    .find(|d| d.media == LiveMediaKind::Video && d.id == device_id)
+                    .map(|d| d.features.clone())
+                    .unwrap_or_default(),
+            )
+        }) else {
+            continue;
+        };
         devices.push(camera_device_descriptor(device_id, name, features));
     }
     devices

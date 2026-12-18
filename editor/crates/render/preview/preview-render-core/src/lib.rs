@@ -727,7 +727,7 @@ mod native {
             let samples_ready = self
                 .media
                 .request(requests, accuracy.continuous_playback().then_some(time))?;
-            if !samples_ready && self.strict_sources {
+            if !samples_ready && (self.strict_sources || self.media.awaiting_sample()) {
                 return Ok(None);
             }
             self.live_recording_generation = live_generation;

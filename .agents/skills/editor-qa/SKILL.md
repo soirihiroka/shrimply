@@ -1,11 +1,11 @@
 ---
 name: editor-qa
-description: Verify a packaged Shrimply editor end to end before Tumbleweed promotion, after release, or when investigating playback, export, GPU acceleration or silent NVDEC fallback.
+description: Use only when the user explicitly requests the editor-qa skill for Shrimply playback, capture, export or release checks.
 ---
 
 # Shrimply editor QA
 
-Exercise the packaged build on the target hardware. Record the channel, full commit from `shrimply version`, package digest or Flatpak commit, display session, GPU and driver. Check the channel and commit against the artifact under review. Keep the user's installation, projects and preferences intact. On Linux use a temporary `FLATPAK_USER_DIR` with an installed system runtime and a separate profile. Run every command through that same package.
+Exercise the packaged build on the target hardware. Record the channel, full commit from `shrimply version`, package digest or Flatpak commit, display session, GPU and driver. Check the channel and commit against the artifact under review. Keep the user's installation, projects and preferences intact. On Linux use a temporary `FLATPAK_USER_DIR` with an installed system runtime and a separate profile. Run every command through that same package. Check the effective profile directories inside the sandbox before opening projects or granting trust. A separate Flatpak installation alone still shares app settings. Use `flatpak run --command=env` to set the profile variables inside the sandbox.
 
 ## Create and reopen a project
 
@@ -41,3 +41,15 @@ The short controlled project isolates decoder regressions. Release QA also requi
 3. Use a recorded seed and at least 100 nonmonotonic seeks across the entire timeline. Include both ends, adjacent frames around cuts, jumps between distant GOPs and repeated returns after cache churn. Exercise rapid superseding seeks separately. Compare settled preview pixels and visible source markers against independent reference frames. A successful seek response alone proves only that the request was accepted.
 4. Play through overlapping scenes and export the full timeline. Decode the entire result with errors fatal, compare reference frames, verify audio cues, timestamps, frame count and final source frame. Record cold and warm seek latency, p95 and worst latency, failures, process and GPU memory peaks, clock skips, GPU transfers, encoder and wall time. Watch for growing memory across repeated cycles, deadlocks, crashes and errors on close.
 5. Record build IDs, assets, commands, seed, evidence and any skipped cases. Keep the controlled codec verdict separate. Do not report release QA as passed with missing mixed-project evidence.
+
+## Check cached media and warm playback
+
+1. Use a 60 fps timeline with actual 60 fps motion. Play it once, then repeat at least two warm passes with identical settings. Include local files, cuts between different files and split instances of one file, reverse scrubs, re-entry after leaving the clip and any downloaded project media. Sample the actual preview throughout each transition. Flag **any** “Loading media” flash for already cached media, including a single frame. Check for stale or blank frames too. Confirm a genuinely pending remote read and a missing file still give the right feedback.
+2. Measure render time and actual presentation intervals separately. On Android sample SurfaceFlinger latency for the editor surface frequently enough to overlap its history. Deduplicate actual presentation timestamps, exclude zero and pending entries, and check gaps for missing samples. Record display refresh, source and timeline rates, resolution, window, sample count, skips, p50, p95 and worst interval. Compare visible frame markers against the expected sequence to catch repeated images.
+3. Flag any workload that repeatedly exceeds 1000/60 ms at warm p95. Report each failing device, scenario and pass, including lesser throughput for seek and export separately. Use 1000 divided by p95 milliseconds for the equivalent rate. Keep 24/30 fps source pacing, average throughput, UI redraws and the toolbar reading separate from 60 fps playback evidence. If presentation telemetry is unavailable, report the gap.
+
+## Record real video
+
+“Live media” means a reusable **Live Video** or **Live Microphone** clip. For video, use the video track’s **+ → Live Video**, select the clip and use **Inspector → Live Input** to select the camera and record a take. The track-header Record button is a separate feature. A disabled header button says nothing about live clip support. Importing a recording made in another program leaves this check untested.
+
+Get explicit consent before adding a clip that could activate a device. Use a private, unshared project for a short local video-only take. Keep the microphone off unless separately authorized. Check live preview, stop, save, reopen, scrub across both ends and export. Verify moving decoded frames, timestamps, duration, boundaries and dropped frames in the original and output. Check camera release after stopping and closing. Keep the footage and screen captures private, remove test footage and caches after verification, and report unavailable inputs or permissions. On Android also check system Files for open, cancel, creation and export, then reopen the saved file from Files.

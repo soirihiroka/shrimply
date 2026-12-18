@@ -581,8 +581,18 @@ impl Media {
         Ok(ready)
     }
 
-    /// Only an absent source or an outstanding remote read needs loading feedback.
-    /// An initialized decoder can keep presenting its last sample during playback.
+    /// Keep the last composite until the worker has polled each source. A new
+    /// clip address or a local decode in progress doesn't imply a network wait.
+    pub fn awaiting_sample(&self) -> bool {
+        self.requested
+            .iter()
+            .any(|req| match self.frames.get(&req.id) {
+                None => true,
+                Some((_, Frame::Loading(input))) => !req.source.file.remote() || input.ready(),
+                _ => false,
+            })
+    }
+
     pub fn screen(
         &self,
         address: &ItemAddress,
@@ -598,7 +608,7 @@ impl Media {
                         Ok(Some(crate::MediaScreen::Offline))
                     };
                 }
-                None | Some((_, Frame::Loading(_))) => loading = true,
+                Some((_, Frame::Loading(_))) => loading = true,
                 _ => {}
             }
         }
