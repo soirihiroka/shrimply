@@ -526,8 +526,14 @@ pub(crate) fn probe_encoder(
     ) -> Result<(), String>,
 ) -> Result<OpenVideoEncoder, String> {
     open_video_encoder(name, |e, opts| {
-        e.set_width(256);
-        e.set_height(256);
+        // Some VideoToolbox H.264 encoders reject small square frames even at probe time.
+        let (width, height) = if pixel == Pixel::VIDEOTOOLBOX {
+            (1280, 720)
+        } else {
+            (256, 256)
+        };
+        e.set_width(width);
+        e.set_height(height);
         e.set_format(pixel);
         e.set_time_base(ffmpeg::Rational(1, 30));
         e.set_frame_rate(Some(ffmpeg::Rational(30, 1)));
