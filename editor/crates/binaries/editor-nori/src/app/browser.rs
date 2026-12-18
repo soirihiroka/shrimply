@@ -523,25 +523,37 @@ impl App {
         }
     }
 
+    pub(super) fn finish_close_project(&mut self) {
+        project::discard_history();
+        self.browser.current = None;
+        self.ui.toasts = Default::default();
+        self.ui.dialog = None;
+        self.ui.modal_parents.clear();
+        self.ui.controls.focus(None);
+        let proxy = self.proxy.clone();
+        self.screen = Screen::Launcher(Box::new(LauncherScreen::new(&self.reactive, move || {
+            let _ = proxy.send_event(Event::Wake);
+        })));
+        self.refresh_catalog();
+    }
+
     pub(super) fn close_project(&mut self) {
         if self.browser.recording.is_some() {
             self.report("Stop recording before closing the project.");
             return;
         }
-        self.write_task(save_if_dirty(), |app, ()| {
-            if project::has_unpublished_edits() {
-                return Err("Project changed during save. Close again to save new changes.".into());
+        self.file_task(async move { Ok(save_if_dirty().await) }, |app, result| {
+            let result = result.and_then(|()| {
+                if project::has_unpublished_edits() {
+                    Err("Project changed during save. Close again to save new changes.".into())
+                } else {
+                    Ok(())
+                }
+            });
+            match result {
+                Ok(()) => app.finish_close_project(),
+                Err(error) => app.close_save_failed(error),
             }
-            app.browser.current = None;
-            app.ui.toasts = Default::default();
-            app.ui.dialog = None;
-            app.ui.controls.focus(None);
-            let proxy = app.proxy.clone();
-            app.screen =
-                Screen::Launcher(Box::new(LauncherScreen::new(&app.reactive, move || {
-                    let _ = proxy.send_event(Event::Wake);
-                })));
-            app.refresh_catalog();
             Ok(())
         });
     }

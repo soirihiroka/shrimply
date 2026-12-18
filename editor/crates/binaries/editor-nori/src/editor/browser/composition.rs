@@ -282,9 +282,9 @@ fn target_selection(target: &InspectorTarget, root_only: bool) -> Option<Selecti
 
 fn collect_vector_operations(
     item: &project::VideoItem,
-    evaluation: &VisualEvaluation,
-    expressions: &mut TransformExpressionCache,
-) -> Vec<generated::VectorOperation> {
+    evaluation: &shrimply_project_evaluation::VisualEvaluation,
+    expressions: &mut shrimply_project_evaluation::TransformExpressionCache,
+) -> Vec<shrimply_visual_core::generated::VectorOperation> {
     let mut operations = Vec::new();
     for modifier in item
         .modifiers
@@ -292,7 +292,11 @@ fn collect_vector_operations(
         .filter(|v| v.enabled && !v.alpha_mask.as_ref().is_some_and(|mask| mask.enabled))
     {
         if let ModifierEffect::Vector(effect) = &modifier.effect {
-            operations.extend(vector_modifiers::operation(effect, evaluation, expressions));
+            operations.extend(shrimply_visual_core::vector_modifiers::operation(
+                effect,
+                evaluation,
+                expressions,
+            ));
         }
     }
     operations
@@ -1091,7 +1095,7 @@ impl Composition<'_> {
             }
             use project::VideoItemContent;
             use shrimply_project_evaluation::{VisualEvaluation, resolve, resolve_transform};
-            use shrimply_visual_core::{generated, transition, vector_modifiers};
+            use shrimply_visual_core::{generated, transition};
             // Native scopes sample the selected layer before placement. A
             // folded host only supplies the nested time and instance path.
             let depth = self.ancestors.len();

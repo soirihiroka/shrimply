@@ -144,6 +144,12 @@ pub(super) fn queue_project(
     true
 }
 
+pub fn discard_history() {
+    ACTIVE_SESSION.with(|slot| slot.borrow_mut().take());
+    advance_history_revision();
+    status::set_save(SaveStatus::Saved);
+}
+
 pub fn save_view_state(project: &Project) {
     // Playback updates the cursor every frame. Keep only the view here so
     // moving the playhead never clones the project or postpones a real edit.

@@ -146,14 +146,14 @@ struct Event {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum CellColor {
+pub enum CellColor {
     Default,
     Indexed(u8),
     Rgb([u8; 3]),
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) struct CellFlags {
+pub struct CellFlags {
     pub bold: bool,
     pub italic: bool,
     pub faint: bool,
@@ -163,7 +163,7 @@ pub(crate) struct CellFlags {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct Cell {
+pub struct Cell {
     pub ch: char,
     pub fg: CellColor,
     pub bg: CellColor,
@@ -172,7 +172,7 @@ pub(crate) struct Cell {
 }
 
 #[derive(Clone, Debug)]
-pub(crate) struct Frame {
+pub struct Frame {
     pub lines: Vec<Vec<Cell>>,
     pub cursor: Option<(usize, usize)>,
 }
@@ -484,7 +484,7 @@ impl Recording {
         self.events.partition_point(|e| e.time <= time_seconds)
     }
 
-    pub(crate) fn frame_at(&self, time_seconds: f64) -> Arc<Frame> {
+    pub fn frame_at(&self, time_seconds: f64) -> Arc<Frame> {
         let target = self.event_index_at(time_seconds);
         let mut state = self
             .replay

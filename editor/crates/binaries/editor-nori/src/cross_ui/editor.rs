@@ -388,8 +388,12 @@ impl EditorSession {
     }
 
     #[cfg(not(target_arch = "wasm32"))]
-    pub fn close(&self) -> Result<(), String> {
-        project::shutdown_history()?;
+    pub fn close(&self, save: bool) -> Result<(), String> {
+        if save {
+            project::shutdown_history()?;
+        } else {
+            project::discard_history();
+        }
         self.live_coordinator.borrow_mut().take();
         self.editing.borrow_mut().take();
         self.audio_player.stop();

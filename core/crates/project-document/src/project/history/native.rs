@@ -396,18 +396,31 @@ fn save_history(only_pending: bool) -> Result<(), String> {
     request_save_history(only_pending)?.wait()
 }
 
-pub fn shutdown_history() -> Result<(), String> {
+fn shutdown_history_with_save(save: bool) -> Result<(), String> {
     if ACTIVE_SESSION.with(|slot| slot.borrow().is_none()) {
         advance_history_revision();
         return Ok(());
     }
-    send_worker_request(
-        |response_tx| HistoryJob::Shutdown { response_tx },
+    let result = send_worker_request(
+        |response_tx| HistoryJob::Shutdown { response_tx, save },
         "shutdown",
-    )?;
+    );
+    if save {
+        result?;
+    } else if result.is_err() {
+        recovery::discard(&recovery::path(&active_project_path()));
+    }
     ACTIVE_SESSION.with(|slot| slot.borrow_mut().take());
     advance_history_revision();
     Ok(())
+}
+
+pub fn shutdown_history() -> Result<(), String> {
+    shutdown_history_with_save(true)
+}
+
+pub fn discard_history() {
+    let _ = shutdown_history_with_save(false);
 }
 
 pub fn save_project_copy(path: &Path, project: &Project) -> Result<(), String> {
@@ -484,6 +497,7 @@ enum HistoryJob {
     },
     Shutdown {
         response_tx: Sender<Result<(), String>>,
+        save: bool,
     },
 }
 
@@ -981,8 +995,14 @@ impl HistoryWorker {
                     self.apply_save_result(&result);
                     let _ = response_tx.send(result.map_err(FlushError::into_message));
                 }
-                HistoryJob::Shutdown { response_tx } => {
-                    let result = self.flush_pending(true);
+                HistoryJob::Shutdown { response_tx, save } => {
+                    let result = if save {
+                        self.flush_pending(true)
+                    } else {
+                        recovery::discard(&self.recovery_path);
+                        self.clear_pending();
+                        Ok(())
+                    };
                     let done = !matches!(result, Err(FlushError::Retry(_)));
                     let _ = response_tx.send(match result {
                         Ok(()) | Err(FlushError::Conflict(_)) => Ok(()),

@@ -1321,6 +1321,24 @@ impl App {
                     self.close(event_loop)?;
                 }
             }
+            Command::RetryClose => self.close(event_loop)?,
+            Command::PromptQuitWithoutSaving => {
+                self.ui.dialog = Some(
+                    Dialog::single(
+                        "Quit without saving?",
+                        "Quit anyway",
+                        Command::QuitWithoutSaving,
+                    )
+                    .warning()
+                    .message("Unsaved changes will be lost."),
+                );
+            }
+            Command::QuitWithoutSaving => {
+                #[cfg(not(target_arch = "wasm32"))]
+                self.finish_close(event_loop, false);
+                #[cfg(target_arch = "wasm32")]
+                self.finish_close_project();
+            }
             Command::Caption(edit) => self.edit_caption(edit)?,
             Command::BinAction(shrimply_inspector_core::InspectorControlAction::AddBinFile) => {
                 self.open_path(PathAction::ImportBin)
