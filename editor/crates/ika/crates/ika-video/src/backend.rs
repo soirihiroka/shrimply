@@ -14,6 +14,8 @@ type AndroidPoolFactory = dyn Fn(
 
 #[derive(Clone)]
 pub enum DecoderBackend {
+    /// Choose a device once the embedded video stream is known.
+    Automatic,
     Software,
     Hardware(HardwareDevice),
     #[cfg(target_os = "android")]
@@ -48,6 +50,7 @@ impl DecoderBackend {
         }
         .open(|| {
             Ok(match self {
+                Self::Automatic => Some(HardwareDevice::hardware_for_readback(parameters)?),
                 Self::Software => None,
                 Self::Hardware(device) => Some(device.clone()),
                 #[cfg(target_os = "android")]

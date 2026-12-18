@@ -618,7 +618,10 @@ impl Drop for Media {
         self.shared.epoch.fetch_add(1, Ordering::Relaxed);
         self.shared.lock().stop = true;
         self.shared.wake.notify_one();
-        drop(self.worker.take());
+        // Release decoder pools before process shutdown tears down the GPU driver.
+        if let Some(worker) = self.worker.take() {
+            worker.join().expect("preview media worker failed");
+        }
     }
 }
 
@@ -668,6 +671,10 @@ fn worker(shared: Arc<Shared>) {
                     .expect("preview media slots poisoned");
             }
             if slots.stop {
+                drop(slots);
+                if let Some(lane) = &mut secondary {
+                    lane.clear();
+                }
                 return;
             }
             let maximum = slots.decoder_limit.take();

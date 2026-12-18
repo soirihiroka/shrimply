@@ -8,6 +8,7 @@
       "name": "ffmpeg",
       "default-features": false,
       "features": [
+        "amf",
         "avcodec",
         "avdevice",
         "avfilter",
@@ -16,6 +17,7 @@
         "mp3lame",
         "nvcodec",
         "opus",
+        "qsv",
         "swresample",
         "swscale",
         "vorbis",

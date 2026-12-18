@@ -35,7 +35,7 @@ for log in (args.preview_log, args.editor_log, args.export_log):
     ]
     if not frames:
         errors.append(f"{log} lacks decoder evidence")
-    elif any("frame_format=CUDA" not in f or "hardware_decoded=true" not in f for f in frames):
+    elif any("frame_format=CUDA" not in f or not {"hardware_surface=true", "hardware_decoded=true"}.intersection(f) for f in frames):
         errors.append(f"{log} contains a non-NVDEC decoder session")
     else:
         print(f"{log} confirmed {len(frames)} CUDA decoder sessions")

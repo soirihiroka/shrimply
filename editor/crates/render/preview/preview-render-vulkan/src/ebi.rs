@@ -8,9 +8,7 @@ use shrimply_visual_frame::GpuFrame;
 
 pub(super) fn scene() -> Scene {
     let mut scene = Scene::default();
-    if let Ok(backend) = super::gpu::decoder_backend(None) {
-        scene.set_ebi_video_backend(backend);
-    }
+    scene.set_ebi_video_backend(shrimply_visual_core::ebi::VideoBackend::Automatic);
     scene
 }
 

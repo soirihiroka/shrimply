@@ -1,4 +1,4 @@
-use ffmpeg_next::{self as ffmpeg, util::format::pixel::Pixel};
+use ffmpeg_next::format::Pixel;
 use ika::image::Raster;
 use panko_core::Time;
 use shrimply_preview_provider_nori::accuracy::CompositeAccuracy;
@@ -86,7 +86,12 @@ impl Decoder {
         } else {
             VideoDecoderSession::open_preferred
         };
-        let session = open(snapshot, track, select_backend, Some(cancellation.clone()))?;
+        let session = open(
+            snapshot,
+            track,
+            DecoderBackend::hardware_for_readback,
+            Some(cancellation.clone()),
+        )?;
         Ok(Self {
             session,
             scaler: None,
@@ -221,12 +226,29 @@ impl Decoder {
     fn image_for_frame(&mut self, source: &Arc<VideoFrame>) -> Result<DecodedImage, String> {
         if matches!(
             source.native().format(),
-            Pixel::CUDA | Pixel::VAAPI | Pixel::VULKAN | Pixel::VIDEOTOOLBOX | Pixel::MEDIACODEC
+            Pixel::CUDA
+                | Pixel::D3D11
+                | Pixel::VAAPI
+                | Pixel::VULKAN
+                | Pixel::VIDEOTOOLBOX
+                | Pixel::MEDIACODEC
         ) {
             shrimply_profiling::increment("Video decode / Hardware frames for preview");
             return Ok(DecodedImage::Video(source.clone()));
         }
+        #[cfg(target_os = "android")]
+        if self.session.uses_mediacodec() {
+            shrimply_profiling::increment("Video decode / MediaCodec buffer frames for preview");
+            if source.native().format() == Pixel::NV12 {
+                return Ok(DecodedImage::Video(source.clone()));
+            }
+            return self.raster(source);
+        }
         shrimply_profiling::increment("Video decode / Software frames for preview");
+        self.raster(source)
+    }
+
+    fn raster(&mut self, source: &VideoFrame) -> Result<DecodedImage, String> {
         let frame = source.native();
         let scaler = match &mut self.scaler {
             Some(scaler) => scaler,
@@ -235,8 +257,4 @@ impl Decoder {
         let pixels = scaler.rgba(frame, 0)?;
         Raster::from_rgba8([frame.width(), frame.height()], pixels).map(DecodedImage::Raster)
     }
-}
-
-fn select_backend(parameters: &ffmpeg::codec::Parameters) -> Result<DecoderBackend, String> {
-    ika_video_render::decoder_backend(Some(parameters))
 }

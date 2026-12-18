@@ -124,6 +124,10 @@ impl VideoBackend for Backend {
         video::open_video_encoder(settings.video_encoder.format().ffmpeg, |enc, opts| {
             video::configure_video_encoder(enc, project, settings, fmt, global_header)?;
             frames.configure_encoder(enc)?;
+            if fmt == Pixel::QSV && settings.rate_control == ExportRateControl::ConstantQp {
+                unsafe { (*enc.as_mut_ptr()).flags |= sys::AV_CODEC_FLAG_QSCALE as i32 };
+                enc.set_quality(settings.constant_qp as usize * sys::FF_QP2LAMBDA as usize);
+            }
             let max_kbps = if settings.rate_control == ExportRateControl::ConstantBitrate {
                 settings.bitrate_kbps
             } else {
@@ -318,21 +322,14 @@ fn encoder_options(
     if codec != ExportVideoCodec::Av1 && !vt_h264 {
         dict.set("profile", opt.profile.as_ffmpeg());
     }
-    if matches!(rate, ConstantQp | Lossless) {
+    if format != Pixel::QSV && matches!(rate, ConstantQp | Lossless) {
         let qp = if lossless { 0 } else { s.constant_qp }.to_string();
         if format == Pixel::D3D11 {
             for k in ["qp_i", "qp_p", "qp_b"] {
                 dict.set(k, &qp);
             }
         } else {
-            dict.set(
-                if format == Pixel::QSV {
-                    "global_quality"
-                } else {
-                    "qp"
-                },
-                &qp,
-            );
+            dict.set("qp", &qp);
         }
     }
     if rate == VariableBitrateTargetQuality {

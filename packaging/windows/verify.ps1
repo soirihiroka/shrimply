@@ -20,6 +20,8 @@ $ffmpegDlls = @(
     "opus.dll"
 )
 $requiredNotices = @(
+    "amd-amf.txt",
+    "libvpl.txt",
     "ffmpeg.txt",
     "nv-codec-headers.txt",
     "libogg.txt",
@@ -94,6 +96,8 @@ function Assert-FfmpegPackage([string]$directory) {
         "--enable-libx265",
         "--enable-cuda",
         "--enable-ffnvcodec",
+        "--enable-amf",
+        "--enable-libvpl",
         "--enable-nvenc",
         "--enable-shared"
     )) {

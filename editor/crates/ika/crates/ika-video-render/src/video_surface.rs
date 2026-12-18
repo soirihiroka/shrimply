@@ -4,20 +4,6 @@ use ika_compositing::wgpu_util;
 use shrimply_visual_frame::{VideoFrame, math::video_color};
 use std::borrow::Cow;
 
-pub fn decoder_backend(
-    _parameters: Option<&ffmpeg::codec::Parameters>,
-) -> Result<ika_video::DecoderBackend, String> {
-    #[cfg(any(target_os = "linux", windows))]
-    if let Some(parameters) = _parameters {
-        return ika_video::HardwareDevice::for_codec(
-            parameters,
-            &[sys::AVHWDeviceType::AV_HWDEVICE_TYPE_CUDA],
-        )
-        .map(ika_video::DecoderBackend::Hardware);
-    }
-    Ok(ika_video::DecoderBackend::Software)
-}
-
 fn yuv_layout(width: u32, height: u32, is_10bit: bool) -> (usize, usize, usize) {
     let bpp = if is_10bit { 2 } else { 1 };
     let y_pitch = (width as usize * bpp).next_multiple_of(4);

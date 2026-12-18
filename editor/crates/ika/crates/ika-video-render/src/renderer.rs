@@ -21,7 +21,6 @@ pub use arguments::Arguments;
 pub use buffer::Buffer;
 pub use imported_frame::ImportedFrame;
 pub use optical_flow::OpticalFlow;
-pub use video_surface::decoder_backend;
 
 use crate::device::{Device, checked_rgba_bytes, pod_bytes, write_buffer_padded};
 use ika_compositing::{
