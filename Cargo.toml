@@ -95,7 +95,7 @@ default-members = ["editor/crates/binaries/editor-nori"]
 exclude = ["external/winit", "target/winit", "core", "project-server", "external/vtracer", "editor/crates/ebi", "vendor/libcodec/shrimply-aac", "vendor/nonfree-codec/codec-ipc", "vendor/nonfree-codec/worker"]
 
 [workspace.package]
-version = "0.2.1"
+version = "0.2.2"
 
 [workspace.dependencies]
 shrimply-3dgs-shaders = { path = "editor/crates/media/visual/3d/3dgs/3dgs-shaders" }

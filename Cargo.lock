@@ -8205,7 +8205,7 @@ dependencies = [
 
 [[package]]
 name = "shrimply-cli"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "base64 0.23.1",
  "clap 4.6.10",
@@ -8301,7 +8301,7 @@ dependencies = [
 
 [[package]]
 name = "shrimply-editing-api"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "panko",
  "panko-core",
@@ -8378,7 +8378,7 @@ dependencies = [
 
 [[package]]
 name = "shrimply-editor-android"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "ika-fonts",
  "ika-video-render",
@@ -8394,7 +8394,7 @@ dependencies = [
 
 [[package]]
 name = "shrimply-editor-nori"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "async-channel",
  "block2 0.6.2",
@@ -9279,7 +9279,7 @@ dependencies = [
 
 [[package]]
 name = "shrimply-project-service"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "base64 0.23.1",
  "futures-util",
