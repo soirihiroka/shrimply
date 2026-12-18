@@ -204,7 +204,7 @@ export function mountPreview(
     if (!page) return;
     pageLabel.textContent = (page.index + 1) + " / " + pageCount;
     previous.disabled = page.index === 0;
-    next.disabled = page.moving || page.index + 1 >= pageCount;
+    next.disabled = page.index + 1 >= pageCount;
   }
 
   function turn(direction: number) {
@@ -286,11 +286,8 @@ export function mountPreview(
         const reached = await renderer.draw_page(target.index, elapsed);
         if (stale()) return;
         drawnPage = target;
-        if (reached) {
-          target.moving = false;
-          updatePages();
-        }
-        if (firstFrame) ready();
+        if (reached) target.moving = false;
+        if (firstFrame || panel.hasAttribute("data-loading")) ready();
         return;
       }
       drawnPage = undefined;

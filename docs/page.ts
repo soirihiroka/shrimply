@@ -359,6 +359,7 @@ function Landing({ locale, flatpak, homebrew, powershell, obtainium }: Installat
       [t.landing.overview, docs("")],
       [t.installation, docs("editor/install.html")],
       ["Ebi", docs("ebi/quickstart.html")],
+      ["Ebi Studio", "/ebi/"],
       [t.searchTitle, docs("search.html")],
     ] },
     { title: t.sections.editor, links: [
@@ -402,7 +403,10 @@ function Landing({ locale, flatpak, homebrew, powershell, obtainium }: Installat
       title: t.landing.ebiTitle,
       body: t.landing.ebiBody,
       visual: template`<div class="bento-ebi-stage" aria-hidden="true"><span class="bento-ebi-shape"></span></div>`,
-      links: [{ href: docs("ebi/quickstart.html"), label: t.landing.ebiLink }],
+      links: [
+        { href: "/ebi/", label: "Ebi Studio" },
+        { href: docs("ebi/quickstart.html"), label: t.landing.ebiLink },
+      ],
     },
     {
       id: "collab",
@@ -506,7 +510,6 @@ function Landing({ locale, flatpak, homebrew, powershell, obtainium }: Installat
       links: [
         { href: docs("editor/integrations/local-ai.html"), label: t.landing.localAi },
         { href: docs("editor/integrations/google-ai.html"), label: "Google AI" },
-        { href: docs("servers/compute-server.html"), label: t.sections.computeServer },
         { href: docs("editor/integrations/copilot.html"), label: "GitHub Copilot" },
       ],
     },
@@ -693,7 +696,7 @@ function EbiStudio({ templatesJson }: { templatesJson: string }) {
   const studioAsset = (path: string) => "../docs/" + path;
   return createComponent(SiteDocument, {
     locale: defaultLocale,
-    title: "Ebi Editor · Shrimply",
+    title: "Ebi Studio · Shrimply",
     assetUrl: studioAsset,
     head: template`<meta name="description" content="Online Ebi animation and presentation editor with a virtual file system, live WebGPU/WebGL preview, and ZIP export.">
   <link rel="stylesheet" href="${attr(studioAsset("_ebi/playground.css"))}">
