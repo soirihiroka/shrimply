@@ -363,6 +363,7 @@ async function bundleScripts() {
     const built = await viteBuild({
       root: import.meta.dir,
       configFile: false,
+      publicDir: false,
       logLevel: "warn",
       define: { EBI_RUNTIME_PATHS: JSON.stringify(runtimePaths) },
       build: {

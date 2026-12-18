@@ -1,4 +1,10 @@
-import { normalizePath, type LocalWatchMode, type LocalWorkerRequest, type LocalWorkerResponse } from "./ebi-local-protocol";
+import {
+  isIgnoredLocalSegment,
+  normalizePath,
+  type LocalWatchMode,
+  type LocalWorkerRequest,
+  type LocalWorkerResponse,
+} from "./ebi-local-protocol";
 
 type LocalFileMeta = { lastModified: number; size: number };
 type IterableDirectoryHandle = FileSystemDirectoryHandle & {
@@ -23,14 +29,9 @@ const workerScope = self as unknown as DedicatedWorkerGlobalScope & {
   FileSystemObserver?: FileSystemObserverCtor;
 };
 
-const ignoredLocalNames = new Set(["node_modules", "target", "__pycache__"]);
 const observerDebounceMs = 120;
 const basePollMs = 2500;
 const maxPollMs = 15000;
-
-function isIgnoredSegment(name: string) {
-  return !name || name.startsWith(".") || name.endsWith(".crswap") || ignoredLocalNames.has(name);
-}
 
 function errorMessage(error: unknown) {
   return error instanceof Error ? error.message : String(error);
@@ -46,7 +47,7 @@ async function collectHandles(
   out: Map<string, FileSystemFileHandle>,
 ) {
   for await (const [name, handle] of (dir as IterableDirectoryHandle).entries()) {
-    if (isIgnoredSegment(name)) continue;
+    if (isIgnoredLocalSegment(name)) continue;
     const rel = prefix ? `${prefix}/${name}` : name;
     if (handle.kind === "file") {
       const normalized = normalizePath(rel);
@@ -108,7 +109,6 @@ async function removeFile(root: FileSystemDirectoryHandle, path: string) {
   }
 }
 
-let activeGen = 0;
 let rootDir: FileSystemDirectoryHandle | undefined;
 let observer: FileSystemObserverInstance | undefined;
 let watchMode: LocalWatchMode = "poll";
@@ -122,100 +122,102 @@ const recentOwnWrites = new Map<string, LocalFileMeta>();
 const pendingTargetedPaths = new Set<string>();
 let pendingFullScan = false;
 
-function clearTimers() {
-  clearTimeout(pollTimer);
-  pollTimer = 0;
-  clearTimeout(syncTimer);
-  syncTimer = 0;
-}
-
-function stopSession() {
-  activeGen++;
-  observer?.disconnect();
-  observer = undefined;
-  clearTimers();
-  rootDir = undefined;
-  knownFiles.clear();
-  recentOwnWrites.clear();
-  pendingTargetedPaths.clear();
-  pendingFullScan = false;
-}
-
-function enqueue(gen: number, task: () => Promise<void>, ackId?: number) {
+function enqueue(task: () => Promise<void>, ackId?: number) {
   opChain = opChain.then(async () => {
-    if (gen !== activeGen || !rootDir) return;
     try {
       await task();
-      if (ackId !== undefined && gen === activeGen) {
-        post({ type: "ack", gen, id: ackId });
-      }
+      if (ackId !== undefined) post({ type: "ack", id: ackId });
     } catch (error) {
-      if (gen === activeGen) {
-        post({ type: "error", gen, id: ackId, message: errorMessage(error) });
-      }
+      post({ type: "error", id: ackId, message: errorMessage(error) });
     }
   });
 }
 
-function scheduleNextPoll(gen: number, lastDurationMs = 0) {
+function scheduleNextPoll(lastDurationMs = 0) {
   clearTimeout(pollTimer);
   pollTimer = 0;
-  if (gen !== activeGen || !rootDir || watchMode !== "poll" || pageHidden) return;
+  if (!rootDir || watchMode !== "poll" || pageHidden) return;
   const delay = Math.max(basePollMs, Math.min(maxPollMs, Math.round(lastDurationMs * 10)));
   pollTimer = self.setTimeout(() => {
     pollTimer = 0;
-    enqueue(gen, async () => {
-      const started = performance.now();
-      await syncFull(gen, false);
-      scheduleNextPoll(gen, performance.now() - started);
-    });
+    runPollCycle();
   }, delay);
 }
 
-function emitDiff(gen: number, changed: [string, Uint8Array][], deleted: string[]) {
-  if (gen !== activeGen || (!changed.length && !deleted.length)) return;
-  const transfer: Transferable[] = changed.map(([, bytes]) => bytes.buffer);
-  post({ type: "diff", gen, changed, deleted }, transfer);
+function runPollCycle() {
+  enqueue(async () => {
+    const started = performance.now();
+    try {
+      await syncFull();
+    } finally {
+      scheduleNextPoll(performance.now() - started);
+    }
+  });
 }
 
-async function syncFull(gen: number, forceReadPaths: ReadonlySet<string> | boolean = false) {
+function emitDiff(changed: [string, Uint8Array][], deleted: string[]) {
+  if (!changed.length && !deleted.length) return;
+  const transfer: Transferable[] = changed.map(([, bytes]) => bytes.buffer);
+  post({ type: "diff", changed, deleted }, transfer);
+}
+
+function markDeleted(path: string, deleted: string[]) {
+  if (knownFiles.delete(path)) {
+    recentOwnWrites.delete(path);
+    deleted.push(path);
+  }
+  const prefix = path + "/";
+  for (const existing of [...knownFiles.keys()]) {
+    if (existing.startsWith(prefix)) {
+      knownFiles.delete(existing);
+      recentOwnWrites.delete(existing);
+      deleted.push(existing);
+    }
+  }
+}
+
+async function readIfChanged(
+  path: string,
+  handle: FileSystemFileHandle,
+  forceRead: boolean,
+): Promise<Uint8Array | null> {
+  let file: File;
+  try {
+    file = await handle.getFile();
+  } catch {
+    return null;
+  }
+  const own = recentOwnWrites.get(path);
+  if (own && own.lastModified === file.lastModified && own.size === file.size) {
+    recentOwnWrites.delete(path);
+    knownFiles.set(path, own);
+    return null;
+  }
+  const prev = knownFiles.get(path);
+  const metaChanged = !prev || prev.lastModified !== file.lastModified || prev.size !== file.size;
+  if (!metaChanged && !forceRead) return null;
+  try {
+    const bytes = new Uint8Array(await file.arrayBuffer());
+    knownFiles.set(path, { lastModified: file.lastModified, size: file.size });
+    recentOwnWrites.delete(path);
+    return bytes;
+  } catch {
+    return null;
+  }
+}
+
+async function syncFull(forceReadPaths?: ReadonlySet<string>) {
   const dir = rootDir;
-  if (!dir || gen !== activeGen) return;
+  if (!dir) return;
   const handles = new Map<string, FileSystemFileHandle>();
   await collectHandles(dir, "", handles);
-  if (gen !== activeGen) return;
 
   const changed: [string, Uint8Array][] = [];
   const deleted: string[] = [];
 
   for (const [path, handle] of handles) {
-    let file: File;
-    try {
-      file = await handle.getFile();
-    } catch {
-      continue;
-    }
-    const own = recentOwnWrites.get(path);
-    if (own && own.lastModified === file.lastModified && own.size === file.size) {
-      recentOwnWrites.delete(path);
-      knownFiles.set(path, own);
-      continue;
-    }
-    const prev = knownFiles.get(path);
-    const isNew = !prev;
-    const metaChanged = !prev || prev.lastModified !== file.lastModified || prev.size !== file.size;
-    const forced = forceReadPaths === true || (forceReadPaths instanceof Set && forceReadPaths.has(path));
-    if (!isNew && !metaChanged && !forced) continue;
-    let bytes: Uint8Array;
-    try {
-      bytes = new Uint8Array(await file.arrayBuffer());
-    } catch {
-      continue;
-    }
-    if (gen !== activeGen) return;
-    knownFiles.set(path, { lastModified: file.lastModified, size: file.size });
-    recentOwnWrites.delete(path);
-    changed.push([path, bytes]);
+    const bytes = await readIfChanged(path, handle, !!forceReadPaths?.has(path));
+    if (bytes) changed.push([path, bytes]);
   }
 
   for (const path of [...knownFiles.keys()]) {
@@ -226,93 +228,41 @@ async function syncFull(gen: number, forceReadPaths: ReadonlySet<string> | boole
     }
   }
 
-  emitDiff(gen, changed, deleted);
+  emitDiff(changed, deleted);
 }
 
-async function syncTargeted(gen: number, paths: ReadonlySet<string>) {
+async function syncTargeted(paths: ReadonlySet<string>) {
   const dir = rootDir;
-  if (!dir || gen !== activeGen) return;
+  if (!dir) return;
   const changed: [string, Uint8Array][] = [];
   const deleted: string[] = [];
 
   for (const path of paths) {
-    if (gen !== activeGen) return;
-    let target: { dir: FileSystemDirectoryHandle; name: string } | null;
+    let handle: FileSystemFileHandle | null = null;
     try {
-      target = await resolveParentDir(dir, path, false);
-    } catch {
-      await syncFull(gen, paths);
-      return;
-    }
-    if (!target) {
-      if (knownFiles.delete(path)) {
-        recentOwnWrites.delete(path);
-        deleted.push(path);
-      }
-      const prefix = path + "/";
-      for (const existing of [...knownFiles.keys()]) {
-        if (existing.startsWith(prefix)) {
-          knownFiles.delete(existing);
-          recentOwnWrites.delete(existing);
-          deleted.push(existing);
-        }
-      }
-      continue;
-    }
-
-    let handle: FileSystemFileHandle;
-    try {
-      handle = await target.dir.getFileHandle(target.name);
+      const target = await resolveParentDir(dir, path, false);
+      if (target) handle = await target.dir.getFileHandle(target.name);
     } catch (error) {
-      if (error instanceof DOMException && error.name === "NotFoundError") {
-        if (knownFiles.delete(path)) {
-          recentOwnWrites.delete(path);
-          deleted.push(path);
-        }
-        const prefix = path + "/";
-        for (const existing of [...knownFiles.keys()]) {
-          if (existing.startsWith(prefix)) {
-            knownFiles.delete(existing);
-            recentOwnWrites.delete(existing);
-            deleted.push(existing);
-          }
-        }
-        continue;
+      if (!(error instanceof DOMException && error.name === "NotFoundError")) {
+        // Flush any already-applied changes before falling back to a full scan.
+        emitDiff(changed, deleted);
+        await syncFull(paths);
+        return;
       }
-      // Directory appeared/changed or unexpected handle type: fall back to full scan.
-      await syncFull(gen, paths);
-      return;
     }
-
-    let file: File;
-    try {
-      file = await handle.getFile();
-    } catch {
+    if (!handle) {
+      markDeleted(path, deleted);
       continue;
     }
-    const own = recentOwnWrites.get(path);
-    if (own && own.lastModified === file.lastModified && own.size === file.size) {
-      recentOwnWrites.delete(path);
-      knownFiles.set(path, own);
-      continue;
-    }
-    let bytes: Uint8Array;
-    try {
-      bytes = new Uint8Array(await file.arrayBuffer());
-    } catch {
-      continue;
-    }
-    if (gen !== activeGen) return;
-    knownFiles.set(path, { lastModified: file.lastModified, size: file.size });
-    recentOwnWrites.delete(path);
-    changed.push([path, bytes]);
+    const bytes = await readIfChanged(path, handle, true);
+    if (bytes) changed.push([path, bytes]);
   }
 
-  emitDiff(gen, changed, deleted);
+  emitDiff(changed, deleted);
 }
 
-function scheduleObserverSync(gen: number, paths: Iterable<string>, fullScan: boolean) {
-  if (gen !== activeGen || !rootDir) return;
+function scheduleObserverSync(paths: Iterable<string>, fullScan: boolean) {
+  if (!rootDir) return;
   for (const path of paths) pendingTargetedPaths.add(path);
   if (fullScan) pendingFullScan = true;
   clearTimeout(syncTimer);
@@ -322,16 +272,16 @@ function scheduleObserverSync(gen: number, paths: Iterable<string>, fullScan: bo
     const doFull = pendingFullScan;
     pendingTargetedPaths.clear();
     pendingFullScan = false;
-    enqueue(gen, () => (doFull ? syncFull(gen, targets) : syncTargeted(gen, targets)));
+    enqueue(() => (doFull ? syncFull(targets) : syncTargeted(targets)));
   }, observerDebounceMs);
 }
 
-async function startWatcher(dir: FileSystemDirectoryHandle, gen: number): Promise<LocalWatchMode> {
+async function startWatcher(dir: FileSystemDirectoryHandle): Promise<LocalWatchMode> {
   const ObserverCtor = workerScope.FileSystemObserver;
   if (typeof ObserverCtor === "function") {
     try {
       const nextObserver = new ObserverCtor((records) => {
-        if (gen !== activeGen || !rootDir) return;
+        if (!rootDir) return;
         const touched: string[] = [];
         let relevant = false;
         let fullScan = false;
@@ -353,8 +303,8 @@ async function startWatcher(dir: FileSystemDirectoryHandle, gen: number): Promis
             fullScan = true;
             continue;
           }
-          const pathIgnored = !parts.length || parts.some(isIgnoredSegment);
-          const fromIgnored = !movedFrom.length || movedFrom.some(isIgnoredSegment);
+          const pathIgnored = !parts.length || parts.some(isIgnoredLocalSegment);
+          const fromIgnored = !movedFrom.length || movedFrom.some(isIgnoredLocalSegment);
           if (pathIgnored && fromIgnored) continue;
           relevant = true;
           if (record.type === "moved" || record.changedHandle?.kind === "directory") {
@@ -371,23 +321,15 @@ async function startWatcher(dir: FileSystemDirectoryHandle, gen: number): Promis
         }
         if (errored) {
           nextObserver.disconnect();
-          if (observer === nextObserver) observer = undefined;
+          observer = undefined;
           watchMode = "poll";
-          post({ type: "mode", gen, mode: "poll" });
-          enqueue(gen, async () => {
-            const started = performance.now();
-            await syncFull(gen, false);
-            scheduleNextPoll(gen, performance.now() - started);
-          });
+          post({ type: "mode", mode: "poll" });
+          runPollCycle();
           return;
         }
-        if (relevant) scheduleObserverSync(gen, touched, fullScan);
+        if (relevant) scheduleObserverSync(touched, fullScan);
       });
       await nextObserver.observe(dir, { recursive: true });
-      if (gen !== activeGen) {
-        nextObserver.disconnect();
-        return "poll";
-      }
       observer = nextObserver;
       return "observer";
     } catch {
@@ -399,90 +341,67 @@ async function startWatcher(dir: FileSystemDirectoryHandle, gen: number): Promis
 
 workerScope.addEventListener("message", (event: MessageEvent<LocalWorkerRequest>) => {
   const msg = event.data;
-  if (msg.type === "stop") {
-    stopSession();
-    return;
-  }
   if (msg.type === "visibility") {
     pageHidden = msg.hidden;
     if (pageHidden) {
       clearTimeout(pollTimer);
       pollTimer = 0;
     } else if (rootDir) {
-      const gen = activeGen;
-      enqueue(gen, async () => {
-        const started = performance.now();
-        await syncFull(gen, false);
-        if (watchMode === "poll") scheduleNextPoll(gen, performance.now() - started);
-      });
+      runPollCycle();
     }
     return;
   }
+  async function writeTracked(path: string, bytes: Uint8Array) {
+    if (!rootDir) return;
+    const meta = await writeFile(rootDir, path, bytes);
+    knownFiles.set(path, meta);
+    recentOwnWrites.set(path, meta);
+  }
+
+  async function removeTracked(path: string) {
+    if (!rootDir) return;
+    await removeFile(rootDir, path);
+    knownFiles.delete(path);
+    recentOwnWrites.delete(path);
+  }
+
   if (msg.type === "start") {
-    stopSession();
-    activeGen = msg.gen;
-    rootDir = msg.dir;
     pageHidden = msg.hidden;
-    const gen = msg.gen;
-    const dir = msg.dir;
-    enqueue(gen, async () => {
+    enqueue(async () => {
       const handles = new Map<string, FileSystemFileHandle>();
-      await collectHandles(dir, "", handles);
-      if (gen !== activeGen) return;
+      await collectHandles(msg.dir, "", handles);
       const entries: [string, Uint8Array][] = [];
       const transfer: Transferable[] = [];
       for (const [path, handle] of handles) {
-        try {
-          const file = await handle.getFile();
-          const bytes = new Uint8Array(await file.arrayBuffer());
-          if (gen !== activeGen) return;
-          entries.push([path, bytes]);
-          transfer.push(bytes.buffer);
-          knownFiles.set(path, { lastModified: file.lastModified, size: file.size });
-        } catch {
-          // Skip unreadable files.
-        }
+        const bytes = await readIfChanged(path, handle, true);
+        if (!bytes) continue;
+        entries.push([path, bytes]);
+        transfer.push(bytes.buffer);
       }
-      if (gen !== activeGen) return;
-      watchMode = await startWatcher(dir, gen);
-      if (gen !== activeGen) return;
-      post({ type: "snapshot", gen, entries, mode: watchMode }, transfer);
-      if (watchMode === "poll") scheduleNextPoll(gen);
+      rootDir = msg.dir;
+      watchMode = await startWatcher(msg.dir);
+      post({ type: "snapshot", entries, mode: watchMode }, transfer);
+      scheduleNextPoll();
     });
     return;
   }
-  if (msg.type === "sync") {
-    enqueue(msg.gen, () => syncFull(msg.gen, false));
-    return;
-  }
   if (msg.type === "write") {
-    enqueue(msg.gen, async () => {
-      const meta = await writeFile(rootDir!, msg.path, msg.bytes);
-      if (msg.gen !== activeGen) return;
-      knownFiles.set(msg.path, meta);
-      recentOwnWrites.set(msg.path, meta);
-    }, msg.id);
+    enqueue(() => writeTracked(msg.path, msg.bytes), msg.id);
     return;
   }
   if (msg.type === "remove") {
-    enqueue(msg.gen, async () => {
-      await removeFile(rootDir!, msg.path);
-      if (msg.gen !== activeGen) return;
-      knownFiles.delete(msg.path);
-      recentOwnWrites.delete(msg.path);
-    }, msg.id);
+    enqueue(() => removeTracked(msg.path), msg.id);
     return;
   }
   if (msg.type === "rename") {
-    enqueue(msg.gen, async () => {
-      const meta = await writeFile(rootDir!, msg.to, msg.bytes);
-      if (msg.gen !== activeGen) return;
-      knownFiles.set(msg.to, meta);
-      recentOwnWrites.set(msg.to, meta);
-      await removeFile(rootDir!, msg.from);
-      if (msg.gen !== activeGen) return;
-      knownFiles.delete(msg.from);
-      recentOwnWrites.delete(msg.from);
+    enqueue(async () => {
+      if (msg.from.toLowerCase() === msg.to.toLowerCase()) {
+        await removeTracked(msg.from);
+        await writeTracked(msg.to, msg.bytes);
+      } else {
+        await writeTracked(msg.to, msg.bytes);
+        await removeTracked(msg.from);
+      }
     }, msg.id);
   }
 });

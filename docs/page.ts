@@ -80,7 +80,7 @@ const [
   chevron, magnifier, pencil, appIcon, sidebarIcon, sourceIcon, installIcon, docsIcon, discussionIcon, translateIcon,
   openIcon, ebiIcon, integrationsIcon, importIcon, collabIcon, computeIcon, rawIcon, playIcon,
   camera3dIcon, sttIcon, ttsIcon, ocrIcon, videoGenIcon, audioGenIcon, cliIcon,
-  newFileIcon, openFileIcon, panDownIcon, checkIcon, exportIcon, folderIcon, closeIcon,
+  newFileIcon, openFileIcon, uploadIcon, panDownIcon, checkIcon, importZipIcon, exportIcon, closeIcon,
 ] = await Promise.all([
   icon(adwaita + "ui/pan-end-symbolic.svg"),
   icon(adwaita + "actions/system-search-symbolic.svg"),
@@ -109,10 +109,11 @@ const [
   icon(adwaita + "legacy/utilities-terminal-symbolic.svg"),
   icon(adwaita + "actions/document-new-symbolic.svg"),
   icon(adwaita + "actions/document-open-symbolic.svg"),
+  icon(iconDevelopmentKit + "upload.svg"),
   icon(adwaita + "ui/pan-down-symbolic.svg"),
   icon(adwaita + "actions/object-select-symbolic.svg"),
-  icon(iconDevelopmentKit + "export.svg"),
-  icon(adwaita + "places/folder-symbolic.svg"),
+  icon(iconDevelopmentKit + "archive-extract.svg"),
+  icon(adwaita + "actions/document-send-symbolic.svg"),
   icon(adwaita + "ui/window-close-symbolic.svg"),
 ]);
 
@@ -704,11 +705,6 @@ function EbiStudio({ templatesJson }: { templatesJson: string }) {
     <header class="studio-header">
       <button class="studio-btn ghost icon-only" type="button" data-toggle-files aria-label="Toggle files sidebar" aria-expanded="true" title="Toggle files">${sidebarIcon}</button>
       <span class="studio-title">Ebi</span>
-      <div class="studio-local-folder" data-local-folder hidden>
-        <span class="studio-watch-dot" aria-hidden="true"></span>
-        <span class="studio-local-folder-name" data-local-folder-name></span>
-        <button class="studio-local-folder-close" type="button" data-disconnect-folder aria-label="Disconnect local folder" title="Disconnect local folder">${closeIcon}</button>
-      </div>
       <div class="studio-spacer"></div>
       <div class="studio-controls">
         ${createComponent(AdwDropdown, {
@@ -732,8 +728,8 @@ function EbiStudio({ templatesJson }: { templatesJson: string }) {
             <button type="button" aria-pressed="false" data-aspect-option="9:16"><span>9:16</span>${checkIcon}</button>`,
         })}
         <button class="studio-btn ghost icon-only" type="button" data-present aria-label="Start presentation" title="Start presentation" disabled>${playIcon}</button>
-        <button class="studio-btn ghost icon-only" type="button" data-open-folder aria-label="Open local folder" title="Open local folder" hidden>${folderIcon}</button>
-        <button class="studio-btn ghost icon-only" type="button" data-import-zip aria-label="Import ZIP" title="Import ZIP" disabled>${importIcon}</button>
+        <button class="studio-btn ghost icon-only" type="button" data-open-folder aria-label="Open local folder" title="Open local folder" hidden>${openFileIcon}</button>
+        <button class="studio-btn ghost icon-only" type="button" data-import-zip aria-label="Import ZIP" title="Import ZIP" disabled>${importZipIcon}</button>
         <button class="studio-btn ghost icon-only" type="button" data-export-zip aria-label="Export ZIP" title="Export ZIP" disabled>${exportIcon}</button>
       </div>
       <input type="file" accept=".zip,application/zip" data-import-zip-input hidden>
@@ -743,9 +739,10 @@ function EbiStudio({ templatesJson }: { templatesJson: string }) {
       <section class="studio-left" aria-label="Project files and code editor">
         <aside class="studio-files" aria-label="Files">
           <div class="studio-pane-head">
-            <h2>Files</h2>
+            <h2 data-files-heading>Files</h2>
+            <button class="studio-btn ghost icon-only" type="button" data-disconnect-folder aria-label="Disconnect local folder" title="Disconnect local folder" hidden>${closeIcon}</button>
             <button class="studio-btn ghost icon-only" type="button" data-new-file aria-label="New file" title="New file">${newFileIcon}</button>
-            <button class="studio-btn ghost icon-only" type="button" data-upload-files aria-label="Upload files" title="Upload files">${openFileIcon}</button>
+            <button class="studio-btn ghost icon-only" type="button" data-upload-files aria-label="Upload files" title="Upload files">${uploadIcon}</button>
           </div>
           <div class="studio-tree" data-file-tree role="tree" aria-label="Project files"></div>
           <a class="studio-btn ghost studio-docs-link" href="${attr(studioAsset("ebi/quickstart.html"))}">${docsIcon}<span>Docs</span></a>

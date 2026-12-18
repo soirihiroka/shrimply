@@ -1,20 +1,24 @@
 export type LocalWatchMode = "observer" | "poll";
 
 export type LocalWorkerRequest =
-  | { type: "start"; gen: number; dir: FileSystemDirectoryHandle; hidden: boolean }
-  | { type: "stop" }
+  | { type: "start"; dir: FileSystemDirectoryHandle; hidden: boolean }
   | { type: "visibility"; hidden: boolean }
-  | { type: "sync"; gen: number }
-  | { type: "write"; gen: number; id: number; path: string; bytes: Uint8Array }
-  | { type: "remove"; gen: number; id: number; path: string }
-  | { type: "rename"; gen: number; id: number; from: string; to: string; bytes: Uint8Array };
+  | { type: "write"; id: number; path: string; bytes: Uint8Array }
+  | { type: "remove"; id: number; path: string }
+  | { type: "rename"; id: number; from: string; to: string; bytes: Uint8Array };
 
 export type LocalWorkerResponse =
-  | { type: "snapshot"; gen: number; entries: [string, Uint8Array][]; mode: LocalWatchMode }
-  | { type: "diff"; gen: number; changed: [string, Uint8Array][]; deleted: string[] }
-  | { type: "mode"; gen: number; mode: LocalWatchMode }
-  | { type: "ack"; gen: number; id: number }
-  | { type: "error"; gen: number; id?: number; message: string };
+  | { type: "snapshot"; entries: [string, Uint8Array][]; mode: LocalWatchMode }
+  | { type: "diff"; changed: [string, Uint8Array][]; deleted: string[] }
+  | { type: "mode"; mode: LocalWatchMode }
+  | { type: "ack"; id: number }
+  | { type: "error"; id?: number; message: string };
+
+const ignoredLocalNames = new Set(["node_modules", "target", "__pycache__"]);
+
+export function isIgnoredLocalSegment(name: string) {
+  return !name || name.startsWith(".") || name.endsWith(".crswap") || ignoredLocalNames.has(name);
+}
 
 export function normalizePath(raw: string): string | null {
   const cleaned = raw.trim().replaceAll("\\", "/").replace(/^\/+|\/+$/g, "");
