@@ -164,7 +164,7 @@ pub(super) fn logo(ui: &Ui<'_>, bounds: Rect) {
                 ("#f6a054", "#fa745a", "#f8468d")
             };
             let svg = format!(
-                r#"<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128"><defs><linearGradient id="shell" gradientUnits="userSpaceOnUse" x1="22" y1="18" x2="91" y2="102"><stop stop-color="{stop0}"/><stop offset=".48" stop-color="{stop1}"/><stop offset="1" stop-color="{stop2}"/></linearGradient></defs><g transform="translate(.5 4)"><path d="M12 18H78C99 18 116 37 116 60C116 83 100 102 80 102C91 102 99 92 99 81C99 69 91 61 80 61H48C28 61 12 42 12 18Z M12 77L80 102H34C21 102 12 92 12 77Z M48 77H59C71 77 80 88 80 102Z" fill="url(#shell)"/><circle cx="33.5" cy="34" r="4.5" fill="#302527"/></g></svg>"#
+                r##"<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128"><defs><linearGradient id="shell" gradientUnits="userSpaceOnUse" x1="22" y1="18" x2="91" y2="102"><stop stop-color="{stop0}"/><stop offset=".48" stop-color="{stop1}"/><stop offset="1" stop-color="{stop2}"/></linearGradient></defs><g transform="translate(.5 4)"><path d="M12 18H78C99 18 116 37 116 60C116 83 100 102 80 102C91 102 99 92 99 81C99 69 91 61 80 61H48C28 61 12 42 12 18Z M12 77L80 102H34C21 102 12 92 12 77Z M48 77H59C71 77 80 88 80 102Z" fill="url(#shell)"/><circle cx="33.5" cy="34" r="4.5" fill="#302527"/></g></svg>"##
             );
             ika::svg::Svg::parse(svg.as_bytes()).expect("valid Android shrimp logo")
         };
