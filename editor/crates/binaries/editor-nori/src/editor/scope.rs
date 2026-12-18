@@ -1,5 +1,5 @@
 use super::*;
-use nori_ui::canvas::{FontId, Painter, TextAnchor, ika_rect};
+use nori_ui::canvas::{Color, FontId, Painter, TextAnchor, ika_rect};
 
 impl Editor {
     fn sync_scope(&mut self) -> bool {
@@ -276,10 +276,9 @@ fn draw_video_scope(
         }
         waveform::Mode::Waveform | waveform::Mode::Parade if labeled => {
             let step = if plot_rect.height() < 200.0 { 2 } else { 1 };
-            for i in (0..SCALE_TICKS.len()).step_by(step) {
+            for (i, &label) in SCALE_TICKS.iter().enumerate().step_by(step) {
                 let t = i as f32 / (SCALE_TICKS.len() - 1) as f32;
                 let y = plot_rect.bottom() - t * plot_rect.height();
-                let label = SCALE_TICKS[i];
                 let x = (plot_rect.left() - 6.0 - font.width(label)).max(bounds.left() + 2.0);
                 painter.text(vec2(x, y), TextAnchor::LeftCenter, label, font, label_color);
             }
@@ -287,16 +286,10 @@ fn draw_video_scope(
         waveform::Mode::Histogram if labeled => {
             let step = if plot_rect.width() < 340.0 { 2 } else { 1 };
             let y = bounds.top() + 9.0;
-            for i in (0..SCALE_TICKS.len()).step_by(step) {
+            for (i, &label) in SCALE_TICKS.iter().enumerate().step_by(step) {
                 let t = i as f32 / (SCALE_TICKS.len() - 1) as f32;
                 let x = plot_rect.left() + t * plot_rect.width();
-                painter.text(
-                    vec2(x, y),
-                    TextAnchor::Center,
-                    SCALE_TICKS[i],
-                    font,
-                    label_color,
-                );
+                painter.text(vec2(x, y), TextAnchor::Center, label, font, label_color);
             }
         }
         _ => {}
