@@ -54,14 +54,15 @@ Passe uma `Texture`, `ShaderTexture(...)`, um caminho relativo ao arquivo `.ebi`
 
 Selecione o `id` de um elemento ou grupo SVG desenhável (sem `#`) usando `part="needle"` para renderizar apenas essa subárvore e `exclude="needle"` para renderizar todo o restante. Ambas as camadas preservam o viewBox do SVG, as transformações ancestrais, máscaras e recortes, e giram em torno do centro do quadro da imagem (como neste [SVG de mostrador](../../img/ebi-dial.svg)):
 
-```ebi-demo
+```ebi-demo-open
 let dial = "https://raw.githubusercontent.com/soirihiroka/shrimply/main/docs/source/img/ebi-dial.svg"
 let hand = <Image src={dial} part="needle" width={180pt} rotation={-125deg}
     x_align={Align.Center} y_align={Align.Center}/>
 <Image src={dial} exclude="needle" width={180pt} x_align={Align.Center} y_align={Align.Center}/>
 hand.rotate_to(95deg, duration=1.6s, ease="smootherstep")
-hand.rotate_to(35deg, duration=1s)
-wait(500ms)
+hand.rotate_to(35deg, duration=900ms)
+wait(400ms)
+hand.rotate_to(-125deg, duration=900ms, ease="smootherstep")
 ```
 
 Cada `<Image>` seleciona no máximo um `id` único na árvore principal de desenho (IDs dentro de `<defs>` ou IDs ausentes/duplicados falham no momento da preparação).

@@ -1,4 +1,4 @@
-# Ebi Presenter
+# Presenter
 
 Podgląd internetowy Ebi automatycznie otwiera animacje o skończonym czasie trwania z przystankami `page()` jako prezentacje. Strzałki służą do zmiany strony, a ikona czterech rogów do włączania i wyłączania pełnego ekranu.
 

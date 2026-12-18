@@ -54,14 +54,15 @@ Przekaż do `src` obiekt `Texture`, `ShaderTexture(...)`, ścieżkę względną 
 
 Wskaż `id` rysowalnego elementu lub grupy SVG (bez `#`), używając `part="needle"`, aby wyrenderować wyłącznie to poddrzewo, oraz `exclude="needle"`, aby wyrenderować wszystko pozostałe. Obie warstwy zachowują viewBox dokumentu SVG, transformacje przodków, maski oraz przycinania i obracają się wokół środka ramki obrazu (jak w tym [pliku SVG tarczy](../../img/ebi-dial.svg)):
 
-```ebi-demo
+```ebi-demo-open
 let dial = "https://raw.githubusercontent.com/soirihiroka/shrimply/main/docs/source/img/ebi-dial.svg"
 let hand = <Image src={dial} part="needle" width={180pt} rotation={-125deg}
     x_align={Align.Center} y_align={Align.Center}/>
 <Image src={dial} exclude="needle" width={180pt} x_align={Align.Center} y_align={Align.Center}/>
 hand.rotate_to(95deg, duration=1.6s, ease="smootherstep")
-hand.rotate_to(35deg, duration=1s)
-wait(500ms)
+hand.rotate_to(35deg, duration=900ms)
+wait(400ms)
+hand.rotate_to(-125deg, duration=900ms, ease="smootherstep")
 ```
 
 Każdy element `<Image>` wybiera co najwyżej jedno unikalne `id` w głównym drzewie rysowania (identyfikatory wewnątrz `<defs>` oraz brakujące lub zduplikowane identyfikatory powodują błąd na etapie przygotowania).

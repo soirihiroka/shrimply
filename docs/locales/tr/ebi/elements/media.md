@@ -54,14 +54,15 @@ wait(300ms)
 
 Yalnızca o alt ağacı oluşturmak için `part="needle"`, geri kalan her şeyi oluşturmak içinse `exclude="needle"` kullanarak çizilebilir bir SVG öğesinin veya grubunun `id` değerini (`#` olmadan) hedefleyin. Her iki katman da SVG'nin viewBox'ını, üst dönüşümlerini, maskelerini ve kırpmalarını korur ve görüntü çerçevesinin merkezi etrafında döner (bu [kadran SVG'sinde](../../img/ebi-dial.svg) olduğu gibi):
 
-```ebi-demo
+```ebi-demo-open
 let dial = "https://raw.githubusercontent.com/soirihiroka/shrimply/main/docs/source/img/ebi-dial.svg"
 let hand = <Image src={dial} part="needle" width={180pt} rotation={-125deg}
     x_align={Align.Center} y_align={Align.Center}/>
 <Image src={dial} exclude="needle" width={180pt} x_align={Align.Center} y_align={Align.Center}/>
 hand.rotate_to(95deg, duration=1.6s, ease="smootherstep")
-hand.rotate_to(35deg, duration=1s)
-wait(500ms)
+hand.rotate_to(35deg, duration=900ms)
+wait(400ms)
+hand.rotate_to(-125deg, duration=900ms, ease="smootherstep")
 ```
 
 Her `<Image>`, ana çizim ağacında en fazla bir benzersiz `id` seçer (`<defs>` içindeki kimlikler ya da eksik/yinelenen kimlikler hazırlık aşamasında hata verir).

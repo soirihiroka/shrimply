@@ -54,14 +54,15 @@ wait(300ms)
 
 استهدف معرّف `id` لعنصر أو مجموعة SVG قابلة للرسم (من دون `#`) باستخدام `part="needle"` لتصيير تلك الشجرة الفرعية وحدها، و`exclude="needle"` لتصيير كل ما عداها. تحافظ الطبقتان على `viewBox` الخاص بملف SVG وتحويلات العناصر السلف والأقنعة والقصّ، وتدوران حول مركز إطار الصورة (كما في [ملف SVG للقرص هذا](../../img/ebi-dial.svg)):
 
-```ebi-demo
+```ebi-demo-open
 let dial = "https://raw.githubusercontent.com/soirihiroka/shrimply/main/docs/source/img/ebi-dial.svg"
 let hand = <Image src={dial} part="needle" width={180pt} rotation={-125deg}
     x_align={Align.Center} y_align={Align.Center}/>
 <Image src={dial} exclude="needle" width={180pt} x_align={Align.Center} y_align={Align.Center}/>
 hand.rotate_to(95deg, duration=1.6s, ease="smootherstep")
-hand.rotate_to(35deg, duration=1s)
-wait(500ms)
+hand.rotate_to(35deg, duration=900ms)
+wait(400ms)
+hand.rotate_to(-125deg, duration=900ms, ease="smootherstep")
 ```
 
 يختار كل `<Image>` معرّف `id` فريدًا واحدًا على الأكثر ضمن شجرة الرسم الرئيسية (المعرّفات داخل `<defs>` أو المعرّفات المفقودة أو المكررة تفشل في وقت التحضير).

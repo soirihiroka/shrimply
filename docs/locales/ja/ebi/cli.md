@@ -1,4 +1,4 @@
-# Ebi CLI
+# CLI
 
 [デスクトップCLIインストーラー](../editor/cli.md)は、`ebi` と `shrimply` の両方を追加します。Ebiツールは `ebi` で直接実行するか、`shrimply ebi` を通じて実行します。スタンドアロンの `ebi` バイナリもこれらのツールに対応しています。
 

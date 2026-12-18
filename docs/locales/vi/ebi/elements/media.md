@@ -54,14 +54,15 @@ Truyền một `Texture`, `ShaderTexture(...)`, đường dẫn tương đối s
 
 Nhắm tới `id` của một phần tử hoặc nhóm SVG có thể vẽ (không có `#`) bằng `part="needle"` để chỉ kết xuất cây con đó và `exclude="needle"` để kết xuất toàn bộ phần còn lại. Cả hai lớp đều giữ nguyên viewBox, các phép biến đổi cha, mặt nạ và vùng cắt của SVG, đồng thời xoay quanh tâm khung ảnh (như trong [tệp SVG mặt đồng hồ này](../../img/ebi-dial.svg)):
 
-```ebi-demo
+```ebi-demo-open
 let dial = "https://raw.githubusercontent.com/soirihiroka/shrimply/main/docs/source/img/ebi-dial.svg"
 let hand = <Image src={dial} part="needle" width={180pt} rotation={-125deg}
     x_align={Align.Center} y_align={Align.Center}/>
 <Image src={dial} exclude="needle" width={180pt} x_align={Align.Center} y_align={Align.Center}/>
 hand.rotate_to(95deg, duration=1.6s, ease="smootherstep")
-hand.rotate_to(35deg, duration=1s)
-wait(500ms)
+hand.rotate_to(35deg, duration=900ms)
+wait(400ms)
+hand.rotate_to(-125deg, duration=900ms, ease="smootherstep")
 ```
 
 Mỗi `<Image>` chọn tối đa một `id` duy nhất trong cây vẽ chính (các ID bên trong `<defs>` hoặc ID bị thiếu/trùng lặp sẽ báo lỗi ở giai đoạn chuẩn bị).

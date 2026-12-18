@@ -54,14 +54,15 @@ wait(300ms)
 
 그릴 수 있는 SVG 요소나 그룹의 `id`(`#` 제외)를 대상으로 `part="needle"`을 지정하면 해당 하위 트리만 렌더링하고, `exclude="needle"`을 지정하면 그 외 모든 부분을 렌더링합니다. 두 레이어 모두 SVG의 viewBox, 상위 변환, 마스크, 클립을 유지하며 이미지 프레임의 중심을 기준으로 회전합니다(이 [다이얼 SVG](../../img/ebi-dial.svg) 참고):
 
-```ebi-demo
+```ebi-demo-open
 let dial = "https://raw.githubusercontent.com/soirihiroka/shrimply/main/docs/source/img/ebi-dial.svg"
 let hand = <Image src={dial} part="needle" width={180pt} rotation={-125deg}
     x_align={Align.Center} y_align={Align.Center}/>
 <Image src={dial} exclude="needle" width={180pt} x_align={Align.Center} y_align={Align.Center}/>
 hand.rotate_to(95deg, duration=1.6s, ease="smootherstep")
-hand.rotate_to(35deg, duration=1s)
-wait(500ms)
+hand.rotate_to(35deg, duration=900ms)
+wait(400ms)
+hand.rotate_to(-125deg, duration=900ms, ease="smootherstep")
 ```
 
 각 `<Image>`는 주 그리기 트리에서 고유한 `id`를 최대 하나만 선택할 수 있습니다(`<defs>` 내부의 ID나 없거나 중복된 ID는 준비 단계에서 실패합니다).

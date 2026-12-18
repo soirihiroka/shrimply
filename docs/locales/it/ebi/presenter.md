@@ -1,4 +1,4 @@
-# Ebi Presenter
+# Presenter
 
 L’anteprima web di Ebi apre automaticamente le animazioni di durata finita con pause `page()` come presentazioni. Usa le frecce per cambiare pagina e l’icona con i quattro angoli per attivare o disattivare lo schermo intero.
 

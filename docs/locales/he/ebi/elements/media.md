@@ -54,14 +54,15 @@ wait(300ms)
 
 מקדו מזהה `id` של אלמנט או קבוצת SVG הניתנים לציור (ללא `#`) באמצעות `part="needle"` כדי לרנדר רק תת-עץ זה, ובאמצעות `exclude="needle"` כדי לרנדר את כל השאר. שתי השכבות שומרות על ה-viewBox של ה-SVG, על טרנספורמציות האב, על מסכות ועל חיתוכים, ומסתובבות סביב מרכז מסגרת התמונה (כמו ב[קובץ ה-SVG של החוגה הזה](../../img/ebi-dial.svg)):
 
-```ebi-demo
+```ebi-demo-open
 let dial = "https://raw.githubusercontent.com/soirihiroka/shrimply/main/docs/source/img/ebi-dial.svg"
 let hand = <Image src={dial} part="needle" width={180pt} rotation={-125deg}
     x_align={Align.Center} y_align={Align.Center}/>
 <Image src={dial} exclude="needle" width={180pt} x_align={Align.Center} y_align={Align.Center}/>
 hand.rotate_to(95deg, duration=1.6s, ease="smootherstep")
-hand.rotate_to(35deg, duration=1s)
-wait(500ms)
+hand.rotate_to(35deg, duration=900ms)
+wait(400ms)
+hand.rotate_to(-125deg, duration=900ms, ease="smootherstep")
 ```
 
 כל `<Image>` בוחר לכל היותר `id` ייחודי אחד בעץ הציור הראשי (מזהים בתוך `<defs>` או מזהים חסרים/כפולים נכשלים בשלב ההכנה).

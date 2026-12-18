@@ -1,4 +1,4 @@
-# Ebi Presenter
+# Presenter
 
 L’aperçu web d’Ebi ouvre automatiquement les animations de durée finie qui contiennent des pauses `page()` en mode présentation. Utilisez les flèches pour changer de page et l’icône à quatre coins pour activer ou quitter le plein écran.
 

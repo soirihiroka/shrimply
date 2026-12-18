@@ -346,7 +346,6 @@ button { border: 0; cursor: pointer; }
 .adw-dropdown { position: relative; }
 .adw-dropdown-toggle { list-style: none; cursor: pointer; user-select: none; }
 .adw-dropdown-toggle::-webkit-details-marker { display: none; }
-.site-header .language-toggle { width: var(--control-height); height: var(--control-height); }
 .adw-popover {
   position: absolute;
   inset-block-start: calc(100% + 6px);
@@ -466,7 +465,7 @@ main > ul > li::marker { color: var(--muted); font-weight: 800; }
 }
 
 body:has(> .landing) { display: flex; flex-direction: column; min-height: 100dvh; }
-.landing, .landing-footer nav {
+.landing, .landing-footer-inner {
   max-width: 79rem;
   margin-inline: auto;
   padding-inline: clamp(1rem, 4vw, 3rem);
@@ -1017,17 +1016,49 @@ body:has(> .landing) { display: flex; flex-direction: column; min-height: 100dvh
   margin-block-start: auto;
   background: var(--surface);
 }
+.landing-footer-inner {
+  display: grid;
+  gap: 1.5rem;
+  padding-block: clamp(2rem, 4vw, 3rem);
+}
 .landing-footer nav {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 10rem), 1fr));
   gap: 1.5rem;
-  padding-block: clamp(2rem, 4vw, 3rem);
   font-size: .9rem;
 }
 .landing-footer h2 { margin: 0 0 .55rem; color: var(--text); font-size: 1rem; }
 .landing-footer ul { display: grid; gap: .35rem; margin: 0; padding: 0; list-style: none; }
-.landing-footer a { color: var(--muted); text-decoration: none; }
-.landing-footer a:hover { text-decoration: underline; }
+.landing-footer :is(nav, .landing-footer-legal) a { color: var(--muted); text-decoration: none; }
+.landing-footer :is(nav, .landing-footer-legal) a:hover { text-decoration: underline; }
+.landing-footer-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: .75rem 1.5rem;
+  padding-block-start: 1.25rem;
+  border-block-start: 1px solid var(--border);
+}
+.landing-footer .language-picker { margin-inline-start: auto; }
+.landing-footer-legal {
+  margin: 0;
+  color: var(--muted);
+  font-size: .85rem;
+}
+.landing-footer .language-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: .5rem;
+  width: auto;
+  height: 2.25rem;
+  padding-inline: .75rem;
+  font-size: .875rem;
+  font-weight: 500;
+}
+.landing-footer .adw-popover {
+  inset-block-start: auto;
+  inset-block-end: calc(100% + 6px);
+}
 @media (prefers-color-scheme: light) {
   .landing { --card-accent-weight: 20%; --bento-tint-weight: 7%; }
   .site .ebi-editor { --ebi-view: var(--surface); }

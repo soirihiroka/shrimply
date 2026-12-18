@@ -8,13 +8,15 @@ fn twist(x: Number, y: Number): List<Number, 2> {
     let angle = 2.4 / (1 + x * x + y * y)
     return [x * cos(angle) - y * sin(angle), x * sin(angle) + y * cos(angle)]
 }
-fn orbit(t: Number): List<Number, 2> {
-    return [2.5 * cos(t), 1.5 * sin(2 * t)]
+fn orbit(t: Number, phase: Number): List<Number, 2> {
+    let a = t + phase
+    return [2.5 * cos(a), 1.5 * sin(2 * a)]
 }
 
 mut amount = 0
-mut trace_head = 0
+mut phase = 0
 let square = [[-1, -1], [1, -1], [1, 1], [-1, 1]]
+
 ax.deform_grid(twist, progress = amount, stroke_width = 0.8pt, fill = Color("blue3"))
 ax.deform_path(
     twist,
@@ -26,28 +28,17 @@ ax.deform_path(
 )
 ax.plot_parametric_curve(
     orbit,
-    t_range = [0, TAU],
-    progress = trace_head,
-    span = 0.35,
-    stroke_width = 2pt,
+    t_range = [-0.35 * TAU, 0],
+    parameter = phase,
+    stroke_width = 2.5pt,
     fill = Color("orange2")
 )
-ax.scatter([orbit(trace_head * TAU)], radius = 3.5pt, fill = Color("orange2"))
-Path(
-    start = [-148pt, -104pt],
-    segments = [{ to = [148pt, -104pt] }, { to = [148pt, 104pt] }, { to = [-148pt, 104pt] }],
-    closed = true,
-    width = 2pt,
-    cap = "round",
-    progress = trace_head,
-    span = 0.2,
-    fill = Color("light3")
-)
+ax.scatter([orbit(0, phase)], radius = 3.5pt, fill = Color("orange2"))
 
 <Animation>
     <Animation flow="sequence">
         {animate(amount, to = 1, duration = 2s, ease = "smootherstep")}
         {animate(amount, to = 0, duration = 2s, ease = "smootherstep")}
     </Animation>
-    {animate(trace_head, to = 1, duration = 4s, ease = "linear")}
+    {animate(phase, to = TAU, duration = 4s, ease = "linear")}
 </Animation>

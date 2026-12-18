@@ -54,14 +54,15 @@ Berikan `Texture`, `ShaderTexture(...)`, jalur relatif terhadap berkas `.ebi`, a
 
 Targetkan `id` elemen atau grup SVG yang dapat digambar (tanpa `#`) menggunakan `part="needle"` untuk merender subpohon tersebut saja, dan `exclude="needle"` untuk merender sisanya. Kedua lapisan mempertahankan viewBox SVG, transformasi leluhur, masker, dan klip, serta berputar mengelilingi pusat bingkai gambar (seperti pada [SVG dial ini](../../img/ebi-dial.svg)):
 
-```ebi-demo
+```ebi-demo-open
 let dial = "https://raw.githubusercontent.com/soirihiroka/shrimply/main/docs/source/img/ebi-dial.svg"
 let hand = <Image src={dial} part="needle" width={180pt} rotation={-125deg}
     x_align={Align.Center} y_align={Align.Center}/>
 <Image src={dial} exclude="needle" width={180pt} x_align={Align.Center} y_align={Align.Center}/>
 hand.rotate_to(95deg, duration=1.6s, ease="smootherstep")
-hand.rotate_to(35deg, duration=1s)
-wait(500ms)
+hand.rotate_to(35deg, duration=900ms)
+wait(400ms)
+hand.rotate_to(-125deg, duration=900ms, ease="smootherstep")
 ```
 
 Setiap `<Image>` memilih paling banyak satu `id` unik di pohon gambar utama (ID di dalam `<defs>` atau ID yang hilang/duplikat akan gagal saat tahap persiapan).

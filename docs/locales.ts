@@ -58,8 +58,9 @@ export type UiMessages = {
     discussion: string;
     footerNav: string;
     overview: string;
+    webApps: string;
+    webEditor: string;
     community: string;
-    project: string;
     licenses: string;
     openTitle: string;
     openBody: string;
@@ -105,14 +106,14 @@ const requiredTopKeys = [
 ] as const;
 
 const requiredSectionKeys = [
-  "editor", "ebi", "servers", "computeServer", "projectServer", "project",
+  "editor", "ebi", "servers", "projectServer", "project",
 ] as const;
 
 const requiredLandingKeys = [
   "description", "tagline", "install", "documentation", "screenshotAlt",
   "installHeading", "preAlpha", "installPlatform", "androidInstall", "androidAdd",
   "iosContribute", "contributing", "platformGuide", "projectLinks", "viewSource", "discussion",
-  "footerNav", "overview", "community", "project", "licenses",
+  "footerNav", "overview", "webApps", "webEditor", "community", "licenses",
   "openTitle", "openBody", "ebiTitle", "ebiBody", "ebiLink",
   "integrationsTitle", "integrationsBody", "integrationsLink",
   "importTitle", "importBody", "importLink",

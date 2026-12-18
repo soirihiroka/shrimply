@@ -1,4 +1,4 @@
-# Ebi Presenter
+# Presenter
 
 The Ebi web preview automatically opens finite animations with `page()` stops as presentations. Use the arrows to change pages and the corner icon to toggle fullscreen.
 

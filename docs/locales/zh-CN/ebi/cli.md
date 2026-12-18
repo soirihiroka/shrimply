@@ -1,4 +1,4 @@
-# Ebi 命令行工具
+# CLI
 
 [桌面端 CLI 安装程序](../editor/cli.md)会同时添加 `ebi` 和 `shrimply`。你可以直接通过 `ebi` 运行 Ebi 工具，或通过 `shrimply ebi` 运行。独立的 `ebi` 二进制文件也支持这些工具。
 

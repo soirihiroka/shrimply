@@ -1,4 +1,4 @@
-use super::{Backdrop, EGGSHELL, GLASS, HATCHES, MARBLE, Material, PAPER, RIPPLE};
+use super::{Backdrop, COLOR_WHEEL, EGGSHELL, GLASS, HATCHES, MARBLE, Material, PAPER, RIPPLE};
 use ika_2d::Corners;
 use panko::Color;
 
@@ -416,6 +416,36 @@ impl Ripple {
                 self.tint.to_array(),
                 [x, y, self.progress, self.grain],
                 [self.elapsed_ms, 0., 0., 0.],
+            ],
+            None,
+        )
+    }
+}
+
+/// Calibrated RGB color grading wheel matching the grading tight-frame axes.
+#[derive(Clone, Copy)]
+pub struct ColorWheel {
+    pub center: [f32; 2],
+    pub radius: f32,
+    pub pixel_scale: f32,
+    pub surface: Color,
+    pub dark: bool,
+    pub border: Color,
+    pub hovered: f32,
+    pub pressed: f32,
+    pub disabled: bool,
+}
+
+impl ColorWheel {
+    pub fn material(self) -> Material<'static> {
+        let [sr, sg, sb, _] = self.surface.to_array();
+        material(
+            COLOR_WHEEL,
+            &[
+                [self.center[0], self.center[1], self.radius, self.pixel_scale],
+                [sr, sg, sb, f32::from(self.dark)],
+                self.border.to_array(),
+                [self.hovered, self.pressed, f32::from(self.disabled), 0.],
             ],
             None,
         )

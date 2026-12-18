@@ -1,4 +1,4 @@
-# Ebi Presenter
+# Presenter
 
 La vista previa web de Ebi abre automáticamente las animaciones de duración finita con pausas `page()` como presentaciones. Usa las flechas para cambiar de página y el icono de las cuatro esquinas para activar o desactivar la pantalla completa.
 

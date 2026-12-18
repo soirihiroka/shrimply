@@ -1,4 +1,4 @@
-# Ebi Presenter
+# Presenter
 
 Pratinjau web Ebi otomatis membuka animasi berdurasi terbatas dengan jeda `page()` sebagai presentasi. Gunakan panah untuk berpindah halaman dan ikon empat sudut untuk masuk atau keluar dari layar penuh.
 

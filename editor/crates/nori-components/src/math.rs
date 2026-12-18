@@ -750,3 +750,91 @@ pub(crate) fn toast_motion(
         }
     }
 }
+
+// Color grading wheel & bipolar range helpers.
+// Tight-frame RGB unit axes at 110 deg (R), -10 deg (G), -130 deg (B) in screen coords.
+pub(crate) const WHEEL_AXIS_R: Vec2 = vec2(-0.342_020_14, -0.939_692_62);
+pub(crate) const WHEEL_AXIS_G: Vec2 = vec2(0.984_807_75, 0.173_648_18);
+pub(crate) const WHEEL_AXIS_B: Vec2 = vec2(-0.642_787_61, 0.766_044_44);
+
+/// Clamp a 2D wheel point to the unit disc.
+pub(crate) fn clamp_unit_disc(point: Vec2) -> Vec2 {
+    let len = point.length();
+    if len > 1. {
+        point / len
+    } else if len.is_finite() {
+        point
+    } else {
+        Vec2::ZERO
+    }
+}
+
+/// Convert an RGB triplet into `(unit_disc_point, master_average)` for a grading wheel.
+pub(crate) fn rgb_to_wheel(rgb: [f32; 3], scale: f32) -> (Vec2, f32) {
+    let master = (rgb[0] + rgb[1] + rgb[2]) / 3.;
+    let dr = rgb[0] - master;
+    let dg = rgb[1] - master;
+    let db = rgb[2] - master;
+    let raw = (WHEEL_AXIS_R * dr + WHEEL_AXIS_G * dg + WHEEL_AXIS_B * db)
+        * (2. / (3. * scale.max(f32::EPSILON)));
+    (clamp_unit_disc(raw), master)
+}
+
+/// Reconstruct an RGB triplet from `(unit_disc_point, master_average)` and clamp to `[min, max]`.
+pub(crate) fn wheel_to_rgb(point: Vec2, master: f32, scale: f32, min: f32, max: f32) -> [f32; 3] {
+    let p = clamp_unit_disc(point);
+    [
+        (master + scale * p.dot(WHEEL_AXIS_R)).clamp(min, max),
+        (master + scale * p.dot(WHEEL_AXIS_G)).clamp(min, max),
+        (master + scale * p.dot(WHEEL_AXIS_B)).clamp(min, max),
+    ]
+}
+
+/// Sample the display RGB hue color at a 2D point inside the grading color wheel.
+pub(crate) fn wheel_puck_color(point: Vec2, neutral: panko::Color) -> panko::Color {
+    let p = clamp_unit_disc(point);
+    let r = p.length();
+    if r <= 1e-4 {
+        return neutral;
+    }
+    let dir = p / r;
+    let c = [
+        dir.dot(WHEEL_AXIS_R),
+        dir.dot(WHEEL_AXIS_G),
+        dir.dot(WHEEL_AXIS_B),
+    ];
+    let lo = c[0].min(c[1]).min(c[2]);
+    let hi = c[0].max(c[1]).max(c[2]);
+    let span = (hi - lo).max(1e-4);
+    let hue = panko::Color::new(
+        (c[0] - lo) / span,
+        (c[1] - lo) / span,
+        (c[2] - lo) / span,
+        1.,
+    );
+    neutral.lerp(hue, r.powf(0.85) * 0.85)
+}
+
+/// Map a value in `[min, max]` with center `neutral` to a normalized slider fraction `[0, 1]`
+/// where `neutral` sits at `0.5`.
+pub(crate) fn centered_to_fraction(value: f32, min: f32, neutral: f32, max: f32) -> f32 {
+    let v = value.clamp(min, max);
+    if v <= neutral {
+        let span = (neutral - min).max(f32::EPSILON);
+        0.5 * ((v - min) / span)
+    } else {
+        let span = (max - neutral).max(f32::EPSILON);
+        0.5 + 0.5 * ((v - neutral) / span)
+    }
+    .clamp(0., 1.)
+}
+
+/// Inverse of `centered_to_fraction`.
+pub(crate) fn fraction_to_centered(fraction: f32, min: f32, neutral: f32, max: f32) -> f32 {
+    let t = fraction.clamp(0., 1.);
+    if t <= 0.5 {
+        lerp(min, neutral, t * 2.)
+    } else {
+        lerp(neutral, max, (t - 0.5) * 2.)
+    }
+}

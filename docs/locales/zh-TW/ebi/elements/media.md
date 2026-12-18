@@ -54,14 +54,15 @@ wait(300ms)
 
 針對可繪製的 SVG 元件或群組 `id`（不含 `#`），使用 `part="needle"` 僅算繪該子樹，並使用 `exclude="needle"` 算繪其餘所有內容。兩個圖層都會保留 SVG 的 viewBox、上層變換、遮罩與裁切，並繞著圖片框架的中心旋轉（如同這個[刻度盤 SVG](../../img/ebi-dial.svg)）：
 
-```ebi-demo
+```ebi-demo-open
 let dial = "https://raw.githubusercontent.com/soirihiroka/shrimply/main/docs/source/img/ebi-dial.svg"
 let hand = <Image src={dial} part="needle" width={180pt} rotation={-125deg}
     x_align={Align.Center} y_align={Align.Center}/>
 <Image src={dial} exclude="needle" width={180pt} x_align={Align.Center} y_align={Align.Center}/>
 hand.rotate_to(95deg, duration=1.6s, ease="smootherstep")
-hand.rotate_to(35deg, duration=1s)
-wait(500ms)
+hand.rotate_to(35deg, duration=900ms)
+wait(400ms)
+hand.rotate_to(-125deg, duration=900ms, ease="smootherstep")
 ```
 
 每個 `<Image>` 在主繪製樹中最多只能選取一個唯一的 `id`（位於 `<defs>` 內的 ID，或缺失／重複的 ID 會在準備階段失敗）。

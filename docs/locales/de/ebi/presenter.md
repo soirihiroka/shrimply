@@ -1,4 +1,4 @@
-# Ebi Presenter
+# Presenter
 
 Die Ebi-Webvorschau öffnet Animationen mit endlicher Dauer und `page()`-Stopps automatisch als Präsentationen. Mit den Pfeilen wechselst du die Seite und mit dem Symbol mit vier Ecken schaltest du den Vollbildmodus ein oder aus.
 

@@ -1,4 +1,4 @@
-# Ebi Presenter
+# Presenter
 
 Bản xem trước Ebi trên web tự động mở các hoạt ảnh có thời lượng hữu hạn và điểm dừng `page()` dưới dạng bài trình chiếu. Dùng các mũi tên để chuyển trang và biểu tượng bốn góc để bật hoặc tắt chế độ toàn màn hình.
 

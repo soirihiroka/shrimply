@@ -1,4 +1,4 @@
-# Ebi Presenter
+# Presenter
 
 Ebi web önizlemesi, `page()` durakları içeren sonlu süreli animasyonları otomatik olarak sunum biçiminde açar. Sayfaları değiştirmek için okları, tam ekrana geçmek veya tam ekrandan çıkmak için dört köşeli simgeyi kullanın.
 

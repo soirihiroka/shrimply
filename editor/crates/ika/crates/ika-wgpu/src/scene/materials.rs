@@ -12,7 +12,7 @@ use super::*;
 use crate::gpu;
 use crate::shaders::backdrop_blur as blur_bindings;
 use crate::shaders::builtin_materials::{
-    ALL as BUILTIN_SHADERS, COUNT as BUILTIN_COUNT, EGGSHELL, GLASS, HATCHES, LAYER, MARBLE, PAPER,
+    ALL as BUILTIN_SHADERS, COLOR_WHEEL, COUNT as BUILTIN_COUNT, EGGSHELL, GLASS, HATCHES, LAYER, MARBLE, PAPER,
     RIPPLE, STRETCH,
 };
 pub(crate) use crate::shaders::builtin_materials::{SHADOW, WAVEFORM};
@@ -22,7 +22,7 @@ use std::sync::OnceLock;
 use wgpu::{BufferBindingType, ShaderStages};
 
 mod presets;
-pub use presets::{EdgePocket, Eggshell, Glass, Hatches, Marble, Paper, Popover, Ripple};
+pub use presets::{ColorWheel, EdgePocket, Eggshell, Glass, Hatches, Marble, Paper, Popover, Ripple};
 
 const SHADER_LIMIT: usize = 64 * 1024;
 const UNIFORM_BYTES: usize = std::mem::size_of::<SurfaceUniforms>();

@@ -1,4 +1,4 @@
-# Ebi CLI
+# CLI
 
 [Masaüstü CLI yükleyicisi](../editor/cli.md) hem `ebi` hem de
 `shrimply` komutlarını ekler. Ebi araçlarını doğrudan `ebi` ile veya `shrimply ebi` üzerinden çalıştırın.

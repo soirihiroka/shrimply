@@ -28,6 +28,7 @@ export const sections: readonly { key: SectionKey; pages: readonly string[] }[] 
       "ebi/charts",
       "ebi/animation",
       "ebi/expressions",
+      "ebi/presenter",
       "ebi/cli",
       "ebi/editor-setup",
       "ebi/development",
@@ -68,7 +69,6 @@ export const children: Record<string, string[]> = {
   "ebi/elements": ["ebi/elements/shapes", "ebi/elements/media", "ebi/elements/scenes"],
   "ebi/charts": ["ebi/charts/functions-and-data", "ebi/charts/distributions", "ebi/charts/3d-plots"],
   "ebi/expressions": ["ebi/lip-sync", "ebi/from-after-effects"],
-  "ebi/cli": ["ebi/presenter"],
   "ebi/editor-setup": [
     "ebi/editor-setup/vscode",
     "ebi/editor-setup/zed",

@@ -54,14 +54,15 @@ Passa a `src` una `Texture`, `ShaderTexture(...)`, un percorso relativo al file 
 
 Seleziona l'`id` di un elemento o gruppo SVG disegnabile (senza `#`) usando `part="needle"` per renderizzare solo quel sottoalbero ed `exclude="needle"` per renderizzare tutto il resto. Entrambi i livelli preservano la viewBox dell'SVG, le trasformazioni degli antenati, le maschere e i ritagli, e ruotano attorno al centro della cornice dell'immagine (come in questo [SVG di quadrante](../../img/ebi-dial.svg)):
 
-```ebi-demo
+```ebi-demo-open
 let dial = "https://raw.githubusercontent.com/soirihiroka/shrimply/main/docs/source/img/ebi-dial.svg"
 let hand = <Image src={dial} part="needle" width={180pt} rotation={-125deg}
     x_align={Align.Center} y_align={Align.Center}/>
 <Image src={dial} exclude="needle" width={180pt} x_align={Align.Center} y_align={Align.Center}/>
 hand.rotate_to(95deg, duration=1.6s, ease="smootherstep")
-hand.rotate_to(35deg, duration=1s)
-wait(500ms)
+hand.rotate_to(35deg, duration=900ms)
+wait(400ms)
+hand.rotate_to(-125deg, duration=900ms, ease="smootherstep")
 ```
 
 Ogni `<Image>` seleziona al massimo un `id` univoco nell'albero di disegno principale (gli ID dentro `<defs>` o gli ID mancanti/duplicati generano un errore in fase di preparazione).

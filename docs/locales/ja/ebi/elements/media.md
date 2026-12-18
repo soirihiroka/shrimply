@@ -54,14 +54,15 @@ wait(300ms)
 
 描画可能な SVG 要素またはグループの `id`（`#` なし）を対象にし、`part="needle"` でそのサブツリーのみを描画し、`exclude="needle"` でそれ以外を描画します。両方のレイヤーは SVG の viewBox、祖先要素の変換、マスク、クリップを保持し、画像フレームの中心を軸に回転します（この[ダイヤル SVG](../../img/ebi-dial.svg)の例を参照）：
 
-```ebi-demo
+```ebi-demo-open
 let dial = "https://raw.githubusercontent.com/soirihiroka/shrimply/main/docs/source/img/ebi-dial.svg"
 let hand = <Image src={dial} part="needle" width={180pt} rotation={-125deg}
     x_align={Align.Center} y_align={Align.Center}/>
 <Image src={dial} exclude="needle" width={180pt} x_align={Align.Center} y_align={Align.Center}/>
 hand.rotate_to(95deg, duration=1.6s, ease="smootherstep")
-hand.rotate_to(35deg, duration=1s)
-wait(500ms)
+hand.rotate_to(35deg, duration=900ms)
+wait(400ms)
+hand.rotate_to(-125deg, duration=900ms, ease="smootherstep")
 ```
 
 各 `<Image>` が選択できるのは、メインの描画ツリー内にある一意な `id` 最大 1 つまでです（`<defs>` 内の ID や、存在しない・重複する ID は準備段階でエラーになります）。

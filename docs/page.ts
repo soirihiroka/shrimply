@@ -39,6 +39,7 @@ function webfontStylesheet(locale: LocaleCode) {
 }
 const repository = "https://github.com/soirihiroka/shrimply";
 const discussion = "https://yapioca.com/thread/oxB4ibobSf-GU8BdisXgIg/";
+const discord = "https://discord.gg/NuTUMUEAwr";
 const hostedDocsUrl = (path: string) => "/docs/" + path;
 const attr = (text: string) => escape(text, true);
 const template = (strings: TemplateStringsArray, ...nodes: unknown[]) => ssr([...strings], ...nodes);
@@ -207,25 +208,28 @@ function AdwDropdown({
   </details>`;
 }
 
-function LanguagePicker({ locale, localeUrl, label }: {
+function LanguagePicker({ locale, localeUrl, label, showName }: {
   locale: LocaleCode;
   localeUrl: (code: LocaleCode) => string;
   label: string;
+  showName?: boolean;
 }) {
+  const current = localeInfo(locale);
   return createComponent(AdwDropdown, {
     className: "language-picker",
     toggleClassName: "language-toggle",
-    ariaLabel: label,
+    ariaLabel: showName ? `${label}: ${current.name}` : label,
     title: label,
-    summary: translateIcon,
+    summary: showName
+      ? template`${translateIcon}<bdi dir="${current.dir}">${escape(current.name)}</bdi>`
+      : translateIcon,
     children: template`${locales.map((item) => template`<a href="${attr(localeUrl(item.code))}" hreflang="${item.code}" lang="${item.code}"${item.code === locale ? ' aria-current="true"' : ""}><bdi dir="${item.dir}">${escape(item.name)}</bdi>${checkIcon}</a>`)}`,
   });
 }
 
-function SiteHeader({ locale, docsUrl, languagePicker }: {
+function SiteHeader({ locale, docsUrl }: {
   locale: LocaleCode;
   docsUrl?: (path: string) => string;
-  languagePicker?: ReturnType<typeof template>;
 }) {
   const t = messages[locale];
   const prefix = localePrefix(locale);
@@ -248,7 +252,6 @@ function SiteHeader({ locale, docsUrl, languagePicker }: {
       ${magnifier}
       <input type="search" name="q" aria-label="${attr(t.searchDocs)}" placeholder="${attr(t.searchPlaceholder)}" enterkeyhint="search" required>
     </form>
-    ${languagePicker ?? ""}
   </header>`;
 }
 
@@ -359,29 +362,19 @@ function Landing({ locale, flatpak, homebrew, powershell, obtainium }: Installat
       [t.landing.overview, docs("")],
       [t.installation, docs("editor/install.html")],
       ["Ebi", docs("ebi/quickstart.html")],
+      [t.sections.servers, docs("servers/index.html")],
+    ] },
+    { title: t.landing.webApps, links: [
       ["Ebi Studio", "/ebi/"],
-      [t.searchTitle, docs("search.html")],
-    ] },
-    { title: t.sections.editor, links: [
-      [t.landing.importLink, docs("editor/import.html")],
-      [t.landing.integrationsLink, docs("editor/integrations.html")],
-      [t.landing.rawLink, docs("editor/integrations/nonfree-codecs.html")],
-      [t.development, docs("editor/development.html")],
-    ] },
-    { title: t.sections.servers, links: [
-      [t.landing.overview, docs("servers/index.html")],
-      [t.sections.projectServer, docs("servers/project-server.html")],
-      [t.sections.computeServer, docs("servers/compute-server.html")],
-      [t.development, docs("servers/development.html")],
+      [t.landing.webEditor, "/editor/"],
     ] },
     { title: t.landing.community, links: [
+      ["Discord", discord],
       [t.landing.discussion, discussion],
       [t.landing.contributing, docs("contributing.html")],
-      ["GitHub Issues", repository + "/issues"],
     ] },
-    { title: t.landing.project, links: [
+    { title: t.sections.project, links: [
       ["GitHub", repository],
-      ["GitHub Releases", repository + "/releases"],
       [t.landing.licenses, docs("licenses.html")],
     ] },
   ];
@@ -529,10 +522,7 @@ function Landing({ locale, flatpak, homebrew, powershell, obtainium }: Installat
     title: "Shrimply",
     head: template`<meta name="description" content="${attr(t.landing.description)}">${alternateLinks(localeUrl)}
       <script defer src="${hostedDocsUrl("_static/install.js")}"></script>`,
-    children: template`${createComponent(SiteHeader, {
-      locale,
-      languagePicker: createComponent(LanguagePicker, { locale, localeUrl, label: t.language }),
-    })}
+    children: template`${createComponent(SiteHeader, { locale })}
   <main class="landing">
     <section class="landing-hero" aria-labelledby="landing-title">
       <div class="hero-intro">
@@ -575,12 +565,18 @@ function Landing({ locale, flatpak, homebrew, powershell, obtainium }: Installat
     </nav>
   </main>
   <footer class="landing-footer">
-    <nav aria-label="${attr(t.landing.footerNav)}">
-      ${footer.map(({ title, links }) => template`<section>
-        <h2>${escape(title)}</h2>
-        <ul>${links.map(([label, href]) => template`<li><a href="${attr(href)}">${escape(label)}</a></li>`)}</ul>
-      </section>`)}
-    </nav>
+    <div class="landing-footer-inner">
+      <nav aria-label="${attr(t.landing.footerNav)}">
+        ${footer.map(({ title, links }) => template`<section>
+          <h2>${escape(title)}</h2>
+          <ul>${links.map(([label, href]) => template`<li><a href="${attr(href)}">${escape(label)}</a></li>`)}</ul>
+        </section>`)}
+      </nav>
+      <div class="landing-footer-bar">
+        <p class="landing-footer-legal" dir="ltr">© 2026 Shrimply Contributors · <a href="https://creativecommons.org/licenses/by-sa/4.0/">CC BY-SA 4.0</a></p>
+        ${createComponent(LanguagePicker, { locale, localeUrl, label: t.language, showName: true })}
+      </div>
+    </div>
   </footer>`,
   });
 }

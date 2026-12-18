@@ -1,4 +1,4 @@
-# Ebi Presenter
+# Presenter
 
 A prévia web do Ebi abre automaticamente as animações de duração finita com pausas `page()` como apresentações. Use as setas para mudar de página e o ícone de quatro cantos para entrar ou sair da tela cheia.
 
