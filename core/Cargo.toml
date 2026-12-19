@@ -120,3 +120,7 @@ tracing = "0.1"
 unicode-segmentation = "1"
 uuid = "1"
 windows = "0.101"
+
+[patch.crates-io]
+naga = { path = "../target/wgpu/naga" }
+wgpu = { path = "../target/wgpu/wgpu" }

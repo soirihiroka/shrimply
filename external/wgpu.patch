@@ -1,23 +1,8 @@
-diff --git a/naga-types/src/spv.rs b/naga-types/src/spv.rs
-index e178a327c..2744f6e58 100644
---- a/naga-types/src/spv.rs
-+++ b/naga-types/src/spv.rs
-@@ -8,6 +8,10 @@ pub struct BindingInfo {
-     pub binding_array_size: Option<u32>,
-     #[cfg_attr(feature = "deserialize", serde(default))]
-     pub external_texture: bool,
-+    #[cfg_attr(feature = "deserialize", serde(default))]
-+    pub combined_image_sampler: bool,
-+    #[cfg_attr(feature = "deserialize", serde(default))]
-+    pub combined_sampler_skip: bool,
- }
- 
- // Using `BTreeMap` instead of `HashMap` so that we can hash itself.
 diff --git a/naga/src/back/spv/image.rs b/naga/src/back/spv/image.rs
-index 1daca78a1..62df53176 100644
+index 1db4f19..ad732f9 100644
 --- a/naga/src/back/spv/image.rs
 +++ b/naga/src/back/spv/image.rs
-@@ -837,12 +837,19 @@ impl BlockContext<'_> {
+@@ -836,12 +836,19 @@ impl BlockContext<'_> {
              result_type_id
          };
  
@@ -43,7 +28,7 @@ index 1daca78a1..62df53176 100644
  
          let mut coordinates = self.write_image_coordinates(coordinate, array_index, block)?;
          let is_cube = matches!(
-@@ -972,13 +979,18 @@ impl BlockContext<'_> {
+@@ -971,13 +978,18 @@ impl BlockContext<'_> {
              coordinates.value_id
          };
  
@@ -70,10 +55,10 @@ index 1daca78a1..62df53176 100644
  
          let depth_id = depth_ref.map(|handle| self.cached[handle]);
 diff --git a/naga/src/back/spv/mod.rs b/naga/src/back/spv/mod.rs
-index a8992c886..8b9923b68 100644
+index 7edda44..e873859 100644
 --- a/naga/src/back/spv/mod.rs
 +++ b/naga/src/back/spv/mod.rs
-@@ -816,6 +816,7 @@ struct GlobalVariable {
+@@ -762,6 +762,7 @@ struct GlobalVariable {
      ///
      /// [`var_id`]: GlobalVariable::var_id
      access_id: Word,
@@ -81,7 +66,7 @@ index a8992c886..8b9923b68 100644
  }
  
  impl GlobalVariable {
-@@ -824,6 +825,7 @@ impl GlobalVariable {
+@@ -770,6 +771,7 @@ impl GlobalVariable {
              var_id: 0,
              handle_id: 0,
              access_id: 0,
@@ -89,7 +74,7 @@ index a8992c886..8b9923b68 100644
          }
      }
  
-@@ -832,6 +834,16 @@ impl GlobalVariable {
+@@ -778,6 +780,16 @@ impl GlobalVariable {
              var_id: id,
              handle_id: 0,
              access_id: 0,
@@ -107,101 +92,272 @@ index a8992c886..8b9923b68 100644
      }
  
 diff --git a/naga/src/back/spv/writer.rs b/naga/src/back/spv/writer.rs
-index 7cfb60b81..3be8c7482 100644
+index 6635f16..bdb9db4 100644
 --- a/naga/src/back/spv/writer.rs
 +++ b/naga/src/back/spv/writer.rs
-@@ -628,6 +628,8 @@ impl Writer {
-                             binding: res_binding.binding,
-                             binding_array_size: None,
-                             external_texture: false,
-+                            combined_image_sampler: false,
-+                            combined_sampler_skip: false,
-                         })
-                     }
-                 }
-@@ -642,6 +644,8 @@ impl Writer {
-                     binding: b.binding + offset,
-                     binding_array_size: None,
-                     external_texture: false, // these bindings are for the components
-+                    combined_image_sampler: false,
-+                    combined_sampler_skip: false,
-                 }
-             })
-         };
-@@ -1375,7 +1379,12 @@ impl Writer {
-         } else {
-             if space == crate::AddressSpace::Handle {
-                 // Handle globals are pre-emitted and should be loaded automatically.
--                let var_type_id = self.get_type_id(ty);
-+                let var_type_id = if gv.combined_image_sampler {
-+                    let image_type_id = self.get_type_id(ty);
-+                    self.get_type_id(LookupType::Local(LocalType::SampledImage { image_type_id }))
-+                } else {
-+                    self.get_type_id(ty)
-+                };
-                 let id = self.id_gen.next();
-                 prelude
-                     .body
-@@ -1854,6 +1863,9 @@ impl Writer {
-                 self.external_textures.insert(handle, external_texture);
-             } else {
-                 let gv = self.global_variables[handle];
-+                if gv.var_id == 0 {
-+                    continue;
-+                }
- 
-                 if let Some(ref mut iface) = interface {
-                     // Have to include global variables in the interface
-@@ -3795,6 +3807,9 @@ impl Writer {
-         let resolved = self.resolve_global(ir_module, global_variable, what)?;
-         let binding_array_base = resolved.binding_array_base(&ir_module.types);
-         let ResolvedGlobal { space, ty, binding } = resolved;
-+        if binding.is_some_and(|b| b.combined_sampler_skip) {
-+            return Ok(0);
-+        }
- 
-         let (name, init, memory_decorations) = match what {
-             ResolveGlobal::Variable => (
-@@ -3860,7 +3875,12 @@ impl Writer {
-         };
- 
-         let init_word = init.map(|constant| self.constant_ids[constant]);
--        let inner_type_id = self.get_type_id(ty);
-+        let inner_type_id = if binding.is_some_and(|b| b.combined_image_sampler) {
-+            let image_type_id = self.get_type_id(ty);
-+            self.get_type_id(LookupType::Local(LocalType::SampledImage { image_type_id }))
-+        } else {
-+            self.get_type_id(ty)
-+        };
- 
-         // generate the wrapping structure if needed
-         let pointer_type_id = if global_needs_wrapper(ir_module, global_variable, what) {
-@@ -4302,8 +4322,18 @@ impl Writer {
-                     } else {
-                         let id =
-                             self.write_global_variable(ir_module, var, ResolveGlobal::Variable)?;
--                        self.global_variables
--                            .insert(handle, GlobalVariable::new(id));
-+                        let combined = var
-+                            .binding
-+                            .and_then(|b| self.binding_map.get(&b))
-+                            .is_some_and(|b| b.combined_image_sampler);
-+                        let gv = if id == 0 {
-+                            GlobalVariable::dummy()
-+                        } else if combined {
-+                            GlobalVariable::new_combined(id)
-+                        } else {
-+                            GlobalVariable::new(id)
-+                        };
-+                        self.global_variables.insert(handle, gv);
-                     }
-                 }
+@@ -587,6 +587,8 @@ impl Writer {
+                 binding: res_binding.binding,
+                 binding_array_size: None,
+                 external_texture: false,
++                combined_image_sampler: false,
++                combined_sampler_skip: false,
+             }),
+             None => Err(Error::MissingBinding(*res_binding)),
+         }
+@@ -1609,6 +1611,9 @@ impl Writer {
              }
+ 
+             let mut gv = self.global_variables[handle].clone();
++            if gv.var_id == 0 {
++                continue;
++            }
+             if let Some(ref mut iface) = interface {
+                 // Have to include global variables in the interface
+                 if self.physical_layout.version >= 0x10400 && iface.task_payload != Some(handle) {
+@@ -1624,7 +1629,14 @@ impl Writer {
+                 _ => {
+                     // Handle globals are pre-emitted and should be loaded automatically.
+                     if var.space == crate::AddressSpace::Handle {
+-                        let var_type_id = self.get_handle_type_id(var.ty);
++                        let var_type_id = if gv.combined_image_sampler {
++                            let image_type_id = self.get_handle_type_id(var.ty);
++                            self.get_type_id(LookupType::Local(LocalType::SampledImage {
++                                image_type_id,
++                            }))
++                        } else {
++                            self.get_handle_type_id(var.ty)
++                        };
+                         let id = self.id_gen.next();
+                         prelude
+                             .body
+@@ -3557,6 +3569,12 @@ impl Writer {
+     ) -> Result<Word, Error> {
+         use spirv::Decoration;
+ 
++        if let Some(ref res_binding) = global_variable.binding {
++            if self.resolve_resource_binding(res_binding)?.combined_sampler_skip {
++                return Ok(0);
++            }
++        }
++
+         let id = self.id_gen.next();
+         let class = map_storage_class(global_variable.space);
+ 
+@@ -3615,6 +3633,17 @@ impl Writer {
+             self.decorate(id, Decoration::DescriptorSet, &[bind_target.descriptor_set]);
+             self.decorate(id, Decoration::Binding, &[bind_target.binding]);
+ 
++            if bind_target.combined_image_sampler {
++                let image_type_id = self.get_handle_type_id(global_variable.ty);
++                let sampled_image_type_id = self.get_type_id(LookupType::Local(
++                    LocalType::SampledImage { image_type_id },
++                ));
++                substitute_inner_type_lookup = Some(LookupType::Local(LocalType::Pointer {
++                    base: sampled_image_type_id,
++                    class,
++                }));
++            }
++
+             if let Some(remapped_binding_array_size) = bind_target.binding_array_size {
+                 if let crate::TypeInner::BindingArray { base, .. } =
+                     ir_module.types[global_variable.ty].inner
+@@ -3962,7 +3991,17 @@ impl Writer {
+                 }
+                 _ => {
+                     let id = self.write_global_variable(ir_module, var)?;
+-                    GlobalVariable::new(id)
++                    let combined = var
++                        .binding
++                        .and_then(|b| self.binding_map.get(&b))
++                        .is_some_and(|b| b.combined_image_sampler);
++                    if id == 0 {
++                        GlobalVariable::dummy()
++                    } else if combined {
++                        GlobalVariable::new_combined(id)
++                    } else {
++                        GlobalVariable::new(id)
++                    }
+                 }
+             };
+             self.global_variables.insert(handle, gvar);
+diff --git a/naga-types/src/spv.rs b/naga-types/src/spv.rs
+index e178a32..2744f6e 100644
+--- a/naga-types/src/spv.rs
++++ b/naga-types/src/spv.rs
+@@ -8,6 +8,10 @@ pub struct BindingInfo {
+     pub binding_array_size: Option<u32>,
+     #[cfg_attr(feature = "deserialize", serde(default))]
+     pub external_texture: bool,
++    #[cfg_attr(feature = "deserialize", serde(default))]
++    pub combined_image_sampler: bool,
++    #[cfg_attr(feature = "deserialize", serde(default))]
++    pub combined_sampler_skip: bool,
+ }
+ 
+ // Using `BTreeMap` instead of `HashMap` so that we can hash itself.
+diff --git a/wgpu/src/api/device.rs b/wgpu/src/api/device.rs
+index ca32f0d..f59c88b 100644
+--- a/wgpu/src/api/device.rs
++++ b/wgpu/src/api/device.rs
+@@ -406,6 +406,46 @@ impl Device {
+         }
+     }
+ 
++    /// Creates a [`Sampler`] from a HAL sampler.
++    ///
++    /// # Safety
++    /// - `hal_sampler` must have been created on this device.
++    #[cfg(wgpu_core)]
++    #[must_use]
++    pub unsafe fn create_sampler_from_hal<A: hal::Api>(
++        &self,
++        hal_sampler: A::Sampler,
++        desc: &SamplerDescriptor<'_>,
++    ) -> Sampler {
++        let sampler = unsafe {
++            let core_device = self.inner.as_core();
++            core_device.create_sampler_from_hal::<A>(hal_sampler, desc)
++        };
++        Sampler {
++            inner: sampler.into(),
++        }
++    }
++
++    /// Creates a [`BindGroupLayout`] from a HAL bind group layout.
++    ///
++    /// # Safety
++    /// - `hal_bgl` must have been created on this device with entries matching `desc`.
++    #[cfg(wgpu_core)]
++    #[must_use]
++    pub unsafe fn create_bind_group_layout_from_hal<A: hal::Api>(
++        &self,
++        hal_bgl: A::BindGroupLayout,
++        desc: &BindGroupLayoutDescriptor<'_>,
++    ) -> BindGroupLayout {
++        let layout = unsafe {
++            let core_device = self.inner.as_core();
++            core_device.create_bind_group_layout_from_hal::<A>(hal_bgl, desc)
++        };
++        BindGroupLayout {
++            inner: layout.into(),
++        }
++    }
++
+     /// Wraps a foreign [`webgpu::GpuTexture`] (e.g. a canvas `getCurrentTexture()` result)
+     /// as a [`Texture`] without any copy.
+     ///
+diff --git a/wgpu/src/api/sampler.rs b/wgpu/src/api/sampler.rs
+index 6a7a221..875b19d 100644
+--- a/wgpu/src/api/sampler.rs
++++ b/wgpu/src/api/sampler.rs
+@@ -43,6 +43,14 @@ impl Sampler {
+     pub fn as_core(&self) -> Option<alloc::sync::Arc<wgc::resource::Sampler>> {
+         self.inner.as_core_opt().map(|s| s.as_core())
+     }
++
++    /// Get the `wgpu_hal` sampler from this `Sampler`.
++    ///
++    /// # Safety
++    /// - The returned HAL sampler must not be destroyed manually.
++    pub unsafe fn as_hal<A: hal::Api>(&self) -> Option<&A::Sampler> {
++        self.inner.as_core_opt()?.wgpu_sampler.raw_hal::<A>()
++    }
+ }
+ 
+ /// Describes a [`Sampler`].
+diff --git a/wgpu/src/backend/wgpu_core.rs b/wgpu/src/backend/wgpu_core.rs
+index 043a2f5..d7e6224 100644
+--- a/wgpu/src/backend/wgpu_core.rs
++++ b/wgpu/src/backend/wgpu_core.rs
+@@ -248,6 +248,58 @@ impl CoreDevice {
+         CoreTexture { wgpu_texture }
+     }
+ 
++    fn map_sampler_descriptor<'a>(
++        desc: &crate::SamplerDescriptor<'a>,
++    ) -> wgc::resource::SamplerDescriptor<'a> {
++        wgc::resource::SamplerDescriptor {
++            label: desc.label.map(Borrowed),
++            address_modes: [
++                desc.address_mode_u,
++                desc.address_mode_v,
++                desc.address_mode_w,
++            ],
++            mag_filter: desc.mag_filter,
++            min_filter: desc.min_filter,
++            mipmap_filter: desc.mipmap_filter,
++            lod_min_clamp: desc.lod_min_clamp,
++            lod_max_clamp: desc.lod_max_clamp,
++            compare: desc.compare,
++            anisotropy_clamp: desc.anisotropy_clamp,
++            border_color: desc.border_color,
++        }
++    }
++
++    pub unsafe fn create_sampler_from_hal<A: hal::Api>(
++        &self,
++        hal_sampler: A::Sampler,
++        desc: &crate::SamplerDescriptor<'_>,
++    ) -> CoreSampler {
++        let descriptor = Self::map_sampler_descriptor(desc);
++        let wgpu_sampler = unsafe {
++            self.wgpu_device
++                .create_sampler_from_hal(Box::new(hal_sampler), &descriptor)
++        };
++        CoreSampler { wgpu_sampler }
++    }
++
++    pub unsafe fn create_bind_group_layout_from_hal<A: hal::Api>(
++        &self,
++        hal_bgl: A::BindGroupLayout,
++        desc: &crate::BindGroupLayoutDescriptor<'_>,
++    ) -> CoreBindGroupLayout {
++        let descriptor = wgc::binding_model::BindGroupLayoutDescriptor {
++            label: desc.label.map(Borrowed),
++            entries: Borrowed(desc.entries),
++        };
++        let wgpu_bind_group_layout = unsafe {
++            self.wgpu_device
++                .create_bind_group_layout_from_hal(Box::new(hal_bgl), &descriptor)
++        };
++        CoreBindGroupLayout {
++            wgpu_bind_group_layout,
++        }
++    }
++
+     /// # Safety
+     ///
+     /// - `hal_buffer` must be created from `device`.
+@@ -1625,23 +1677,7 @@ impl dispatch::DeviceInterface for CoreDevice {
+     }
+ 
+     fn create_sampler(&self, desc: &crate::SamplerDescriptor<'_>) -> dispatch::DispatchSampler {
+-        let descriptor = wgc::resource::SamplerDescriptor {
+-            label: desc.label.map(Borrowed),
+-            address_modes: [
+-                desc.address_mode_u,
+-                desc.address_mode_v,
+-                desc.address_mode_w,
+-            ],
+-            mag_filter: desc.mag_filter,
+-            min_filter: desc.min_filter,
+-            mipmap_filter: desc.mipmap_filter,
+-            lod_min_clamp: desc.lod_min_clamp,
+-            lod_max_clamp: desc.lod_max_clamp,
+-            compare: desc.compare,
+-            anisotropy_clamp: desc.anisotropy_clamp,
+-            border_color: desc.border_color,
+-        };
+-
++        let descriptor = Self::map_sampler_descriptor(desc);
+         let wgpu_sampler = self.wgpu_device.create_sampler(&descriptor);
+         CoreSampler { wgpu_sampler }.into()
+     }
 diff --git a/wgpu-core/src/device/resource.rs b/wgpu-core/src/device/resource.rs
-index 44922309b..9d1b50159 100644
+index 46824f3..6b9f9fe 100644
 --- a/wgpu-core/src/device/resource.rs
 +++ b/wgpu-core/src/device/resource.rs
-@@ -2478,6 +2478,33 @@ impl Device {
+@@ -2460,6 +2460,33 @@ impl Device {
          sampler
      }
  
@@ -235,7 +391,7 @@ index 44922309b..9d1b50159 100644
      pub(crate) fn create_sampler_inner(
          self: &Arc<Self>,
          desc: &resource::SamplerDescriptor,
-@@ -3360,6 +3387,25 @@ impl Device {
+@@ -3336,6 +3363,25 @@ impl Device {
              entries: &hal_bindings,
          };
  
@@ -261,7 +417,7 @@ index 44922309b..9d1b50159 100644
          let mut count_validator = binding_model::BindingTypeMaxCountValidator::default();
          for entry in entry_map.values() {
              count_validator.add_binding(entry);
-@@ -3372,11 +3418,19 @@ impl Device {
+@@ -3348,11 +3394,19 @@ impl Device {
  
          // Validate that binding arrays don't conflict with dynamic offsets.
          count_validator.validate_binding_arrays()?;
@@ -285,7 +441,7 @@ index 44922309b..9d1b50159 100644
              .values()
              .filter(|entry| {
                  matches!(
-@@ -3390,22 +3444,60 @@ impl Device {
+@@ -3366,22 +3420,60 @@ impl Device {
              .map(|entry| entry.binding)
              .collect();
  
@@ -356,7 +512,7 @@ index 44922309b..9d1b50159 100644
  
      fn create_buffer_binding<'a>(
 diff --git a/wgpu-core/src/resource.rs b/wgpu-core/src/resource.rs
-index e0f0b054e..2b4574bb9 100644
+index e0f0b05..2b4574b 100644
 --- a/wgpu-core/src/resource.rs
 +++ b/wgpu-core/src/resource.rs
 @@ -3302,6 +3302,11 @@ impl Sampler {
@@ -372,7 +528,7 @@ index e0f0b054e..2b4574bb9 100644
          Arc::new(Sampler {
              raw: ResourceState::Invalid,
 diff --git a/wgpu-hal/src/vulkan/adapter.rs b/wgpu-hal/src/vulkan/adapter.rs
-index 4e9743014..50d4244db 100644
+index d4b2b88..9eecf0d 100644
 --- a/wgpu-hal/src/vulkan/adapter.rs
 +++ b/wgpu-hal/src/vulkan/adapter.rs
 @@ -337,6 +337,9 @@ impl PhysicalDeviceFeatures {
@@ -401,7 +557,7 @@ index 4e9743014..50d4244db 100644
                  )
              } else {
                  None
-@@ -2677,6 +2683,10 @@ impl super::Instance {
+@@ -2645,6 +2651,10 @@ impl super::Instance {
          let private_caps = super::PrivateCapabilities {
              image_view_usage: phd_capabilities.device_api_version >= vk::API_VERSION_1_1
                  || phd_capabilities.supports_extension(khr::maintenance2::NAME),
@@ -413,7 +569,7 @@ index 4e9743014..50d4244db 100644
              // - VeriSilicon's, as on NXP's i.MX 8 SoCs, crashes in `vkQueueSubmit` with them.
              //   It reports `VK_DRIVER_ID_MESA_RADV` as its driver ID, so only the vendor ID
 diff --git a/wgpu-hal/src/vulkan/descriptor.rs b/wgpu-hal/src/vulkan/descriptor.rs
-index 24c0c4aa3..c272ede58 100644
+index 24c0c4a..c272ede 100644
 --- a/wgpu-hal/src/vulkan/descriptor.rs
 +++ b/wgpu-hal/src/vulkan/descriptor.rs
 @@ -11,6 +11,7 @@ const POOL_MAX_SETS: u32 = 512;
@@ -447,7 +603,7 @@ index 24c0c4aa3..c272ede58 100644
          (Dt::STORAGE_IMAGE, counts.storage_image),
          (Dt::UNIFORM_BUFFER, counts.uniform_buffer),
 diff --git a/wgpu-hal/src/vulkan/device.rs b/wgpu-hal/src/vulkan/device.rs
-index 0db84ec7c..222e253bf 100644
+index 0db84ec..222e253 100644
 --- a/wgpu-hal/src/vulkan/device.rs
 +++ b/wgpu-hal/src/vulkan/device.rs
 @@ -331,9 +331,361 @@ impl super::Device {
@@ -1135,10 +1291,10 @@ index 0db84ec7c..222e253bf 100644
                  wgt::BindingType::ExternalTexture => {
                      assert!(
 diff --git a/wgpu-hal/src/vulkan/mod.rs b/wgpu-hal/src/vulkan/mod.rs
-index e4ade3a62..cc0276063 100644
+index 7e58268..7dc8205 100644
 --- a/wgpu-hal/src/vulkan/mod.rs
 +++ b/wgpu-hal/src/vulkan/mod.rs
-@@ -449,6 +449,7 @@ struct RayTracingDeviceExtensionFunctions {
+@@ -447,6 +447,7 @@ struct RayTracingDeviceExtensionFunctions {
  #[derive(Clone, Debug)]
  struct PrivateCapabilities {
      image_view_usage: bool,
@@ -1146,7 +1302,7 @@ index e4ade3a62..cc0276063 100644
      timeline_semaphores: bool,
      texture_d24: bool,
      texture_d24_s8: bool,
-@@ -1030,6 +1031,7 @@ pub struct Texture {
+@@ -1028,6 +1029,7 @@ pub struct Texture {
      identity: ResourceIdentity<vk::Image>,
      /// What a transition of this texture to `TextureUses::PRESENT` does.
      present_transition: PresentTransition,
@@ -1154,7 +1310,7 @@ index e4ade3a62..cc0276063 100644
  
      // The `drop_guard` field must be the last field of this struct so it is dropped last.
      // Do not add new fields after it.
-@@ -1091,6 +1093,15 @@ impl TextureView {
+@@ -1089,6 +1091,15 @@ impl TextureView {
  pub struct Sampler {
      raw: vk::Sampler,
      create_info: vk::SamplerCreateInfo<'static>,
@@ -1170,7 +1326,7 @@ index e4ade3a62..cc0276063 100644
  }
  
  impl crate::DynSampler for Sampler {}
-@@ -1103,6 +1114,8 @@ struct BindingInfo {
+@@ -1101,6 +1112,8 @@ struct BindingInfo {
      binding: u32,
      binding_array_size: Option<NonZeroU32>,
      external_texture: bool,
@@ -1180,7 +1336,7 @@ index e4ade3a62..cc0276063 100644
  
  #[derive(Debug)]
 diff --git a/wgpu-hal/src/vulkan/swapchain/dxgi.rs b/wgpu-hal/src/vulkan/swapchain/dxgi.rs
-index 5138f3493..fe50d31fc 100644
+index 5138f34..fe50d31 100644
 --- a/wgpu-hal/src/vulkan/swapchain/dxgi.rs
 +++ b/wgpu-hal/src/vulkan/swapchain/dxgi.rs
 @@ -1133,6 +1133,7 @@ impl Swapchain for DxgiSwapchain {
@@ -1192,10 +1348,10 @@ index 5138f3493..fe50d31fc 100644
              metadata: Box::new(DxgiSurfaceTextureMetadata {
                  vulkan_progress: self.vulkan_progress.vk,
 diff --git a/wgpu-hal/src/vulkan/swapchain/native.rs b/wgpu-hal/src/vulkan/swapchain/native.rs
-index 2aa645d32..588b7283f 100644
+index 3f62860..34dc88d 100644
 --- a/wgpu-hal/src/vulkan/swapchain/native.rs
 +++ b/wgpu-hal/src/vulkan/swapchain/native.rs
-@@ -614,6 +614,7 @@ impl Swapchain for NativeSwapchain {
+@@ -586,6 +586,7 @@ impl Swapchain for NativeSwapchain {
                  },
                  identity,
                  present_transition: crate::vulkan::PresentTransition::PresentSrc,
@@ -1203,161 +1359,3 @@ index 2aa645d32..588b7283f 100644
              },
              metadata: Box::new(NativeSurfaceTextureMetadata {
                  acquire_semaphores: acquire_semaphore_arc,
-diff --git a/wgpu/src/api/device.rs b/wgpu/src/api/device.rs
-index ca32f0dad..f59c88b0c 100644
---- a/wgpu/src/api/device.rs
-+++ b/wgpu/src/api/device.rs
-@@ -406,6 +406,46 @@ impl Device {
-         }
-     }
- 
-+    /// Creates a [`Sampler`] from a HAL sampler.
-+    ///
-+    /// # Safety
-+    /// - `hal_sampler` must have been created on this device.
-+    #[cfg(wgpu_core)]
-+    #[must_use]
-+    pub unsafe fn create_sampler_from_hal<A: hal::Api>(
-+        &self,
-+        hal_sampler: A::Sampler,
-+        desc: &SamplerDescriptor<'_>,
-+    ) -> Sampler {
-+        let sampler = unsafe {
-+            let core_device = self.inner.as_core();
-+            core_device.create_sampler_from_hal::<A>(hal_sampler, desc)
-+        };
-+        Sampler {
-+            inner: sampler.into(),
-+        }
-+    }
-+
-+    /// Creates a [`BindGroupLayout`] from a HAL bind group layout.
-+    ///
-+    /// # Safety
-+    /// - `hal_bgl` must have been created on this device with entries matching `desc`.
-+    #[cfg(wgpu_core)]
-+    #[must_use]
-+    pub unsafe fn create_bind_group_layout_from_hal<A: hal::Api>(
-+        &self,
-+        hal_bgl: A::BindGroupLayout,
-+        desc: &BindGroupLayoutDescriptor<'_>,
-+    ) -> BindGroupLayout {
-+        let layout = unsafe {
-+            let core_device = self.inner.as_core();
-+            core_device.create_bind_group_layout_from_hal::<A>(hal_bgl, desc)
-+        };
-+        BindGroupLayout {
-+            inner: layout.into(),
-+        }
-+    }
-+
-     /// Wraps a foreign [`webgpu::GpuTexture`] (e.g. a canvas `getCurrentTexture()` result)
-     /// as a [`Texture`] without any copy.
-     ///
-diff --git a/wgpu/src/api/sampler.rs b/wgpu/src/api/sampler.rs
-index 6a7a2212b..875b19d3d 100644
---- a/wgpu/src/api/sampler.rs
-+++ b/wgpu/src/api/sampler.rs
-@@ -43,6 +43,14 @@ impl Sampler {
-     pub fn as_core(&self) -> Option<alloc::sync::Arc<wgc::resource::Sampler>> {
-         self.inner.as_core_opt().map(|s| s.as_core())
-     }
-+
-+    /// Get the `wgpu_hal` sampler from this `Sampler`.
-+    ///
-+    /// # Safety
-+    /// - The returned HAL sampler must not be destroyed manually.
-+    pub unsafe fn as_hal<A: hal::Api>(&self) -> Option<&A::Sampler> {
-+        self.inner.as_core_opt()?.wgpu_sampler.raw_hal::<A>()
-+    }
- }
- 
- /// Describes a [`Sampler`].
-diff --git a/wgpu/src/backend/wgpu_core.rs b/wgpu/src/backend/wgpu_core.rs
-index c2c4bd55f..3f1920871 100644
---- a/wgpu/src/backend/wgpu_core.rs
-+++ b/wgpu/src/backend/wgpu_core.rs
-@@ -280,6 +280,58 @@ impl CoreDevice {
-         CoreTexture { wgpu_texture }
-     }
- 
-+    fn map_sampler_descriptor<'a>(
-+        desc: &crate::SamplerDescriptor<'a>,
-+    ) -> wgc::resource::SamplerDescriptor<'a> {
-+        wgc::resource::SamplerDescriptor {
-+            label: desc.label.map(Borrowed),
-+            address_modes: [
-+                desc.address_mode_u,
-+                desc.address_mode_v,
-+                desc.address_mode_w,
-+            ],
-+            mag_filter: desc.mag_filter,
-+            min_filter: desc.min_filter,
-+            mipmap_filter: desc.mipmap_filter,
-+            lod_min_clamp: desc.lod_min_clamp,
-+            lod_max_clamp: desc.lod_max_clamp,
-+            compare: desc.compare,
-+            anisotropy_clamp: desc.anisotropy_clamp,
-+            border_color: desc.border_color,
-+        }
-+    }
-+
-+    pub unsafe fn create_sampler_from_hal<A: hal::Api>(
-+        &self,
-+        hal_sampler: A::Sampler,
-+        desc: &crate::SamplerDescriptor<'_>,
-+    ) -> CoreSampler {
-+        let descriptor = Self::map_sampler_descriptor(desc);
-+        let wgpu_sampler = unsafe {
-+            self.wgpu_device
-+                .create_sampler_from_hal(Box::new(hal_sampler), &descriptor)
-+        };
-+        CoreSampler { wgpu_sampler }
-+    }
-+
-+    pub unsafe fn create_bind_group_layout_from_hal<A: hal::Api>(
-+        &self,
-+        hal_bgl: A::BindGroupLayout,
-+        desc: &crate::BindGroupLayoutDescriptor<'_>,
-+    ) -> CoreBindGroupLayout {
-+        let descriptor = wgc::binding_model::BindGroupLayoutDescriptor {
-+            label: desc.label.map(Borrowed),
-+            entries: Borrowed(desc.entries),
-+        };
-+        let wgpu_bind_group_layout = unsafe {
-+            self.wgpu_device
-+                .create_bind_group_layout_from_hal(Box::new(hal_bgl), &descriptor)
-+        };
-+        CoreBindGroupLayout {
-+            wgpu_bind_group_layout,
-+        }
-+    }
-+
-     /// # Safety
-     ///
-     /// - `hal_buffer` must be created from `device`.
-@@ -1686,23 +1738,7 @@ impl dispatch::DeviceInterface for CoreDevice {
-     }
- 
-     fn create_sampler(&self, desc: &crate::SamplerDescriptor<'_>) -> dispatch::DispatchSampler {
--        let descriptor = wgc::resource::SamplerDescriptor {
--            label: desc.label.map(Borrowed),
--            address_modes: [
--                desc.address_mode_u,
--                desc.address_mode_v,
--                desc.address_mode_w,
--            ],
--            mag_filter: desc.mag_filter,
--            min_filter: desc.min_filter,
--            mipmap_filter: desc.mipmap_filter,
--            lod_min_clamp: desc.lod_min_clamp,
--            lod_max_clamp: desc.lod_max_clamp,
--            compare: desc.compare,
--            anisotropy_clamp: desc.anisotropy_clamp,
--            border_color: desc.border_color,
--        };
--
-+        let descriptor = Self::map_sampler_descriptor(desc);
-         let wgpu_sampler = self.wgpu_device.create_sampler(&descriptor);
-         CoreSampler { wgpu_sampler }.into()
-     }

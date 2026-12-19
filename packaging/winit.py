@@ -6,18 +6,20 @@ import sys
 import tempfile
 from pathlib import Path
 
+REPO = Path(__file__).resolve().parents[1]
+
 
 def prepare(name: str) -> None:
-    source = Path("external") / name
+    source = REPO / "external" / name
     patch = source.with_suffix(".patch")
     if not (source / "Cargo.toml").exists():
-        subprocess.run(["git", "submodule", "update", "--init", str(source)], check=True)
+        subprocess.run(["git", "-C", str(REPO), "submodule", "update", "--init", f"external/{name}"], check=True)
     if (source / ".git").exists():
-        revision = subprocess.check_output(["git", "-C", source, "rev-parse", "HEAD"])
+        revision = subprocess.check_output(["git", "-C", str(source), "rev-parse", "HEAD"])
     else:
         revision = (source / "Cargo.toml").read_bytes()
     version = hashlib.sha256(revision + patch.read_bytes()).hexdigest()
-    destination = Path("target") / name
+    destination = REPO / "target" / name
     stamp = destination / ".patched"
     if not stamp.exists() or stamp.read_text() != version:
         destination.parent.mkdir(exist_ok=True)
@@ -26,7 +28,7 @@ def prepare(name: str) -> None:
             shutil.copytree(source, tree, ignore=shutil.ignore_patterns(".git", "target"))
             if shutil.which("git"):
                 subprocess.run(
-                    ["git", "apply", "--directory", tree.relative_to(Path.cwd()).as_posix(), str(patch)],
+                    ["git", "-C", str(REPO), "apply", "--directory", tree.relative_to(REPO).as_posix(), str(patch)],
                     check=True,
                 )
             else:

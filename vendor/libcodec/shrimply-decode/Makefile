@@ -10,7 +10,10 @@ WASM := wasm32-unknown-unknown
 BINDGEN ?= $(or $(wildcard $(OUT)/wasm-bindgen),wasm-bindgen)
 
 .SECONDARY: $(OUT)/cpu-multi/dav1d/src/libdav1d.a $(OUT)/threaded-fast/dav1d/src/libdav1d.a $(OUT)/cpu-multi/archives $(OUT)/threaded-fast/archives
-.PHONY: all native wasm check
+.PHONY: all native wasm check prepare-wgpu
+PYTHON ?= $(if $(filter Windows_NT,$(OS)),python,python3)
+prepare-wgpu:
+	@$(PYTHON) $(ROOT)/packaging/winit.py wgpu
 all: native wasm
 
 # Seed versions from the editor lockfile before resolving the standalone subset.
@@ -42,7 +45,7 @@ $(OUT)/%/objects: front.c av1/grain.c $(OUT)/%/dav1d/src/libdav1d.a h264/reconst
 $(OUT)/cpu-multi/libfront.a: $(OUT)/cpu-multi/objects
 	cd $(@D) && ar rcs libfront.a $(OBJECTS)
 
-native: Cargo.lock $(OUT)/cpu-multi/libfront.a
+native: Cargo.lock $(OUT)/cpu-multi/libfront.a | prepare-wgpu
 	$(CARGO) build --release
 
 $(WEB)/front.js: $(OUT)/threaded-fast/objects $(OUT)/threaded-fast/simd.o Makefile
@@ -53,17 +56,17 @@ $(WEB)/webcodecs.js: ../shrimply-video-codec/src/webcodecs.ts
 	mkdir -p $(WEB)
 	$(BUN) build $< --target browser --format esm --outfile "$@"
 
-wasm: Cargo.lock $(WEB)/front.js $(WEB)/webcodecs.js
+wasm: Cargo.lock $(WEB)/front.js $(WEB)/webcodecs.js | prepare-wgpu
 	$(CARGO) build --lib --release --target $(WASM)
 	$(BINDGEN) --target web --out-dir $(WEB) $(CARGO_TARGET_DIR)/$(WASM)/release/shrimply_decode.wasm
 
-check: Cargo.lock $(OUT)/cpu-multi/libfront.a
+check: Cargo.lock $(OUT)/cpu-multi/libfront.a | prepare-wgpu
 	$(CARGO) fmt --all --check
 	$(CARGO) clippy --workspace --release --all-targets -- -D warnings
 	$(CARGO) clippy --release --lib --target $(WASM) -- -D warnings
 
 
 .PHONY: fmt
-fmt:
+fmt: | prepare-wgpu
 	$(CARGO) fmt --all
 include av1/dav1d.mk

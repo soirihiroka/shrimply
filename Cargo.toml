@@ -384,8 +384,5 @@ opt-level = 2
 
 [patch.crates-io]
 winit = { path = "target/winit" }
-naga-types = { path = "target/wgpu/naga-types" }
 naga = { path = "target/wgpu/naga" }
-wgpu-hal = { path = "target/wgpu/wgpu-hal" }
-wgpu-core = { path = "target/wgpu/wgpu-core" }
 wgpu = { path = "target/wgpu/wgpu" }

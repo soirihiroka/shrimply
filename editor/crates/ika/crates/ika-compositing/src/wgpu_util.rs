@@ -887,7 +887,6 @@ fn open_platform_vulkan_device(
                 desc.required_features,
                 &desc.required_limits,
                 &desc.memory_hints,
-                0,
                 Some(Box::new(|args| {
                     for ext in &extra {
                         if !args.extensions.contains(ext) {

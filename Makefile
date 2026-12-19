@@ -551,4 +551,4 @@ ANDROID_MEDIA_ENV = SYSTEM_DEPS_LINK=static PKG_CONFIG_ALLOW_CROSS=1 PKG_CONFIG_
 prepare-winit:
 	@$(PYTHON) packaging/winit.py winit wgpu
 
-build release fmt fmt-check lint test clean macos-release windows-package nori-check nori-build nori-release android-check android-dependency-check: | prepare-winit
+build release fmt fmt-check lint test clean macos-release windows-package nori-check nori-build nori-release ebi-check android-check android-dependency-check: | prepare-winit

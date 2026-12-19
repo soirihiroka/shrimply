@@ -108,7 +108,7 @@ jobs:
           persist-credentials: false
 
       - name: Check out documentation inputs
-        run: git submodule update --init --depth 1 external/adwaita-icon-theme external/icon-development-kit external/ffmpeg
+        run: git submodule update --init --depth 1 external/adwaita-icon-theme external/icon-development-kit external/ffmpeg external/wgpu
 
       - uses: oven-sh/setup-bun@v2
         with:

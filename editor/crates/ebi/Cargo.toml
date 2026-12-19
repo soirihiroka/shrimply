@@ -55,3 +55,6 @@ regex = "1"
 [profile.release]
 lto = "thin"
 
+[patch.crates-io]
+naga = { path = "../../../target/wgpu/naga" }
+wgpu = { path = "../../../target/wgpu/wgpu" }

@@ -592,3 +592,11 @@ web-check:
 	fi
 	$(call web_cargo,check --locked)
 	$(call web_cargo,check --locked --features webgl)
+
+PYTHON ?= $(if $(filter Windows_NT,$(OS)),python,python3)
+
+.PHONY: prepare-wgpu
+prepare-wgpu:
+	@$(PYTHON) ../../../packaging/winit.py wgpu
+
+fmt fmt-check check test build web-bindings web-check lsp-build lsp-check headless-check run: | prepare-wgpu
