@@ -7,7 +7,7 @@ use ndk::{
     native_window::NativeWindow,
 };
 use std::{
-    os::fd::OwnedFd,
+    os::fd::{AsRawFd, OwnedFd},
     sync::{
         Arc, Condvar, Mutex, OnceLock,
         atomic::{AtomicBool, Ordering},
@@ -114,7 +114,7 @@ impl AndroidFramePool {
         let mut reader = ImageReader::new_with_usage(
             i32::try_from(width).map_err(|_| "Decoder width exceeds Android limits")?,
             i32::try_from(height).map_err(|_| "Decoder height exceeds Android limits")?,
-            ImageFormat::PRIVATE,
+            ImageFormat::YUV_420_888,
             HardwareBufferUsage::GPU_SAMPLED_IMAGE,
             i32::try_from(maximum_images)
                 .map_err(|_| "Decoder image limit exceeds Android limits")?,
@@ -184,7 +184,7 @@ impl AndroidFramePool {
             drop(reader);
             match next {
                 AcquireResult::Image((image, ready)) => {
-                    let image = ImageLease { image: Some(image), ready };
+                    let image = ImageLease { image: Some(image), ready: Mutex::new(ready) };
                     let actual = image.get().timestamp().map_err(|error| format!("Read decoder image timestamp: {error}"))?;
                     if actual != timestamp { continue; }
                     let buffer = image.get().hardware_buffer().map_err(|error| format!("Get decoder hardware buffer: {error}"))?.acquire();
@@ -220,18 +220,61 @@ impl AndroidFramePool {
 
 struct ImageLease {
     image: Option<Image>,
-    ready: Option<OwnedFd>,
+    ready: Mutex<Option<OwnedFd>>,
 }
 
 impl ImageLease {
     fn get(&self) -> &Image {
         self.image.as_ref().expect("leased Android image")
     }
+
+    fn wait_ready(&self) -> Result<(), String> {
+        let mut ready = self.ready.lock().expect("decoder fence mutex poisoned");
+        let Some(fd) = ready.as_ref() else {
+            return Ok(());
+        };
+        let mut pfd = libc::pollfd {
+            fd: fd.as_raw_fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        let deadline = Instant::now() + IMAGE_TIMEOUT;
+        loop {
+            let remaining = deadline
+                .saturating_duration_since(Instant::now())
+                .as_millis()
+                .min(i32::MAX as u128) as libc::c_int;
+            pfd.revents = 0;
+            let ret = unsafe { libc::poll(&mut pfd, 1, remaining) };
+            if ret > 0 {
+                if pfd.revents & (libc::POLLERR | libc::POLLNVAL) != 0 {
+                    return Err("Android decoder fence reported an error".into());
+                }
+                if pfd.revents & libc::POLLIN != 0 {
+                    ready.take();
+                    return Ok(());
+                }
+                return Err("Android decoder fence ended without signaling".into());
+            }
+            if ret == 0 {
+                return Err("Timed out waiting for Android decoder fence".into());
+            }
+            let err = std::io::Error::last_os_error();
+            if err.raw_os_error() != Some(libc::EINTR) {
+                return Err(format!("Wait for Android decoder fence: {err}"));
+            }
+        }
+    }
 }
 
 impl Drop for ImageLease {
     fn drop(&mut self) {
-        if let Some(ready) = self.ready.take() {
+        if let Some(ready) = self
+            .ready
+            .get_mut()
+            .expect("decoder fence mutex poisoned")
+            .take()
+        {
             // A stale or cancelled image can be returned before the producer
             // finishes writing. Transfer the fence back with the image.
             self.image
@@ -261,5 +304,18 @@ impl AndroidImage {
 
     pub fn bytes(&self) -> u64 {
         self.bytes
+    }
+
+    pub fn crop_rect(&self) -> Result<[i32; 4], String> {
+        let rect = self
+            ._image
+            .get()
+            .crop_rect()
+            .map_err(|error| format!("Read decoder image crop rect: {error}"))?;
+        Ok([rect.left, rect.top, rect.right, rect.bottom])
+    }
+
+    pub fn wait_ready(&self) -> Result<(), String> {
+        self._image.wait_ready()
     }
 }

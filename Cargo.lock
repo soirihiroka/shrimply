@@ -3889,6 +3889,7 @@ dependencies = [
 name = "ika-compositing"
 version = "0.1.0"
 dependencies = [
+ "ash",
  "panko",
  "serde",
  "serde_json",
@@ -3981,10 +3982,12 @@ dependencies = [
 name = "ika-video-render"
 version = "0.1.0"
 dependencies = [
+ "ash",
  "ffmpeg-next",
  "half",
  "ika-compositing",
  "ika-video",
+ "ndk",
  "panko",
  "panko-geometry",
  "pollster",
@@ -9839,6 +9842,7 @@ name = "shrimply-visual-frame"
 version = "0.1.0"
 dependencies = [
  "ffmpeg-next",
+ "libc",
  "ndk",
 ]
 

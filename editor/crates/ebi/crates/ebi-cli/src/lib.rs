@@ -80,12 +80,8 @@ pub(crate) fn ensure(ok: bool, msg: &str) -> Result<(), String> {
     if ok { Ok(()) } else { Err(msg.into()) }
 }
 
-fn emit_error(error: &str, as_json: bool) {
-    if !as_json {
-        eprintln!("{error}");
-        return;
-    }
-    let diag = match serde_json::from_str::<Value>(error) {
+fn error_diagnostic_value(error: &str) -> Value {
+    match serde_json::from_str::<Value>(error) {
         Ok(mut value) => {
             if let Some(obj) = value.as_object_mut() {
                 obj.insert("severity".into(), "error".into());
@@ -93,8 +89,18 @@ fn emit_error(error: &str, as_json: bool) {
             value
         }
         Err(_) => json!({"code": "CLI001", "severity": "error", "message": error}),
-    };
-    eprintln!("{}", json!({"ok": false, "diagnostic": diag}));
+    }
+}
+
+fn emit_error(error: &str, as_json: bool) {
+    if !as_json {
+        eprintln!("{error}");
+        return;
+    }
+    eprintln!(
+        "{}",
+        json!({"ok": false, "diagnostic": error_diagnostic_value(error)})
+    );
 }
 
 fn parse_number(
@@ -335,7 +341,7 @@ async fn execute(args: Args, video_export: Option<NativeExport>) -> Result<u8, S
                 Default::default(),
             ))
         };
-        let (animation, pages) = if prepared.has_pages() {
+        let (animation, pages) = if prepared.contains_page() {
             let deck = prepared.presentation().map_err(diag)?;
             (deck.animation, Some(deck.stops.len()))
         } else {
@@ -384,12 +390,17 @@ async fn execute(args: Args, video_export: Option<NativeExport>) -> Result<u8, S
             )
         ),
         "pages" => println!("{}", report(render_pages(&prepared, &args)?)),
-        _ if args.json => println!(
-            "{}",
-            report(json!({"ok": true, "checks": prepared.checks, "pages": page_count}))
-        ),
+        _ if args.json => {
+            let mut body = json!({"ok": true, "checks": prepared.checks});
+            if let Some(pages) = page_count {
+                body["pages"] = pages.into();
+            }
+            println!("{}", report(body));
+        }
         _ => {
-            let pages_note = page_count.map_or(String::new(), |n| format!(", {n} pages"));
+            let pages_note = page_count.map_or(String::new(), |n| {
+                format!(", {n} {}", if n == 1 { "page" } else { "pages" })
+            });
             println!(
                 "Valid Ebi: {} layers, {}s, {}fps{pages_note}; {} visual checks",
                 prepared.animation.layers.len(),
@@ -477,7 +488,12 @@ fn watch(args: &Args, entry: &str, sources: &FileSources) -> Result<u8, String> 
                     revision = state.revision;
                 }
                 Err(error) => {
-                    emit_failed(json!(error), last_good);
+                    let diag = if args.json {
+                        error_diagnostic_value(&error)
+                    } else {
+                        json!(error)
+                    };
+                    emit_failed(diag, last_good);
                     renderer = Renderer::default();
                     failed_generation = Some(state.generation);
                 }
@@ -631,9 +647,7 @@ fn render(prepared: &Prepared, args: &Args, renderer: &mut Renderer) -> Result<u
     };
     let frame = renderer.render(&scene, time, &options)?;
     let output = args.output.as_ref().ok_or("missing output path")?;
-    atomic_file(output, ".ebi-render-", "", |temp| {
-        temp.write_all(&frame.png).map_err(|e| e.to_string())
-    })?;
+    write_png(output, &frame.png)?;
     Ok(elapsed_micros(started))
 }
 
@@ -661,9 +675,7 @@ fn render_pages(prepared: &Prepared, args: &Args) -> Result<Value, String> {
         let page = index + 1;
         let frame = renderer.render(&scene, stop.at, &options)?;
         let path = output_dir.join(format!("page-{page:0width$}.png"));
-        atomic_file(&path, ".ebi-render-", "", |temp| {
-            temp.write_all(&frame.png).map_err(|e| e.to_string())
-        })?;
+        write_png(&path, &frame.png)?;
         rendered.push(json!({
             "page": page,
             "at": stop.at.to_string(),
@@ -678,6 +690,12 @@ fn render_pages(prepared: &Prepared, args: &Args) -> Result<Value, String> {
         "pages": rendered,
         "render_micros": elapsed_micros(started),
     }))
+}
+
+fn write_png(path: &Path, png: &[u8]) -> Result<(), String> {
+    atomic_file(path, ".ebi-render-", "", |temp| {
+        temp.write_all(png).map_err(|e| e.to_string())
+    })
 }
 
 fn prepare_animation(

@@ -1,8 +1,29 @@
-use crate::{Buffer, Renderer, Submission, device::checked_rgba_bytes};
+use crate::{Buffer, Renderer, Submission, SubmissionState, device::checked_rgba_bytes};
 use ffmpeg_next::{self as ffmpeg, format::Pixel, sys};
 use ika_compositing::wgpu_util;
-use shrimply_visual_frame::{VideoFrame, math::video_color};
-use std::borrow::Cow;
+use shrimply_visual_frame::{
+    VideoFrame,
+    math::{VideoColor, video_color},
+};
+use std::{borrow::Cow, sync::Arc};
+
+pub(crate) struct Nv12TextureInput<'a> {
+    pub(crate) y_view: &'a wgpu::TextureView,
+    pub(crate) uv_view: &'a wgpu::TextureView,
+    pub(crate) uv_size: [u32; 2],
+    pub(crate) crop_origin: [u32; 2],
+    pub(crate) width: u32,
+    pub(crate) height: u32,
+    pub(crate) color: VideoColor,
+}
+
+pub(crate) struct Nv12UploadTextures {
+    size: [u32; 2],
+    y_texture: wgpu::Texture,
+    y_view: wgpu::TextureView,
+    uv_texture: wgpu::Texture,
+    uv_view: wgpu::TextureView,
+}
 
 fn yuv_layout(width: u32, height: u32, is_10bit: bool) -> (usize, usize, usize) {
     let bpp = if is_10bit { 2 } else { 1 };
@@ -106,16 +127,166 @@ impl Renderer {
         ))
     }
 
+    pub(crate) fn encode_nv12_texture_to_rgba(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        input: Nv12TextureInput<'_>,
+    ) -> Result<Buffer, String> {
+        let output = self.allocate(checked_rgba_bytes(
+            input.width,
+            input.height,
+            "Video frame",
+        )?)?;
+        let mut args = self.arguments("video_nv12_texture_to_rgba")?;
+        args.set_texture("y_tex", input.y_view)?
+            .set_texture("uv_tex", input.uv_view)?
+            .set_sampler("uv_sampler", &self.linear_sampler)?
+            .set_buffer("output", &output)?
+            .set_val("crop_origin", input.crop_origin)?
+            .set_val("width", input.width)?
+            .set_val("height", input.height)?
+            .set_val("coefficients", input.color.coefficients)?
+            .set_val("full_range", u32::from(input.color.full_range))?
+            .set_val("chroma_offset", input.color.chroma_offset)?
+            .set_val(
+                "uv_size",
+                [input.uv_size[0] as f32, input.uv_size[1] as f32],
+            )?;
+        self.encode_batch_extents(
+            encoder,
+            [(&args, [input.width as usize, input.height as usize, 1])],
+        );
+        Ok(output)
+    }
+
+    fn import_nv12_texture(
+        &mut self,
+        frame: &ffmpeg::frame::Video,
+        width: u32,
+        height: u32,
+        color: VideoColor,
+    ) -> Result<(Buffer, Submission), String> {
+        let uv_w = width.div_ceil(2);
+        let uv_h = height.div_ceil(2);
+        let plane_slice =
+            |plane: usize, row_bytes: usize, rows: u32| -> Result<(&[u8], u32), String> {
+                let stride = frame.stride(plane);
+                let required = stride
+                    .checked_mul(rows.saturating_sub(1) as usize)
+                    .and_then(|n| n.checked_add(row_bytes))
+                    .ok_or("Decoded NV12 frame dimensions overflow")?;
+                let data = frame.data(plane);
+                let stride_u32 =
+                    u32::try_from(stride).map_err(|_| "Decoded NV12 stride overflow")?;
+                if stride < row_bytes || data.len() < required {
+                    return Err("Decoded NV12 frame is smaller than its dimensions".into());
+                }
+                Ok((&data[..required], stride_u32))
+            };
+        let (y_slice, y_stride) = plane_slice(0, width as usize, height)?;
+        let (uv_slice, uv_stride) = plane_slice(1, uv_w as usize * 2, uv_h)?;
+
+        if self
+            .nv12_upload
+            .as_ref()
+            .is_none_or(|t| t.size != [width, height])
+        {
+            let usage = wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST;
+            let y_texture = wgpu_util::texture_2d(
+                &self.device.device,
+                "Ika NV12 Y upload",
+                [width, height],
+                1,
+                1,
+                wgpu::TextureFormat::R8Unorm,
+                usage,
+            );
+            let uv_texture = wgpu_util::texture_2d(
+                &self.device.device,
+                "Ika NV12 UV upload",
+                [uv_w, uv_h],
+                1,
+                1,
+                wgpu::TextureFormat::Rg8Unorm,
+                usage,
+            );
+            let y_view = y_texture.create_view(&Default::default());
+            let uv_view = uv_texture.create_view(&Default::default());
+            self.nv12_upload = Some(Nv12UploadTextures {
+                size: [width, height],
+                y_texture,
+                y_view,
+                uv_texture,
+                uv_view,
+            });
+        }
+        let textures = self.nv12_upload.as_ref().expect("NV12 upload textures");
+        let upload_plane = |texture: &wgpu::Texture, data: &[u8], stride: u32, w: u32, h: u32| {
+            self.device.queue.write_texture(
+                texture.as_image_copy(),
+                data,
+                wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(stride),
+                    rows_per_image: Some(h),
+                },
+                wgpu::Extent3d {
+                    width: w,
+                    height: h,
+                    depth_or_array_layers: 1,
+                },
+            );
+        };
+        upload_plane(&textures.y_texture, y_slice, y_stride, width, height);
+        upload_plane(&textures.uv_texture, uv_slice, uv_stride, uv_w, uv_h);
+
+        let _ = self.flush_frame_encoder();
+        let mut encoder =
+            self.device
+                .device
+                .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                    label: Some("Ika NV12 texture upload -> RGBA"),
+                });
+        let output = self.encode_nv12_texture_to_rgba(
+            &mut encoder,
+            Nv12TextureInput {
+                y_view: &textures.y_view,
+                uv_view: &textures.uv_view,
+                uv_size: [uv_w, uv_h],
+                crop_origin: [0, 0],
+                width,
+                height,
+                color,
+            },
+        )?;
+        let state = SubmissionState::pending();
+        state.attach_submit(&self.device, Some(encoder.finish()), output.clone());
+        self.reset_uniform_cursor();
+        shrimply_profiling::increment("Video transfer / NV12 texture upload");
+        Ok((output, Submission::from_state(self.device.clone(), state)))
+    }
+
     pub(crate) fn import_video(
         &mut self,
-        source: &VideoFrame,
+        source: &Arc<VideoFrame>,
     ) -> Result<(Buffer, Submission), String> {
         let frame = source.native();
+        #[cfg(target_os = "android")]
+        if frame.format() == Pixel::MEDIACODEC {
+            return self.import_android_video(source);
+        }
         let width = frame.width();
         let height = frame.height();
         let rgba_bytes = checked_rgba_bytes(width, height, "Video frame")?;
 
-        let format = surface_format(frame).unwrap_or_else(|| frame.format());
+        let sw_surface = surface_format(frame);
+        let format = sw_surface.unwrap_or_else(|| frame.format());
+        if sw_surface.is_none()
+            && format == Pixel::NV12
+            && let Ok(color) = video_color(frame)
+        {
+            return self.import_nv12_texture(frame, width, height, color);
+        }
         if matches!(format, Pixel::NV12 | Pixel::P010LE | Pixel::YUV420P)
             && let Ok(color) = video_color(frame)
         {

@@ -3,9 +3,10 @@ use ika::image::Raster;
 use panko_core::Time;
 use shrimply_preview_provider_nori::accuracy::CompositeAccuracy;
 use shrimply_project_document::project::AssetSnapshot;
+#[cfg(not(target_os = "android"))]
+use shrimply_video_decoder::DecoderBackend;
 use shrimply_video_decoder::{
-    DecodeControl, DecodeMode, DecodeOutcome, DecodedVisual, DecoderBackend, RgbFrameConverter,
-    VideoDecoderSession,
+    DecodeControl, DecodeMode, DecodeOutcome, DecodedVisual, RgbFrameConverter, VideoDecoderSession,
 };
 use shrimply_visual_frame::VideoFrame;
 use std::{
@@ -47,6 +48,8 @@ const RGBA_CHANNELS: u64 = 4;
 const SCRUB_CACHE_BYTES_PER_DECODER: u64 = 32 * 1024 * 1024;
 // Retained hardware surfaces also consume slots in the codec's native frame pool.
 const SCRUB_CACHE_FRAME_LIMIT: usize = 4;
+#[cfg(target_os = "android")]
+const ANDROID_DECODER_POOL_IMAGES: u32 = SCRUB_CACHE_FRAME_LIMIT as u32 + 6;
 
 struct CachedFrame {
     start: Time,
@@ -89,7 +92,16 @@ impl Decoder {
         let session = open(
             snapshot,
             track,
-            DecoderBackend::hardware_for_readback,
+            |_parameters: &ffmpeg_next::codec::Parameters| {
+                #[cfg(target_os = "android")]
+                {
+                    ika_video_render::android_image::decoder_backend(ANDROID_DECODER_POOL_IMAGES)
+                }
+                #[cfg(not(target_os = "android"))]
+                {
+                    DecoderBackend::hardware_for_readback(_parameters)
+                }
+            },
             Some(cancellation.clone()),
         )?;
         Ok(Self {

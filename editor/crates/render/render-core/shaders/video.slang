@@ -55,6 +55,24 @@ void video_420_to_rgba(uint3 id : SV_DispatchThreadID,
 }
 
 [shader("compute")][numthreads(16, 16, 1)]
+void video_nv12_texture_to_rgba(uint3 id : SV_DispatchThreadID,
+                                Texture2D<float4> y_tex, Texture2D<float4> uv_tex,
+                                SamplerState uv_sampler, RWStructuredBuffer<uint> output,
+                                uniform uint2 crop_origin, uniform uint width, uniform uint height,
+                                uniform int4 coefficients, uniform uint full_range,
+                                uniform float2 chroma_offset, uniform float2 uv_size) {
+  uint x = id.x, y = id.y;
+  if (x >= width || y >= height) return;
+  uint2 src = uint2(x, y) + crop_origin;
+  float luma = y_tex.Load(int3(int2(src), 0)).x;
+  float2 uv_min = float2(crop_origin) * 0.5f + 0.5f;
+  float2 uv_max = max(uv_min, float2(crop_origin + uint2(width, height)) * 0.5f - 0.5f);
+  float2 uv_pos = clamp((float2(src) - chroma_offset) * 0.5f + 0.5f, uv_min, uv_max);
+  float2 chroma = uv_tex.SampleLevel(uv_sampler, uv_pos / uv_size, 0.0f).xy;
+  output[y * width + x] = color_to_rgba(from_ycbcr(luma, chroma, coefficients, full_range != 0u));
+}
+
+[shader("compute")][numthreads(16, 16, 1)]
 void rgba16_to_rgba8(uint3 id : SV_DispatchThreadID, StructuredBuffer<uint> input,
                      RWStructuredBuffer<uint> output, uniform uint width, uniform uint height) {
   if (id.x >= width || id.y >= height) return;

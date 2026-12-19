@@ -32,3 +32,8 @@ wgpu.workspace = true
 
 [build-dependencies]
 shrimply-slang-build.workspace = true
+
+[target.'cfg(target_os = "android")'.dependencies]
+ash = { version = "0.38", default-features = false }
+ndk = { version = "0.9", default-features = false, features = ["api-level-26", "api-level-31"] }
+wgpu = { workspace = true, features = ["vulkan"] }

@@ -15,7 +15,7 @@ mod obj;
 #[path = "optical_flow.rs"]
 mod optical_flow;
 #[path = "video_surface.rs"]
-mod video_surface;
+pub(crate) mod video_surface;
 
 pub use arguments::Arguments;
 pub use buffer::Buffer;
@@ -46,13 +46,13 @@ const UNPACK_POOL_SLOTS: usize = 3;
 const UNPACK_POOL_MAX_KEYS: usize = 6;
 const UNPACK_BG_CACHE_LIMIT: usize = 32;
 
-struct SubmissionState {
+pub(crate) struct SubmissionState {
     done: AtomicBool,
     index: Mutex<Option<wgpu::SubmissionIndex>>,
 }
 
 impl SubmissionState {
-    fn pending() -> Arc<Self> {
+    pub(crate) fn pending() -> Arc<Self> {
         Arc::new(Self {
             done: AtomicBool::new(false),
             index: Mutex::new(None),
@@ -63,13 +63,13 @@ impl SubmissionState {
         self.done.store(true, Ordering::Release);
     }
 
-    fn attach_submit(
+    pub(crate) fn attach_submit<K: Send + 'static>(
         self: &Arc<Self>,
         device: &Device,
-        command_buffer: wgpu::CommandBuffer,
-        keepalive: Vec<Buffer>,
+        command_buffers: impl IntoIterator<Item = wgpu::CommandBuffer>,
+        keepalive: K,
     ) {
-        let index = device.queue.submit(Some(command_buffer));
+        let index = device.queue.submit(command_buffers);
         *self.index.lock().expect("submission index lock poisoned") = index.clone();
         if index.is_some() {
             let state = self.clone();
@@ -100,14 +100,14 @@ impl Submission {
 
     pub(crate) fn submit(device: Arc<Device>, command_buffer: wgpu::CommandBuffer) -> Self {
         let state = SubmissionState::pending();
-        state.attach_submit(&device, command_buffer, Vec::new());
+        state.attach_submit(&device, Some(command_buffer), ());
         Self {
             device,
             state: Some(state),
         }
     }
 
-    fn from_state(device: Arc<Device>, state: Arc<SubmissionState>) -> Self {
+    pub(crate) fn from_state(device: Arc<Device>, state: Arc<SubmissionState>) -> Self {
         Self {
             device,
             state: Some(state),
@@ -415,7 +415,7 @@ impl FrameBatch {
         };
         let keepalive = std::mem::take(&mut self.keepalive);
         self.submission_state
-            .attach_submit(device, encoder.finish(), keepalive);
+            .attach_submit(device, Some(encoder.finish()), keepalive);
         Some(Submission::from_state(
             device.clone(),
             self.submission_state.clone(),
@@ -442,6 +442,9 @@ pub struct Renderer {
     cuda_input: ika_video::cuda::Transfer,
     #[cfg(any(target_os = "linux", windows))]
     cuda_output: ika_video::cuda::Transfer,
+    #[cfg(target_os = "android")]
+    pub(crate) android_images: crate::android_image::Importer,
+    pub(crate) nv12_upload: Option<video_surface::Nv12UploadTextures>,
     pub(crate) sw_scaler: Option<ika_video::RgbFrameConverter>,
     batch: Mutex<Option<FrameBatch>>,
     batch_gen: std::sync::atomic::AtomicU64,
@@ -484,6 +487,9 @@ impl Renderer {
             cuda_input: Default::default(),
             #[cfg(any(target_os = "linux", windows))]
             cuda_output: Default::default(),
+            #[cfg(target_os = "android")]
+            android_images: Default::default(),
+            nv12_upload: None,
             sw_scaler: None,
             batch: Mutex::new(None),
             batch_gen: std::sync::atomic::AtomicU64::new(0),
@@ -516,6 +522,9 @@ impl Renderer {
             self.cuda_input = Default::default();
             self.cuda_output = Default::default();
         }
+        #[cfg(target_os = "android")]
+        self.android_images.clear();
+        self.nv12_upload = None;
     }
     pub fn retire_native_transfers(&mut self) -> Result<(), String> {
         Ok(())
@@ -532,6 +541,7 @@ impl Renderer {
             "composite_layer_rgba_normal",
             "composite_layer_rgba",
             "video_420_to_rgba",
+            "video_nv12_texture_to_rgba",
         ] {
             if let Some(kernel) = KERNELS.iter().find(|k| k.name == name) {
                 let _ = self.device.pipeline(kernel.name, kernel.wgsl);
@@ -1049,26 +1059,36 @@ impl Renderer {
                     _ => None,
                 };
             if let Some(keepalive) = keepalive.as_deref_mut() {
-                for (_, buf) in &args.buffers {
-                    if let Some(buf) = buf {
+                for (_, value) in &args.bindings {
+                    if let arguments::BindingValue::Buffer(buf) = value {
                         keepalive.push(buf.clone());
                     }
                 }
             }
 
-            let cache_key = (args.buffers.len() <= MAX_CACHED_BIND_BUFFERS).then(|| {
-                let mut buffers = [0u64; MAX_CACHED_BIND_BUFFERS];
-                for (slot, (_, buf)) in buffers.iter_mut().zip(&args.buffers) {
-                    *slot = buf.as_ref().map_or(0, Buffer::raw_id);
-                }
-                BindGroupKey {
-                    kernel: args.kernel.name,
-                    uniform: uniform_binding
-                        .map(|(_, _, buf_id, offset, size)| (buf_id, offset, size)),
-                    buffer_count: args.buffers.len() as u8,
-                    buffers,
-                }
+            let buffer_only = args.bindings.iter().all(|(_, value)| {
+                matches!(
+                    value,
+                    arguments::BindingValue::Unset | arguments::BindingValue::Buffer(_)
+                )
             });
+            let cache_key =
+                (buffer_only && args.bindings.len() <= MAX_CACHED_BIND_BUFFERS).then(|| {
+                    let mut buffers = [0u64; MAX_CACHED_BIND_BUFFERS];
+                    for (slot, (_, value)) in buffers.iter_mut().zip(&args.bindings) {
+                        *slot = match value {
+                            arguments::BindingValue::Buffer(buf) => buf.raw_id(),
+                            _ => 0,
+                        };
+                    }
+                    BindGroupKey {
+                        kernel: args.kernel.name,
+                        uniform: uniform_binding
+                            .map(|(_, _, buf_id, offset, size)| (buf_id, offset, size)),
+                        buffer_count: args.bindings.len() as u8,
+                        buffers,
+                    }
+                });
 
             let mut build_bg = || {
                 entries.clear();
@@ -1082,9 +1102,22 @@ impl Renderer {
                         }),
                     ));
                 }
-                for (spec, (_, buf)) in args.kernel.bindings.iter().zip(&args.buffers) {
-                    let raw = buf.as_ref().map_or(&self.device.dummy_storage, Buffer::raw);
-                    entries.push(wgpu_util::bg_buf(spec.binding, raw));
+                for (spec, (_, value)) in args.kernel.bindings.iter().zip(&args.bindings) {
+                    let entry = match value {
+                        arguments::BindingValue::Buffer(buf) => {
+                            wgpu_util::bg_buf(spec.binding, buf.raw())
+                        }
+                        arguments::BindingValue::Texture(view) => {
+                            wgpu_util::bg_tex(spec.binding, view)
+                        }
+                        arguments::BindingValue::Sampler(sampler) => {
+                            wgpu_util::bg_sampler(spec.binding, sampler)
+                        }
+                        arguments::BindingValue::Unset => {
+                            wgpu_util::bg_buf(spec.binding, &self.device.dummy_storage)
+                        }
+                    };
+                    entries.push(entry);
                 }
                 wgpu_util::bind_group(
                     &self.device.device,

@@ -15,7 +15,23 @@ pub struct Presentation {
     pub stops: Vec<PageStop>,
 }
 
+fn plan_contains_page(node: &plan::Animation) -> bool {
+    match node.node.as_ref() {
+        Node::Page => true,
+        Node::Container(children)
+        | Node::Effect { children, .. }
+        | Node::Scope { children, .. } => children.iter().any(|child| plan_contains_page(child)),
+        Node::Repeat { animation, .. } => plan_contains_page(animation),
+        _ => false,
+    }
+}
+
 impl Prepared {
+    /// Whether any node in the evaluated plan is an explicit `page()` stop.
+    pub fn contains_page(&self) -> bool {
+        plan_contains_page(&self.plan)
+    }
+
     /// Whether the evaluated outer sequence contains at least one explicit `page()` stop.
     pub fn has_pages(&self) -> bool {
         !self.animation.indefinite

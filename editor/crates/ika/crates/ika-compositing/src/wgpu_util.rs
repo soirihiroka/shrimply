@@ -786,3 +786,81 @@ pub fn gpu_cache_budget() -> GpuCacheBudget {
 pub fn gpu_cache_budget_generation() -> u64 {
     gpu_budget_store::generation()
 }
+
+/// Open a wgpu device, enabling multi-planar NV12 and Android external
+/// HardwareBuffer Vulkan extensions when supported so MediaCodec frames can
+/// bridge directly into wgpu textures.
+pub async fn request_device(
+    adapter: &wgpu::Adapter,
+    desc: &wgpu::DeviceDescriptor<'_>,
+) -> Result<(wgpu::Device, wgpu::Queue), String> {
+    #[cfg(target_os = "android")]
+    {
+        let mut features = desc.required_features;
+        let supported = adapter.features();
+        if supported.contains(wgpu::Features::TEXTURE_FORMAT_NV12) {
+            features |= wgpu::Features::TEXTURE_FORMAT_NV12;
+        }
+        let android_desc = wgpu::DeviceDescriptor {
+            required_features: features,
+            ..desc.clone()
+        };
+        if features.contains(wgpu::Features::TEXTURE_FORMAT_NV12)
+            && let Some(open) = open_android_vulkan_device(adapter, &android_desc)
+            && let Ok(pair) = unsafe { adapter.create_device_from_hal(open, &android_desc) }
+        {
+            return Ok(pair);
+        }
+        return adapter
+            .request_device(&android_desc)
+            .await
+            .map_err(|e| e.to_string());
+    }
+    #[cfg(not(target_os = "android"))]
+    adapter
+        .request_device(desc)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[cfg(target_os = "android")]
+fn open_android_vulkan_device(
+    adapter: &wgpu::Adapter,
+    desc: &wgpu::DeviceDescriptor<'_>,
+) -> Option<wgpu::hal::OpenDevice<wgpu::hal::api::Vulkan>> {
+    use wgpu::hal::api::Vulkan;
+
+    let hal_adapter = unsafe { adapter.as_hal::<Vulkan>() }?;
+    let caps = hal_adapter.physical_device_capabilities();
+    if !caps.supports_extension(ash::android::external_memory_android_hardware_buffer::NAME) {
+        return None;
+    }
+    let extra: Vec<&'static std::ffi::CStr> = [
+        ash::android::external_memory_android_hardware_buffer::NAME,
+        ash::ext::queue_family_foreign::NAME,
+        ash::khr::external_memory::NAME,
+        ash::khr::dedicated_allocation::NAME,
+        ash::khr::get_memory_requirements2::NAME,
+        ash::khr::bind_memory2::NAME,
+    ]
+    .into_iter()
+    .filter(|ext| caps.supports_extension(ext))
+    .collect();
+
+    unsafe {
+        hal_adapter
+            .open_with_callback(
+                desc.required_features,
+                &desc.required_limits,
+                &desc.memory_hints,
+                Some(Box::new(|args| {
+                    for ext in &extra {
+                        if !args.extensions.contains(ext) {
+                            args.extensions.push(ext);
+                        }
+                    }
+                })),
+            )
+            .ok()
+    }
+}

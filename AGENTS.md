@@ -27,6 +27,7 @@
 ## UI & Platform Guidelines
 
 - Nori is the sole canonical UI across all platforms; use Ika and pure `wgpu` for rendering.
+- Write all GPU shaders in Slang compiled through the build pipeline; never write raw inline WGSL.
 - Avoid platform-specific code unless absolutely necessary.
 - Avoid WebKit and JS unless literally rendering a webpage.
 

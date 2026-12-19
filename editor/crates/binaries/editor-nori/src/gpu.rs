@@ -65,13 +65,15 @@ impl Gpu {
             ..Default::default()
         }))
         .map_err(|error| format!("No graphics adapter for the Nori window: {error}"))?;
-        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
-            label: Some("Nori editor"),
-            required_features: ika::gpu::wgpu_util::pipeline_cache_features(&adapter),
-            required_limits: adapter.limits(),
-            ..Default::default()
-        }))
-        .map_err(|error| error.to_string())?;
+        let (device, queue) = pollster::block_on(ika::gpu::wgpu_util::request_device(
+            &adapter,
+            &wgpu::DeviceDescriptor {
+                label: Some("Nori editor"),
+                required_features: ika::gpu::wgpu_util::pipeline_cache_features(&adapter),
+                required_limits: adapter.limits(),
+                ..Default::default()
+            },
+        ))?;
         ika::gpu::wgpu_util::register_adapter_memory_budget(&adapter);
         if let Ok(cache_dir) = shrimply_preferences_core::cache_directory() {
             ika::gpu::wgpu_util::init_pipeline_cache(

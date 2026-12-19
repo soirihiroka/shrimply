@@ -1455,7 +1455,9 @@ impl FfmpegSession {
                 self.frame_index += 1;
                 self.record_first_frame(&decoded);
                 #[cfg(target_os = "android")]
-                let frame = if let Some(pool) = &self.android_pool {
+                let frame = if let Some(pool) = &self.android_pool
+                    && decoded.format() == ffmpeg::format::Pixel::MEDIACODEC
+                {
                     VideoFrame::from_android(decoded, pool.clone())?
                 } else {
                     VideoFrame::new(decoded)?

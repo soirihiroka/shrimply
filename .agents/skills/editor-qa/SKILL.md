@@ -32,9 +32,18 @@ ffmpeg -v error -xerror -i output.mp4 -map 0:v:0 -map 0:a:0 -f null -
 - Inspect frames inside and outside the title, both sides of the cut and the final fade. Check expected frame count, size, frame rate, timestamp continuity, duration, audio channels, audible content and sync against the source. Compare wall time with `output.mp4.benchmark.json` for renderer time, backend and encoder.
 - On a supported NVIDIA system run `scripts/verify-nvdec.py` from this skill with `passes.json preview.log editor.log export.log output.mp4.benchmark.json` as arguments. Capture separate logs for this project only. The checker requires hardware frames and shared CUDA to Vulkan transfers in each path, Vulkan to CUDA on export, and an H.264 NVENC output report. It rejects CUDA driver errors, software decoding and logged host fallback on the controlled sources. NVENC proves encoding only. GPU presence, FFmpeg capabilities and Vulkan rendering alone cannot prove NVDEC.
 - On AMD and Intel verify VAAPI on Linux or D3D11 on Windows. Check for VideoToolbox on macOS. Export with the matching VAAPI, AMF, Quick Sync or VideoToolbox encoder and confirm the active hardware engine on the device. Check the selected encoder against the output report. Test unsupported hardware and hybrid GPUs separately.
-- On Android play and export on a physical device. Match the app process and timestamps to the actual decoder and encoder component names in logcat or media diagnostics. Check for a vendor hardware codec. MediaCodec can choose software and byte-buffer mode does not produce hardware surfaces.
+- On Android play and export on a physical device. Match the app process and timestamps to the actual decoder and encoder component names in logcat or media diagnostics. Check for a vendor hardware codec and confirm hardware surface output (`hardware_surface=true`, `frame_format=MEDIACODEC`); MediaCodec software fallback or byte-buffer mode (`Using surface 0x0`, `hardware_surface=false`) is a hardware-decode failure.
 - For decoder changes also exercise supported 10-bit footage and a separate software-only input. Check color and fallback output independently. Keep intentional fallback cases out of the NVDEC evidence.
 - Report failures, skipped checks and missing hardware explicitly. Withhold a passing NVDEC verdict without runtime evidence. Compare fixes on the same project, device and display. Include the project and export paths, measured results, and any remaining release blockers.
+
+## Verify new features before release
+
+Before promoting `dev` to `main`, enumerate every user-visible feature, media format, UI workflow, CLI subcommand, and platform addition introduced since `main` (from `git log origin/main..HEAD` and the draft release notes), and double-check each one on the packaged candidate build rather than relying only on the fixed playback/export checks.
+
+1. Exercise every new feature end-to-end on each applicable target (desktop package, Android APK, Web/WASM editor, Ebi Studio, CLI, and project server). Verify save, reopen, live preview, and export where relevant.
+2. Check both normal paths and edge/recovery paths (cancel, retry, invalid/missing inputs, trust prompts, and unsaved-change protection).
+3. Verify visual layout, icons, scopes, and controls in screenshots or live inspection—not just exit codes.
+4. Report a per-feature checklist with pass/fail verdicts, evidence, and any untested feature or platform explicitly called out as a gap.
 
 ## Stress the complete timeline before promotion
 
@@ -53,6 +62,16 @@ The short controlled project isolates decoder regressions. Release QA also requi
 3. Compare windowed and fullscreen playback of the same 1080p60 sequence, including playback across cuts, entering and exiting while playing, seeking and repeated toggles. Measure each mode cold and twice warm. Separate transition stalls, controls visible and controls hidden. Check native output size, frame pacing, duplicate frames, hardware paths, clock skips and render cost. Flag sustained regressions even if both modes meet budget.
 4. On a physical Android device verify edge-to-edge video in both orientations. Wait for the transport to hide, then tap the video and verify the controls reappear and work. Status and navigation bars must hide, a swipe must reveal them temporarily without shifting playback, and Back and the exit button must each restore both bars, safe insets and touch targets. Repeat after backgrounding and resuming.
 5. Flag any workload that repeatedly exceeds 1000/60 ms at warm p95. Report each failing device, scenario and pass, including lesser throughput for seek and export separately. Use 1000 divided by p95 milliseconds for the equivalent rate. Keep 24/30 fps source pacing, average throughput, UI redraws and the toolbar reading separate from 60 fps playback evidence. If presentation telemetry is unavailable, report the gap.
+
+## macOS QA
+
+Check `LOCAL.md` (if present) or user instructions for an available macOS target (local or over SSH, covering Intel x86_64 and/or Apple Silicon arm64 as available). Never copy private IPs, hostnames, or personal device details from `LOCAL.md` into tracked files, PRs, or public release notes.
+
+1. Keep the host's installed app, preferences, and user projects intact. Mount or extract the packaged `.dmg` / `.app` into a temporary QA directory and run the bundled binary from there with isolated temporary `HOME` / `XDG_*` or QA project paths where supported; check `shrimply version` and the app bundle `Info.plist` (`CFBundleShortVersionString`, bundle ID, icon) against the candidate artifact and channel.
+2. Keep audio muted or routed to a silent virtual output if available, and never play test audio on physical speakers. Do not activate the camera or microphone without explicit consent. Avoid disrupting an active user desktop session; on a dedicated/headless macOS QA host, confirm display resolution, refresh rate, and Metal GPU adapter before measuring UI or playback.
+3. Verify Metal rendering and VideoToolbox hardware decoding and encoding on the controlled 300-frame project (`player benchmark`, `render --codec h264-videotoolbox` or the default VideoToolbox encoder, `ffprobe`, and fatal `ffmpeg -v error -xerror` decode). Confirm VideoToolbox hardware decode/encode in logs and `output.mp4.benchmark.json` rather than assuming GPU presence implies hardware video acceleration.
+4. Exercise warm 1080p60 playback (windowed and fullscreen, checking for loading flashes, frame pacing, and clean exit/restore), all 3 UI themes (`adwaita`, `material-expressive`, `liquid-glass`), and all new features introduced since `main` (including CLI/Ebi tools bundled in the app). Measure against the device's performance tier in the table below (non-workstation Macs use the "Other devices" 70+ fps / ~14.29 ms target plus the 60 fps real-time gate).
+5. Unmount temporary disk images, stop any QA processes, and remove temporary app copies, projects, caches, and exported outputs before finishing.
 
 ## Performance targets
 

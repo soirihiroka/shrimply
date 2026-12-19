@@ -1,6 +1,8 @@
 use std::cell::RefCell;
 use std::rc::Rc;
-use std::sync::{Arc, Mutex, OnceLock, mpsc};
+use std::sync::Arc;
+#[cfg(not(target_arch = "wasm32"))]
+use std::sync::mpsc;
 
 #[derive(Clone, Debug)]
 pub enum CommitStatus {
@@ -19,15 +21,21 @@ pub(super) enum SaveStatus {
     Failed(String),
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub(super) enum StatusEvent {
     Finish,
     Save(SaveStatus),
 }
 
-static STATUS_EVENTS: OnceLock<(
-    mpsc::Sender<StatusEvent>,
-    Mutex<mpsc::Receiver<StatusEvent>>,
-)> = OnceLock::new();
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) struct StatusSender(mpsc::Sender<StatusEvent>);
+
+#[cfg(not(target_arch = "wasm32"))]
+impl StatusSender {
+    pub(super) fn post(&self, event: StatusEvent) {
+        let _ = self.0.send(event);
+    }
+}
 
 type Listener = Rc<dyn Fn(CommitStatus)>;
 
@@ -43,6 +51,8 @@ thread_local! {
         actions: Vec::new(),
         save_status: SaveStatus::Saved,
     }) };
+    #[cfg(not(target_arch = "wasm32"))]
+    static EVENTS: (mpsc::Sender<StatusEvent>, mpsc::Receiver<StatusEvent>) = mpsc::channel();
 }
 
 pub fn connect_commit_status(listener: impl Fn(CommitStatus) + 'static) {
@@ -71,35 +81,19 @@ pub(super) fn set_save(status: SaveStatus) {
     update(|manager| manager.save_status = status);
 }
 
-pub(super) fn post(event: StatusEvent) {
-    status_events()
-        .0
-        .send(event)
-        .expect("project status receiver stopped unexpectedly");
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) fn sender() -> StatusSender {
+    EVENTS.with(|(sender, _)| StatusSender(sender.clone()))
 }
 
 pub fn poll() {
-    let (_, receiver) = status_events();
-    while let Ok(event) = receiver
-        .lock()
-        .expect("project status receiver lock poisoned")
-        .try_recv()
-    {
+    #[cfg(not(target_arch = "wasm32"))]
+    while let Ok(event) = EVENTS.with(|(_, receiver)| receiver.try_recv()) {
         match event {
             StatusEvent::Finish => finish(),
             StatusEvent::Save(status) => set_save(status),
         }
     }
-}
-
-fn status_events() -> &'static (
-    mpsc::Sender<StatusEvent>,
-    Mutex<mpsc::Receiver<StatusEvent>>,
-) {
-    STATUS_EVENTS.get_or_init(|| {
-        let (sender, receiver) = mpsc::channel();
-        (sender, Mutex::new(receiver))
-    })
 }
 
 fn update(change: impl FnOnce(&mut Manager)) {

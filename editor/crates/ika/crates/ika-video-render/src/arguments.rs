@@ -1,9 +1,16 @@
 use crate::{Buffer, device::pod_bytes, renderer::KernelEntry};
 
+pub(super) enum BindingValue {
+    Unset,
+    Buffer(Buffer),
+    Texture(wgpu::TextureView),
+    Sampler(wgpu::Sampler),
+}
+
 pub struct Arguments {
     pub(super) kernel: &'static KernelEntry,
     pub(super) uniform_bytes: Vec<u8>,
-    pub(super) buffers: Vec<(&'static str, Option<Buffer>)>,
+    pub(super) bindings: Vec<(&'static str, BindingValue)>,
 }
 
 impl Arguments {
@@ -11,8 +18,20 @@ impl Arguments {
         Self {
             kernel,
             uniform_bytes: vec![0u8; kernel.uniform_size],
-            buffers: kernel.bindings.iter().map(|b| (b.name, None)).collect(),
+            bindings: kernel
+                .bindings
+                .iter()
+                .map(|b| (b.name, BindingValue::Unset))
+                .collect(),
         }
+    }
+
+    fn slot(&mut self, name: &str) -> Result<&mut BindingValue, String> {
+        self.bindings
+            .iter_mut()
+            .find(|(n, _)| *n == name)
+            .map(|(_, value)| value)
+            .ok_or_else(|| format!("Unknown {} binding {name}", self.kernel.name))
     }
 
     pub fn set_buffer(&mut self, name: &str, buffer: &Buffer) -> Result<&mut Self, String> {
@@ -24,12 +43,28 @@ impl Arguments {
         name: &str,
         buffer: Option<&Buffer>,
     ) -> Result<&mut Self, String> {
-        let slot = self
-            .buffers
-            .iter_mut()
-            .find(|(n, _)| *n == name)
-            .ok_or_else(|| format!("Unknown {} buffer binding {name}", self.kernel.name))?;
-        slot.1 = buffer.cloned();
+        *self.slot(name)? = match buffer {
+            Some(buf) => BindingValue::Buffer(buf.clone()),
+            None => BindingValue::Unset,
+        };
+        Ok(self)
+    }
+
+    pub fn set_texture(
+        &mut self,
+        name: &str,
+        view: &wgpu::TextureView,
+    ) -> Result<&mut Self, String> {
+        *self.slot(name)? = BindingValue::Texture(view.clone());
+        Ok(self)
+    }
+
+    pub fn set_sampler(
+        &mut self,
+        name: &str,
+        sampler: &wgpu::Sampler,
+    ) -> Result<&mut Self, String> {
+        *self.slot(name)? = BindingValue::Sampler(sampler.clone());
         Ok(self)
     }
 
