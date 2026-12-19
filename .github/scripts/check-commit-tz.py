@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Verify that every commit authored or committed by soirihiroka uses UTC (+0000) or JST (+0900)."""
 
+import os
 import subprocess
 import sys
 
@@ -15,6 +16,14 @@ def main() -> int:
     commits = [line.strip() for line in sys.stdin if line.strip()]
     if not commits:
         return 0
+    # The original push and its UTC repair run concurrently. Accept only the
+    # exact replacement, and still validate every other commit in the push.
+    if os.getenv("UTC_WEB_PUSH") == "true":
+        from web_commit import wait_for_correction
+
+        sha = os.environ["GITHUB_SHA"]
+        if sha in commits:
+            commits[commits.index(sha)] = wait_for_correction(sha)
     fmt = "%H%x1f%an%x1f%ae%x1f%ad%x1f%cn%x1f%ce%x1f%cd"
     out = subprocess.check_output(
         ["git", "show", "-s", f"--format={fmt}", "--date=raw", *commits],

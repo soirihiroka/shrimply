@@ -64,11 +64,12 @@ jobs:
         with:
           persist-credentials: false
       - name: Verify commit timezones for main
-        if: (github.event_name == 'pull_request' && github.base_ref == 'main') || (github.event_name == 'push' && github.ref == 'refs/heads/main')
+        if: (github.event_name == 'pull_request' && github.base_ref == 'main') || ((github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main')
         env:
           GH_TOKEN: ${{ github.token }}
           EVENT_NAME: ${{ github.event_name }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
+          UTC_WEB_PUSH: ${{ github.event_name == 'push' && github.repository == 'soirihiroka/shrimply' && github.actor == 'soirihiroka' && github.event.head_commit.committer.email == 'noreply@github.com' }}
           PUSH_COMMITS: ${{ join(github.event.commits.*.id, ',') }}
         run: |
           commits_file="$RUNNER_TEMP/main-commits.txt"

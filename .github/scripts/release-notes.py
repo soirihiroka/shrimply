@@ -64,18 +64,50 @@ def notes_for_commit(sha: str) -> str:
     repo = os.environ.get("GH_REPO") or os.environ.get("GITHUB_REPOSITORY")
     if not repo:
         raise ValueError("GH_REPO or GITHUB_REPOSITORY must be set")
-    proc = subprocess.run(
-        ["gh", "api", "--paginate", "--slurp", f"repos/{repo}/commits/{sha}/pulls"],
-        stdout=subprocess.PIPE,
-        text=True,
-        check=True,
-    )
-    pulls = [
-        pr
-        for page in json.loads(proc.stdout)
-        for pr in page
-        if pr.get("base", {}).get("ref") == "main" and pr.get("merged_at")
-    ]
+
+    def merged_pulls(commit: str) -> list[dict]:
+        proc = subprocess.run(
+            ["gh", "api", "--paginate", "--slurp", f"repos/{repo}/commits/{commit}/pulls"],
+            capture_output=True,
+            text=True,
+        )
+        if proc.returncode != 0:
+            if "HTTP 422" in proc.stderr:
+                return []
+            raise subprocess.CalledProcessError(
+                proc.returncode, proc.args, output=proc.stdout, stderr=proc.stderr
+            )
+        return [
+            pr
+            for page in json.loads(proc.stdout)
+            for pr in page
+            if pr.get("base", {}).get("ref") == "main" and pr.get("merged_at")
+        ]
+
+    lookup = sha
+    pulls = merged_pulls(sha)
+    if not pulls:
+        # GitHub associates the PR with the signed web merge/squash SHA before UTC normalization.
+        from web_commit import utc_commit, verified_web_commit
+
+        recent = json.loads(
+            subprocess.check_output(
+                [
+                    "gh", "api", "--method", "GET", f"repos/{repo}/pulls",
+                    "-f", "state=closed", "-f", "base=main",
+                    "-f", "sort=updated", "-f", "direction=desc", "-f", "per_page=100",
+                ]
+            )
+        )
+        for pr in recent:
+            original = pr.get("merge_commit_sha")
+            if not pr.get("merged_at") or not original or original == sha:
+                continue
+            payload = verified_web_commit(repo, original)
+            if payload and utc_commit(original, payload, write=False) == sha:
+                lookup = original
+                pulls = [pr]
+                break
     if not pulls:
         raise ValueError(
             f"No merged pull request targeting main found for commit {sha[:12]}; "
@@ -83,7 +115,7 @@ def notes_for_commit(sha: str) -> str:
             "(see .agents/skills/release-notes/SKILL.md)."
         )
     pulls.sort(
-        key=lambda pr: (pr.get("merge_commit_sha") == sha, pr.get("merged_at", "")),
+        key=lambda pr: (pr.get("merge_commit_sha") == lookup, pr.get("merged_at", "")),
         reverse=True,
     )
     return extract_release_notes(pulls[0].get("body") or "")

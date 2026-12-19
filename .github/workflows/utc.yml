@@ -1,0 +1,51 @@
+name: Normalize web commit to UTC
+
+on:
+  push:
+    branches: ['**']
+  workflow_dispatch:
+    inputs:
+      branch:
+        description: Branch containing the GitHub web commit
+        required: true
+      sha:
+        description: Expected full commit SHA
+        required: true
+
+permissions:
+  contents: read
+  actions: write
+
+jobs:
+  # Run the privileged job only from main, even for edits on another branch.
+  request:
+    if: >-
+      github.event_name == 'push' && github.repository == 'soirihiroka/shrimply' &&
+      github.actor == 'soirihiroka' && github.event.head_commit.committer.email == 'noreply@github.com' &&
+      !endsWith(github.event.head_commit.timestamp, 'Z') &&
+      !endsWith(github.event.head_commit.timestamp, '+00:00')
+    runs-on: ubuntu-26.04
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run utc.yml --repo "$GITHUB_REPOSITORY" --ref main -f branch="$GITHUB_REF_NAME" -f sha="$GITHUB_SHA"
+
+  normalize:
+    if: >-
+      github.event_name == 'workflow_dispatch' && github.repository == 'soirihiroka/shrimply' &&
+      github.ref == 'refs/heads/main'
+    concurrency:
+      group: utc-normalize-${{ inputs.branch }}
+      cancel-in-progress: false
+    runs-on: ubuntu-26.04
+    environment: utc-web-commits
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ssh-key: ${{ secrets.UTC_DEPLOY_KEY }}
+      - name: Correct the verified web commit without checking out the target branch
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BRANCH: ${{ inputs.branch }}
+          EXPECTED_SHA: ${{ inputs.sha }}
+        run: python3 .github/scripts/web_commit.py
