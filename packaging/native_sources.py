@@ -5,12 +5,15 @@ import shutil
 import subprocess
 import tarfile
 import tempfile
+import tomllib
 import urllib.request
 
 
 LAME_VERSION = "3.100"
 LAME_SHA256 = "ddfe36cab873794038ae2c1210557ad34857a4b6bdc515785d1da9e175b1da1e"
-EXTERNAL = Path(__file__).resolve().parents[1] / "external"
+REPO = Path(__file__).resolve().parents[1]
+EXTERNAL = REPO / "external"
+OGG = REPO / "vendor" / "ogg"
 FFMPEG = EXTERNAL / "ffmpeg"
 
 
@@ -60,10 +63,15 @@ def external_revision(directory):
         raise RuntimeError(f"{directory.name} submodule is not initialized. {setup}")
 
     # Exported source archives contain the submodule files without a Git database.
+    return directory_digest(directory)
+
+
+def directory_digest(directory):
     identity = hashlib.sha256()
     for file in sorted(directory.rglob("*")):
-        if file.is_file():
-            identity.update(file.relative_to(directory).as_posix().encode() + b"\0")
+        relative = file.relative_to(directory)
+        if file.is_file() and "target" not in relative.parts:
+            identity.update(relative.as_posix().encode() + b"\0")
             with file.open("rb") as stream:
                 identity.update(hashlib.file_digest(stream, "sha256").digest())
     return identity.hexdigest()
@@ -75,9 +83,53 @@ def ffmpeg_revision():
 
 def encoder_identity(script, *extra):
     digest = hashlib.sha256(Path(script).read_bytes() + Path(__file__).read_bytes())
-    for name in ("ogg", "vorbis", "opus", "libvpx", "x264", "x265", *extra):
+    digest.update(directory_digest(OGG).encode())
+    for name in ("vorbis", "opus", "libvpx", "x264", "x265", *extra):
         digest.update(external_revision(EXTERNAL / name).encode())
     return digest.digest()
+
+
+def build_ogg(prefix, target, archiver, workdir, *, rustflags=(), opt_level="3", debuginfo=False):
+    prefix, workdir = Path(prefix), Path(workdir)
+    workdir.mkdir(parents=True, exist_ok=True)
+    lib_dir = prefix / "lib"
+    inc_dir = prefix / "include/ogg"
+    pc_dir = lib_dir / "pkgconfig"
+    lib_dir.mkdir(parents=True, exist_ok=True)
+    inc_dir.mkdir(parents=True, exist_ok=True)
+    pc_dir.mkdir(parents=True, exist_ok=True)
+
+    obj = workdir / "ogg.o"
+    archive = lib_dir / "libogg.a"
+    command = [
+        "rustc", "--edition=2024", "--crate-name=ogg", "--crate-type=lib", "--emit=obj",
+        "-C", "codegen-units=1", "-C", f"opt-level={opt_level}",
+        "-C", "panic=abort", "-C", "overflow-checks=off", "-C", "debug-assertions=off",
+        *(["-C", "debuginfo=2"] if debuginfo else []),
+        "--target", target, *rustflags,
+        str(OGG / "src/lib.rs"), "-o", str(obj),
+    ]
+    subprocess.run(command, check=True)
+    archive.unlink(missing_ok=True)
+    subprocess.run([archiver, "rcs", str(archive), str(obj)], check=True)
+
+    for header in ("ogg.h", "os_types.h"):
+        shutil.copy2(OGG / "include/ogg" / header, inc_dir / header)
+    version = tomllib.loads((OGG / "Cargo.toml").read_text(encoding="utf-8"))["package"]["version"]
+    (pc_dir / "ogg.pc").write_text(
+        f"prefix={prefix}\n"
+        "exec_prefix=${prefix}\n"
+        "libdir=${prefix}/lib\n"
+        "includedir=${prefix}/include\n\n"
+        "Name: ogg\n"
+        "Description: ogg is a library for manipulating ogg bitstreams\n"
+        f"Version: {version}\n"
+        "Requires:\n"
+        "Conflicts:\n"
+        "Libs: -L${libdir} -logg\n"
+        "Cflags: -I${includedir}\n",
+        encoding="utf-8",
+    )
 
 
 def ffmpeg_source(cache, *patches):

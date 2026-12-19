@@ -136,3 +136,11 @@ COLLECTION: KaTeX math fonts bundled by RaTeX
 SOURCE: https://github.com/KaTeX/KaTeX/tree/main/fonts
 LICENSE: SIL Open Font License 1.1, see the notices in ratex-katex-fonts
 AUTHORS: KaTeX contributors and the original font authors listed in the font notices
+
+---
+
+COMPONENT: libogg (Rust port)
+SOURCE: https://github.com/xiph/ogg
+VERSION: 1.3.6 (be05b13e98b048f0b5a0f5fa8ce514d56db5f822)
+LICENSE: BSD 3-Clause License; see vendor/ogg/COPYING
+AUTHOR: Xiph.Org Foundation

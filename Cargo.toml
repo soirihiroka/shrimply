@@ -93,7 +93,7 @@ members = [
     "editor/crates/media/visual/3d/render-3d-core",
 ]
 default-members = ["editor/crates/binaries/editor-nori"]
-exclude = ["external/winit", "target/winit", "core", "project-server", "external/vtracer", "editor/crates/ebi", "vendor/libcodec/shrimply-aac", "vendor/nonfree-codec/codec-ipc", "vendor/nonfree-codec/worker"]
+exclude = ["external/winit", "target/winit", "core", "project-server", "external/vtracer", "editor/crates/ebi", "vendor/libcodec/shrimply-aac", "vendor/ogg", "vendor/nonfree-codec/codec-ipc", "vendor/nonfree-codec/worker"]
 
 [workspace.package]
 version = "0.3.0"

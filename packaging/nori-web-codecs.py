@@ -4,7 +4,7 @@ import os
 import shutil
 import subprocess
 import sys
-from native_sources import EXTERNAL, encoder_identity, lame_source
+from native_sources import EXTERNAL, build_ogg, encoder_identity, lame_source
 
 root = Path(sys.argv[1]).resolve()
 sources = root / "sources"
@@ -65,7 +65,7 @@ build(EXTERNAL / "x264", host, "--enable-static", "--disable-asm", "--disable-cl
       "--disable-opencl", "--disable-thread", "--bit-depth=8", "--chroma-format=420")
 build(synchronous_x265(), "-DEMSCRIPTEN_SYSTEM_PROCESSOR=wasm32", "-DENABLE_ASSEMBLY=OFF", "-DENABLE_SHARED=OFF", "-DENABLE_CLI=OFF",
       "-DENABLE_LIBNUMA=OFF", cmake=True)
-build(EXTERNAL / "ogg", "-DBUILD_TESTING=OFF", "-DINSTALL_DOCS=OFF", cmake=True)
+build_ogg(prefix, "wasm32-unknown-unknown", "emar", root / "build-ogg", rustflags=("-C", "target-cpu=mvp"))
 build(EXTERNAL / "vorbis", f"-DOGG_ROOT={prefix}", "-DVORBIS_LIBS=-lm", cmake=True)
 build(EXTERNAL / "opus", "-DOPUS_BUILD_PROGRAMS=OFF", "-DOPUS_BUILD_TESTING=OFF",
       "-DOPUS_DISABLE_INTRINSICS=ON", cmake=True)

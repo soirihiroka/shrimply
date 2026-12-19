@@ -15,7 +15,6 @@ const submodules = [
   "external/adwaita-icon-theme",
   "external/icon-development-kit",
   "external/ffmpeg",
-  "external/ogg",
   "external/vorbis",
   "external/opus",
   "external/libvpx",
