@@ -118,7 +118,7 @@ impl Clip {
         serde_json::to_writer(
             &mut writer,
             &(
-                "waveform-v1",
+                "waveform-v2",
                 density,
                 item.end.saturating_sub(item.start),
                 item.time_offset,
@@ -145,6 +145,38 @@ impl Clip {
             }
         }
         writer.finish()
+    }
+
+    /// Download remote sources once so rendering reads whole local files instead of
+    /// waiting on blocks that can evict each other from the bounded block cache.
+    pub async fn stage_remote(
+        &mut self,
+        cancelled: impl Fn() -> bool,
+    ) -> Result<Vec<Arc<tempfile::NamedTempFile>>, String> {
+        let mut copies = HashMap::new();
+        let items = std::iter::once(&mut self.item).chain(
+            self.sequence
+                .iter_mut()
+                .flat_map(|mix| mix.audio_items_mut()),
+        );
+        for item in items.filter(|item| item.file.remote()) {
+            let snapshot = item.file.snapshot()?;
+            let length = snapshot.len();
+            let temp = match copies.entry(snapshot) {
+                hashbrown::hash_map::Entry::Occupied(entry) => Arc::clone(entry.get()),
+                hashbrown::hash_map::Entry::Vacant(entry) => {
+                    let (temp, _) = entry
+                        .key()
+                        .stage_copy_async(tempfile::NamedTempFile::new, &cancelled)
+                        .await?;
+                    Arc::clone(entry.insert(Arc::new(temp)))
+                }
+            };
+            let reader = Arc::clone(&temp);
+            item.file
+                .bind_reader(length, move || Ok(Box::new(reader.reopen()?)));
+        }
+        Ok(copies.into_values().collect())
     }
 
     /// Results from local caches or the configured voice server are device-specific.
@@ -177,19 +209,14 @@ pub fn bin_count(item: &AudioItem, density: u32) -> Result<usize, String> {
 
 #[cfg(not(target_arch = "wasm32"))]
 impl Clip {
-    /// Read or render the complete clip. Only complete, current results enter the cache.
-    pub fn load(
-        &self,
-        cancelled: impl Fn() -> bool + Clone + Send + 'static,
-    ) -> Result<Vec<u8>, String> {
-        let bins = self.bin_count()?;
-        let sources = self
-            .files()
-            .map(|item| item.file.snapshot())
-            .collect::<Result<Vec<_>, _>>()?;
-        let cache = self.is_portable().then(|| {
+    fn sources(&self) -> Result<Vec<shrimply_asset::AssetSnapshot>, String> {
+        self.files().map(|item| item.file.snapshot()).collect()
+    }
+
+    fn cache_path(&self, sources: &[shrimply_asset::AssetSnapshot]) -> Option<std::path::PathBuf> {
+        self.is_portable().then(|| {
             let mut key = self.key();
-            for (item, source) in self.files().zip(&sources) {
+            for (item, source) in self.files().zip(sources) {
                 if !item.file.has_bound_reader() {
                     key = fingerprint::digest(format!("{key}:{}", source.cache_key()).as_bytes());
                 }
@@ -197,20 +224,37 @@ impl Clip {
             shrimply_path_core::project_cache_directory()
                 .join("waveforms")
                 .join(key)
-        });
+        })
+    }
+
+    /// Previously rendered bins, when the sources are unchanged.
+    pub fn cached(&self) -> Result<Option<Vec<u8>>, String> {
+        let bins = self.bin_count()?;
+        let sources = self.sources()?;
+        let Some(peaks) = self
+            .cache_path(&sources)
+            .and_then(|p| fs::read(p).ok())
+            .filter(|p| p.len() == bins)
+        else {
+            return Ok(None);
+        };
+        sources.iter().try_for_each(|s| s.ensure_current())?;
+        Ok(Some(peaks))
+    }
+
+    /// Render the complete clip. Only complete, current results enter the cache.
+    pub fn load(
+        &self,
+        cancelled: impl Fn() -> bool + Clone + Send + 'static,
+    ) -> Result<Vec<u8>, String> {
+        let bins = self.bin_count()?;
+        let sources = self.sources()?;
+        let cache = self.cache_path(&sources);
         let check_sources = || {
             sources
                 .iter()
                 .try_for_each(|source| source.ensure_current())
         };
-        if let Some(peaks) = cache
-            .as_ref()
-            .and_then(|p| fs::read(p).ok())
-            .filter(|p| p.len() == bins)
-        {
-            check_sources()?;
-            return Ok(peaks);
-        }
         let mut peaks = vec![0; bins];
         let mut start = 0;
         let mut append = |samples: &[f32]| {
@@ -243,6 +287,10 @@ impl Clip {
         }
         if cancelled() {
             return Err("Waveform generation canceled".into());
+        }
+        // Inputs still loading must not be cached.
+        if shrimply_dependency_queue::pending() {
+            return Err(super::spectrogram::LOADING_ERROR.into());
         }
         check_sources()?;
         if let Some(path) = cache
