@@ -47,7 +47,7 @@ libloading.workspace = true
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2.workspace = true
 objc2-core-video = { workspace = true, features = ["CVBuffer", "CVImageBuffer", "CVPixelBuffer", "CVPixelBufferIOSurface", "objc2-io-surface"] }
-objc2-io-surface = { version = "0.3", default-features = false, features = ["IOSurfaceRef"] }
+objc2-io-surface = { version = "0.3", default-features = false, features = ["IOSurfaceRef", "objc2-core-foundation"] }
 objc2-metal = { version = "0.3", default-features = false, features = ["MTLAllocation", "MTLDevice", "MTLPixelFormat", "MTLResource", "MTLTexture", "MTLTypes", "objc2-io-surface"] }
 wgpu = { workspace = true, features = ["metal"] }
 
