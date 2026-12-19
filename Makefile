@@ -410,7 +410,7 @@ deps-fedora:
 ifeq ($(HOST_OS),Linux)
 .PHONY: flatpak-fetch
 flatpak-fetch:
-	python3 packaging/winit.py
+	python3 packaging/winit.py winit wgpu
 	$(CARGO) fetch --locked --target "$(WORKER_PLATFORM)"
 	$(MAKE) -C vendor/nonfree-codec fetch
 
@@ -549,6 +549,6 @@ ANDROID_MEDIA_ENV = SYSTEM_DEPS_LINK=static PKG_CONFIG_ALLOW_CROSS=1 PKG_CONFIG_
 # The root workspace resolves the patched dependency even for metadata and fmt.
 .PHONY: prepare-winit
 prepare-winit:
-	@$(PYTHON) packaging/winit.py
+	@$(PYTHON) packaging/winit.py winit wgpu
 
 build release fmt fmt-check lint test clean macos-release windows-package nori-check nori-build nori-release android-check android-dependency-check: | prepare-winit

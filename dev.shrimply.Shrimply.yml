@@ -201,7 +201,7 @@ modules:
         # Exact snapshots use the revision mtime. Other builds refresh Cargo's path watches.
         find . -exec touch -h -d "@$SHRIMPLY_SOURCE_MTIME" {} +
         # Keep dependency builds on a fixed, ZIP-compatible epoch (1980-01-01 UTC).
-        # The source archive already contains the patched winit tree.
+        # The source archive already contains the patched winit and wgpu trees.
         SOURCE_DATE_EPOCH=315532800 make -o prepare-winit install PREFIX=/app APP_ID='@SHRIMPLY_FLATPAK_APP_ID@' APP_NAME='@SHRIMPLY_APP_NAME@' CARGO='cargo --locked'
         SOURCE_DATE_EPOCH=315532800 make -C vendor/nonfree-codec worker WORKER_TARGET_DIR="$CARGO_TARGET_DIR"
         install -Dm755 -t /app/libexec/shrimply/codecs \

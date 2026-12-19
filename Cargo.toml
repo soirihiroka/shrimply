@@ -93,7 +93,7 @@ members = [
     "editor/crates/media/visual/3d/render-3d-core",
 ]
 default-members = ["editor/crates/binaries/editor-nori"]
-exclude = ["external/winit", "target/winit", "core", "project-server", "external/vtracer", "editor/crates/ebi", "vendor/libcodec/shrimply-aac", "vendor/ogg", "vendor/nonfree-codec/codec-ipc", "vendor/nonfree-codec/worker"]
+exclude = ["external/winit", "target/winit", "external/wgpu", "target/wgpu", "core", "project-server", "external/vtracer", "editor/crates/ebi", "vendor/libcodec/shrimply-aac", "vendor/ogg", "vendor/nonfree-codec/codec-ipc", "vendor/nonfree-codec/worker"]
 
 [workspace.package]
 version = "0.3.0"
@@ -384,3 +384,8 @@ opt-level = 2
 
 [patch.crates-io]
 winit = { path = "target/winit" }
+naga-types = { path = "target/wgpu/naga-types" }
+naga = { path = "target/wgpu/naga" }
+wgpu-hal = { path = "target/wgpu/wgpu-hal" }
+wgpu-core = { path = "target/wgpu/wgpu-core" }
+wgpu = { path = "target/wgpu/wgpu" }

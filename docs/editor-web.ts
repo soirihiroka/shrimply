@@ -22,6 +22,7 @@ const submodules = [
   "external/x265",
   "external/aom",
   "external/winit",
+  "external/wgpu",
   "external/vtracer",
 ] as const;
 const ignoredPrefixes = [
@@ -38,6 +39,7 @@ export async function editorRuntimeKey() {
     "Makefile",
     "rust-toolchain.toml",
     "external/winit.patch",
+    "external/wgpu.patch",
     "packaging/winit.py",
     "packaging/nori-web-assets.py",
     "packaging/nori-web-codecs.py",

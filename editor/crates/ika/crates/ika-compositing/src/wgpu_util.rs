@@ -805,8 +805,7 @@ pub async fn request_device(
             required_features: features,
             ..desc.clone()
         };
-        if features.contains(wgpu::Features::TEXTURE_FORMAT_NV12)
-            && let Some(open) = open_android_vulkan_device(adapter, &android_desc)
+        if let Some(open) = open_android_vulkan_device(adapter, &android_desc)
             && let Ok(pair) = unsafe { adapter.create_device_from_hal(open, &android_desc) }
         {
             return Ok(pair);
@@ -853,6 +852,7 @@ fn open_android_vulkan_device(
                 desc.required_features,
                 &desc.required_limits,
                 &desc.memory_hints,
+                0,
                 Some(Box::new(|args| {
                     for ext in &extra {
                         if !args.extensions.contains(ext) {

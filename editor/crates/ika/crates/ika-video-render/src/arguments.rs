@@ -9,7 +9,7 @@ pub(super) enum BindingValue {
 
 pub struct Arguments {
     pub(super) kernel: &'static KernelEntry,
-    pub(super) uniform_bytes: Vec<u8>,
+    pub(crate) uniform_bytes: Vec<u8>,
     pub(super) bindings: Vec<(&'static str, BindingValue)>,
 }
 

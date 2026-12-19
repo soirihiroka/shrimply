@@ -8,6 +8,7 @@ on:
     paths:
       - ".github/workflows/nix.yml"
       - "external/**"
+      - "packaging/winit.py"
       - "flake.nix"
       - "flake.lock"
       - "pkgs/**"

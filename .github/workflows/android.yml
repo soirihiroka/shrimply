@@ -20,6 +20,7 @@ on:
       - "core/**"
       - "editor/**"
       - "external/**"
+      - "packaging/winit.py"
       - "vendor/**"
       - "Cargo.lock"
       - "Cargo.toml"

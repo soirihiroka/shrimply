@@ -73,6 +73,19 @@ void video_nv12_texture_to_rgba(uint3 id : SV_DispatchThreadID,
 }
 
 [shader("compute")][numthreads(16, 16, 1)]
+void video_external_rgba(uint3 id : SV_DispatchThreadID,
+                         Texture2D<float4> source, SamplerState source_sampler,
+                         RWStructuredBuffer<uint> output,
+                         uniform uint2 crop_origin, uniform float2 buffer_size,
+                         uniform uint width, uniform uint height) {
+  uint x = id.x, y = id.y;
+  if (x >= width || y >= height) return;
+  float2 uv = (float2(crop_origin + uint2(x, y)) + 0.5f) / buffer_size;
+  float4 rgb = source.SampleLevel(source_sampler, uv, 0.0f);
+  output[y * width + x] = color_to_rgba(color(rgb.r, rgb.g, rgb.b, 1.0f));
+}
+
+[shader("compute")][numthreads(16, 16, 1)]
 void rgba16_to_rgba8(uint3 id : SV_DispatchThreadID, StructuredBuffer<uint> input,
                      RWStructuredBuffer<uint> output, uniform uint width, uniform uint height) {
   if (id.x >= width || id.y >= height) return;

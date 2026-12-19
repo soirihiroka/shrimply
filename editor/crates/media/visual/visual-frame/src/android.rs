@@ -104,6 +104,7 @@ impl AndroidFramePool {
         width: u32,
         height: u32,
         maximum_images: u32,
+        private_format: bool,
         allocation_size: impl Fn(&HardwareBuffer) -> Result<u64, String> + Send + Sync + 'static,
     ) -> Result<Arc<Self>, String> {
         if width == 0 || height == 0 || maximum_images < 2 {
@@ -111,10 +112,15 @@ impl AndroidFramePool {
                 "Decoder image pool requires positive dimensions and at least two images".into(),
             );
         }
+        let format = if private_format {
+            ImageFormat::PRIVATE
+        } else {
+            ImageFormat::YUV_420_888
+        };
         let mut reader = ImageReader::new_with_usage(
             i32::try_from(width).map_err(|_| "Decoder width exceeds Android limits")?,
             i32::try_from(height).map_err(|_| "Decoder height exceeds Android limits")?,
-            ImageFormat::YUV_420_888,
+            format,
             HardwareBufferUsage::GPU_SAMPLED_IMAGE,
             i32::try_from(maximum_images)
                 .map_err(|_| "Decoder image limit exceeds Android limits")?,

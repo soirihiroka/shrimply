@@ -48,3 +48,7 @@
 	path = external/aom
 	url = https://aomedia.googlesource.com/aom.git
 	shallow = true
+[submodule "external/wgpu"]
+	path = external/wgpu
+	url = https://github.com/gfx-rs/wgpu.git
+	shallow = true

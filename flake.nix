@@ -42,6 +42,8 @@
           builtins.pathExists (self + "/external/ffmpeg/RELEASE")
           && builtins.pathExists (self + "/external/adwaita-icon-theme/index.theme")
           && builtins.pathExists (self + "/external/icon-development-kit/icons")
+          && builtins.pathExists (self + "/external/winit/Cargo.toml")
+          && builtins.pathExists (self + "/external/wgpu/Cargo.toml")
         then
           self
         else if self.sourceInfo ? submodules || !(self ? rev) then
