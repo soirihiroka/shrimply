@@ -612,3 +612,314 @@ diff --git a/src/platform_impl/web/event_loop/runner.rs b/src/platform_impl/web/
 +        let _ = promise.catch(handler);
 +    });
  }
+--- /dev/null
++++ b/src/platform_impl/linux/wayland/dnd.rs
+@@ -0,0 +1,214 @@
++//! File drag and drop through `wl_data_device`.
++
++use std::ffi::OsString;
++use std::io::Read;
++use std::os::unix::ffi::OsStringExt;
++use std::path::PathBuf;
++
++use sctk::data_device_manager::data_device::{DataDeviceData, DataDeviceHandler};
++use sctk::data_device_manager::data_offer::{DataOfferHandler, DragOffer};
++use sctk::data_device_manager::data_source::DataSourceHandler;
++use sctk::data_device_manager::WritePipe;
++use sctk::reexports::calloop::PostAction;
++use sctk::reexports::client::protocol::wl_data_device::WlDataDevice;
++use sctk::reexports::client::protocol::wl_data_device_manager::DndAction;
++use sctk::reexports::client::protocol::wl_data_source::WlDataSource;
++use sctk::reexports::client::protocol::wl_surface::WlSurface;
++use sctk::reexports::client::{Connection, Proxy, QueueHandle};
++
++use crate::dpi::LogicalPosition;
++use crate::event::WindowEvent;
++use crate::platform_impl::wayland::state::WinitState;
++use crate::platform_impl::wayland::{self, DeviceId, WindowId};
++
++const URI_LIST: &str = "text/uri-list";
++
++fn drag_offer(device: &WlDataDevice) -> Option<DragOffer> {
++    device.data::<DataDeviceData>()?.drag_offer()
++}
++
++fn device_id() -> crate::event::DeviceId {
++    crate::event::DeviceId(crate::platform_impl::DeviceId::Wayland(DeviceId))
++}
++
++/// Decode the local paths of an RFC 2483 URI list.
++fn file_paths(list: &[u8]) -> Vec<PathBuf> {
++    String::from_utf8_lossy(list)
++        .lines()
++        .filter_map(|line| {
++            let rest = line.trim().strip_prefix("file://")?;
++            let path = rest[rest.find('/')?..].as_bytes();
++            let mut bytes = Vec::with_capacity(path.len());
++            let mut i = 0;
++            while i < path.len() {
++                let escaped = (path[i] == b'%')
++                    .then(|| path.get(i + 1..i + 3))
++                    .flatten()
++                    .and_then(|hex| u8::from_str_radix(std::str::from_utf8(hex).ok()?, 16).ok());
++                match escaped {
++                    Some(byte) => {
++                        bytes.push(byte);
++                        i += 3;
++                    },
++                    None => {
++                        bytes.push(path[i]);
++                        i += 1;
++                    },
++                }
++            }
++            Some(PathBuf::from(OsString::from_vec(bytes)))
++        })
++        .collect()
++}
++
++impl WinitState {
++    /// Report the drag position to the window under it as pointer motion.
++    fn drag_moved(&mut self, surface: &WlSurface, x: f64, y: f64) -> Option<WindowId> {
++        let (surface, (x, y)) = wayland::popup_position(surface, (x, y));
++        let window_id = wayland::make_wid(surface);
++        let scale_factor = self.windows.get_mut().get(&window_id)?.lock().unwrap().scale_factor();
++        let position = LogicalPosition::new(x, y).to_physical(scale_factor);
++        self.events_sink
++            .push_window_event(WindowEvent::CursorMoved { device_id: device_id(), position }, window_id);
++        Some(window_id)
++    }
++}
++
++impl DataDeviceHandler for WinitState {
++    fn enter(
++        &mut self,
++        _: &Connection,
++        _: &QueueHandle<Self>,
++        device: &WlDataDevice,
++        x: f64,
++        y: f64,
++        surface: &WlSurface,
++    ) {
++        let Some(offer) = drag_offer(device) else { return };
++        let files = offer.with_mime_types(|types| types.iter().any(|t| t == URI_LIST));
++        offer.accept_mime_type(offer.serial, files.then(|| URI_LIST.to_owned()));
++        if !files {
++            return;
++        }
++        // Only copy. A move lets the source delete the file the editor imports by path.
++        offer.set_actions(DndAction::Copy, DndAction::Copy);
++        let window_id = wayland::make_wid(wayland::popup_position(surface, (x, y)).0);
++        self.drag_window = Some(window_id);
++        self.events_sink
++            .push_window_event(WindowEvent::CursorEntered { device_id: device_id() }, window_id);
++        self.drag_moved(surface, x, y);
++    }
++
++    fn leave(&mut self, _: &Connection, _: &QueueHandle<Self>, device: &WlDataDevice) {
++        // A dropped offer survives leave and reports the pointer leaving once its files arrive.
++        if drag_offer(device).is_none() {
++            if let Some(window_id) = self.drag_window.take() {
++                self.events_sink
++                    .push_window_event(WindowEvent::CursorLeft { device_id: device_id() }, window_id);
++            }
++        }
++    }
++
++    fn motion(&mut self, _: &Connection, _: &QueueHandle<Self>, device: &WlDataDevice, x: f64, y: f64) {
++        if self.drag_window.is_some() {
++            if let Some(offer) = drag_offer(device) {
++                self.drag_moved(&offer.surface, x, y);
++            }
++        }
++    }
++
++    fn selection(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &WlDataDevice) {}
++
++    fn drop_performed(&mut self, _: &Connection, _: &QueueHandle<Self>, device: &WlDataDevice) {
++        let (Some(offer), Some(window_id)) = (drag_offer(device), self.drag_window.take()) else {
++            return;
++        };
++        let pipe = match offer.receive(URI_LIST.to_owned()) {
++            Ok(pipe) => pipe,
++            Err(error) => {
++                tracing::warn!("Could not receive dropped files: {error}");
++                offer.destroy();
++                self.events_sink
++                    .push_window_event(WindowEvent::CursorLeft { device_id: device_id() }, window_id);
++                return;
++            },
++        };
++        let mut list = Vec::new();
++        let inserted = self.loop_handle.insert_source(pipe, move |_, file, state| {
++            // SAFETY: the pipe stays open until the source is removed.
++            let file = unsafe { file.get_mut() };
++            let mut chunk = [0; 4096];
++            match file.read(&mut chunk) {
++                Ok(0) => {},
++                Ok(n) => {
++                    list.extend_from_slice(&chunk[..n]);
++                    return PostAction::Continue;
++                },
++                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {
++                    return PostAction::Continue;
++                },
++                Err(error) => tracing::warn!("Could not read dropped files: {error}"),
++            }
++            for path in file_paths(&list) {
++                state.events_sink.push_window_event(WindowEvent::DroppedFile(path), window_id);
++            }
++            state
++                .events_sink
++                .push_window_event(WindowEvent::CursorLeft { device_id: device_id() }, window_id);
++            offer.finish();
++            offer.destroy();
++            PostAction::Remove
++        });
++        if let Err(error) = inserted {
++            tracing::warn!("Could not read dropped files: {error}");
++        }
++    }
++}
++
++impl DataOfferHandler for WinitState {
++    fn source_actions(
++        &mut self,
++        _: &Connection,
++        _: &QueueHandle<Self>,
++        offer: &mut DragOffer,
++        _: DndAction,
++    ) {
++        if self.drag_window.is_some() {
++            offer.set_actions(DndAction::Copy, DndAction::Copy);
++        }
++    }
++
++    fn selected_action(
++        &mut self,
++        _: &Connection,
++        _: &QueueHandle<Self>,
++        _: &mut DragOffer,
++        _: DndAction,
++    ) {
++    }
++}
++
++// Winit never offers data, but the data device protocol delegates sources too.
++impl DataSourceHandler for WinitState {
++    fn accept_mime(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &WlDataSource, _: Option<String>) {}
++
++    fn send_request(
++        &mut self,
++        _: &Connection,
++        _: &QueueHandle<Self>,
++        _: &WlDataSource,
++        _: String,
++        _: WritePipe,
++    ) {
++    }
++
++    fn cancelled(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &WlDataSource) {}
++
++    fn dnd_dropped(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &WlDataSource) {}
++
++    fn dnd_finished(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &WlDataSource) {}
++
++    fn action(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &WlDataSource, _: DndAction) {}
++}
++
++sctk::delegate_data_device!(WinitState);
+--- a/src/platform_impl/linux/wayland/mod.rs
++++ b/src/platform_impl/linux/wayland/mod.rs
+@@ -14,6 +14,7 @@ pub use event_loop::{ActiveEventLoop, EventLoop, EventLoopProxy};
+ pub use output::{MonitorHandle, VideoModeHandle};
+ pub use window::Window;
+ 
++mod dnd;
+ mod event_loop;
+ mod output;
+ mod seat;
+--- a/src/platform_impl/linux/wayland/seat/mod.rs
++++ b/src/platform_impl/linux/wayland/seat/mod.rs
+@@ -57,11 +57,21 @@ pub struct WinitSeatState {
+ 
+     /// Whether we have pending modifiers.
+     modifiers_pending: bool,
++
++    /// Kept alive to receive files dropped on windows.
++    _data_device: Option<sctk::data_device_manager::data_device::DataDevice>,
+ }
+ 
+ impl WinitSeatState {
+-    pub fn new() -> Self {
+-        Default::default()
++    pub fn new(
++        data_device_manager: Option<&sctk::data_device_manager::DataDeviceManagerState>,
++        queue_handle: &QueueHandle<WinitState>,
++        seat: &WlSeat,
++    ) -> Self {
++        Self {
++            _data_device: data_device_manager.map(|m| m.get_data_device(queue_handle, seat)),
++            ..Default::default()
++        }
+     }
+ }
+ 
+@@ -202,10 +212,11 @@ impl SeatHandler for WinitState {
+     fn new_seat(
+         &mut self,
+         _connection: &Connection,
+-        _queue_handle: &QueueHandle<Self>,
++        queue_handle: &QueueHandle<Self>,
+         seat: WlSeat,
+     ) {
+-        self.seats.insert(seat.id(), WinitSeatState::new());
++        let state = WinitSeatState::new(self.data_device_manager.as_ref(), queue_handle, &seat);
++        self.seats.insert(seat.id(), state);
+     }
+ 
+     fn remove_seat(
+--- a/src/platform_impl/linux/wayland/state.rs
++++ b/src/platform_impl/linux/wayland/state.rs
+@@ -12,6 +12,7 @@ use sctk::reexports::client::protocol::wl_surface::WlSurface;
+ use sctk::reexports::client::{Connection, Proxy, QueueHandle};
+ 
+ use sctk::compositor::{CompositorHandler, CompositorState};
++use sctk::data_device_manager::DataDeviceManagerState;
+ use sctk::output::{OutputHandler, OutputState};
+ use sctk::registry::{ProvidesRegistryState, RegistryState};
+ use sctk::seat::pointer::ThemedPointer;
+@@ -78,6 +79,12 @@ pub struct WinitState {
+     /// Currently handled seats.
+     pub seats: AHashMap<ObjectId, WinitSeatState>,
+ 
++    /// Receives files dropped on windows.
++    pub data_device_manager: Option<DataDeviceManagerState>,
++
++    /// The window under an active file drag.
++    pub drag_window: Option<WindowId>,
++
+     /// Currently present cursor surfaces.
+     pub pointer_surfaces: AHashMap<ObjectId, Arc<ThemedPointer<WinitPointerData>>>,
+ 
+@@ -143,9 +150,10 @@ impl WinitState {
+ 
+         let seat_state = SeatState::new(globals, queue_handle);
+ 
++        let data_device_manager = DataDeviceManagerState::bind(globals, queue_handle).ok();
+         let mut seats = AHashMap::default();
+         for seat in seat_state.seats() {
+-            seats.insert(seat.id(), WinitSeatState::new());
++            seats.insert(seat.id(), WinitSeatState::new(data_device_manager.as_ref(), queue_handle, &seat));
+         }
+ 
+         let (viewporter_state, fractional_scaling_manager) =
+@@ -179,6 +187,8 @@ impl WinitState {
+             kwin_blur_manager: KWinBlurManager::new(globals, queue_handle).ok(),
+ 
+             seats,
++            data_device_manager,
++            drag_window: None,
+             text_input_state: TextInputState::new(globals, queue_handle).ok(),
+ 
+             relative_pointer: RelativePointerState::new(globals, queue_handle).ok(),
