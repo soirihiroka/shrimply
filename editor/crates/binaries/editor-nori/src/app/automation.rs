@@ -354,6 +354,7 @@ impl App {
             ),
             Action::EqPlot(i) => format!("inspector.eq.{i}.plot"),
             Action::EqBand(i, band) => format!("inspector.eq.{i}.band.{band}"),
+            Action::ColorGrading(i, _) => format!("inspector.color_grading.{i}"),
             Action::Animation(i, _)
             | Action::Graph(i)
             | Action::GraphCommand(i, _)

@@ -348,5 +348,7 @@ fn persist_copy(
     } else {
         temp.persist_noclobber(path).map_err(text)?;
     }
+    #[cfg(target_os = "android")]
+    shrimply_project_document::project::publish_document(path)?;
     Ok(())
 }

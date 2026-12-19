@@ -69,15 +69,22 @@ impl NaturalEndMarker {
         }
     }
 
-    pub(crate) fn for_audio(item: &AudioItem, start: Time, end: Time, time_offset: Time) -> Self {
+    pub(crate) fn for_audio(
+        item: &AudioItem,
+        start: Time,
+        end: Time,
+        time_offset: Time,
+        keyframe_origin: Time,
+    ) -> Self {
         if matches!(&item.source, project::AudioSource::Generator(_)) {
             return Self::plain(start, end);
         }
         let (real_start, real_end) = project::media_real_span(
             start,
             time_offset,
+            keyframe_origin,
             item.source_duration,
-            item.playback_speed,
+            &item.playback_speed,
             item.repeat_strategy,
         )
         .unzip();
@@ -87,13 +94,14 @@ impl NaturalEndMarker {
             position: project::media_item_natural_end_position(
                 start,
                 time_offset,
+                keyframe_origin,
                 item.source_duration,
-                item.playback_speed,
+                &item.playback_speed,
                 item.repeat_strategy,
             ),
             repeat_interval: project::media_natural_end_interval(
                 item.source_duration,
-                item.playback_speed,
+                &item.playback_speed,
                 item.repeat_strategy,
             ),
             real_start,

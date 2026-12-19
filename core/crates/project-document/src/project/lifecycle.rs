@@ -421,7 +421,9 @@ impl Project {
                         clip.file.path().display()
                     ));
                 }
-                VideoItemContent::Manim(_) | VideoItemContent::Blender(_) => {
+                VideoItemContent::Manim(_)
+                | VideoItemContent::Blender(_)
+                | VideoItemContent::MotionCanvas(_) => {
                     return Err(format!(
                         "Shared source projects require a media export before importing {}",
                         clip.file.path().display()
@@ -610,7 +612,9 @@ impl Project {
             .filter(|item| {
                 matches!(
                     item.content,
-                    VideoItemContent::Manim(_) | VideoItemContent::Blender(_)
+                    VideoItemContent::Manim(_)
+                        | VideoItemContent::Blender(_)
+                        | VideoItemContent::MotionCanvas(_)
                 )
             })
             .map(|item| item.file.path().to_path_buf())

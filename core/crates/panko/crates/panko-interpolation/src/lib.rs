@@ -159,4 +159,9 @@ impl Interpolation {
     pub fn derivative_breakpoints(self) -> &'static [f64] {
         math::derivative_breakpoints(self)
     }
+
+    /// Definite integral of `value(u)` over `u in [from, to]`, clamped to `[0, 1]`.
+    pub fn integral(self, from: f64, to: f64) -> f64 {
+        math::integral(self, from, to)
+    }
 }

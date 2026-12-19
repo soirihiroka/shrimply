@@ -3,15 +3,16 @@ set -euo pipefail
 
 source_binary="${1:-shrimply-nori}"
 binary=shrimply
+arch="$(uname -m)"
 channel="${SHRIMPLY_RELEASE_CHANNEL:-tumbleweed}"
 if [[ "${channel}" == "dev" ]]; then
   APP_NAME="Shrimply Dev"
   BUNDLE_ID="dev.shrimply.Shrimply.Dev"
-  MACOS_ARCHIVE="dist/shrimply-dev-macos-arm64.zip"
+  MACOS_ARCHIVE="dist/shrimply-dev-macos-${arch}.zip"
 else
   APP_NAME="Shrimply"
   BUNDLE_ID="dev.shrimply.Shrimply"
-  MACOS_ARCHIVE="dist/shrimply-macos-arm64.zip"
+  MACOS_ARCHIVE="dist/shrimply-macos-${arch}.zip"
 fi
 MACOS_APP="dist/${APP_NAME}.app"
 STAGE_APP="dist/Shrimply.app"
@@ -92,9 +93,9 @@ test -s "${contents}/Resources/Assets.car"
 test -s "${contents}/Resources/Shrimply.icns"
 codesign --verify --deep --strict "${MACOS_APP}"
 test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "${contents}/Info.plist")" = "${binary}"
-test "$(lipo -archs "${contents}/MacOS/${binary}")" = "arm64"
-test "$(lipo -archs "${contents}/MacOS/shrimply-red-worker")" = "arm64"
-test "$(lipo -archs "${contents}/MacOS/shrimply-braw-worker")" = "arm64"
+for executable in "${contents}/MacOS/"*; do
+  lipo "$executable" -verify_arch "$arch"
+done
 status=0
 message=$("${contents}/MacOS/shrimply-red-worker" verify braw missing 2>&1) || status=$?
 test "$status" = 1

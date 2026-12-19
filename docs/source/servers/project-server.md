@@ -59,9 +59,11 @@ connection.
 
 - Use **Save As** to export a standalone `.shrimp` file and
   its adjacent `.media` folder (move both together).
-- Render [Blender](../editor/integrations/blender.md) and
-  [Manim](../editor/integrations/manim.md) scenes to media files before adding
-  them to a shared project.
+- [Blender](../editor/integrations/blender.md) and
+  [Manim](../editor/integrations/manim.md) scenes are supported in local desktop
+  projects only—they run external local tools and rely on local imports or
+  external assets that are not bundled on the server. Render them to media files
+  before adding them to a shared project.
 - **Settings → Cache → Clear** removes locally downloaded media
   and pinned remote Ebi assets without affecting server storage.
 

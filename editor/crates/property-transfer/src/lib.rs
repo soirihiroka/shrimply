@@ -211,7 +211,7 @@ fn replace_video_properties(source: &VideoItem, target: &mut VideoItem) {
     clone_fields!(source => target; visibility, compositing);
 
     if supports_speed(source) && supports_speed(target) {
-        target.playback_speed = source.playback_speed;
+        target.playback_speed = source.playback_speed.clone();
     }
     target.frame_rate_limit = Some(ClipFrameRate(source.frame_rate_limit()));
 
@@ -257,7 +257,8 @@ fn replace_video_properties(source: &VideoItem, target: &mut VideoItem) {
 }
 
 fn replace_audio_properties(source: &AudioItem, target: &mut AudioItem) {
-    copy_fields!(source => target; enabled, playback_speed, repeat_strategy, speed_method);
+    copy_fields!(source => target; enabled, repeat_strategy, speed_method);
+    target.playback_speed = source.playback_speed.clone();
     if matches!(&source.source, AudioSource::Media | AudioSource::Tts(_))
         && matches!(&target.source, AudioSource::Media | AudioSource::Tts(_))
     {
@@ -279,10 +280,12 @@ fn supports_speed(item: &VideoItem) -> bool {
             | VideoItemContent::Gif
             | VideoItemContent::AnimatedImage
             | VideoItemContent::Svg
+            | VideoItemContent::Asciinema(_)
             | VideoItemContent::Pdf(_)
             | VideoItemContent::Manim(_)
             | VideoItemContent::Ebi(_)
             | VideoItemContent::Blender(_)
+            | VideoItemContent::MotionCanvas(_)
             | VideoItemContent::LayeredImage(_)
             | VideoItemContent::FoldedSequence(_)
     ) && !item.is_static_visual_media()
@@ -329,6 +332,9 @@ fn adapt_source_properties(source: &VideoItem, target: &mut VideoItem) {
     }
 
     match (&source.content, &mut target.content) {
+        (VideoItemContent::Asciinema(src), VideoItemContent::Asciinema(dst)) => {
+            **dst = src.as_ref().clone();
+        }
         (VideoItemContent::Svg, VideoItemContent::Svg) => {
             target.svg_color_overrides = source.svg_color_overrides.clone();
         }

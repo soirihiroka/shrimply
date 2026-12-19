@@ -1,4 +1,6 @@
-# Web
+# Web (Experimentell)
+
+Der Web-Editor ist experimentell und wird nicht für produktive Arbeit empfohlen. Verwende für echte Projekte eine native Version.
 
 ## Voraussetzungen
 

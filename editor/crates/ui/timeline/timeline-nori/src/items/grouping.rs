@@ -392,28 +392,21 @@ pub(crate) fn sequence_target(
     let duration = project.folded_sequence(id)?.duration();
     let cursor = (position >= start && position <= end)
         .then(|| {
-            let (source, time_offset, speed) = match item {
+            let (source, unwrapped, frozen) = match item {
                 ItemRef::Video(item) => (
                     crate::project::video_source_time_with_duration(item, position, duration),
-                    item.time_offset,
-                    item.playback_speed,
+                    crate::project::video_unwrapped_source_time(item, end),
+                    crate::project::playback_speed_is_const_zero(&item.playback_speed),
                 ),
                 ItemRef::Audio(item) => (
                     crate::project::audio_source_time_with_duration(item, position, duration),
-                    item.time_offset,
-                    item.playback_speed,
+                    crate::project::audio_unwrapped_source_time(item, end),
+                    crate::project::playback_speed_is_const_zero(&item.playback_speed),
                 ),
                 _ => return None,
             };
             source.or_else(|| {
-                (position == end && !crate::project::playback_speed_is_zero(speed)).then(|| {
-                    time_offset
-                        .saturating_add(crate::project::scaled_time_delta(
-                            end.signed_sub(start),
-                            speed,
-                        ))
-                        .clamp(Time::ZERO, duration)
-                })
+                (position == end && !frozen).then(|| unwrapped.clamp(Time::ZERO, duration))
             })
         })
         .flatten();
@@ -462,7 +455,10 @@ fn freeze_offset(item: &VideoItem, local_cut: Time, step: Time) -> Option<Freeze
     });
     if matches!(
         item.content,
-        VideoItemContent::Manim(_) | VideoItemContent::Ebi(_) | VideoItemContent::Blender(_)
+        VideoItemContent::Manim(_)
+            | VideoItemContent::Ebi(_)
+            | VideoItemContent::Blender(_)
+            | VideoItemContent::MotionCanvas(_)
     ) {
         let extent = (item.source_duration > Time::ZERO).then_some(item.source_duration);
         let offset = crate::project::generated_source_time_with_extent(item, sample_pos, extent)?;
@@ -478,7 +474,8 @@ fn freeze_offset(item: &VideoItem, local_cut: Time, step: Time) -> Option<Freeze
                 item.time_offset,
                 item.start,
                 sample_pos,
-                item.playback_speed,
+                item.animation_time_offset,
+                &item.playback_speed,
             )
         } else {
             crate::project::video_source_time_at(item, sample_pos)?
@@ -570,7 +567,7 @@ fn freeze_targets(
         }
         freeze.group_id = None;
         freeze.transitions = crate::project::VisualTransitions::default();
-        freeze.playback_speed = panko_core::FRACTION_ZERO;
+        freeze.playback_speed = panko_core::FRACTION_ZERO.into();
         freeze.start = local_cut;
         freeze.end = local_cut.saturating_add(duration);
         let candidate = FreezeTarget {

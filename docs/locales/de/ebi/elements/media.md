@@ -54,14 +54,15 @@ wait(300ms)
 
 Sprich die `id` eines zeichnbaren SVG-Elements oder einer Gruppe (ohne `#`) mit `part="needle"` an, um nur diesen Teilbaum zu rendern, und mit `exclude="needle"`, um alles andere zu rendern. Beide Ebenen bewahren die viewBox, übergeordnete Transformationen, Masken und Schnittpfade der SVG und drehen sich um die Mitte des Bildrahmens (wie in dieser [Zifferblatt-SVG](../../img/ebi-dial.svg)):
 
-```ebi-demo
+```ebi-demo-open
 let dial = "https://raw.githubusercontent.com/soirihiroka/shrimply/main/docs/source/img/ebi-dial.svg"
 let hand = <Image src={dial} part="needle" width={180pt} rotation={-125deg}
     x_align={Align.Center} y_align={Align.Center}/>
 <Image src={dial} exclude="needle" width={180pt} x_align={Align.Center} y_align={Align.Center}/>
 hand.rotate_to(95deg, duration=1.6s, ease="smootherstep")
-hand.rotate_to(35deg, duration=1s)
-wait(500ms)
+hand.rotate_to(35deg, duration=900ms)
+wait(400ms)
+hand.rotate_to(-125deg, duration=900ms, ease="smootherstep")
 ```
 
 Jedes `<Image>` wählt höchstens eine eindeutige `id` im Hauptzeichnungsbaum aus (IDs innerhalb von `<defs>` sowie fehlende oder doppelte IDs schlagen bei der Vorbereitung fehl).

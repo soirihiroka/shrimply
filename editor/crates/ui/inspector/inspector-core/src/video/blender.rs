@@ -14,23 +14,58 @@ use crate::{
 use super::ReloadKind;
 
 pub(super) const SCENE_PATH: &str = "/content/scene";
+pub(super) const PREVIEW_DOWNSAMPLES: &[(BlenderPreviewDownsample, &str)] = &[
+    (BlenderPreviewDownsample::Full, "Off (Full Resolution)"),
+    (BlenderPreviewDownsample::X2, "2×"),
+    (BlenderPreviewDownsample::X4, "4×"),
+    (BlenderPreviewDownsample::X8, "8×"),
+    (BlenderPreviewDownsample::X16, "16×"),
+    (BlenderPreviewDownsample::X32, "32×"),
+];
 const VIEW_LAYER_PATH: &str = "/content/view_layer";
 const CAMERA_PATH: &str = "/content/camera";
 
 #[derive(Clone)]
-pub enum MetadataState {
+pub enum MetadataState<T = shrimply_blender_core::Metadata> {
     Loading,
-    Ready(Arc<shrimply_blender_core::Metadata>),
+    Ready(Arc<T>),
     Failed(String),
 }
 
-type BlenderCache = AsyncAssetCache<
-    (PathBuf, Option<PathBuf>),
-    Result<Arc<shrimply_blender_core::Metadata>, String>,
->;
+pub(super) type BinaryMetadataCache<T> =
+    AsyncAssetCache<(PathBuf, Option<PathBuf>), Result<Arc<T>, String>>;
 
-fn cache() -> &'static Mutex<BlenderCache> {
-    static CACHE: OnceLock<Mutex<BlenderCache>> = OnceLock::new();
+pub(super) fn cached_metadata<T: Send + Sync + 'static>(
+    cache: &Mutex<BinaryMetadataCache<T>>,
+    source: &Asset,
+    binary: Option<&Path>,
+    missing_binary: &'static str,
+    discover: fn(&Path, &Path) -> Result<T, String>,
+) -> MetadataState<T> {
+    let snapshot = match source.snapshot() {
+        Ok(s) => s,
+        Err(error) => return MetadataState::Failed(error),
+    };
+    let (path, binary) = (snapshot.path().to_path_buf(), binary.map(Path::to_path_buf));
+    match cache
+        .lock()
+        .expect("External metadata cache poisoned")
+        .get_or_spawn((path.clone(), binary.clone()), snapshot, move || {
+            binary
+                .as_deref()
+                .ok_or_else(|| missing_binary.to_string())
+                .and_then(|bin| discover(bin, &path))
+                .map(Arc::new)
+        }) {
+        None => MetadataState::Loading,
+        Some(Ok(m)) => MetadataState::Ready(m),
+        Some(Err(e)) => MetadataState::Failed(e),
+    }
+}
+
+fn cache() -> &'static Mutex<BinaryMetadataCache<shrimply_blender_core::Metadata>> {
+    static CACHE: OnceLock<Mutex<BinaryMetadataCache<shrimply_blender_core::Metadata>>> =
+        OnceLock::new();
     CACHE.get_or_init(Default::default)
 }
 
@@ -93,25 +128,13 @@ impl crate::InspectorController {
 }
 
 pub(crate) fn metadata(source: &Asset, binary: Option<&Path>) -> MetadataState {
-    let snapshot = match source.snapshot() {
-        Ok(s) => s,
-        Err(error) => return MetadataState::Failed(error),
-    };
-    let (path, binary) = (snapshot.path().to_path_buf(), binary.map(Path::to_path_buf));
-    match cache()
-        .lock()
-        .expect("Blender metadata cache poisoned")
-        .get_or_spawn((path.clone(), binary.clone()), snapshot, move || {
-            binary
-                .as_deref()
-                .ok_or_else(|| "Choose a compatible Blender binary in Preferences".to_string())
-                .and_then(|bin| shrimply_blender_core::discover(bin, &path))
-                .map(Arc::new)
-        }) {
-        None => MetadataState::Loading,
-        Some(Ok(m)) => MetadataState::Ready(m),
-        Some(Err(e)) => MetadataState::Failed(e),
-    }
+    cached_metadata(
+        cache(),
+        source,
+        binary,
+        "Choose a compatible Blender binary in Preferences",
+        shrimply_blender_core::discover,
+    )
 }
 
 pub(crate) fn poll_metadata() -> bool {
@@ -159,14 +182,7 @@ pub(crate) fn card(blender: &BlenderItem, asset: &str, metadata: &MetadataState)
             "/content/preview_downsample",
             "Preview Downsampling",
             blender.preview_downsample,
-            &[
-                (BlenderPreviewDownsample::Full, "Off (Full Resolution)"),
-                (BlenderPreviewDownsample::X2, "2×"),
-                (BlenderPreviewDownsample::X4, "4×"),
-                (BlenderPreviewDownsample::X8, "8×"),
-                (BlenderPreviewDownsample::X16, "16×"),
-                (BlenderPreviewDownsample::X32, "32×"),
-            ],
+            PREVIEW_DOWNSAMPLES,
             "blender-preview-downsampling",
         ),
     ]);

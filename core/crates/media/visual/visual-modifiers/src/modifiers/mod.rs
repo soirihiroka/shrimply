@@ -266,6 +266,8 @@ define_modifier_enum! {
         ErodeDilate(erode_dilate::ErodeDilateModifier),
         ColorCorrection(Box<color_correction::ColorCorrectionModifier>),
         ColorGrading(Box<color_grading::ColorGradingModifier>),
+        ColorSpaceTransform(color_grading::ColorSpaceTransformModifier),
+        Lut(color_grading::LutModifier),
     }
 }
 

@@ -1,11 +1,11 @@
-use panko_core::Fraction;
 use uuid::Uuid;
 
 use super::lifecycle::replace_preserving_readers;
 use super::{
     AudioItem, AudioSource, AudioTrack, CaptionItem, CaptionTrack, CommentItem, CommentTrack,
-    FoldedSequence, Project, SequenceReference, Time, VideoItem, VideoItemContent, VisualTrack,
-    playback_speed_is_zero, scaled_time_delta, unscaled_time_delta,
+    FoldedSequence, PlaybackSpeed, Project, SequenceReference, SpeedCurve, Time, VideoItem,
+    VideoItemContent, VisualTrack, integrate_playback_speed, playback_speed_const,
+    playback_speed_is_const_zero, playback_speed_is_zero, safe_add_time, unscaled_time_delta,
 };
 
 pub use shrimply_project_types::TrackKind as ItemKind;
@@ -98,7 +98,7 @@ impl_timeline_track!(
 );
 
 macro_rules! impl_sequence_track {
-    ($track:ty, $field:ident, $seq_ref:expr) => {
+    ($track:ty, $field:ident, $kf_origin:expr, $seq_ref:expr) => {
         impl SequenceTrack for $track {
             fn root_tracks(project: &Project) -> &[Self] {
                 &project.$field
@@ -136,7 +136,8 @@ macro_rules! impl_sequence_track {
                     start: item.start,
                     end: item.end,
                     offset: item.time_offset,
-                    speed: item.playback_speed,
+                    keyframe_origin: ($kf_origin)(item),
+                    speed: item.playback_speed.clone(),
                 }
             }
             fn clip_transition_info(item: &Self::Item) -> ClipTransitionInfo {
@@ -164,18 +165,28 @@ macro_rules! impl_sequence_track {
     };
 }
 
-impl_sequence_track!(VisualTrack, video_tracks, |item: &VideoItem| {
-    match item.content {
-        VideoItemContent::FoldedSequence(reference) => Some(reference),
-        _ => None,
+impl_sequence_track!(
+    VisualTrack,
+    video_tracks,
+    |item: &VideoItem| item.animation_time_offset,
+    |item: &VideoItem| {
+        match item.content {
+            VideoItemContent::FoldedSequence(reference) => Some(reference),
+            _ => None,
+        }
     }
-});
-impl_sequence_track!(AudioTrack, audio_tracks, |item: &AudioItem| {
-    match &item.source {
-        AudioSource::FoldedSequence(reference) => Some(*reference),
-        _ => None,
+);
+impl_sequence_track!(
+    AudioTrack,
+    audio_tracks,
+    |_item: &AudioItem| Time::ZERO,
+    |item: &AudioItem| {
+        match &item.source {
+            AudioSource::FoldedSequence(reference) => Some(*reference),
+            _ => None,
+        }
     }
-});
+);
 
 /// The logical nesting of shared folded-sequence instances.
 #[derive(Clone, Debug, Default, Eq, Hash, PartialEq)]
@@ -1149,12 +1160,14 @@ impl Project {
         mut time: Time,
     ) -> Option<Time> {
         for host in self.sequence_hosts_for_path(kind, sequence_path)? {
-            if playback_speed_is_zero(host.speed) {
+            if playback_speed_is_const_zero(&host.speed) {
                 return None;
             }
-            time = host
-                .offset
-                .saturating_add(scaled_time_delta(time.signed_sub(host.start), host.speed));
+            let k1 = safe_add_time(host.keyframe_origin, time.signed_sub(host.start));
+            time = safe_add_time(
+                host.offset,
+                integrate_playback_speed(&host.speed, host.keyframe_origin, k1),
+            );
         }
         Some(time)
     }
@@ -1241,12 +1254,13 @@ impl Project {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub(super) struct SequenceHostTime {
     start: Time,
     end: Time,
     offset: Time,
-    speed: Fraction,
+    keyframe_origin: Time,
+    speed: PlaybackSpeed,
 }
 
 // Every clip in a sequence shares the same visible window in timeline time.
@@ -1282,13 +1296,20 @@ pub(super) fn map_interval(
 
 pub(super) fn map_sequence_time(hosts: &[SequenceHostTime], mut time: Time) -> Option<Time> {
     for host in hosts.iter().rev() {
-        if playback_speed_is_zero(host.speed) {
-            return None;
+        if let Some(speed) = playback_speed_const(&host.speed) {
+            if playback_speed_is_zero(speed) {
+                return None;
+            }
+            time = safe_add_time(
+                host.start,
+                unscaled_time_delta(time.signed_sub(host.offset), speed),
+            );
+        } else {
+            let k0 = host.keyframe_origin.as_secs_f64();
+            let delta = time.as_secs_f64() - host.offset.as_secs_f64();
+            let k = SpeedCurve::new(&host.speed).inverse(k0, delta)?;
+            time = safe_add_time(host.start, Time::from_seconds_f64(k - k0));
         }
-        time = host.start.saturating_add(unscaled_time_delta(
-            time.signed_sub(host.offset),
-            host.speed,
-        ));
     }
     Some(time)
 }

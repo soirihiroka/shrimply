@@ -584,16 +584,19 @@ impl Editor {
                     waves.insert(item.id, Some(wave.clone()));
                     continue;
                 }
-                let stride = panko_core::fraction_as_f64(source_speed(item))
-                    .abs()
-                    .max(1.);
+                let curve = project::SpeedCurve::new(&item.playback_speed);
+                let is_generator = matches!(item.source, project::AudioSource::Generator(_));
                 let peaks = (0..length)
                     .map(|bin| {
-                        let time = item
-                            .start
-                            .saturating_add(Time::from_fraction(bin as i64, i64::from(density)));
+                        let local = Time::from_fraction(bin as i64, i64::from(density));
+                        let time = item.start.saturating_add(local);
                         let Some(offset) = source_time(item, time) else {
                             return 0;
+                        };
+                        let stride = if is_generator {
+                            1.0
+                        } else {
+                            curve.speed_at_secs(local.as_secs_f64()).abs().max(1.0)
                         };
                         let start = offset.as_secs_f64() * f64::from(density);
                         let peak = wave.range(start, start + stride);
@@ -611,7 +614,8 @@ fn source_speed(item: &project::AudioItem) -> panko_core::Fraction {
     if matches!(item.source, project::AudioSource::Generator(_)) {
         1_u64.into()
     } else {
-        item.playback_speed
+        project::playback_speed_const(&item.playback_speed)
+            .unwrap_or_else(|| project::playback_speed_at(&item.playback_speed, Time::ZERO))
     }
 }
 
@@ -740,7 +744,7 @@ impl<'a> AudioClip<'a> {
         self.parents
             .iter()
             .fold(source_speed(self.item), |speed, (_, parent)| {
-                speed * parent.playback_speed
+                speed * source_speed(parent)
             })
     }
 
@@ -1014,7 +1018,7 @@ impl Media {
             }
             let preserve = speed == 1.
                 || (item.speed_method == project::AudioSpeedMethod::PreservePitch
-                    && (item.playback_speed != panko_core::Fraction::from(1)
+                    && (!project::playback_speed_is_default(&item.playback_speed)
                         || state.playback_speed != panko_core::Fraction::from(1)));
             let buffer = source
                 .audio
@@ -1193,7 +1197,8 @@ impl Playback {
                 && (force_mix
                     || item.transitions.to_next.is_some()
                     || item.modifiers.iter().any(|m| m.affects_audio())
-                    || project::playback_speed_is_negative(item.playback_speed)
+                    || project::playback_speed_const(&item.playback_speed)
+                        .is_none_or(project::playback_speed_is_negative)
                     || item.repeat_strategy == project::RepeatStrategy::PingPong)
         }) {
             return Ok(None);
@@ -1387,9 +1392,10 @@ impl Playback {
 }
 
 fn tempo_key(item: &project::AudioItem) -> Option<JsValue> {
+    let speed = project::playback_speed_const(&item.playback_speed)?;
     (item.speed_method == project::AudioSpeedMethod::PreservePitch
-        && !project::playback_speed_is_zero(source_speed(item))
-        && source_speed(item).abs() != project::default_playback_speed())
+        && !project::playback_speed_is_zero(speed)
+        && speed.abs() != project::default_playback_speed())
     .then(|| format!("tempo:{}", item.id).into())
 }
 

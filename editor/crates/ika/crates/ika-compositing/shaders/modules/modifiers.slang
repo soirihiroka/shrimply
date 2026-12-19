@@ -152,6 +152,20 @@ float grain_hash(uint x) {
   return float(x) / float(0xffffffffu);
 }
 
+Color film_grain_color(Color c, uint2 pixel, float amount, float size,
+                       float colored, float seed) {
+  uint block = uint(max(rust_round(size), 1.0f));
+  uint base = pixel.x / block + (pixel.y / block) * 65537u + uint(seed);
+  float mono = (grain_hash(base) - 0.5f) * amount;
+  float mix_amount = clamp(colored, 0.0f, 1.0f);
+  float nr = (grain_hash(base + 17u) - 0.5f) * amount;
+  float ng = (grain_hash(base + 31u) - 0.5f) * amount;
+  float nb = (grain_hash(base + 47u) - 0.5f) * amount;
+  return color(c.r + mono * (1.0f - mix_amount) + nr * mix_amount,
+               c.g + mono * (1.0f - mix_amount) + ng * mix_amount,
+               c.b + mono * (1.0f - mix_amount) + nb * mix_amount, c.a);
+}
+
 [shader("compute")][numthreads(COMPUTE_GROUP_SIZE, 1, 1)]
 void film_grain(StructuredBuffer<uint> input, uniform uint width,
                 RWStructuredBuffer<uint> out, uniform BufferIndex out_len,
@@ -161,18 +175,9 @@ void film_grain(StructuredBuffer<uint> input, uniform uint width,
   uint i = linear_index(id);
   if (i >= out_len)
     return;
-  Color c = color_from_rgba(input[i]);
-  uint block = uint(max(rust_round(size), 1.0f));
-  uint base = (i % width) / block + ((i / width) / block) * 65537u + uint(seed);
-  float mono = (grain_hash(base) - 0.5f) * amount;
-  float mix_amount = clamp(colored, 0.0f, 1.0f);
-  float nr = (grain_hash(base + 17u) - 0.5f) * amount;
-  float ng = (grain_hash(base + 31u) - 0.5f) * amount;
-  float nb = (grain_hash(base + 47u) - 0.5f) * amount;
-  out[i] = color_to_rgba(
-      color(c.r + mono * (1.0f - mix_amount) + nr * mix_amount,
-            c.g + mono * (1.0f - mix_amount) + ng * mix_amount,
-            c.b + mono * (1.0f - mix_amount) + nb * mix_amount, c.a));
+  out[i] = color_to_rgba(film_grain_color(color_from_rgba(input[i]),
+                                          uint2(i % width, i / width), amount,
+                                          size, colored, seed));
 }
 
 [shader("compute")][numthreads(COMPUTE_GROUP_SIZE, 1, 1)]
@@ -377,38 +382,164 @@ void dithering(StructuredBuffer<uint> input, StructuredBuffer<uint> palette,
     out[i] = input[i];
 }
 
+static const uint POINT_OP_CST = 1u;
+static const uint POINT_OP_COLOR_GRADING = 2u;
+static const uint POINT_OP_LUT = 3u;
+static const uint POINT_OP_INVERT = 4u;
+static const uint POINT_OP_POSTERIZE = 5u;
+static const uint POINT_OP_CHANNEL_MIXER = 6u;
+static const uint POINT_OP_COLOR_CORRECTION = 7u;
+static const uint POINT_OP_DUOTONE = 8u;
+static const uint POINT_OP_THRESHOLD = 9u;
+static const uint POINT_OP_CHROMA_KEY = 10u;
+static const uint POINT_OP_LUMA_KEY = 11u;
+static const uint POINT_OP_VIGNETTE = 12u;
+static const uint POINT_OP_FILM_GRAIN = 13u;
+
+Color apply_lut_f32(Color source, StructuredBuffer<uint> op_words,
+                    StructuredBuffer<float4> lut_data, uint p) {
+  uint lut_offset = op_words[p + 0u];
+  uint lut_size = op_words[p + 1u];
+  uint lut_is_3d = op_words[p + 2u];
+  float intensity = clamp(asfloat(op_words[p + 3u]), 0.0f, 1.0f);
+  if (lut_size < 2u || intensity <= 1e-4f) {
+    return source;
+  }
+  float3 dmin = float3(asfloat(op_words[p + 4u]), asfloat(op_words[p + 5u]),
+                       asfloat(op_words[p + 6u]));
+  float3 dinv = float3(asfloat(op_words[p + 7u]), asfloat(op_words[p + 8u]),
+                       asfloat(op_words[p + 9u]));
+  float3 rgb = color_rgb(source);
+  float3 u = clamp((rgb - dmin) * dinv, 0.0f, 1.0f);
+  float3 lut_rgb;
+  if (lut_is_3d != 0u) {
+    uint idx0, idx1, idx2, idx3;
+    float4 w;
+    tetrahedral_lut_coords(u, lut_size, idx0, idx1, idx2, idx3, w);
+    lut_rgb = lut_data[lut_offset + idx0].xyz * w.x +
+              lut_data[lut_offset + idx1].xyz * w.y +
+              lut_data[lut_offset + idx2].xyz * w.z +
+              lut_data[lut_offset + idx3].xyz * w.w;
+  } else {
+    uint3 i0, i1;
+    float3 frac;
+    lut_1d_coords(u, lut_size, i0, i1, frac);
+    lut_rgb = float3(
+        lerp(lut_data[lut_offset + i0.x].x, lut_data[lut_offset + i1.x].x, frac.x),
+        lerp(lut_data[lut_offset + i0.y].y, lut_data[lut_offset + i1.y].y, frac.y),
+        lerp(lut_data[lut_offset + i0.z].z, lut_data[lut_offset + i1.z].z, frac.z));
+  }
+  return color_from_rgb(lerp(rgb, lut_rgb, intensity), source.a);
+}
+
+// Single-pass zero-copy 32-bit float point-wise modifier chain (CST, ColorGrading, LUT,
+// and non-neighbor pixel effects). Keeps unclamped IEEE-754 float4 values in GPU registers
+// across consecutive ops so there is zero 8-bit quantization or [0, 1] clipping between stages.
 [shader("compute")][numthreads(16, 16, 1)]
-void color_grading(StructuredBuffer<uint> input, RWStructuredBuffer<uint> out,
-                   uniform uint width, uniform uint height,
-                   StructuredBuffer<float4> lut_data, uniform ColorGradingSettings settings,
-                   uint3 id : SV_DispatchThreadID) {
+void point_pipeline(StructuredBuffer<uint> input, RWStructuredBuffer<uint> out,
+                    StructuredBuffer<uint> op_words,
+                    StructuredBuffer<float4> lut_data,
+                    uniform uint width, uniform uint height,
+                    uniform uint op_word_count,
+                    uint3 id : SV_DispatchThreadID) {
   if (id.x >= width || id.y >= height)
     return;
   uint i = id.y * width + id.x;
-  Color src = color_from_rgba(input[i]);
-  float3 rgb = color_grade_lut_input(src, settings);
+  Color c = color_from_rgba(input[i]);
 
-  if (settings.lut_size >= 2u && settings.lut_intensity > 0.0001f) {
-    float3 u = normalize_lut_domain(rgb, settings);
-    float3 lut_rgb;
-    if (settings.lut_is_3d != 0u) {
-      uint idx0, idx1, idx2, idx3;
-      float4 w;
-      tetrahedral_lut_coords(u, settings.lut_size, idx0, idx1, idx2, idx3, w);
-      lut_rgb = lut_data[idx0].xyz * w.x + lut_data[idx1].xyz * w.y +
-                lut_data[idx2].xyz * w.z + lut_data[idx3].xyz * w.w;
-    } else {
-      uint3 i0, i1;
-      float3 frac;
-      lut_1d_coords(u, settings.lut_size, i0, i1, frac);
-      lut_rgb = float3(lerp(lut_data[i0.x].x, lut_data[i1.x].x, frac.x),
-                       lerp(lut_data[i0.y].y, lut_data[i1.y].y, frac.y),
-                       lerp(lut_data[i0.z].z, lut_data[i1.z].z, frac.z));
+  uint pc = 0u;
+  while (pc + 1u < op_word_count) {
+    uint opcode = op_words[pc];
+    uint payload_len = op_words[pc + 1u];
+    uint p = pc + 2u;
+    pc = p + payload_len;
+    if (pc > op_word_count)
+      break;
+
+    switch (opcode) {
+    case POINT_OP_CST:
+      c = apply_cst_f32(c, ColorGradingTransfer(op_words[p + 0u]),
+                        ColorGradingGamut(op_words[p + 1u]),
+                        ColorGradingTransfer(op_words[p + 2u]),
+                        ColorGradingGamut(op_words[p + 3u]));
+      break;
+    case POINT_OP_COLOR_GRADING:
+      c = apply_color_grading_f32(c, op_words, p);
+      break;
+    case POINT_OP_LUT:
+      c = apply_lut_f32(c, op_words, lut_data, p);
+      break;
+    case POINT_OP_INVERT:
+      c = invert_color(c, asfloat(op_words[p]));
+      break;
+    case POINT_OP_POSTERIZE:
+      c = posterize_color(c, asfloat(op_words[p]));
+      break;
+    case POINT_OP_CHANNEL_MIXER: {
+      Mat3 m;
+      m.x_axis = float3(asfloat(op_words[p + 0u]), asfloat(op_words[p + 1u]), asfloat(op_words[p + 2u]));
+      m.y_axis = float3(asfloat(op_words[p + 3u]), asfloat(op_words[p + 4u]), asfloat(op_words[p + 5u]));
+      m.z_axis = float3(asfloat(op_words[p + 6u]), asfloat(op_words[p + 7u]), asfloat(op_words[p + 8u]));
+      c = mix_channels(c, m);
+      break;
     }
-    rgb = lerp(rgb, lut_rgb, clamp(settings.lut_intensity, 0.0f, 1.0f));
+    case POINT_OP_COLOR_CORRECTION: {
+      ColorCorrectionParams cp;
+      cp.brightness = asfloat(op_words[p + 0u]);
+      cp.contrast = asfloat(op_words[p + 1u]);
+      cp.saturation = asfloat(op_words[p + 2u]);
+      cp.hue_turns = asfloat(op_words[p + 3u]);
+      cp.exposure = asfloat(op_words[p + 4u]);
+      cp.temperature = asfloat(op_words[p + 5u]);
+      cp.tint = asfloat(op_words[p + 6u]);
+      cp.gamma = asfloat(op_words[p + 7u]);
+      cp.value = asfloat(op_words[p + 8u]);
+      c = color_corrected(c, cp);
+      break;
+    }
+    case POINT_OP_DUOTONE: {
+      Color shadow = color(asfloat(op_words[p + 0u]), asfloat(op_words[p + 1u]),
+                           asfloat(op_words[p + 2u]), asfloat(op_words[p + 3u]));
+      Color hi = color(asfloat(op_words[p + 4u]), asfloat(op_words[p + 5u]),
+                       asfloat(op_words[p + 6u]), asfloat(op_words[p + 7u]));
+      c = duotone_color(c, shadow, hi);
+      break;
+    }
+    case POINT_OP_THRESHOLD: {
+      float thresh = asfloat(op_words[p + 0u]);
+      Color low = color(asfloat(op_words[p + 1u]), asfloat(op_words[p + 2u]),
+                        asfloat(op_words[p + 3u]), asfloat(op_words[p + 4u]));
+      Color high = color(asfloat(op_words[p + 5u]), asfloat(op_words[p + 6u]),
+                         asfloat(op_words[p + 7u]), asfloat(op_words[p + 8u]));
+      c = threshold_color(c, thresh, low, high);
+      break;
+    }
+    case POINT_OP_CHROMA_KEY: {
+      Color key = color(asfloat(op_words[p + 0u]), asfloat(op_words[p + 1u]),
+                        asfloat(op_words[p + 2u]), asfloat(op_words[p + 3u]));
+      c = chroma_key_color(c, key, asfloat(op_words[p + 4u]),
+                           asfloat(op_words[p + 5u]), asfloat(op_words[p + 6u]));
+      break;
+    }
+    case POINT_OP_LUMA_KEY:
+      c = luma_key_color(c, asfloat(op_words[p + 0u]), asfloat(op_words[p + 1u]),
+                         op_words[p + 2u]);
+      break;
+    case POINT_OP_VIGNETTE:
+      c = vignette_color(c, id.xy, width, height, asfloat(op_words[p + 0u]),
+                         asfloat(op_words[p + 1u]), asfloat(op_words[p + 2u]));
+      break;
+    case POINT_OP_FILM_GRAIN:
+      c = film_grain_color(c, id.xy, asfloat(op_words[p + 0u]),
+                           asfloat(op_words[p + 1u]), asfloat(op_words[p + 2u]),
+                           asfloat(op_words[p + 3u]));
+      break;
+    default:
+      break;
+    }
   }
 
-  out[i] = color_to_rgba(color_grade_lut_finish(src, rgb, settings));
+  out[i] = color_to_rgba(c);
 }
 
 [shader("compute")][numthreads(COMPUTE_GROUP_SIZE, 1, 1)]

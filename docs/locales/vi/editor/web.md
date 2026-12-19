@@ -1,4 +1,6 @@
-# Web
+# Web (Thử nghiệm)
+
+Trình chỉnh sửa web đang ở giai đoạn thử nghiệm và không được khuyến nghị cho công việc thực tế. Hãy dùng bản dựng gốc cho các dự án thực sự.
 
 ## Yêu cầu
 

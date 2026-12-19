@@ -3,7 +3,7 @@
 ## Editor
 
 <span id="run-shrimply"></span><span id="create-a-project"></span><span id="open-a-project"></span>
-- [Instalasi](editor/install.md): pasang dengan Flatpak di [Linux](editor/linux.md), Homebrew di [macOS](editor/macos.md), WinGet di [Windows](editor/windows.md), Obtainium di [Android](editor/android.md), atau jalankan versi [Web](editor/web.md) di [shrimply.pages.dev/editor](https://shrimply.pages.dev/editor/).
+- [Instalasi](editor/install.md): pasang dengan Flatpak di [Linux](editor/linux.md), Homebrew di [macOS](editor/macos.md), WinGet di [Windows](editor/windows.md), Obtainium di [Android](editor/android.md), atau coba versi [Web](editor/web.md) eksperimental di [shrimply.pages.dev/editor](https://shrimply.pages.dev/editor/) (tidak disarankan untuk pekerjaan nyata).
 - [Ruang Kerja](editor/index.md): pratinjau, Inspektor, Keranjang Media, scope yang menyesuaikan konteks, dan pemantauan level audio.
 - [Media](editor/media.md): format yang didukung, remuxing MKV/WebM, klip Krita, Ebi, 3D, dan takarir.
 - <span id="build-a-timeline"></span>[Linimasa](editor/timeline.md): trek, bilah alat, mode seret, penempelan ketukan, perekaman, dan prasetel pintasan.

@@ -74,6 +74,8 @@ if ($ffmpegExitCode -ne 0) { throw "Could not record the pinned FFmpeg configura
 $licenses = Join-Path $stage "licenses"
 New-Item -ItemType Directory -Force $licenses | Out-Null
 foreach ($license in @(
+    @{ Package = "amd-amf"; Name = "amd-amf.txt" },
+    @{ Package = "libvpl"; Name = "libvpl.txt" },
     @{ Package = "ffmpeg"; Name = "ffmpeg.txt" },
     @{ Package = "ffnvcodec"; Name = "nv-codec-headers.txt" },
     @{ Package = "libogg"; Name = "libogg.txt" },

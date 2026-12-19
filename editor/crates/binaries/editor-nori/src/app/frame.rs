@@ -103,6 +103,8 @@ impl App {
                 }
                 if let Some(path) = &path {
                     shrimply_export_core::output::save_bytes(path, &png, &cancelled)?;
+                    #[cfg(target_os = "android")]
+                    shrimply_project_document::project::publish_document(path)?;
                 } else if let Some(sender) = sender {
                     sender
                         .try_send(png)

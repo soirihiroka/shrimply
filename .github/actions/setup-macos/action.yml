@@ -19,18 +19,83 @@ runs:
       with:
         scope: macos
 
-    - name: Install host build dependencies
+    - uses: astral-sh/setup-uv@v7
+      if: runner.arch == 'X64'
+      with:
+        enable-cache: false
+
+    - name: Resolve Intel Homebrew cache key
+      if: runner.arch == 'X64'
+      id: brew-x64
       shell: bash
       run: |
-        brew install \
-          dylibbundler \
-          ffmpeg \
-          libvorbis \
-          libvpx \
-          llvm@22 \
-          pkgconf \
-          ripgrep \
-          uv
+        packages=(dylibbundler libogg libvorbis libvpx nasm mpg123 lame opus x264 x265)
+        key="$({
+          xcodebuild -version
+          xcrun --sdk macosx --show-sdk-build-version
+          printf '%s\n' "${packages[@]}"
+        } | shasum -a 256 | cut -d ' ' -f 1)"
+        {
+          echo "key=$key"
+          echo "packages=${packages[*]}"
+          echo "paths<<EOF"
+          printf 'Cellar/%s\n' "${packages[@]}"
+          echo "EOF"
+        } >> "$GITHUB_OUTPUT"
+
+    - name: Restore Intel Homebrew dependencies
+      if: runner.arch == 'X64'
+      id: brew-x64-cache
+      uses: ./.github/actions/release-cache
+      with:
+        scope: macos-brew-X64
+        root: /usr/local
+        key: ${{ steps.brew-x64.outputs.key }}
+        mode: restore
+
+    - name: Install host build dependencies
+      shell: bash
+      env:
+        CACHED_X64_PACKAGES: ${{ steps.brew-x64.outputs.packages }}
+        BREW_X64_CACHE_HIT: ${{ steps.brew-x64-cache.outputs.cache-hit }}
+      run: |
+        if [[ "$RUNNER_ARCH" == X64 ]]; then
+          # Use Xcode's libclang. Homebrew no longer bottles LLVM for Intel.
+          clang=$(xcrun --find clang)
+          echo "CLANG_PATH=$clang" >> "$GITHUB_ENV"
+          echo "LIBCLANG_PATH=$(dirname "$clang")/../lib" >> "$GITHUB_ENV"
+          read -r -a cached <<< "$CACHED_X64_PACKAGES"
+          if [[ "$BREW_X64_CACHE_HIT" == true ]]; then
+            to_link=()
+            for pkg in "${cached[@]}"; do
+              [[ -d "/usr/local/Cellar/$pkg" && ! -e "/usr/local/var/homebrew/linked/$pkg" ]] && to_link+=("$pkg")
+            done
+            if (( ${#to_link[@]} > 0 )); then
+              HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK=1 \
+                brew link --overwrite "${to_link[@]}"
+            fi
+          fi
+          missing=()
+          for pkg in "${cached[@]}" pkgconf; do
+            brew list --versions "$pkg" >/dev/null 2>&1 || missing+=("$pkg")
+          done
+          if (( ${#missing[@]} > 0 )); then
+            HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_UPGRADE=1 HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK=1 \
+              brew install "${missing[@]}"
+          fi
+        else
+          brew install dylibbundler ffmpeg libvorbis libvpx llvm@22 nasm pkgconf ripgrep uv
+        fi
+
+    - name: Save Intel Homebrew dependencies
+      if: runner.arch == 'X64' && steps.brew-x64-cache.outputs.cache-hit != 'true' && !startsWith(github.event_name, 'pull_request')
+      uses: ./.github/actions/release-cache
+      with:
+        scope: macos-brew-X64
+        root: /usr/local
+        paths: ${{ steps.brew-x64.outputs.paths }}
+        key: ${{ steps.brew-x64.outputs.key }}
+        mode: save
 
     - name: Cache Rust toolchain
       uses: ./.github/actions/release-cache
@@ -63,8 +128,12 @@ runs:
         native_hash="$({
           xcodebuild -version
           xcrun --sdk macosx --show-sdk-build-version
-          brew list --versions ffmpeg llvm@22 pkgconf libvorbis libogg libvpx \
-            $(brew deps --installed ffmpeg) | LC_ALL=C sort
+          if [[ "$RUNNER_ARCH" == X64 ]]; then
+            brew list --versions libvorbis libogg libvpx nasm lame opus x264 x265
+          else
+            brew list --versions ffmpeg llvm@22 pkgconf libvorbis libogg libvpx \
+              $(brew deps --installed ffmpeg) | LC_ALL=C sort
+          fi
           printf '%s\n' "$MACOSX_DEPLOYMENT_TARGET" "$ffmpeg_revision"
         } | shasum -a 256 | cut -d ' ' -f 1)"
         echo "native=$native_hash" >> "$GITHUB_OUTPUT"

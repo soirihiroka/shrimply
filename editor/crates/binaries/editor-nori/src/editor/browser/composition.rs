@@ -13,7 +13,7 @@ use shrimply_components_nori::{LoadingDelay, MediaScreen, MediaStatus};
 use shrimply_inspector_core::InspectorTarget;
 use shrimply_playback_performance::{self as performance, RenderEvent};
 use shrimply_visual_core::raster_modifiers::{
-    self as raster, Operation as Raster, SpatialState, filters,
+    self as raster, Operation as Raster, PointOp, SpatialState, filters,
 };
 use shrimply_visual_core::transition::{PixelEffect as Effect, RasterTransition};
 use shrimply_visual_core::{
@@ -245,7 +245,12 @@ pub struct Video {
     late: bool,
     isolated: nori_ui::Surface,
     pub(in crate::editor) rgb_scope: bool,
-    plotted: Option<(ika::gpu::waveform::Mode, Option<project::ItemAddress>)>,
+    plotted: Option<(
+        ika::gpu::waveform::Mode,
+        Option<project::ItemAddress>,
+        [u32; 2],
+        u32,
+    )>,
     last_preview: Option<(Time, Instant)>,
     scrub_images: Vec<u32>,
     pub(in crate::editor) performance: Option<performance::SharedCollector>,
@@ -273,6 +278,55 @@ fn target_selection(target: &InspectorTarget, root_only: bool) -> Option<Selecti
         }
         _ => None,
     }
+}
+
+fn collect_vector_operations(
+    item: &project::VideoItem,
+    evaluation: &shrimply_project_evaluation::VisualEvaluation,
+    expressions: &mut shrimply_project_evaluation::TransformExpressionCache,
+) -> Vec<shrimply_visual_core::generated::VectorOperation> {
+    let mut operations = Vec::new();
+    for modifier in item
+        .modifiers
+        .iter()
+        .filter(|v| v.enabled && !v.alpha_mask.as_ref().is_some_and(|mask| mask.enabled))
+    {
+        if let ModifierEffect::Vector(effect) = &modifier.effect {
+            operations.extend(shrimply_visual_core::vector_modifiers::operation(
+                effect,
+                evaluation,
+                expressions,
+            ));
+        }
+    }
+    operations
+}
+
+fn cached_browser_asciinema(
+    asset: &project::Asset,
+) -> Option<std::sync::Arc<ika::asciinema::Recording>> {
+    let bytes = asset
+        .browser_media::<Vec<u8>>()
+        .cloned()
+        .or_else(|| asset.read().ok())?;
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    std::hash::Hash::hash(&bytes, &mut hasher);
+    let key = std::hash::Hasher::finish(&hasher);
+    thread_local! {
+        static CACHE: std::cell::RefCell<HashMap<u64, std::sync::Arc<ika::asciinema::Recording>>> =
+            std::cell::RefCell::new(HashMap::new());
+    }
+    CACHE.with_borrow_mut(|cache| {
+        if let Some(hit) = cache.get(&key) {
+            return Some(hit.clone());
+        }
+        if cache.len() >= 32 {
+            cache.clear();
+        }
+        let rec = std::sync::Arc::new(ika::asciinema::Recording::parse(&bytes).ok()?);
+        cache.insert(key, rec.clone());
+        Some(rec)
+    })
 }
 
 fn vector_endpoint(item: &project::VideoItem, time: Time) -> bool {
@@ -313,6 +367,7 @@ impl Video {
 
     pub(super) fn invalidate(&mut self) {
         self.rendered = None;
+        self.plotted = None;
         self.paint.clear();
         self.morphs.clear();
         self.late = false;
@@ -379,18 +434,23 @@ impl Video {
         project: &Project,
         selection: &shrimply_timeline_edit::selection_state::SharedSelectionState,
         gpu: &mut GpuRenderer,
-        plot: &ika::gpu::waveform::Waveform,
-        mode: ika::gpu::waveform::Mode,
+        plot: &mut ika::gpu::waveform::Waveform,
+        options: ika::gpu::waveform::Options,
     ) -> Result<(), String> {
+        let mode = options.mode;
+        let size = options.size;
+        let scale_bits = options.scale.max(1.0).to_bits();
         let Some((state, _)) = self.rendered else {
+            if self.plotted != Some((mode, None, size, scale_bits)) {
+                plot.update(gpu.device(), gpu.queue(), None, options)?;
+                self.plotted = Some((mode, None, size, scale_bits));
+            }
             return Ok(());
         };
         let target = shrimply_preview_render_core::scope_clip(project, selection);
-        if self
-            .plotted
-            .as_ref()
-            .is_some_and(|(last, clip)| *last == mode && *clip == target)
-        {
+        if self.plotted.as_ref().is_some_and(|(last, clip, s, dpi)| {
+            *last == mode && *clip == target && *s == size && *dpi == scale_bits
+        }) {
             return Ok(());
         }
         // With no source-space operations, the scope can analyze the uploaded
@@ -411,13 +471,13 @@ impl Video {
             }
             Some((frame, *size))
         });
-        if let Some((frame, size)) = source
+        if let Some((frame, source_size)) = source
             && let BrowserVideo::External(image) = frame.data()
-            && size == [image.width(), image.height()]
+            && source_size == [image.width(), image.height()]
             && let Some(input) = frame.external_texture()
         {
-            plot.update_external(gpu.device(), gpu.queue(), input, mode)?;
-            self.plotted = Some((mode, target));
+            plot.update_external(gpu.device(), gpu.queue(), input, options)?;
+            self.plotted = Some((mode, target, size, scale_bits));
             return Ok(());
         }
         let source = source
@@ -468,14 +528,13 @@ impl Video {
             gpu.queue(),
             view,
             ika::gpu::waveform::Options {
-                mode,
                 premultiplied: source
                     .as_ref()
                     .is_none_or(|(_, premultiplied)| *premultiplied),
-                ..Default::default()
+                ..options
             },
         )?;
-        self.plotted = Some((mode, target));
+        self.plotted = Some((mode, target, size, scale_bits));
         Ok(())
     }
 
@@ -1036,7 +1095,7 @@ impl Composition<'_> {
             }
             use project::VideoItemContent;
             use shrimply_project_evaluation::{VisualEvaluation, resolve, resolve_transform};
-            use shrimply_visual_core::{generated, transition, vector_modifiers};
+            use shrimply_visual_core::{generated, transition};
             // Native scopes sample the selected layer before placement. A
             // folded host only supplies the nested time and instance path.
             let depth = self.ancestors.len();
@@ -1123,7 +1182,10 @@ impl Composition<'_> {
             let has_modifiers = shape.is_some() || item.modifiers.iter().any(|m| m.enabled);
             let vector = matches!(
                 item.content,
-                VideoItemContent::Shape(_) | VideoItemContent::Text(_) | VideoItemContent::Paint(_)
+                VideoItemContent::Shape(_)
+                    | VideoItemContent::Text(_)
+                    | VideoItemContent::Paint(_)
+                    | VideoItemContent::Asciinema(_)
             );
             let mut transitions = transitions.rev().peekable();
             let mut outer = panko::Mat3::IDENTITY;
@@ -1196,7 +1258,15 @@ impl Composition<'_> {
                     method,
                 );
                 let mut state = SpatialState::new(params, matrix);
-                let mut stages = Vec::new();
+                enum BrowserStage {
+                    Modifier(
+                        SpatialState,
+                        shrimply_visual_core::raster_modifiers::Modifier,
+                        Option<SpatialState>,
+                    ),
+                    PointChain(SpatialState, Vec<PointOp>),
+                }
+                let mut stages: Vec<BrowserStage> = Vec::new();
                 for modifier in modifiers {
                     if !exporting
                         && match &modifier.operation {
@@ -1207,10 +1277,29 @@ impl Composition<'_> {
                     {
                         continue;
                     }
+                    if modifier.alpha_mask.is_none()
+                        && let Some(op) = modifier.operation.point_op(Some(canvas.pixel_scale()))
+                    {
+                        if op.is_identity() {
+                            continue;
+                        }
+                        if let Some(BrowserStage::PointChain(_, chain)) = stages.last_mut() {
+                            chain.push(op);
+                        } else {
+                            let before = state;
+                            stages.push(BrowserStage::PointChain(before, vec![op]));
+                            state = before.materialization((size.width, size.height)).1;
+                        }
+                        continue;
+                    }
                     let before = state;
                     let spatial = modifier.operation.apply_spatial(&mut state);
                     if !spatial || modifier.alpha_mask.is_some() {
-                        stages.push((before, modifier, spatial.then_some(state)));
+                        stages.push(BrowserStage::Modifier(
+                            before,
+                            modifier,
+                            spatial.then_some(state),
+                        ));
                         state = before.materialization((size.width, size.height)).1;
                     }
                 }
@@ -1236,8 +1325,20 @@ impl Composition<'_> {
                 }
                 layers.spatial(state, stages.is_empty(), &mut method)?;
                 matrix = panko::Mat3::IDENTITY;
-                for (index, (before, modifier, affected)) in stages.into_iter().enumerate().rev() {
+                for (index, stage) in stages.into_iter().enumerate().rev() {
                     let source = index == 0;
+                    let (before, modifier, affected) = match stage {
+                        BrowserStage::PointChain(before, ops) => {
+                            if let Some(filter) = filters::point_pipeline(canvas.size(), &ops) {
+                                layers.push(1., LayerEffect::Compute(filter.into()));
+                            }
+                            layers.spatial(before, source, &mut method)?;
+                            continue;
+                        }
+                        BrowserStage::Modifier(before, modifier, affected) => {
+                            (before, modifier, affected)
+                        }
+                    };
                     let mask = modifier
                         .alpha_mask
                         .map(|mut mask| {
@@ -1285,7 +1386,17 @@ impl Composition<'_> {
                             d.amount,
                             &d.palette,
                         ),
-                        Raster::ColorGrading(grade) => filters::grading(canvas.size(), &grade),
+                        op @ (Raster::ColorSpaceTransform(_)
+                        | Raster::ColorGrading(_)
+                        | Raster::Lut(_)) => {
+                            let point_op = op.point_op(None).expect("color point op");
+                            let Some(filter) = filters::point_pipeline(canvas.size(), &[point_op])
+                            else {
+                                layers.spatial(before, source, &mut method)?;
+                                continue;
+                            };
+                            filter
+                        }
                         Raster::Sam2Mask(mask) => {
                             use shrimply_visual_core::masks::{
                                 MASK_LOGIT_QUANTIZATION_SCALE, MASK_SIZE,
@@ -1424,20 +1535,7 @@ impl Composition<'_> {
                 match &item.content {
                     VideoItemContent::Shape(_) | VideoItemContent::Text(_) | VideoItemContent::Paint(_) => {
                         use ika::gpu::canvas::Operation;
-                        let mut operations = Vec::new();
-                        for modifier in item
-                            .modifiers
-                            .iter()
-                            .filter(|v| v.enabled && !v.alpha_mask.as_ref().is_some_and(|mask|mask.enabled))
-                        {
-                            if let ModifierEffect::Vector(effect) = &modifier.effect {
-                                operations.extend(vector_modifiers::operation(
-                                    effect,
-                                    &evaluation,
-                                    self.expressions,
-                                ));
-                            }
-                        }
+                        let mut operations = collect_vector_operations(item, &evaluation, self.expressions);
                         let masks = shrimply_visual_core::text::take_masks(&mut operations);
                         let prepared = generated::prepare_vector(
                             size,
@@ -1485,6 +1583,47 @@ impl Composition<'_> {
                             operations.insert(0, Operation::Opacity(opacity).into());
                         }
                         prepared.visual.draw_on(canvas, &operations)?;
+                        return Ok(());
+                    }
+                    VideoItemContent::Asciinema(_) => {
+                        let Some(source_time) = project::video_source_time_at(item, sample_time) else {
+                            return Ok(());
+                        };
+                        let recording = self
+                            .sources
+                            .files
+                            .get(item.file.path())
+                            .and_then(|s| s.asciinema.as_ref())
+                            .cloned()
+                            .or_else(|| cached_browser_asciinema(&item.file));
+                        let Some(recording) = recording else {
+                            if exporting {
+                                return Err(format!(
+                                    "Offline or unsupported asciinema source: {}",
+                                    item.file.display()
+                                ));
+                            }
+                            feedback(MediaScreen::Offline);
+                            return Ok(());
+                        };
+                        use ika::gpu::canvas::Operation;
+                        let mut operations =
+                            collect_vector_operations(item, &evaluation, self.expressions);
+                        if !shrimply_visual_core::text::take_masks(&mut operations).is_empty() {
+                            return Err("TextMask requires a text source".into());
+                        }
+                        let prepared = shrimply_visual_core::asciinema::PreparedAsciinema::prepare(
+                            recording,
+                            item,
+                            source_time,
+                            &evaluation,
+                            self.expressions,
+                        )?;
+                        operations.insert(0, Operation::Transform(matrix).into());
+                        if opacity < 1. {
+                            operations.insert(0, Operation::Opacity(opacity).into());
+                        }
+                        prepared.draw_on(canvas, &operations)?;
                         return Ok(());
                     }
                     VideoItemContent::FoldedSequence(reference) => {

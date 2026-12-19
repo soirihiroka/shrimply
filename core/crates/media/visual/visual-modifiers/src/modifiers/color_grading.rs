@@ -9,10 +9,6 @@ fn const_rgb(v: f32) -> [TimelineValue<f32>; 3] {
 timeline_struct! {
     #[serde(default)]
     pub struct ColorGradingModifier {
-        plain input_transfer: ColorGradingTransfer = ColorGradingTransfer::Srgb,
-        plain output_transfer: ColorGradingTransfer = ColorGradingTransfer::Srgb,
-        plain input_gamut: ColorGradingGamut = ColorGradingGamut::Rec709,
-        plain output_gamut: ColorGradingGamut = ColorGradingGamut::Rec709,
         tl kelvin: f32 = 5600.0,
         tl tint: f32 = 0.0,
         tl exposure: f32 = 0.0,
@@ -26,6 +22,9 @@ timeline_struct! {
         sub gamma: [TimelineValue<f32>; 3] = const_rgb(1.0),
         sub gain: [TimelineValue<f32>; 3] = const_rgb(1.0),
         sub offset: [TimelineValue<f32>; 3] = const_rgb(0.0),
+        tl lift_saturation: f32 = 1.0,
+        tl gamma_saturation: f32 = 1.0,
+        tl gain_saturation: f32 = 1.0,
         tl hue_shift: f32 = 0.0,
         tl vibrance: f32 = 0.0,
         tl mix: f32 = 1.0,
@@ -33,13 +32,6 @@ timeline_struct! {
         tl hue_range: f32 = 360.0,
         tl luma_min: f32 = 0.0,
         tl luma_max: f32 = 1.0,
-        plain lut_path: String = String::new(),
-        #[serde(skip_serializing_if = "std::ops::Not::not")]
-        plain use_embedded_braw_lut: bool = false,
-        // Missing values in saved grades use their original post-grade LUT order.
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        plain lut_before_grade: bool = true,
-        tl lut_intensity: f32 = 1.0,
     }
 }
 
@@ -50,21 +42,72 @@ impl super::ModifierModel for ColorGradingModifier {
 
     fn keywords(&self) -> &'static [&'static str] {
         &[
-            "lut",
-            "3d lut",
-            "cube",
-            "highlight recovery",
-            "white balance",
-            "kelvin",
-            "log",
-            "film",
-            "braw",
-            "raw",
             "color grade",
             "colour grade",
+            "wheels",
             "lift gamma gain",
             "primary colors",
+            "white balance",
+            "kelvin",
+            "highlight recovery",
             "hue qualifier",
+        ]
+    }
+}
+
+timeline_struct! {
+    #[serde(default)]
+    pub struct ColorSpaceTransformModifier {
+        plain input_transfer: ColorGradingTransfer = ColorGradingTransfer::Srgb,
+        plain input_gamut: ColorGradingGamut = ColorGradingGamut::Rec709,
+        plain output_transfer: ColorGradingTransfer = ColorGradingTransfer::Srgb,
+        plain output_gamut: ColorGradingGamut = ColorGradingGamut::Rec709,
+    }
+}
+
+impl super::ModifierModel for ColorSpaceTransformModifier {
+    fn display_name(&self) -> &'static str {
+        "Color space transform"
+    }
+
+    fn keywords(&self) -> &'static [&'static str] {
+        &[
+            "cst",
+            "color space",
+            "colour space",
+            "transfer",
+            "gamut",
+            "log",
+            "aces",
+            "rec709",
+            "rec2020",
+            "slog",
+            "logc",
+            "braw",
+            "raw",
+            "hdr",
+        ]
+    }
+}
+
+timeline_struct! {
+    #[serde(default)]
+    pub struct LutModifier {
+        plain lut_path: String = String::new(),
+        #[serde(skip_serializing_if = "std::ops::Not::not")]
+        plain use_embedded_braw_lut: bool = false,
+        tl intensity: f32 = 1.0,
+    }
+}
+
+impl super::ModifierModel for LutModifier {
+    fn display_name(&self) -> &'static str {
+        "LUT"
+    }
+
+    fn keywords(&self) -> &'static [&'static str] {
+        &[
+            "lut", "3d lut", "1d lut", "cube", "spi1d", "spi3d", "film", "look", "braw",
         ]
     }
 }

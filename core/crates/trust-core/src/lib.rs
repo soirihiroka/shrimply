@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{LazyLock, OnceLock, mpsc};
 use tokio::sync::Mutex;
 
-pub const EXPLANATION: &str = "Blender and Manim files can run code with your account's permissions, including code they import. Only trust sources you control or whose authors you trust. File trust includes future edits and replacements. Folder trust includes all current and future files and subfolders.";
+pub const EXPLANATION: &str = "Blender, Manim, and Motion Canvas files can run code with your account's permissions, including code they import. Only trust sources you control or whose authors you trust. File trust includes future edits and replacements. Folder trust includes all current and future files and subfolders.";
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[repr(u8)]

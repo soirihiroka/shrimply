@@ -46,6 +46,7 @@ impl Kernel {
                 .map(|b| match b.name {
                     "base" | "input" => Input::Source,
                     "out" | "output" => Input::Target,
+                    "lut_data" => Input::Lut,
                     _ => Input::Data,
                 })
                 .collect(),
@@ -93,6 +94,7 @@ pub fn pixels(effect: PixelEffect, size: [u32; 2]) -> Filter {
         size,
         input_size: size,
         lut: None,
+        lut_bytes: Vec::new(),
         scratch_words: effect.scratch_words_per_pixel(),
         passes,
     }
@@ -103,6 +105,7 @@ fn single(size: [u32; 2], step: Dispatch) -> Filter {
         size,
         input_size: size,
         lut: None,
+        lut_bytes: Vec::new(),
         scratch_words: 0,
         passes: vec![step],
     }
@@ -158,23 +161,35 @@ pub fn dithering(
     single(size, step)
 }
 
-pub fn grading(size: [u32; 2], e: &crate::ColorGradingSpec) -> Filter {
-    let layout = kernel("color_grading");
+pub fn point_pipeline(size: [u32; 2], ops: &[crate::effects::PointOp]) -> Option<Filter> {
+    let encoded = crate::effects::encode_point_pipeline(ops)?;
+    let layout = kernel("point_pipeline");
     let mut step = layout.dispatch([size[0], size[1], 1]);
     layout.set(&mut step, "width", &size[0].to_ne_bytes());
     layout.set(&mut step, "height", &size[1].to_ne_bytes());
-    let words = crate::effects::grading_settings(e);
-    layout.set(&mut step, "settings", words.as_flattened());
-    if e.lut.is_none() {
-        step.data.resize(16, 0);
-    }
-    Filter {
+    layout.set(
+        &mut step,
+        "op_word_count",
+        &(encoded.op_words.len() as u32).to_ne_bytes(),
+    );
+    step.data = encoded
+        .op_words
+        .iter()
+        .flat_map(|w| w.to_ne_bytes())
+        .collect();
+    let (lut, lut_bytes) = match encoded.luts.as_slice() {
+        [] => (None, vec![0; 16]),
+        [single] => (Some(single.clone()), Vec::new()),
+        many => (None, crate::effects::pack_luts_bytes(many)),
+    };
+    Some(Filter {
         size,
         input_size: size,
+        lut,
+        lut_bytes,
         scratch_words: 0,
         passes: vec![step],
-        lut: e.lut.clone(),
-    }
+    })
 }
 
 pub fn spatial(size: [u32; 2], input_size: [u32; 2], p: crate::Nv12LayerParams) -> Filter {
@@ -223,6 +238,7 @@ pub fn spatial(size: [u32; 2], input_size: [u32; 2], p: crate::Nv12LayerParams) 
         size,
         input_size,
         lut: None,
+        lut_bytes: Vec::new(),
         scratch_words: 0,
         passes: vec![step],
     }

@@ -3,7 +3,7 @@
 ## 編輯器
 
 <span id="run-shrimply"></span><span id="create-a-project"></span><span id="open-a-project"></span>
-- [安裝](editor/install.md)：在 [Linux](editor/linux.md) 上透過 Flatpak、在 [macOS](editor/macos.md) 上透過 Homebrew、在 [Windows](editor/windows.md) 上透過 WinGet、在 [Android](editor/android.md) 上透過 Obtainium 安裝，或於 [shrimply.pages.dev/editor](https://shrimply.pages.dev/editor/) 啟動 [Web](editor/web.md) 版本。
+- [安裝](editor/install.md)：在 [Linux](editor/linux.md) 上透過 Flatpak、在 [macOS](editor/macos.md) 上透過 Homebrew、在 [Windows](editor/windows.md) 上透過 WinGet、在 [Android](editor/android.md) 上透過 Obtainium 安裝，或於 [shrimply.pages.dev/editor](https://shrimply.pages.dev/editor/) 試用實驗性的 [Web](editor/web.md) 版本（不建議用於實際工作）。
 - [工作區](editor/index.md)：預覽、屬性檢視器、媒體庫、依情境切換的示波器與音訊電平監測。
 - [媒體](editor/media.md)：支援的格式、MKV/WebM 重新封裝、Krita、Ebi、3D 片段與字幕。
 - <span id="build-a-timeline"></span>[時間軸](editor/timeline.md)：軌道、工具列、拖曳模式、節拍吸附、錄製與快捷鍵預設組。

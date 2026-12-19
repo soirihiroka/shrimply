@@ -1,4 +1,6 @@
-# Web
+# Web (Eksperimental)
+
+Editor web bersifat eksperimental dan tidak disarankan untuk pekerjaan nyata. Gunakan build native untuk proyek sungguhan.
 
 ## Persyaratan
 

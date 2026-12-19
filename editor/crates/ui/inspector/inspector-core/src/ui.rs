@@ -142,6 +142,9 @@ pub mod control {
             {
                 return None;
             }
+            if self == Self::Expression && !control.supports_expression {
+                return None;
+            }
             let (name, icon, selected) = match self {
                 Self::Keyframes => (
                     "Keyframes",
@@ -780,7 +783,7 @@ impl InspectorController {
             recent_servers,
         );
         #[cfg(not(target_arch = "wasm32"))]
-        let (mut manim_cards, blender_meta) = {
+        let (mut manim_cards, blender_meta, motion_canvas_meta) = {
             let project = self.project.borrow();
             let item = project
                 .video_item(address)
@@ -795,7 +798,17 @@ impl InspectorController {
                     ),
                 )
             });
-            (manim, blender)
+            let motion_canvas =
+                matches!(item.content, VideoItemContent::MotionCanvas(_)).then(|| {
+                    (
+                        item.file.path().to_string_lossy().into_owned(),
+                        crate::video::motion_canvas::metadata(
+                            &item.file,
+                            shrimply_motion_canvas_core::binary().as_deref(),
+                        ),
+                    )
+                });
+            (manim, blender, motion_canvas)
         };
         #[cfg(not(target_arch = "wasm32"))]
         if let Some((_, Some(scene))) = &manim_cards {
@@ -813,6 +826,15 @@ impl InspectorController {
                 .unwrap_or_else(|error| panic!("could not synchronize Blender metadata: {error}"));
         }
         #[cfg(not(target_arch = "wasm32"))]
+        if let Some((_, crate::video::motion_canvas::MetadataState::Ready(metadata))) =
+            &motion_canvas_meta
+        {
+            self.sync_motion_canvas_metadata(target, metadata)
+                .unwrap_or_else(|error| {
+                    panic!("could not synchronize Motion Canvas metadata: {error}")
+                });
+        }
+        #[cfg(not(target_arch = "wasm32"))]
         let video_gen_card = self
             .video_generation_card(target, servers, google_ai_key, recent_items, recent_servers)
             .expect("video generation presentation");
@@ -822,7 +844,7 @@ impl InspectorController {
             .expect("resolved video inspector target must remain available");
         let runtime = crate::model::target_runtime(&project, &self.player_state, target);
         let title = crate::model::video_title(item).to_string();
-        let mut items = vec![crate::video::playback::card(item).boxed()];
+        let mut items = vec![crate::video::playback::card(item, runtime).boxed()];
         #[cfg(not(target_arch = "wasm32"))]
         if let Some((cards, _)) = manim_cards {
             items.extend(cards.into_iter().map(InspectorItem::boxed));
@@ -836,6 +858,11 @@ impl InspectorController {
                 && let VideoItemContent::Blender(blender) = &item.content
             {
                 visual_cards.push(crate::video::blender::card(blender, asset, metadata));
+            }
+            if let Some((asset, metadata)) = &motion_canvas_meta
+                && let VideoItemContent::MotionCanvas(mc) = &item.content
+            {
+                visual_cards.push(crate::video::motion_canvas::card(mc, asset, metadata));
             }
         }
         let ebi = self.ebi_presentation(item).map(|(card, inspection)| {
@@ -1111,7 +1138,7 @@ fn audio_categories(
     tts: Option<Vec<InspectorControl>>,
     audio_gen: Option<InspectorItem>,
 ) -> Vec<InspectorCategory> {
-    let mut items = vec![audio_playback_item(audio).boxed()];
+    let mut items = vec![audio_playback_item(audio, runtime).boxed()];
     if let Some(card) = crate::live::audio_card(address, audio, runtime) {
         items.insert(0, card.boxed());
     }
@@ -1217,7 +1244,7 @@ fn audio_generator_item(generator: &AudioGenerator, runtime: InspectorRuntime) -
     )
 }
 
-fn audio_playback_item(audio: &AudioItem) -> InspectorItem {
+fn audio_playback_item(audio: &AudioItem, runtime: InspectorRuntime) -> InspectorItem {
     let mut section = InspectorSection::default();
     section.add(crate::present::toggle(
         "/enabled",
@@ -1230,7 +1257,7 @@ fn audio_playback_item(audio: &AudioItem) -> InspectorItem {
         return InspectorItem::new("output", "Output", section)
             .reset(BasicInspectorAction::ResetFields { values });
     }
-    section.add(speed_control(audio.playback_speed));
+    section.add(speed_control(&audio.playback_speed, runtime));
     section.add(crate::present::choice(
         "/speed_method",
         "Speed method",
@@ -1242,11 +1269,15 @@ fn audio_playback_item(audio: &AudioItem) -> InspectorItem {
     values.extend([
         (
             "/playback_speed".into(),
-            panko_core::serialize_fraction(
-                &default_playback_speed(),
-                serde_json::value::Serializer,
-            )
-            .expect("default playback speed must serialize"),
+            crate::present::json(&shrimply_property_model::timeline_value::TimelineValue {
+                id: audio.playback_speed.id,
+                base: shrimply_property_model::timeline_value::TimelineBase::Const(
+                    shrimply_property_model::timeline_value::TimelineFraction(
+                        default_playback_speed(),
+                    ),
+                ),
+                expression: None,
+            }),
         ),
         ("/speed_method".into(), json!(AudioSpeedMethod::default())),
         ("/repeat_strategy".into(), json!(RepeatStrategy::default())),

@@ -86,11 +86,40 @@ pub fn orient_video(
     })
 }
 
-pub fn video_time(elapsed: Fraction, video: &crate::media::Video) -> Result<Fraction, String> {
-    let time = arithmetic("+", video.offset, arithmetic("*", elapsed, video.rate)?)?;
-    if video.repeat {
-        arithmetic("%", time, video.duration)
+fn playback_time(
+    elapsed: Fraction,
+    duration: Fraction,
+    offset: Fraction,
+    rate: Fraction,
+    repeat: bool,
+) -> Result<Fraction, String> {
+    let time = arithmetic("+", offset, arithmetic("*", elapsed, rate)?)?;
+    if repeat {
+        arithmetic("%", time, duration)
     } else {
-        Ok(time.min(video.duration))
+        Ok(time.min(duration))
     }
+}
+
+pub fn video_time(elapsed: Fraction, video: &crate::media::Video) -> Result<Fraction, String> {
+    playback_time(
+        elapsed,
+        video.duration,
+        video.offset,
+        video.rate,
+        video.repeat,
+    )
+}
+
+pub fn asciinema_time(
+    elapsed: Fraction,
+    asciinema: &crate::media::Asciinema,
+) -> Result<Fraction, String> {
+    playback_time(
+        elapsed,
+        asciinema.duration,
+        asciinema.offset,
+        asciinema.rate,
+        asciinema.repeat,
+    )
 }

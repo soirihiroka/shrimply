@@ -526,14 +526,32 @@ pub(crate) fn probe_encoder(
     ) -> Result<(), String>,
 ) -> Result<OpenVideoEncoder, String> {
     open_video_encoder(name, |e, opts| {
-        e.set_width(256);
-        e.set_height(256);
+        // Some VideoToolbox H.264 encoders reject small square frames even at probe time.
+        let (width, height) = if pixel == Pixel::VIDEOTOOLBOX {
+            (1280, 720)
+        } else {
+            (256, 256)
+        };
+        e.set_width(width);
+        e.set_height(height);
         e.set_format(pixel);
         e.set_time_base(ffmpeg::Rational(1, 30));
         e.set_frame_rate(Some(ffmpeg::Rational(30, 1)));
         e.set_bit_rate(1_000_000);
         configure(e, opts)
     })
+}
+
+pub(crate) fn write_encoder_frame(
+    compositor: &mut Compositor,
+    rendered: &Rendered,
+    mut frame: ffmpeg::frame::Video,
+) -> Result<ffmpeg::frame::Video, String> {
+    compositor
+        .renderer
+        .write_video(&rendered.buffer, &mut frame)?;
+    set_bt709_frame_metadata(&mut frame);
+    Ok(frame)
 }
 
 pub(crate) fn readback_rgba(

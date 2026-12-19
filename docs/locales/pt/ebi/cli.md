@@ -1,4 +1,4 @@
-# CLI do Ebi
+# CLI
 
 O [instalador da CLI de desktop](../editor/cli.md) adiciona tanto `ebi` quanto
 `shrimply`. Execute as ferramentas do Ebi diretamente com `ebi` ou por meio de `shrimply ebi`.

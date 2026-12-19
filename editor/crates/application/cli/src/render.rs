@@ -227,6 +227,7 @@ pub fn execute(
         project::set_active_project_path(&path);
         let prefs = preferences::snapshot(&preferences::open_with_defaults());
         shrimply_blender_core::set_binary(prefs.blender_binary.clone());
+        shrimply_motion_canvas_core::set_binary(prefs.chrome_binary.clone());
         shrimply_audio_engine::pneuma::set_server_urls(&prefs.compute_server_urls);
         let encoder = settings_backend()
             .resolve(&format)

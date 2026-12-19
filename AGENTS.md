@@ -27,6 +27,7 @@
 ## UI & Platform Guidelines
 
 - Nori is the sole canonical UI across all platforms; use Ika and pure `wgpu` for rendering.
+- Write all GPU shaders in Slang compiled through the build pipeline; never write raw inline WGSL.
 - Avoid platform-specific code unless absolutely necessary.
 - Avoid WebKit and JS unless literally rendering a webpage.
 
@@ -44,6 +45,7 @@
 - Avoid writing tests unless requested.
 - Use `git mv` to move tracked files.
 - Only bump the project version when needed.
+- Read [editor-qa](.agents/skills/editor-qa/SKILL.md) only when the user explicitly requests the skill.
 - Avoid editing `.shrimp` project files directly; use the Shrimply binary editing API:
   - Start with `shrimply cli search "describe the task"`, inspect command help or `shrimply schema`, and use `--dry-run` to preview edits.
   - Inform the user when the binary API is missing needed features.

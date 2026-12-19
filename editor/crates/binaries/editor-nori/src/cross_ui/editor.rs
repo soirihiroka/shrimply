@@ -206,6 +206,7 @@ impl EditorSession {
             });
             let preference = preferences::snapshot(&preferences);
             shrimply_blender_core::set_binary(preference.blender_binary);
+            shrimply_motion_canvas_core::set_binary(preference.chrome_binary);
             shrimply_audio_engine::pneuma::set_server_urls(&preference.compute_server_urls);
             let audio_levels = Arc::new(shrimply_audio_engine::AudioLevels::default());
             let audio_player = connect_audio(&project, &player_state, audio_levels.clone())?;
@@ -387,8 +388,12 @@ impl EditorSession {
     }
 
     #[cfg(not(target_arch = "wasm32"))]
-    pub fn close(&self) -> Result<(), String> {
-        project::shutdown_history()?;
+    pub fn close(&self, save: bool) -> Result<(), String> {
+        if save {
+            project::shutdown_history()?;
+        } else {
+            project::discard_history();
+        }
         self.live_coordinator.borrow_mut().take();
         self.editing.borrow_mut().take();
         self.audio_player.stop();

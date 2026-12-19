@@ -1,4 +1,6 @@
-# Web
+# Web (Expérimental)
+
+L’éditeur web est expérimental et n’est pas recommandé pour un travail réel. Utilisez une version native pour vos vrais projets.
 
 ## Configuration requise
 

@@ -786,3 +786,115 @@ pub fn gpu_cache_budget() -> GpuCacheBudget {
 pub fn gpu_cache_budget_generation() -> u64 {
     gpu_budget_store::generation()
 }
+
+/// Open a wgpu device, enabling multi-planar NV12 and Android external
+/// HardwareBuffer Vulkan extensions when supported so MediaCodec frames can
+/// bridge directly into wgpu textures.
+pub async fn request_device(
+    adapter: &wgpu::Adapter,
+    desc: &wgpu::DeviceDescriptor<'_>,
+) -> Result<(wgpu::Device, wgpu::Queue), String> {
+    let available = adapter.features();
+    let mut features = desc.required_features;
+    #[cfg(any(target_os = "android", windows))]
+    if available.contains(wgpu::Features::TEXTURE_FORMAT_NV12) {
+        features |= wgpu::Features::TEXTURE_FORMAT_NV12;
+    }
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+    if available.contains(wgpu::Features::TEXTURE_FORMAT_16BIT_NORM) {
+        features |= wgpu::Features::TEXTURE_FORMAT_16BIT_NORM;
+    }
+    let enhanced = wgpu::DeviceDescriptor {
+        required_features: features,
+        ..desc.clone()
+    };
+    #[cfg(any(target_os = "android", target_os = "linux", windows))]
+    if let Some(open) = open_platform_vulkan_device(adapter, &enhanced)
+        && let Ok(pair) = unsafe { adapter.create_device_from_hal(open, &enhanced) }
+    {
+        return Ok(pair);
+    }
+    adapter
+        .request_device(&enhanced)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[cfg(any(target_os = "android", target_os = "linux", windows))]
+fn open_platform_vulkan_device(
+    adapter: &wgpu::Adapter,
+    desc: &wgpu::DeviceDescriptor<'_>,
+) -> Option<wgpu::hal::OpenDevice<wgpu::hal::api::Vulkan>> {
+    use wgpu::hal::api::Vulkan;
+
+    let hal_adapter = unsafe { adapter.as_hal::<Vulkan>() }?;
+    let caps = hal_adapter.physical_device_capabilities();
+
+    #[cfg(target_os = "android")]
+    let required: &[&std::ffi::CStr] =
+        &[ash::android::external_memory_android_hardware_buffer::NAME];
+    #[cfg(target_os = "linux")]
+    let required: &[&std::ffi::CStr] = &[
+        ash::khr::external_memory_fd::NAME,
+        ash::ext::external_memory_dma_buf::NAME,
+    ];
+    #[cfg(windows)]
+    let required: &[&std::ffi::CStr] = &[ash::khr::external_memory_win32::NAME];
+
+    if !required.iter().all(|ext| caps.supports_extension(ext)) {
+        return None;
+    }
+
+    #[cfg(target_os = "android")]
+    let candidates: &[&std::ffi::CStr] = &[
+        ash::android::external_memory_android_hardware_buffer::NAME,
+        ash::ext::queue_family_foreign::NAME,
+        ash::khr::external_memory::NAME,
+        ash::khr::dedicated_allocation::NAME,
+        ash::khr::get_memory_requirements2::NAME,
+        ash::khr::bind_memory2::NAME,
+    ];
+    #[cfg(target_os = "linux")]
+    let candidates: &[&std::ffi::CStr] = &[
+        ash::khr::external_memory::NAME,
+        ash::khr::external_memory_fd::NAME,
+        ash::ext::external_memory_dma_buf::NAME,
+        ash::ext::image_drm_format_modifier::NAME,
+        ash::khr::image_format_list::NAME,
+        ash::ext::queue_family_foreign::NAME,
+        ash::khr::dedicated_allocation::NAME,
+        ash::khr::get_memory_requirements2::NAME,
+        ash::khr::bind_memory2::NAME,
+    ];
+    #[cfg(windows)]
+    let candidates: &[&std::ffi::CStr] = &[
+        ash::khr::external_memory::NAME,
+        ash::khr::external_memory_win32::NAME,
+        ash::khr::dedicated_allocation::NAME,
+        ash::khr::get_memory_requirements2::NAME,
+        ash::khr::bind_memory2::NAME,
+    ];
+
+    let extra: Vec<&std::ffi::CStr> = candidates
+        .iter()
+        .copied()
+        .filter(|ext| caps.supports_extension(ext))
+        .collect();
+
+    unsafe {
+        hal_adapter
+            .open_with_callback(
+                desc.required_features,
+                &desc.required_limits,
+                &desc.memory_hints,
+                Some(Box::new(|args| {
+                    for ext in &extra {
+                        if !args.extensions.contains(ext) {
+                            args.extensions.push(ext);
+                        }
+                    }
+                })),
+            )
+            .ok()
+    }
+}

@@ -24,6 +24,8 @@ struct LiveRuntimeState {
     progress: HashMap<Uuid, f64>,
     telemetry: HashMap<Uuid, LiveTelemetryMap>,
     monitored_mics: HashSet<Uuid>,
+    #[cfg(target_os = "android")]
+    camera: Option<(Uuid, String)>,
     commands: Vec<LiveCommand>,
     recording_error: Option<String>,
 }
@@ -111,4 +113,19 @@ pub fn set_telemetry(item: Uuid, values: LiveTelemetryMap) {
 
 pub fn clear_telemetry(item: Uuid) {
     lock().telemetry.remove(&item);
+}
+
+// Permission to share a phone camera is local to this editor. Never serialize
+// it in a project or accept it from a remote participant.
+#[cfg(target_os = "android")]
+pub fn camera_enabled(item: Uuid, device: &str) -> bool {
+    lock()
+        .camera
+        .as_ref()
+        .is_some_and(|(id, name)| *id == item && name == device)
+}
+
+#[cfg(target_os = "android")]
+pub fn set_camera(camera: Option<(Uuid, String)>) {
+    lock().camera = camera;
 }

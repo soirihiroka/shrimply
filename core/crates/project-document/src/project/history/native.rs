@@ -6,7 +6,7 @@ use std::sync::mpsc::{self, Sender};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use status::{StatusEvent, post as post_status, set_save as set_save_status};
+use status::{StatusEvent, StatusSender, set_save as set_save_status};
 use view::View;
 
 const RECOVERY_FLUSH_INTERVAL: Duration = Duration::from_millis(150);
@@ -396,18 +396,31 @@ fn save_history(only_pending: bool) -> Result<(), String> {
     request_save_history(only_pending)?.wait()
 }
 
-pub fn shutdown_history() -> Result<(), String> {
+fn shutdown_history_with_save(save: bool) -> Result<(), String> {
     if ACTIVE_SESSION.with(|slot| slot.borrow().is_none()) {
         advance_history_revision();
         return Ok(());
     }
-    send_worker_request(
-        |response_tx| HistoryJob::Shutdown { response_tx },
+    let result = send_worker_request(
+        |response_tx| HistoryJob::Shutdown { response_tx, save },
         "shutdown",
-    )?;
+    );
+    if save {
+        result?;
+    } else if result.is_err() {
+        recovery::discard(&recovery::path(&active_project_path()));
+    }
     ACTIVE_SESSION.with(|slot| slot.borrow_mut().take());
     advance_history_revision();
     Ok(())
+}
+
+pub fn shutdown_history() -> Result<(), String> {
+    shutdown_history_with_save(true)
+}
+
+pub fn discard_history() {
+    let _ = shutdown_history_with_save(false);
 }
 
 pub fn save_project_copy(path: &Path, project: &Project) -> Result<(), String> {
@@ -484,6 +497,7 @@ enum HistoryJob {
     },
     Shutdown {
         response_tx: Sender<Result<(), String>>,
+        save: bool,
     },
 }
 
@@ -561,6 +575,7 @@ pub(super) fn start_history_worker(
         last_snapshot: Instant::now(),
         recovery_due: None,
         save_failed: false,
+        status: status::sender(),
     };
     thread::spawn(move || worker.run(receiver));
     bump_coalesce_generation();
@@ -611,6 +626,7 @@ struct HistoryWorker {
     last_snapshot: Instant,
     recovery_due: Option<Instant>,
     save_failed: bool,
+    status: StatusSender,
 }
 
 impl HistoryWorker {
@@ -637,9 +653,9 @@ impl HistoryWorker {
             tracing::debug!(step, "Queued project snapshot");
         }
         if had_actions {
-            post_status(StatusEvent::Save(SaveStatus::Pending));
+            self.status.post(StatusEvent::Save(SaveStatus::Pending));
             for _ in 0..pending.count {
-                post_status(StatusEvent::Finish);
+                self.status.post(StatusEvent::Finish);
             }
         }
         if let Some(view) = pending.view {
@@ -668,14 +684,14 @@ impl HistoryWorker {
 
     fn save_doc(&mut self, project: &Arc<Project>, label: &str) -> Result<(), String> {
         let result = if let Some(attachment) = self.attachment.as_mut() {
-            post_status(StatusEvent::Save(SaveStatus::Saving));
+            self.status.post(StatusEvent::Save(SaveStatus::Saving));
             let result = publish_attached(project, label, attachment, false);
             let status = match &result {
                 Ok(PublishOutcome::Published) => self.attached_status(),
                 Ok(PublishOutcome::Conflict(_)) => unreachable!("immediate save rejects conflicts"),
                 Err(error) => SaveStatus::Failed(error.clone()),
             };
-            post_status(StatusEvent::Save(status));
+            self.status.post(StatusEvent::Save(status));
             if result.is_ok() {
                 write_editor_view(&self.path, project);
             }
@@ -683,7 +699,13 @@ impl HistoryWorker {
         } else if self.in_memory {
             View::capture(project).write(&self.path)
         } else {
-            write_project(&self.path, project, &self.observed_fingerprint, true)
+            write_project(
+                &self.path,
+                project,
+                &self.observed_fingerprint,
+                true,
+                &self.status,
+            )
         };
         if let Err(error) = &result {
             tracing::warn!(path = %self.path.display(), "Could not save project: {error}");
@@ -695,7 +717,7 @@ impl HistoryWorker {
         let Some(action) = self.queue.front().cloned() else {
             return Ok(PublishOutcome::Published);
         };
-        post_status(StatusEvent::Save(SaveStatus::Saving));
+        self.status.post(StatusEvent::Save(SaveStatus::Saving));
         let outcome = {
             let attachment = self
                 .attachment
@@ -711,10 +733,10 @@ impl HistoryWorker {
                 if self.queue.is_empty() {
                     write_editor_view(&self.path, &self.project);
                     self.clear_pending();
-                    post_status(StatusEvent::Save(self.attached_status()));
+                    self.status.post(StatusEvent::Save(self.attached_status()));
                 } else {
                     self.pending_save = true;
-                    post_status(StatusEvent::Save(SaveStatus::Pending));
+                    self.status.post(StatusEvent::Save(SaveStatus::Pending));
                 }
                 Ok(PublishOutcome::Published)
             }
@@ -739,7 +761,8 @@ impl HistoryWorker {
                 write_editor_view(&self.path, &self.project);
                 self.save_failed = false;
                 self.clear_pending();
-                post_status(StatusEvent::Save(SaveStatus::Failed(message.clone())));
+                self.status
+                    .post(StatusEvent::Save(SaveStatus::Failed(message.clone())));
                 Ok(PublishOutcome::Conflict(message))
             }
             Err(error) => {
@@ -747,7 +770,8 @@ impl HistoryWorker {
                 self.save_failed = true;
                 self.pending_save = true;
                 self.last_update = Instant::now();
-                post_status(StatusEvent::Save(SaveStatus::Failed(error.clone())));
+                self.status
+                    .post(StatusEvent::Save(SaveStatus::Failed(error.clone())));
                 Err(error)
             }
         }
@@ -859,7 +883,8 @@ impl HistoryWorker {
                     && let Err(error) = storage::encode_project(&self.path, &self.project)
                         .and_then(|bytes| recovery::write(&self.recovery_path, checkpoint, &bytes))
                 {
-                    post_status(StatusEvent::Save(SaveStatus::Failed(error)));
+                    self.status
+                        .post(StatusEvent::Save(SaveStatus::Failed(error)));
                 }
             }
             let job = if self.pending_save || !self.queue.is_empty() {
@@ -946,7 +971,7 @@ impl HistoryWorker {
                         .as_ref()
                         .is_some_and(|attachment| lock(&attachment.conflict).take().is_some());
                     if !had_conflict {
-                        post_status(StatusEvent::Save(SaveStatus::Saved));
+                        self.status.post(StatusEvent::Save(SaveStatus::Saved));
                     }
                     let _ = response_tx.send(Ok(()));
                 }
@@ -981,8 +1006,13 @@ impl HistoryWorker {
                     self.apply_save_result(&result);
                     let _ = response_tx.send(result.map_err(FlushError::into_message));
                 }
-                HistoryJob::Shutdown { response_tx } => {
-                    let result = self.flush_pending(true);
+                HistoryJob::Shutdown { response_tx, save } => {
+                    let result = if save {
+                        self.flush_pending(true)
+                    } else {
+                        recovery::discard(&self.recovery_path);
+                        Ok(())
+                    };
                     let done = !matches!(result, Err(FlushError::Retry(_)));
                     let _ = response_tx.send(match result {
                         Ok(()) | Err(FlushError::Conflict(_)) => Ok(()),
@@ -1128,13 +1158,14 @@ fn write_project(
     project: &Project,
     fingerprint: &Mutex<Option<String>>,
     compare_checkpoint: bool,
+    status: &StatusSender,
 ) -> Result<(), String> {
-    post_status(StatusEvent::Save(SaveStatus::Saving));
+    status.post(StatusEvent::Save(SaveStatus::Saving));
     let started = Instant::now();
     tracing::info!(path = %path.display(), "Saving project");
     // A watcher must not observe our replacement file with the previous receipt.
     let result = write_local_checkpoint(path, project, &mut lock(fingerprint), compare_checkpoint);
-    post_status(StatusEvent::Save(match &result {
+    status.post(StatusEvent::Save(match &result {
         Ok(()) => SaveStatus::Saved,
         Err(error) => SaveStatus::Failed(error.clone()),
     }));
@@ -1170,6 +1201,8 @@ fn write_local_checkpoint(
         }
     }
     *receipt = Some(storage::write_checkpoint(path, &bytes)?);
+    #[cfg(target_os = "android")]
+    super::publish_document(path)?;
     if compare_checkpoint {
         recovery::discard(&recovery_path);
     }

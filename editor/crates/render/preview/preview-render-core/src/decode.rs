@@ -1,11 +1,12 @@
-use ffmpeg_next::{self as ffmpeg, util::format::pixel::Pixel};
+use ffmpeg_next::format::Pixel;
 use ika::image::Raster;
 use panko_core::Time;
 use shrimply_preview_provider_nori::accuracy::CompositeAccuracy;
 use shrimply_project_document::project::AssetSnapshot;
+#[cfg(not(target_os = "android"))]
+use shrimply_video_decoder::DecoderBackend;
 use shrimply_video_decoder::{
-    DecodeControl, DecodeMode, DecodeOutcome, DecodedVisual, DecoderBackend, RgbFrameConverter,
-    VideoDecoderSession,
+    DecodeControl, DecodeMode, DecodeOutcome, DecodedVisual, RgbFrameConverter, VideoDecoderSession,
 };
 use shrimply_visual_frame::VideoFrame;
 use std::{
@@ -47,6 +48,8 @@ const RGBA_CHANNELS: u64 = 4;
 const SCRUB_CACHE_BYTES_PER_DECODER: u64 = 32 * 1024 * 1024;
 // Retained hardware surfaces also consume slots in the codec's native frame pool.
 const SCRUB_CACHE_FRAME_LIMIT: usize = 4;
+#[cfg(target_os = "android")]
+const ANDROID_DECODER_POOL_IMAGES: u32 = SCRUB_CACHE_FRAME_LIMIT as u32 + 6;
 
 struct CachedFrame {
     start: Time,
@@ -86,7 +89,21 @@ impl Decoder {
         } else {
             VideoDecoderSession::open_preferred
         };
-        let session = open(snapshot, track, select_backend, Some(cancellation.clone()))?;
+        let session = open(
+            snapshot,
+            track,
+            |_parameters: &ffmpeg_next::codec::Parameters| {
+                #[cfg(target_os = "android")]
+                {
+                    ika_video_render::android_image::decoder_backend(ANDROID_DECODER_POOL_IMAGES)
+                }
+                #[cfg(not(target_os = "android"))]
+                {
+                    DecoderBackend::hardware_for_readback(_parameters)
+                }
+            },
+            Some(cancellation.clone()),
+        )?;
         Ok(Self {
             session,
             scaler: None,
@@ -219,14 +236,43 @@ impl Decoder {
     }
 
     fn image_for_frame(&mut self, source: &Arc<VideoFrame>) -> Result<DecodedImage, String> {
+        let frame = source.native();
         if matches!(
-            source.native().format(),
-            Pixel::CUDA | Pixel::VAAPI | Pixel::VULKAN | Pixel::VIDEOTOOLBOX | Pixel::MEDIACODEC
+            frame.format(),
+            Pixel::CUDA
+                | Pixel::QSV
+                | Pixel::AMF_SURFACE
+                | Pixel::D3D11
+                | Pixel::VAAPI
+                | Pixel::VULKAN
+                | Pixel::VIDEOTOOLBOX
+                | Pixel::MEDIACODEC
         ) {
             shrimply_profiling::increment("Video decode / Hardware frames for preview");
             return Ok(DecodedImage::Video(source.clone()));
         }
+        #[cfg(target_os = "android")]
+        if self.session.uses_mediacodec() {
+            shrimply_profiling::increment("Video decode / MediaCodec buffer frames for preview");
+            if frame.format() == Pixel::NV12 {
+                return Ok(DecodedImage::Video(source.clone()));
+            }
+            return self.raster(source);
+        }
         shrimply_profiling::increment("Video decode / Software frames for preview");
+        // Keep progressive 4:2:0 at its original size through upload. Negative
+        // strides need swscale's bottom-up handling before exposing byte slices.
+        if frame.format() == Pixel::YUV420P
+            && !frame.is_interlaced()
+            && frame.planes() >= 3
+            && (0..3).all(|i| i32::try_from(frame.stride(i)).is_ok())
+        {
+            return Ok(DecodedImage::Video(source.clone()));
+        }
+        self.raster(source)
+    }
+
+    fn raster(&mut self, source: &VideoFrame) -> Result<DecodedImage, String> {
         let frame = source.native();
         let scaler = match &mut self.scaler {
             Some(scaler) => scaler,
@@ -235,8 +281,4 @@ impl Decoder {
         let pixels = scaler.rgba(frame, 0)?;
         Raster::from_rgba8([frame.width(), frame.height()], pixels).map(DecodedImage::Raster)
     }
-}
-
-fn select_backend(parameters: &ffmpeg::codec::Parameters) -> Result<DecoderBackend, String> {
-    ika_video_render::decoder_backend(Some(parameters))
 }

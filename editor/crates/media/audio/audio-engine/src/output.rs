@@ -308,6 +308,7 @@ pub(super) fn build_stream(
 ) -> Result<cpal::Stream, String> {
     match sample_format {
         cpal::SampleFormat::F32 => build_output_stream::<f32>(device, *config, output_state),
+        cpal::SampleFormat::I32 => build_output_stream::<i32>(device, *config, output_state),
         cpal::SampleFormat::I16 => build_output_stream::<i16>(device, *config, output_state),
         cpal::SampleFormat::U16 => build_output_stream::<u16>(device, *config, output_state),
         other => Err(format!("Unsupported audio output sample format {other:?}")),

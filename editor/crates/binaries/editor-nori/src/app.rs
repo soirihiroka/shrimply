@@ -153,6 +153,7 @@ pub enum Action {
     Property(usize, usize),
     EqPlot(usize),
     EqBand(usize, usize),
+    ColorGrading(usize, nori_ui::GradingAction),
     Animation(usize, shrimply_inspector_core::control::TimelineToggle),
     Graph(usize),
     GraphCommand(usize, crate::framegraph::FrameGraphCommand),
@@ -289,6 +290,9 @@ enum Command {
     SetProjectOption(creation::OptionField, usize),
     CreateProject,
     RecoverScript(PathBuf, bool),
+    RetryClose,
+    PromptQuitWithoutSaving,
+    QuitWithoutSaving,
     Scope(ScopeMode),
     Preview(shrimply_preview_render_core::playback::toolbar::ContextAction),
     TextToolbar(TextTarget, TextToolbarAction),
@@ -445,6 +449,8 @@ impl Choice {
                 | Command::ReplaceFile(..)
                 | Command::RemoveBin(..)
                 | Command::DeleteTracks
+                | Command::PromptQuitWithoutSaving
+                | Command::QuitWithoutSaving
         )
     }
 
@@ -785,6 +791,7 @@ pub(crate) enum Gesture {
         lock: Option<nori_winit::PointerLock>,
     },
     EqBand(Box<property::EqBandDrag>),
+    ColorGrading(Box<property::ColorGradingDrag>),
     Divider(Divider),
     Timeline {
         button: nori::input::PointerButton,
@@ -925,7 +932,7 @@ pub(crate) struct WindowState {
     #[cfg(target_os = "android")]
     android_back_intercept: Option<bool>,
     #[cfg(target_os = "android")]
-    android_system_bars_dark: Option<bool>,
+    android_system_bars: Option<&'static str>,
     #[cfg(target_os = "android")]
     android_caption_exclusions: Vec<[i32; 4]>,
 }
@@ -1532,6 +1539,42 @@ impl App {
             .ok()
     }
 
+    fn is_close_save_dialog(dialog: &Dialog) -> bool {
+        dialog.choices.iter().any(|choice| {
+            matches!(
+                choice.action,
+                Command::RetryClose | Command::QuitWithoutSaving
+            )
+        })
+    }
+
+    pub(super) fn close_save_failed(&mut self, error: String) {
+        #[cfg(target_os = "android")]
+        {
+            self.pending_launcher = None;
+        }
+        self.deferred_alerts
+            .retain(|dialog| !Self::is_close_save_dialog(dialog));
+        if self
+            .ui
+            .dialog
+            .as_ref()
+            .is_some_and(Self::is_close_save_dialog)
+        {
+            self.ui.dialog = None;
+        }
+        self.show_alert(
+            Dialog::error(
+                "Save failed",
+                vec![
+                    Choice::new("Quit anyway", Command::PromptQuitWithoutSaving),
+                    Choice::new("Retry", Command::RetryClose).primary(),
+                ],
+            )
+            .message(error),
+        );
+    }
+
     fn report_err(&mut self, result: Result<(), String>) {
         if let Err(error) = result {
             self.report(error);
@@ -1594,12 +1637,20 @@ impl App {
         // Complete that phase before tracking the frame's signal reads.
         if self.ui.presenter.is_none() {
             self.prepare_inspector();
+            let appearance = self.appearance();
+            let glass =
+                appearance.style == Style::LiquidGlass && !appearance.glass.reduce_transparency;
+            // The glass transport only samples a strip of the video. Keep the same
+            // swapchain as controls hide and reappear during fullscreen playback.
+            if glass
+                && matches!(&self.screen, Screen::Editor(editor) if editor.fullscreen)
+                && let Some(presenter) = &mut gpu.presenter
+            {
+                presenter.request_backdrop_copy();
+            }
             #[cfg(not(target_arch = "wasm32"))]
             {
-                let appearance = self.appearance();
-                let pane = (matches!(self.screen, Screen::Launcher(_))
-                    && appearance.style == Style::LiquidGlass
-                    && !appearance.glass.reduce_transparency)
+                let pane = (matches!(self.screen, Screen::Launcher(_)) && glass)
                     .then(|| self.launcher_layout(self.logical_size()).sidebar);
                 gpu.backdrop.update(
                     self.window_host(),
@@ -1784,10 +1835,12 @@ impl App {
                     return Ok(());
                 }
                 if shrimply_project_document::project::has_unpublished_edits() {
-                    let Some(flush) =
-                        self.save_result(shrimply_project_document::project::request_flush())
-                    else {
-                        return Ok(());
+                    let flush = match shrimply_project_document::project::request_flush() {
+                        Ok(flush) => flush,
+                        Err(error) => {
+                            self.close_save_failed(error);
+                            return Ok(());
+                        }
                     };
                     self.begin_file_op("Saving project…", async move {
                         Event::CloseFlushed(nori_signals::run_blocking(move || flush.wait()).await)
@@ -1799,18 +1852,18 @@ impl App {
             self.close_project();
         }
         #[cfg(not(target_arch = "wasm32"))]
-        self.finish_close(event_loop);
+        self.finish_close(event_loop, true);
         Ok(())
     }
 
     #[cfg(not(target_arch = "wasm32"))]
-    fn finish_close(&mut self, event_loop: &ActiveEventLoop) {
+    pub(super) fn finish_close(&mut self, event_loop: &ActiveEventLoop, save: bool) {
         #[cfg(target_os = "android")]
         let launcher = self.pending_launcher.take();
         if let Screen::Editor(editor) = &self.screen
-            && let Err(error) = editor.session.close()
+            && let Err(error) = editor.session.close(save)
         {
-            self.alert("Shrimply", error);
+            self.close_save_failed(error);
             return;
         }
         #[cfg(target_os = "android")]
@@ -2312,7 +2365,7 @@ impl ApplicationHandler<Event> for App {
             {
                 let _ = editor.finish_text(true);
                 let _ = editor.code.close(&editor.inspector);
-                let _ = editor.session.close();
+                let _ = editor.session.close(true);
             }
             editor.stop_previews();
         }
@@ -2602,14 +2655,8 @@ impl ApplicationHandler<Event> for App {
             Event::CloseFlushed(result) => {
                 self.finish_file_op();
                 match result {
-                    Ok(()) => self.finish_close(event_loop),
-                    Err(error) => {
-                        #[cfg(target_os = "android")]
-                        {
-                            self.pending_launcher = None;
-                        }
-                        self.alert("Save failed", error);
-                    }
+                    Ok(()) => self.finish_close(event_loop, true),
+                    Err(error) => self.close_save_failed(error),
                 }
             }
             #[cfg(not(target_arch = "wasm32"))]
@@ -3032,11 +3079,8 @@ impl App {
             self.dismiss(event_loop);
             return;
         }
-        if let Screen::Editor(editor) = &mut self.screen
-            && editor.fullscreen
-        {
-            editor.fullscreen = false;
-            self.window().set_fullscreen(None);
+        if matches!(&self.screen, Screen::Editor(editor) if editor.fullscreen) {
+            self.activate(Action::Fullscreen, event_loop);
             return;
         }
         self.activate(Action::Window(window::Command::Close), event_loop);
@@ -3053,11 +3097,16 @@ impl App {
         if !intercept {
             self.ui.back_gesture = None;
         }
-        let dark = self.appearance().dark()
-            || matches!(&self.screen, Screen::Editor(editor) if editor.fullscreen);
-        if self.ui.android_system_bars_dark != Some(dark) {
-            self.ui.android_system_bars_dark = Some(dark);
-            let _ = nori_sys::android::call("systemBars", if dark { "dark" } else { "light" });
+        let bars = if matches!(&self.screen, Screen::Editor(editor) if editor.fullscreen) {
+            "fullscreen"
+        } else if self.appearance().dark() {
+            "dark"
+        } else {
+            "light"
+        };
+        if self.ui.android_system_bars != Some(bars) {
+            self.ui.android_system_bars = Some(bars);
+            let _ = nori_sys::android::call("systemBars", bars);
         }
         let mut exclusions = Vec::new();
         let caption = self.window_host().caption_insets();

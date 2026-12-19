@@ -26,6 +26,7 @@ struct Args {
     sets: BTreeMap<String, Value>,
     output: Option<PathBuf>,
     frame: u64,
+    page: Option<usize>,
     ffmpeg: Option<PathBuf>,
     time: Option<Fraction>,
     duration: Option<Fraction>,
@@ -79,12 +80,8 @@ pub(crate) fn ensure(ok: bool, msg: &str) -> Result<(), String> {
     if ok { Ok(()) } else { Err(msg.into()) }
 }
 
-fn emit_error(error: &str, as_json: bool) {
-    if !as_json {
-        eprintln!("{error}");
-        return;
-    }
-    let diag = match serde_json::from_str::<Value>(error) {
+fn error_diagnostic_value(error: &str) -> Value {
+    match serde_json::from_str::<Value>(error) {
         Ok(mut value) => {
             if let Some(obj) = value.as_object_mut() {
                 obj.insert("severity".into(), "error".into());
@@ -92,8 +89,18 @@ fn emit_error(error: &str, as_json: bool) {
             value
         }
         Err(_) => json!({"code": "CLI001", "severity": "error", "message": error}),
-    };
-    eprintln!("{}", json!({"ok": false, "diagnostic": diag}));
+    }
+}
+
+fn emit_error(error: &str, as_json: bool) {
+    if !as_json {
+        eprintln!("{error}");
+        return;
+    }
+    eprintln!(
+        "{}",
+        json!({"ok": false, "diagnostic": error_diagnostic_value(error)})
+    );
 }
 
 fn parse_number(
@@ -170,6 +177,11 @@ fn parse(argv: Vec<String>) -> Result<Args, String> {
             "output" => args.output = Some(value.into()),
             "ffmpeg" => args.ffmpeg = Some(value.into()),
             "frame" => args.frame = int()?,
+            "page" => {
+                let n = usize::try_from(int()?).map_err(|_| "--page exceeds usize")?;
+                ensure(n >= 1, "--page requires a positive integer (1..=N)")?;
+                args.page = Some(n);
+            }
             "time" => {
                 args.time = Some(parse_number(
                     value,
@@ -212,7 +224,7 @@ fn parse(argv: Vec<String>) -> Result<Args, String> {
     }
     ensure(
         !catalog::needs_output(&args.command) || args.output.is_some(),
-        "render/video/watch requires --output PATH",
+        "render/pages/video/watch requires --output PATH",
     )?;
     ensure(args.cycles != Some(0), "--cycles must be positive")?;
     if args
@@ -221,9 +233,12 @@ fn parse(argv: Vec<String>) -> Result<Args, String> {
     {
         return Err(format!("--samples requires 1..={}", profile::MAX_SAMPLES));
     }
+    let selectors = usize::from(args.page.is_some())
+        + usize::from(args.time.is_some())
+        + usize::from(seen.contains("frame"));
     ensure(
-        !(args.time.is_some() && seen.contains("frame")),
-        "--time and --frame select the same output; specify one",
+        selectors <= 1,
+        "--page, --time, and --frame select the same output; specify one",
     )?;
     ensure(
         !(args.format_check && args.write),
@@ -317,7 +332,7 @@ async fn execute(args: Args, video_export: Option<NativeExport>) -> Result<u8, S
         .evaluate(|sources| engine.prepare_json(entry, sources, &args.sets))
         .await
         .map_err(diag)?;
-    if args.command == "check" {
+    let page_count = if args.command == "check" {
         let render_err = |msg| {
             diag(ebi_core::Diagnostic::new(
                 "R001",
@@ -326,12 +341,19 @@ async fn execute(args: Args, video_export: Option<NativeExport>) -> Result<u8, S
                 Default::default(),
             ))
         };
+        let (animation, pages) = if prepared.contains_page() {
+            let deck = prepared.presentation().map_err(diag)?;
+            (deck.animation, Some(deck.stops.len()))
+        } else {
+            (prepared.animation.clone(), None)
+        };
         let mut renderer = Renderer::default();
-        let scene = renderer
-            .prepare(prepared.animation.clone())
-            .map_err(render_err)?;
+        let scene = renderer.prepare(animation).map_err(render_err)?;
         renderer.validate_geometry(&scene).map_err(render_err)?;
-    }
+        pages
+    } else {
+        None
+    };
     let (stats, perf) = (prepared.statistics.clone(), prepared.performance.clone());
     let report = |v| attach_report(v, &stats, &perf, &lint.diagnostics);
     if !args.json {
@@ -367,14 +389,26 @@ async fn execute(args: Args, video_export: Option<NativeExport>) -> Result<u8, S
                 json!({"ok": true, "output": args.output, "render_micros": render(&prepared, &args, &mut Renderer::default())?})
             )
         ),
-        _ if args.json => println!("{}", report(json!({"ok": true, "checks": prepared.checks}))),
-        _ => println!(
-            "Valid Ebi: {} layers, {}s, {}fps; {} visual checks",
-            prepared.animation.layers.len(),
-            prepared.animation.duration,
-            prepared.animation.rate,
-            prepared.checks.len()
-        ),
+        "pages" => println!("{}", report(render_pages(&prepared, &args)?)),
+        _ if args.json => {
+            let mut body = json!({"ok": true, "checks": prepared.checks});
+            if let Some(pages) = page_count {
+                body["pages"] = pages.into();
+            }
+            println!("{}", report(body));
+        }
+        _ => {
+            let pages_note = page_count.map_or(String::new(), |n| {
+                format!(", {n} {}", if n == 1 { "page" } else { "pages" })
+            });
+            println!(
+                "Valid Ebi: {} layers, {}s, {}fps{pages_note}; {} visual checks",
+                prepared.animation.layers.len(),
+                prepared.animation.duration,
+                prepared.animation.rate,
+                prepared.checks.len()
+            );
+        }
     }
     Ok(0)
 }
@@ -454,7 +488,12 @@ fn watch(args: &Args, entry: &str, sources: &FileSources) -> Result<u8, String> 
                     revision = state.revision;
                 }
                 Err(error) => {
-                    emit_failed(json!(error), last_good);
+                    let diag = if args.json {
+                        error_diagnostic_value(&error)
+                    } else {
+                        json!(error)
+                    };
+                    emit_failed(diag, last_good);
                     renderer = Renderer::default();
                     failed_generation = Some(state.generation);
                 }
@@ -583,31 +622,96 @@ fn diagnostic(error: &ebi_core::Diagnostic, as_json: bool) -> String {
 
 fn render(prepared: &Prepared, args: &Args, renderer: &mut Renderer) -> Result<u64, String> {
     let started = Instant::now();
-    let (scene, options) = prepare_scene(prepared, renderer)?;
-    let time = args
-        .time
-        .map_or_else(|| scene.animation().frame_time(args.frame), Ok)?;
-    if !scene.animation().indefinite && time > scene.animation().duration {
-        return Err(format!(
-            "requested time {time}s exceeds animation duration {}s",
-            scene.animation().duration
-        ));
-    }
+    let (scene, options, time) = if let Some(page) = args.page {
+        let deck = prepared
+            .presentation()
+            .map_err(|e| diagnostic(&e, args.json))?;
+        let stop = deck
+            .stops
+            .get(page - 1)
+            .ok_or_else(|| format!("requested page {page} exceeds {} page(s)", deck.stops.len()))?;
+        let (scene, options) = prepare_animation(deck.animation, renderer)?;
+        (scene, options, stop.at)
+    } else {
+        let (scene, options) = prepare_scene(prepared, renderer)?;
+        let time = args
+            .time
+            .map_or_else(|| scene.animation().frame_time(args.frame), Ok)?;
+        if !scene.animation().indefinite && time > scene.animation().duration {
+            return Err(format!(
+                "requested time {time}s exceeds animation duration {}s",
+                scene.animation().duration
+            ));
+        }
+        (scene, options, time)
+    };
     let frame = renderer.render(&scene, time, &options)?;
     let output = args.output.as_ref().ok_or("missing output path")?;
-    atomic_file(output, ".ebi-render-", "", |temp| {
-        temp.write_all(&frame.png).map_err(|e| e.to_string())
-    })?;
+    write_png(output, &frame.png)?;
     Ok(elapsed_micros(started))
+}
+
+fn render_pages(prepared: &Prepared, args: &Args) -> Result<Value, String> {
+    let started = Instant::now();
+    let output_dir = args.output.as_ref().ok_or("missing output directory")?;
+    ensure(
+        !output_dir.is_file(),
+        "pages --output must be a directory path, not an existing file",
+    )?;
+    let deck = prepared
+        .presentation()
+        .map_err(|e| diagnostic(&e, args.json))?;
+    std::fs::create_dir_all(output_dir).map_err(|e| {
+        format!(
+            "cannot create output directory {}: {e}",
+            output_dir.display()
+        )
+    })?;
+    let mut renderer = Renderer::default();
+    let (scene, options) = prepare_animation(deck.animation, &mut renderer)?;
+    let width = deck.stops.len().to_string().len().max(2);
+    let mut rendered = Vec::with_capacity(deck.stops.len());
+    for (index, stop) in deck.stops.iter().enumerate() {
+        let page = index + 1;
+        let frame = renderer.render(&scene, stop.at, &options)?;
+        let path = output_dir.join(format!("page-{page:0width$}.png"));
+        write_png(&path, &frame.png)?;
+        rendered.push(json!({
+            "page": page,
+            "at": stop.at.to_string(),
+            "output": path,
+            "render_micros": frame.render_micros,
+        }));
+    }
+    Ok(json!({
+        "ok": true,
+        "output": output_dir,
+        "page_count": deck.stops.len(),
+        "pages": rendered,
+        "render_micros": elapsed_micros(started),
+    }))
+}
+
+fn write_png(path: &Path, png: &[u8]) -> Result<(), String> {
+    atomic_file(path, ".ebi-render-", "", |temp| {
+        temp.write_all(png).map_err(|e| e.to_string())
+    })
+}
+
+fn prepare_animation(
+    animation: ebi_core::Animation,
+    renderer: &mut Renderer,
+) -> Result<(Scene, Options), String> {
+    let scene = renderer.prepare(animation)?;
+    let options = Options::for_animation(scene.animation());
+    Ok((scene, options))
 }
 
 pub(crate) fn prepare_scene(
     prepared: &Prepared,
     renderer: &mut Renderer,
 ) -> Result<(Scene, Options), String> {
-    let scene = renderer.prepare(prepared.animation.clone())?;
-    let options = Options::for_animation(scene.animation());
-    Ok((scene, options))
+    prepare_animation(prepared.animation.clone(), renderer)
 }
 
 impl Args {
@@ -621,7 +725,10 @@ impl Args {
     pub(crate) fn engine(&self) -> Engine {
         let mut engine = Engine::new(self.viewport.clone());
         (engine.limits, engine.available_duration) = (self.limits.clone(), self.duration);
-        if matches!(self.command.as_str(), "render" | "video" | "profile") {
+        if matches!(
+            self.command.as_str(),
+            "render" | "pages" | "video" | "profile"
+        ) {
             engine.preparation = ebi_lang::Preparation::Demand;
         }
         if self.progress && self.command != "watch" {

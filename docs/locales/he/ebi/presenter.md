@@ -1,6 +1,6 @@
-# Ebi Presenter
+# Presenter
 
-פתחו מצגת שקופיות דו-ממדית סופית ישירות באמצעות `ebi-presenter deck.ebi`.
+התצוגה המקדימה של Ebi בדפדפן פותחת אוטומטית הנפשות באורך מוגדר עם עצירות `page()` כמצגות. השתמשו בחצים כדי לעבור בין עמודים ובסמל ארבע הפינות כדי להיכנס למסך מלא או לצאת ממנו.
 
 * הניגון מתחיל עם הפתיחה ונעצר בנקודת העצירה `page()` הראשונה.
 * <kbd>Right</kbd>, <kbd>Page Down</kbd> או <kbd>Space</kbd> מקדמים לנקודת העצירה הבאה.
@@ -9,23 +9,6 @@
 
 מקמו `page()` ברצף האנימציה החיצוני בכל מקום שבו הניגון צריך להשהות. המציג עוצר גם בסוף כל אנימציה שלאחר ה-`page()` האחרון. רינדור Ebi רגיל מתייחס ל-`page()` כבעל משך אפס. השתמשו ב-`wait(duration)` להשהיות מתוזמנות. שכבות נשמרות בין עמודים, לכן הסתירו או הנפישו החוצה אלמנטים קודמים בעת המעבר קדימה.
 
-```ebi
-let first = <Text font_size={64pt}>First page</Text>
-first
-page()
-first.shift([-120%, 0%], duration=0s)
-let second = <Text font_size={64pt}>Second page</Text>
-second
-page()
-second.shift([-120%, 0%], duration=300ms)
-let third = <Text font_size={64pt}>Third page</Text>
-third
-page()
+```ebi-scene
+scenes/presenter.ebi
 ```
-
-## ארכיוני גרסאות
-
-תגים המתחילים ב-`ebi-presenter-v` מפרסמים ארכיוני גרסאות ב-GitHub Releases:
-
-* **Linux (x86_64)** מיועד ל-Ubuntu 26.04 עם Vulkan ו-Wayland או X11.
-* **macOS (Apple Silicon)**: כולל ספריות מקומיות בתיקייה `lib/`; שמרו תיקייה זו לצד קובץ ההרצה.

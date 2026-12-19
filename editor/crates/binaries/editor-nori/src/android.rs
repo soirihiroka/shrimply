@@ -1,6 +1,7 @@
 #![cfg(target_os = "android")]
 #![recursion_limit = "256"]
 
+pub use shrimply_editing_runtime::live_recording::android as camera;
 mod app;
 mod cross_ui;
 mod editor;
@@ -50,6 +51,10 @@ pub fn theme_changed() {
 #[unsafe(no_mangle)]
 pub fn android_main(activity: winit::platform::android::activity::AndroidApp) {
     nori_sys::android::attach(activity.clone());
+    shrimply_project_document::project::DOCUMENT_PUBLISHER.get_or_init(|| {
+        |path| nori_sys::android::call("publishDocument", &path.to_string_lossy()).map(drop)
+    });
+    camera::register_devices();
     if let Err(error) = app::run(activity) {
         eprintln!("Shrimply: {error}");
         let _ = nori_sys::android::call("error", &error);

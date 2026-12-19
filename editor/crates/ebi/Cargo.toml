@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/ebi-core", "crates/ebi-data", "crates/ebi-lang", "crates/ebi-render", "crates/ebi-runtime", "crates/ebi-cli", "crates/ebi-lsp", "crates/ebi-presenter", "crates/ebi-web", "crates/ebi-editor"]
+members = ["crates/ebi-core", "crates/ebi-data", "crates/ebi-lang", "crates/ebi-render", "crates/ebi-runtime", "crates/ebi-cli", "crates/ebi-lsp", "crates/ebi-web", "crates/ebi-editor"]
 
 [workspace.package]
 version = "0.1.0"
@@ -55,3 +55,6 @@ regex = "1"
 [profile.release]
 lto = "thin"
 
+[patch.crates-io]
+naga = { path = "../../../target/wgpu/naga" }
+wgpu = { path = "../../../target/wgpu/wgpu" }

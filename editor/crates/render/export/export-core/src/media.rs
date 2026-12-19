@@ -173,6 +173,8 @@ impl Request {
                 Ok((project, path))
             },
             move |(project, path), cancelled, progress| {
+                #[cfg(target_os = "android")]
+                let direct = matches!(self, Self::Video(_));
                 let (paths, title) = match self {
                     Self::Video(mut cfg) => {
                         cfg.common.path = path.clone();
@@ -210,6 +212,10 @@ impl Request {
                     Self::Subtitles(settings) => {
                         progress(ExportProgress::SettingUp("Preparing subtitles"));
                         let outputs = captions::prepare_export(&project, &path, settings)?;
+                        #[cfg(target_os = "android")]
+                        if outputs.len() != 1 || outputs[0].path != path {
+                            return Err("Choose a single subtitle file for Android export".into());
+                        }
                         if cancelled.load(Ordering::Acquire) {
                             return Err("Export cancelled".into());
                         }
@@ -233,6 +239,10 @@ impl Request {
                     .into_iter()
                     .next()
                     .ok_or("The export produced no files.")?;
+                #[cfg(target_os = "android")]
+                if !direct {
+                    shrimply_project_document::project::publish_document(&path)?;
+                }
                 Ok(Completion { path, title })
             },
             wake,

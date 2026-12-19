@@ -87,6 +87,10 @@ Beat snapping uses per-clip analysis together with timeline snapping:
 - Choose **Add → Add clip… → Live Video** or **Live Microphone** to place a
   reusable capture slot on the timeline and control recording from the
   Inspector.
+- On Android, select a **Live Video** clip and choose a camera in **Live Input**.
+  Tap **Enable Camera** for a local project or **Share Camera with Project**
+  for a shared project. Allow camera access and tap **Record Clip**. Capture
+  is video-only. Leaving the editor stops the camera.
 
 ## Keyboard shortcuts and presets
 

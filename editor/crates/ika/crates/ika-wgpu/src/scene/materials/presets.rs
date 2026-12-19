@@ -1,4 +1,6 @@
-use super::{Backdrop, EGGSHELL, GLASS, HATCHES, MARBLE, Material, PAPER, RIPPLE};
+use super::{
+    Backdrop, COLOR_WHEEL, EGGSHELL, GLASS, HATCHES, MARBLE, Material, PAPER, RIPPLE, WHEEL_ARC,
+};
 use ika_2d::Corners;
 use panko::Color;
 
@@ -416,6 +418,78 @@ impl Ripple {
                 self.tint.to_array(),
                 [x, y, self.progress, self.grain],
                 [self.elapsed_ms, 0., 0., 0.],
+            ],
+            None,
+        )
+    }
+}
+
+/// Calibrated RGB color grading wheel matching the grading tight-frame axes.
+#[derive(Clone, Copy)]
+pub struct ColorWheel {
+    pub surface: Color,
+    pub dark: bool,
+    pub border: Color,
+    pub hovered: f32,
+    pub pressed: f32,
+    pub disabled: bool,
+}
+
+impl ColorWheel {
+    pub fn material(self) -> Material<'static> {
+        let [sr, sg, sb, _] = self.surface.to_array();
+        material(
+            COLOR_WHEEL,
+            &[
+                [sr, sg, sb, f32::from(self.dark)],
+                self.border.to_array(),
+                [self.hovered, self.pressed, f32::from(self.disabled), 0.],
+            ],
+            None,
+        )
+    }
+}
+
+/// Rounded circular-arc slider track concentric to a color grading wheel.
+#[derive(Clone, Copy)]
+pub struct WheelArc {
+    /// `-1.0` for the left (saturation) arc, `+1.0` for the right (brightness) arc.
+    pub side: f32,
+    /// Arc centerline radius divided by outer bounding radius.
+    pub mid_ratio: f32,
+    /// Half track thickness divided by outer bounding radius.
+    pub half_thickness_ratio: f32,
+    /// Normalized slider value in `0..=1`.
+    pub value: f32,
+    pub low: Color,
+    pub high: Color,
+    /// Angular half-gap around the handle in radians (`> 0` for Material Expressive).
+    pub gap_half_angle: f32,
+    /// Stop dot radius divided by outer bounding radius (for Material Expressive).
+    pub stop_radius_ratio: f32,
+    pub disabled: bool,
+    pub use_gap: bool,
+}
+
+impl WheelArc {
+    pub fn material(self) -> Material<'static> {
+        material(
+            WHEEL_ARC,
+            &[
+                [
+                    self.side,
+                    self.mid_ratio,
+                    self.half_thickness_ratio,
+                    self.value,
+                ],
+                self.low.to_array(),
+                self.high.to_array(),
+                [
+                    self.gap_half_angle,
+                    self.stop_radius_ratio,
+                    f32::from(self.disabled),
+                    f32::from(self.use_gap),
+                ],
             ],
             None,
         )

@@ -21,12 +21,12 @@ on:
       - "core/**"
       - "editor/**"
       - "external/**"
+      - "packaging/winit.py"
       - "vendor/**"
       - "Cargo.lock"
       - "Cargo.toml"
       - "Makefile"
       - "rust-toolchain.toml"
-      - "!editor/crates/ebi/crates/ebi-presenter/**"
       - "!editor/crates/ika/crates/ika-video/src/browser.rs"
       - "!editor/crates/ebi/crates/ebi-web/**"
       - "!editor/crates/ebi/editors/**"
@@ -46,17 +46,18 @@ permissions:
 env:
   TZ: UTC
   SHRIMPLY_RELEASE_CHANNEL: ${{ github.ref == 'refs/heads/main' && 'tumbleweed' || 'dev' }}
-  ARTIFACT_NAME: ${{ github.ref == 'refs/heads/main' && 'shrimply-macos-arm64' || 'shrimply-dev-macos-arm64' }}
 
 jobs:
-  build:
+  build-arm64:
+    env:
+      ARTIFACT_NAME: ${{ github.ref == 'refs/heads/main' && 'shrimply' || 'shrimply-dev' }}-macos-arm64
     concurrency:
-      group: macos-build-${{ github.ref }}
+      group: macos-build-${{ github.ref }}-arm64
       cancel-in-progress: ${{ github.event_name == 'push' }}
     runs-on: macos-26
     permissions:
       contents: write
-    steps:
+    steps: &build-steps
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
@@ -80,12 +81,31 @@ jobs:
           compression-level: 0
           if-no-files-found: error
 
-  publish:
-    needs: build
+  publish-arm64:
+    needs: build-arm64
     uses: ./.github/workflows/publish-zip.yml
-    permissions:
+    permissions: &publish-permissions
       contents: write
       pull-requests: read
     with:
-      artifact: ${{ github.ref == 'refs/heads/main' && 'shrimply-macos-arm64' || 'shrimply-dev-macos-arm64' }}
+      artifact: ${{ github.ref == 'refs/heads/main' && 'shrimply' || 'shrimply-dev' }}-macos-arm64
+      channel: ${{ github.ref == 'refs/heads/main' && 'tumbleweed' || 'dev' }}
+
+  build-x86-64:
+    env:
+      ARTIFACT_NAME: ${{ github.ref == 'refs/heads/main' && 'shrimply' || 'shrimply-dev' }}-macos-x86_64
+    concurrency:
+      group: macos-build-${{ github.ref }}-x86_64
+      cancel-in-progress: ${{ github.event_name == 'push' }}
+    runs-on: macos-26-intel
+    permissions:
+      contents: write
+    steps: *build-steps
+
+  publish-x86-64:
+    needs: build-x86-64
+    uses: ./.github/workflows/publish-zip.yml
+    permissions: *publish-permissions
+    with:
+      artifact: ${{ github.ref == 'refs/heads/main' && 'shrimply' || 'shrimply-dev' }}-macos-x86_64
       channel: ${{ github.ref == 'refs/heads/main' && 'tumbleweed' || 'dev' }}

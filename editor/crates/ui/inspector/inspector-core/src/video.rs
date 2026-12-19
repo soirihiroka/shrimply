@@ -13,9 +13,12 @@ use crate::{
     InspectorControlAction, InspectorController, InspectorItem, InspectorRuntime, InspectorTarget,
 };
 
+pub mod asciinema;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod blender;
 pub mod ebi_inspection;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod motion_canvas;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod pdf;
 pub mod playback;
@@ -25,6 +28,7 @@ pub mod source_images;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ReloadKind {
     Blender,
+    MotionCanvas,
     Manim,
 }
 
@@ -37,6 +41,12 @@ pub fn reload_asset(asset: &str, kind: ReloadKind) -> Result<(), String> {
             source
                 .mark_dirty()
                 .map_err(|e| format!("could not mark Blender source dirty: {e}"))
+        }
+        ReloadKind::MotionCanvas => {
+            shrimply_motion_canvas_core::invalidate_metadata(source.path());
+            source
+                .mark_dirty()
+                .map_err(|e| format!("could not mark Motion Canvas source dirty: {e}"))
         }
         ReloadKind::Manim => crate::manim_parameters::reload_source(&source),
     }
@@ -87,7 +97,7 @@ impl InspectorController {
         let mut updated = Cow::Borrowed(item);
         let (mut fractions_changed, mut speed_changed) = (false, false);
         for &(path, value) in &reset.fractions {
-            if playback::set_fraction(updated.to_mut(), path, value)? {
+            if playback::set_fraction(updated.to_mut(), path, value, None, true)? {
                 fractions_changed = true;
                 speed_changed |= path == "/playback_speed";
             }
@@ -214,6 +224,9 @@ impl InspectorController {
                     {
                         blender::set_field(item, path, text)
                             .map(|c| (Ok(c), path == blender::SCENE_PATH))
+                            .or_else(|| {
+                                motion_canvas::set_field(item, path, text).map(|c| (Ok(c), true))
+                            })
                     }
                     #[cfg(target_arch = "wasm32")]
                     None
@@ -223,6 +236,7 @@ impl InspectorController {
                     crate::visual_modifiers::set_visual_modifier_field(item, path, text)
                         .map(|r| (r, commit_immediately))
                 })
+                .or_else(|| asciinema::set_field(item, path, text).map(|r| (r, true)))
                 .or_else(|| crate::generated::set_field(item, path, text).map(|r| (r, true)))
         };
         if let Some((changed, inspector)) = direct {
@@ -280,11 +294,13 @@ impl InspectorController {
             return Err("video edit has no commit name".into());
         }
         let address = crate::timeline::video_item_address(target)?;
+        let playhead = shrimply_editor_state::player_state::current_time(&self.player_state);
         let mut project = self.project.borrow_mut();
+        let keyframe_time = project.keyframe_time(address, playhead);
         let item = project
             .video_item_mut(address)
             .ok_or("video item is no longer available")?;
-        if !playback::set_fraction(item, path, value)? {
+        if !playback::set_fraction(item, path, value, keyframe_time, false)? {
             return Ok(());
         }
         let duration = (path == "/playback_speed").then(|| project.duration());
@@ -478,6 +494,7 @@ pub(crate) fn visual_cards(
         }
         #[cfg(not(target_arch = "wasm32"))]
         VideoItemContent::Pdf(_) => items.push(pdf::card(item)),
+        VideoItemContent::Asciinema(ac) => items.push(asciinema::card(ac, runtime)),
         VideoItemContent::Background(bg) => items.push(crate::background::card(bg, runtime)),
         VideoItemContent::Obj(scene) => items.extend(crate::scene_3d::cards(
             project,

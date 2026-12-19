@@ -80,44 +80,6 @@ enum ColorGradingGamut : uint {
   AppleWideGamut = 14,
 };
 
-struct ColorGradingSettings {
-  float exposure;
-  float highlight_recovery;
-  float contrast;
-  float midpoint;
-  float highlights;
-  float shadows;
-  float saturation;
-  float lut_intensity;
-  float wb_r;
-  float wb_g;
-  float wb_b;
-  ColorGradingTransfer input_transfer;
-  ColorGradingTransfer output_transfer;
-  uint lut_size;
-  uint lut_is_3d;
-  float lut_domain_min_r;
-  float lut_domain_min_g;
-  float lut_domain_min_b;
-  float lut_domain_inv_r;
-  float lut_domain_inv_g;
-  float lut_domain_inv_b;
-  float4 lift;
-  float4 gamma;
-  float4 gain;
-  float4 offset;
-  float hue_shift;
-  float vibrance;
-  float mix;
-  float hue_center;
-  float hue_range;
-  float luma_min;
-  float luma_max;
-  ColorGradingGamut input_gamut;
-  ColorGradingGamut output_gamut;
-  uint lut_before_grade;
-};
-
 enum LayerBlendMode : EnumStorage {
   Normal = 1,
   PassThrough = 0,

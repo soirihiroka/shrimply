@@ -54,14 +54,15 @@ wait(300ms)
 
 Укажите `id` отображаемого элемента или группы SVG (без `#`) с помощью `part="needle"`, чтобы отрендерить только это поддерево, и `exclude="needle"`, чтобы отрендерить всё остальное. Оба слоя сохраняют viewBox документа SVG, преобразования предков, маски и области обрезки и вращаются вокруг центра рамки изображения (как в этом [SVG циферблата](../../img/ebi-dial.svg)):
 
-```ebi-demo
+```ebi-demo-open
 let dial = "https://raw.githubusercontent.com/soirihiroka/shrimply/main/docs/source/img/ebi-dial.svg"
 let hand = <Image src={dial} part="needle" width={180pt} rotation={-125deg}
     x_align={Align.Center} y_align={Align.Center}/>
 <Image src={dial} exclude="needle" width={180pt} x_align={Align.Center} y_align={Align.Center}/>
 hand.rotate_to(95deg, duration=1.6s, ease="smootherstep")
-hand.rotate_to(35deg, duration=1s)
-wait(500ms)
+hand.rotate_to(35deg, duration=900ms)
+wait(400ms)
+hand.rotate_to(-125deg, duration=900ms, ease="smootherstep")
 ```
 
 Каждый `<Image>` выбирает не более одного уникального `id` в основном дереве отрисовки (идентификаторы внутри `<defs>`, а также отсутствующие или дублирующиеся ID вызывают ошибку на этапе подготовки).

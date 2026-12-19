@@ -26,6 +26,8 @@ mod braw;
 pub use backend::{DecoderBackend, HardwareDevice};
 #[cfg(not(target_arch = "wasm32"))]
 pub use shrimply_video_codec::{RgbFrameConverter, VideoEncoder, open_video_encoder};
+#[cfg(any(target_os = "linux", windows))]
+pub mod cuda;
 #[cfg(not(target_arch = "wasm32"))]
 mod math;
 #[cfg(not(target_arch = "wasm32"))]

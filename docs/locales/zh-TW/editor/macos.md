@@ -3,10 +3,13 @@
 ## 系統需求
 
 - **作業系統：** macOS 15 或更新版本。
-- **硬體：** Apple Silicon Mac。
-- **套件管理員：** [Homebrew](https://brew.sh)。
+- **硬體：** Apple Silicon 或 Intel Mac。
 
-## 使用 Homebrew 安裝
+## 在 Intel Mac 上安裝
+
+從[發行頁面](https://github.com/soirihiroka/shrimply/releases)下載 `macos-x86_64.zip`，解壓縮後將 App 移至「應用程式」資料夾。
+
+## 使用 Homebrew 安裝 (Apple Silicon)
 
 安裝 Shrimply cask：
 

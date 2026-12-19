@@ -34,6 +34,9 @@ pub fn validate_live_frame(frame: &LiveFrame) -> Result<Option<LiveVideoCodec>, 
     {
         return Err("invalid live video dimensions");
     }
+    if !matches!(frame.rotation_degrees, 0 | 90 | 180 | 270) {
+        return Err("invalid live video rotation");
+    }
     if live_frame_payload_bytes(frame) > MAX_LIVE_FRAME_BYTES {
         return Err("live frame exceeds the maximum size");
     }

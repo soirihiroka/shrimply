@@ -68,11 +68,12 @@ pub use comment::{ClipMarker, CommentColor, CommentItem, CommentTrack};
 pub use conversion::from_shared_document as decode_shared_document;
 pub use generated::VisualSource as VideoItemContent;
 pub use generated::{
-    BlenderItem, BlenderPreviewDownsample, BlenderRenderMethod, DEFAULT_TEXT_FONT_FAMILY,
-    DynamicControl, EbiItem, FontFamily, FontVariation, KritaMode, LayerVisibility,
-    LayeredImageItem, MANIM_ANTI_ALIASING_KEY, ManimItem, ManimParameter, ManimParameterValue,
-    PdfItem, ShapeItem, ShapeKind, ShapeRoundingStrategy, TextDirection, TextFontStyle,
-    TextHorizontalAlign, TextItem, VisualSource,
+    AsciinemaCursorStyle, AsciinemaItem, AsciinemaTheme, BlenderItem, BlenderPreviewDownsample,
+    BlenderRenderMethod, DEFAULT_TEXT_FONT_FAMILY, DynamicControl, EbiItem, FontFamily,
+    FontVariation, KritaMode, LayerVisibility, LayeredImageItem, MANIM_ANTI_ALIASING_KEY,
+    ManimItem, ManimParameter, ManimParameterValue, MotionCanvasItem, PdfItem, ShapeItem,
+    ShapeKind, ShapeRoundingStrategy, TextDirection, TextFontStyle, TextHorizontalAlign, TextItem,
+    VisualSource,
 };
 #[cfg(feature = "editor")]
 pub use gesture::{
@@ -88,6 +89,7 @@ pub use item_address::{
 pub use lifecycle::*;
 pub use live::{
     LiveAutomation, LiveClip, LiveClipPlacement, LiveClipState, LiveDeviceRef, LiveInput,
+    RecordedFrame,
 };
 #[cfg(not(target_arch = "wasm32"))]
 pub use ownership::{
@@ -366,11 +368,8 @@ default_struct! {
         pub end: Time,
         pub time_offset: Time,
         pub source_duration: Time,
-        #[serde(
-            deserialize_with = "deserialize_fraction",
-            serialize_with = "serialize_fraction"
-        )]
-        pub playback_speed: Fraction = default_playback_speed(),
+        #[serde(deserialize_with = "deserialize_timeline_value")]
+        pub playback_speed: PlaybackSpeed = default_playback_speed_timeline(),
         #[serde(
             deserialize_with = "deserialize_fraction",
             serialize_with = "serialize_fraction"
@@ -535,9 +534,9 @@ impl VisualAlphaMask {
 impl_visit_timelines!(VisualModifier, ids: [id], fields: [alpha_mask, effect]);
 impl_visit_timelines!(
     VisualItem,
-    fields: [transform, compositing, visibility, sample_method, modifiers, default_transform, content]
+    fields: [playback_speed, transform, compositing, visibility, sample_method, modifiers, default_transform, content]
 );
-impl_visit_timelines!(AudioItem, fields: [source, modifiers]);
+impl_visit_timelines!(AudioItem, fields: [playback_speed, source, modifiers]);
 
 impl VisitTimelines for AudioSource {
     fn visit_timelines<'a, V: TimelineVisitor<'a>>(&'a self, v: &mut V) {
@@ -647,11 +646,8 @@ default_struct! {
         pub end: Time,
         pub time_offset: Time,
         pub source_duration: Time,
-        #[serde(
-            deserialize_with = "deserialize_fraction",
-            serialize_with = "serialize_fraction"
-        )]
-        pub playback_speed: Fraction = default_playback_speed(),
+        #[serde(deserialize_with = "deserialize_timeline_value")]
+        pub playback_speed: PlaybackSpeed = default_playback_speed_timeline(),
         pub repeat_strategy: RepeatStrategy,
         pub speed_method: AudioSpeedMethod,
         pub enabled: bool = true,
@@ -763,10 +759,15 @@ macro_rules! audio_builder_setters {
 
 impl AudioItemBuilder {
     audio_builder_setters!(
-        id: Uuid, time_offset: Time, source_duration: Time, playback_speed: Fraction,
+        id: Uuid, time_offset: Time, source_duration: Time,
         repeat_strategy: RepeatStrategy, speed_method: AudioSpeedMethod,
         group_id: Option<u64>, source: AudioSource, track_id: u32,
     );
+
+    pub fn playback_speed(mut self, playback_speed: impl Into<PlaybackSpeed>) -> Self {
+        self.item.playback_speed = playback_speed.into();
+        self
+    }
 
     pub fn gain_db(mut self, db: f32) -> Self {
         self.item.gain_mut_or_insert().decibels.base = TimelineBase::Const(db);
@@ -1165,6 +1166,7 @@ impl VideoItem {
         use shrimply_visual_modifiers::VisualKind as VK;
         match self.content {
             VideoItemContent::Svg
+            | VideoItemContent::Asciinema(_)
             | VideoItemContent::Ebi(_)
             | VideoItemContent::Text(_)
             | VideoItemContent::Shape(_)

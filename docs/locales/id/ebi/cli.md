@@ -1,4 +1,4 @@
-# CLI Ebi
+# CLI
 
 [Pemasang CLI desktop](../editor/cli.md) menambahkan `ebi` dan
 `shrimply`. Jalankan alat Ebi secara langsung dengan `ebi` atau melalui `shrimply ebi`.

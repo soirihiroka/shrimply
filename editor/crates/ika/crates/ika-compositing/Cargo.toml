@@ -19,3 +19,7 @@ wgpu = { workspace = true, optional = true }
 [build-dependencies]
 serde_json = { workspace = true, optional = true }
 shrimply-slang-build = { workspace = true, optional = true }
+
+[target.'cfg(any(target_os = "android", target_os = "linux", windows))'.dependencies]
+ash = { version = "0.38", default-features = false }
+wgpu = { workspace = true, optional = true, features = ["vulkan"] }

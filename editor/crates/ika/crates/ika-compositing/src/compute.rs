@@ -10,6 +10,7 @@ pub enum Input {
     Target,
     Scratch,
     Data,
+    Lut,
 }
 
 #[derive(Debug, PartialEq)]
@@ -28,6 +29,7 @@ pub struct Filter {
     pub size: [u32; 2],
     pub input_size: [u32; 2],
     pub lut: Option<std::sync::Arc<crate::CubeLut>>,
+    pub lut_bytes: Vec<u8>,
     pub scratch_words: usize,
     pub passes: Vec<Dispatch>,
 }
@@ -112,6 +114,13 @@ impl Pipeline {
                 luts.push((key, buffer.clone()));
                 Some(buffer)
             }
+        } else if !filter.lut_bytes.is_empty() {
+            Some(buffer_init_bytes(
+                device,
+                "Ika LUTs",
+                &filter.lut_bytes,
+                BufferUsages::STORAGE,
+            ))
         } else {
             None
         };
@@ -134,10 +143,8 @@ impl Pipeline {
                     Input::Target => &*output,
                     Input::Scratch => scratch.as_ref().expect("missing effect scratch"),
                     Input::Affected => affected.as_ref().expect("missing masked layer"),
-                    Input::Data => data
-                        .as_ref()
-                        .or(lut_buffer.as_ref())
-                        .expect("missing effect data"),
+                    Input::Data => data.as_ref().expect("missing effect data"),
+                    Input::Lut => lut_buffer.as_ref().expect("missing effect lut"),
                 };
                 entries.push(bg_buf(step.binding + 1 + i as u32, buffer));
             }

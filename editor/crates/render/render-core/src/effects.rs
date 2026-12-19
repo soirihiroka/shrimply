@@ -166,61 +166,261 @@ impl PackedBytes {
     }
 }
 
-/// Word order follows ColorGradingSettings in ika_types.slang. Reflected
-/// fields account for backend padding before the four-component vectors.
-pub fn grading_settings(e: &crate::ColorGradingSpec) -> Vec<[u8; 4]> {
-    let (lut_size, is_3d, min, inv) = e.lut_layout();
-    let mut words = Vec::new();
-    words.extend(
-        [
-            e.exposure,
-            e.highlight_recovery,
-            e.contrast,
-            e.midpoint,
-            e.highlights,
-            e.shadows,
-            e.saturation,
-            e.lut_intensity,
-        ]
-        .map(f32::to_ne_bytes),
-    );
-    words.extend(e.wb_gains().map(f32::to_ne_bytes));
-    words.extend(
-        [
-            e.input_transfer as u32,
-            e.output_transfer as u32,
-            lut_size,
-            is_3d,
-        ]
-        .map(u32::to_ne_bytes),
-    );
-    for values in [min, inv] {
-        words.extend(values.map(f32::to_ne_bytes));
+/// Single-pixel (non-neighbor) operations fused into one zero-copy 32-bit float
+/// `point_pipeline` GPU dispatch (no intermediate copies, no 8-bit quantization, no
+/// premature `[0, 1]` clipping between consecutive stages).
+#[derive(Clone)]
+pub enum PointOp {
+    Cst(crate::ColorSpaceTransformSpec),
+    ColorGrading(crate::ColorGradingSpec),
+    Lut(crate::LutSpec),
+    Pixel(PixelEffect),
+}
+
+impl PointOp {
+    /// Wrap a [`PixelEffect`] if it only reads pixel `(x, y)` (zero neighbor sampling).
+    pub fn from_pixel(effect: PixelEffect) -> Option<Self> {
+        matches!(
+            effect,
+            PixelEffect::Invert(_)
+                | PixelEffect::Posterize(_)
+                | PixelEffect::ChannelMixer(_)
+                | PixelEffect::ColorCorrection(_)
+                | PixelEffect::ColorizeDuotone(_)
+                | PixelEffect::Threshold(_)
+                | PixelEffect::ChromaKey(_)
+                | PixelEffect::LumaKey { .. }
+                | PixelEffect::Vignette { .. }
+                | PixelEffect::FilmGrain { .. }
+        )
+        .then_some(Self::Pixel(effect))
     }
-    for [r, g, b] in [e.lift, e.gamma, e.gain, e.offset] {
-        words.extend([r, g, b, 0.].map(f32::to_ne_bytes));
+
+    pub fn is_identity(&self) -> bool {
+        match self {
+            Self::Cst(e) => e.is_identity(),
+            Self::ColorGrading(e) => e.is_identity(),
+            Self::Lut(e) => e.is_identity(),
+            Self::Pixel(e) => e.is_identity(),
+        }
     }
-    words.extend(
-        [
-            e.hue_shift,
-            e.vibrance,
-            e.mix,
-            e.hue_center,
-            e.hue_range,
-            e.luma_min,
-            e.luma_max,
-        ]
-        .map(f32::to_ne_bytes),
-    );
-    words.extend(
-        [
-            e.input_gamut as u32,
-            e.output_gamut as u32,
-            u32::from(e.lut_before_grade),
-        ]
-        .map(u32::to_ne_bytes),
-    );
-    words
+}
+
+/// Encoded `point_pipeline` op-word buffer and referenced LUTs in stack order.
+pub struct EncodedPointPipeline {
+    pub op_words: Vec<u32>,
+    pub luts: Vec<std::sync::Arc<crate::CubeLut>>,
+}
+
+const POINT_OP_CST: u32 = 1;
+const POINT_OP_COLOR_GRADING: u32 = 2;
+const POINT_OP_LUT: u32 = 3;
+const POINT_OP_INVERT: u32 = 4;
+const POINT_OP_POSTERIZE: u32 = 5;
+const POINT_OP_CHANNEL_MIXER: u32 = 6;
+const POINT_OP_COLOR_CORRECTION: u32 = 7;
+const POINT_OP_DUOTONE: u32 = 8;
+const POINT_OP_THRESHOLD: u32 = 9;
+const POINT_OP_CHROMA_KEY: u32 = 10;
+const POINT_OP_LUMA_KEY: u32 = 11;
+const POINT_OP_VIGNETTE: u32 = 12;
+const POINT_OP_FILM_GRAIN: u32 = 13;
+
+/// Pack a sequence of point-wise operations for the `point_pipeline` Slang kernel.
+/// Returns `None` when every operation in `ops` is an identity no-op.
+pub fn encode_point_pipeline(ops: &[PointOp]) -> Option<EncodedPointPipeline> {
+    let mut words: Vec<u32> = Vec::new();
+    let mut luts: Vec<std::sync::Arc<crate::CubeLut>> = Vec::new();
+    let mut lut_texel_offset: u32 = 0;
+
+    let push_color = |words: &mut Vec<u32>, c: panko::Color<f32>| {
+        words.extend([c.r, c.g, c.b, c.a].map(f32::to_bits));
+    };
+
+    for op in ops {
+        if op.is_identity() {
+            continue;
+        }
+        match op {
+            PointOp::Cst(e) => {
+                words.extend([
+                    POINT_OP_CST,
+                    4,
+                    e.input_transfer as u32,
+                    e.input_gamut as u32,
+                    e.output_transfer as u32,
+                    e.output_gamut as u32,
+                ]);
+            }
+            PointOp::ColorGrading(e) => {
+                let wb = e.wb_gains();
+                words.extend([POINT_OP_COLOR_GRADING, 32]);
+                words.extend(
+                    [
+                        wb[0],
+                        wb[1],
+                        wb[2],
+                        e.exposure,
+                        e.highlight_recovery,
+                        e.contrast,
+                        e.midpoint,
+                        e.highlights,
+                        e.shadows,
+                        e.saturation,
+                        e.hue_shift,
+                        e.vibrance,
+                        e.lift[0],
+                        e.lift[1],
+                        e.lift[2],
+                        e.lift_saturation,
+                        e.gamma[0],
+                        e.gamma[1],
+                        e.gamma[2],
+                        e.gamma_saturation,
+                        e.gain[0],
+                        e.gain[1],
+                        e.gain[2],
+                        e.gain_saturation,
+                        e.offset[0],
+                        e.offset[1],
+                        e.offset[2],
+                        e.mix,
+                        e.hue_center,
+                        e.hue_range,
+                        e.luma_min,
+                        e.luma_max,
+                    ]
+                    .map(f32::to_bits),
+                );
+            }
+            PointOp::Lut(e) => {
+                let Some(lut) = &e.lut else {
+                    continue;
+                };
+                let (lut_size, is_3d, dmin, dinv) = e.lut_layout();
+                let texels = u32::try_from(lut.table.len()).unwrap_or(0);
+                words.extend([
+                    POINT_OP_LUT,
+                    10,
+                    lut_texel_offset,
+                    lut_size,
+                    is_3d,
+                    e.intensity.to_bits(),
+                    dmin[0].to_bits(),
+                    dmin[1].to_bits(),
+                    dmin[2].to_bits(),
+                    dinv[0].to_bits(),
+                    dinv[1].to_bits(),
+                    dinv[2].to_bits(),
+                ]);
+                lut_texel_offset = lut_texel_offset.saturating_add(texels);
+                luts.push(lut.clone());
+            }
+            PointOp::Pixel(effect) => match *effect {
+                PixelEffect::Invert(amount) => {
+                    words.extend([POINT_OP_INVERT, 1, amount.to_bits()]);
+                }
+                PixelEffect::Posterize(levels) => {
+                    words.extend([POINT_OP_POSTERIZE, 1, levels.to_bits()]);
+                }
+                PixelEffect::ChannelMixer(m) => {
+                    words.extend([POINT_OP_CHANNEL_MIXER, 9]);
+                    words.extend(m.to_cols_array().map(f32::to_bits));
+                }
+                PixelEffect::ColorCorrection(c) => {
+                    words.extend([POINT_OP_COLOR_CORRECTION, 9]);
+                    words.extend(
+                        [
+                            c.brightness,
+                            c.contrast,
+                            c.saturation,
+                            c.hue_turns,
+                            c.exposure,
+                            c.temperature,
+                            c.tint,
+                            c.gamma,
+                            c.value,
+                        ]
+                        .map(f32::to_bits),
+                    );
+                }
+                PixelEffect::ColorizeDuotone(d) => {
+                    words.extend([POINT_OP_DUOTONE, 8]);
+                    push_color(&mut words, d.shadow);
+                    push_color(&mut words, d.highlight);
+                }
+                PixelEffect::Threshold(t) => {
+                    words.extend([POINT_OP_THRESHOLD, 9, t.threshold.to_bits()]);
+                    push_color(&mut words, t.low);
+                    push_color(&mut words, t.high);
+                }
+                PixelEffect::ChromaKey(k) => {
+                    words.extend([POINT_OP_CHROMA_KEY, 7]);
+                    push_color(&mut words, k.key);
+                    words.extend([k.similarity, k.softness, k.spill].map(f32::to_bits));
+                }
+                PixelEffect::LumaKey {
+                    threshold,
+                    softness,
+                    invert,
+                } => {
+                    words.extend([
+                        POINT_OP_LUMA_KEY,
+                        3,
+                        threshold.to_bits(),
+                        softness.to_bits(),
+                        u32::from(invert),
+                    ]);
+                }
+                PixelEffect::Vignette {
+                    amount,
+                    midpoint,
+                    softness,
+                } => {
+                    words.extend([
+                        POINT_OP_VIGNETTE,
+                        3,
+                        amount.to_bits(),
+                        midpoint.to_bits(),
+                        softness.to_bits(),
+                    ]);
+                }
+                PixelEffect::FilmGrain {
+                    amount,
+                    size,
+                    colored,
+                    seed,
+                } => {
+                    words.extend([
+                        POINT_OP_FILM_GRAIN,
+                        4,
+                        amount.to_bits(),
+                        size.to_bits(),
+                        colored.to_bits(),
+                        seed.to_bits(),
+                    ]);
+                }
+                _ => {}
+            },
+        }
+    }
+
+    (!words.is_empty()).then_some(EncodedPointPipeline {
+        op_words: words,
+        luts,
+    })
+}
+
+/// Concatenate multiple LUTs into one tightly packed `float4` buffer (or 16 zero bytes if empty).
+pub fn pack_luts_bytes(luts: &[std::sync::Arc<crate::CubeLut>]) -> Vec<u8> {
+    if luts.is_empty() {
+        return vec![0; 16];
+    }
+    let mut out = Vec::new();
+    for lut in luts {
+        out.extend_from_slice(&lut.pack_rgba32f_bytes());
+    }
+    out
 }
 
 pub enum Value {

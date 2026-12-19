@@ -4,6 +4,8 @@
 #[cfg(feature = "lsp")]
 #[path = "demo/code.rs"]
 mod code;
+#[path = "demo/grading.rs"]
+mod grading;
 #[path = "demo/settings.rs"]
 mod settings;
 #[path = "demo/touch.rs"]
@@ -83,6 +85,7 @@ enum Section {
     Dividers,
     Buttons,
     Controls,
+    ColorGrading,
     Forms,
     Overlays,
     Layouts,
@@ -97,6 +100,7 @@ impl Section {
         Self::Dividers,
         Self::Buttons,
         Self::Controls,
+        Self::ColorGrading,
         Self::Forms,
         Self::Overlays,
         Self::Layouts,
@@ -111,6 +115,7 @@ impl Section {
             Self::Dividers => "Dividers",
             Self::Buttons => "Buttons & Loading",
             Self::Controls => "Controls & Sliders",
+            Self::ColorGrading => "Color Grading",
             Self::Forms => "Forms & Inputs",
             Self::Overlays => "Overlays & Popups",
             Self::Layouts => "Layouts & Lists",
@@ -126,6 +131,7 @@ impl Section {
             Self::Dividers => "sidebar-show-symbolic",
             Self::Buttons => "applications-graphics-symbolic",
             Self::Controls => "sliders-symbolic",
+            Self::ColorGrading => "preferences-color-symbolic",
             Self::Forms => "document-edit-symbolic",
             Self::Overlays => "layers-symbolic",
             Self::Layouts => "view-list-symbolic",
@@ -184,6 +190,7 @@ enum Action {
     SliderMain,
     SliderFine,
     SliderVertical,
+    Grading(grading::GradingDemoAction),
     Segment(u8),
     SpinEdit,
     SpinDec,
@@ -348,6 +355,7 @@ struct DemoState {
     #[cfg(feature = "lsp")]
     code: code::Code,
     navigation: nori_components::PageTransition<PreviousPage>,
+    grading: grading::GradingDemo,
     settings: settings::Settings,
     style: Style,
     dark: bool,
@@ -417,6 +425,7 @@ impl Default for DemoState {
         Self {
             #[cfg(feature = "lsp")]
             code: Default::default(),
+            grading: Default::default(),
             settings: Default::default(),
             navigation: Default::default(),
             style: Style::LiquidGlass,
@@ -598,6 +607,7 @@ impl DemoState {
     fn cancel_pointer(&mut self) {
         self.pointer.pressed = false;
         self.resize = None;
+        self.grading.release();
         if let Some(list) = self.dragged_scrollbar() {
             list.end_drag();
         }
@@ -1077,6 +1087,11 @@ impl DemoState {
                 self.modal.close();
                 self.status = "Applied sheet settings".into();
             }
+            Action::Grading(action) => {
+                if let Some(status) = self.grading.activate(action) {
+                    self.status = status;
+                }
+            }
             Action::CloseOverlay => {
                 self.modal.close();
                 self.dropdown = None;
@@ -1098,6 +1113,9 @@ impl DemoState {
             Action::SliderVertical => self.slider_vertical = value,
             Action::ExpanderSlider => self.expander_slider = value,
             Action::BottomScrub => self.scrub = value,
+            Action::Grading(inner) => {
+                self.grading.apply_slider(inner, value);
+            }
             _ => {}
         }
     }
@@ -1325,6 +1343,7 @@ impl DemoState {
                                             view,
                                             scroll,
                                             &mut self.card_list,
+                                            &mut self.grading,
                                             section,
                                             style,
                                             dark,
@@ -2082,6 +2101,7 @@ fn draw_scroll_content(
     view: ScrollView,
     scroll: &mut VirtualList,
     card_list: &mut RecycledList<Action, (usize, bool)>,
+    grading: &mut grading::GradingDemo,
     section: Section,
     style: Style,
     dark: bool,
@@ -2122,6 +2142,10 @@ fn draw_scroll_content(
     let show_controls = section.includes(Section::Controls)
         && matches(
             "controls switches toggle slider scale vertical checkbox radio segment tabs snap loop lock",
+        );
+    let show_grading = section.includes(Section::ColorGrading)
+        && matches(
+            "color grading wheels lift gamma gain offset kelvin temperature tint exposure contrast midpoint highlights shadows saturation vibrance hue shift qualifier luma mix preset",
         );
     let show_forms = section.includes(Section::Forms)
         && matches(
@@ -2242,6 +2266,14 @@ fn draw_scroll_content(
     let controls = layout(
         show_controls,
         24.0 + controls_h + 14.0 + 146.0 + 14.0 + toggle_height + 12.0 + choices_height,
+    );
+    let grading_range = layout(
+        show_grading,
+        if show_grading {
+            grading.height(&ui.theme, &mut ui.controls.animating, content_width)
+        } else {
+            0.0
+        },
     );
     let forms = layout(show_forms, 24.0 + form_h + 14.0 + expander_h);
     let overlays = layout(show_overlays, 24.0 + overlay_h);
@@ -2583,6 +2615,11 @@ fn draw_scroll_content(
         }
 
         // 5. Form Rows, Inputs & Expander
+        // Color Grading Component
+        if let Some(y) = visible(grading_range) {
+            grading.draw(ui, x0, y, content_width);
+        }
+
         // Keep an active editor mounted when scrolling takes it off screen.
         let editing = show_forms && matches!(ui.controls.focused(), Some(Action::ProjectInput | Action::PropertyName));
         if let Some(mut y) = editing.then_some(origin + forms.start).or_else(|| visible(forms)) {
@@ -2901,6 +2938,12 @@ impl App {
                     geom.content,
                     geom.transform.inverse().transform_point2(point),
                 );
+            } else if let Action::Grading(inner) = action
+                && self
+                    .state
+                    .grading
+                    .drag(inner, point, self.modifiers.shift_key())
+            {
             } else if let Some(value) = self.state.controls.drag_slider(point, false, 0.1) {
                 self.state.apply_slider(action, value);
             }
@@ -2988,11 +3031,22 @@ impl App {
                         entry.press(geom.content, local, 1, self.modifiers.shift_key());
                     }
                     self.state.controls.focus(Some(action));
+                } else if let Action::Grading(inner) = action
+                    && self.state.grading.press(
+                        inner,
+                        point,
+                        self.modifiers.shift_key(),
+                        &mut self.state.status,
+                    )
+                {
                 } else if let Some(value) = self.state.controls.drag_slider(point, false, 0.1) {
                     self.state.apply_slider(action, value);
                 }
-            } else if !pressed && let Some(entry) = self.state.active_text_entry() {
-                entry.release();
+            } else if !pressed {
+                self.state.grading.release();
+                if let Some(entry) = self.state.active_text_entry() {
+                    entry.release();
+                }
             }
             self.handle_dispatch(dispatch);
         }
@@ -3307,6 +3361,12 @@ impl ApplicationHandler<HostEvent> for App {
                         }
                         return;
                     }
+                    if self.state.grading.state.picking_white_balance {
+                        self.state.grading.state.picking_white_balance = false;
+                        self.state.status = "White Balance Picker · Cancelled".into();
+                        self.request_redraw();
+                        return;
+                    }
                     if glass_search && !self.state.search.text().is_empty() {
                         self.state.activate(Action::ClearSearch);
                     }
@@ -3467,6 +3527,28 @@ impl ApplicationHandler<HostEvent> for App {
                     if edited {
                         self.state.text_changed(action);
                     }
+                    self.request_redraw();
+                } else if self.state.dropdown.is_none()
+                    && let Some(Action::Grading(inner)) = focused
+                    && match event.logical_key {
+                        Key::Named(NamedKey::ArrowLeft) => {
+                            self.state.grading.arrow_key(inner, -1.0, 0.0, shift)
+                        }
+                        Key::Named(NamedKey::ArrowRight) => {
+                            self.state.grading.arrow_key(inner, 1.0, 0.0, shift)
+                        }
+                        Key::Named(NamedKey::ArrowUp) => {
+                            self.state.grading.arrow_key(inner, 0.0, -1.0, shift)
+                        }
+                        Key::Named(NamedKey::ArrowDown) => {
+                            self.state.grading.arrow_key(inner, 0.0, 1.0, shift)
+                        }
+                        Key::Named(NamedKey::Backspace | NamedKey::Delete) => {
+                            self.state.grading.reset_focused(inner)
+                        }
+                        _ => false,
+                    }
+                {
                     self.request_redraw();
                 } else if self.state.dropdown.is_none()
                     && matches!(
@@ -3655,6 +3737,7 @@ fn main() {
             "settings" => Section::Settings,
             "buttons" => Section::Buttons,
             "controls" => Section::Controls,
+            "color-grading" | "grading" => Section::ColorGrading,
             "forms" => Section::Forms,
             "overlays" => Section::Overlays,
             "layouts" => Section::Layouts,

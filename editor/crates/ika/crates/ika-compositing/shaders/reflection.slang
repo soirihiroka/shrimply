@@ -7,7 +7,6 @@ import abi;
     uniform ChannelMixerParams channel_mixer,
     uniform ChromaticAberrationParams chromatic_aberration,
     uniform ColorCorrectionParams color_correction,
-    uniform ColorGradingSettings color_grading,
     uniform ColorizeDuotoneParams colorize_duotone,
     uniform RadialBlurParams radial_blur, uniform ZoomBlurParams zoom_blur,
     uniform DitheringParams dithering, uniform DropShadowParams drop_shadow,

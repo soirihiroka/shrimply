@@ -32,3 +32,25 @@ wgpu.workspace = true
 
 [build-dependencies]
 shrimply-slang-build.workspace = true
+
+[target.'cfg(any(target_os = "android", target_os = "linux", windows))'.dependencies]
+ash = { version = "0.38", default-features = false }
+wgpu = { workspace = true, features = ["vulkan"] }
+
+[target.'cfg(target_os = "android")'.dependencies]
+ndk = { version = "0.9", default-features = false, features = ["api-level-26", "api-level-31"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+libc.workspace = true
+libloading.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2.workspace = true
+objc2-core-video = { workspace = true, features = ["CVBuffer", "CVImageBuffer", "CVPixelBuffer", "CVPixelBufferIOSurface", "objc2-io-surface"] }
+objc2-io-surface = { version = "0.3", default-features = false, features = ["IOSurfaceRef", "objc2-core-foundation"] }
+objc2-metal = { version = "0.3", default-features = false, features = ["MTLAllocation", "MTLDevice", "MTLPixelFormat", "MTLResource", "MTLTexture", "MTLTypes", "objc2-io-surface"] }
+wgpu = { workspace = true, features = ["metal"] }
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", default-features = false, features = ["Win32_Foundation", "Win32_Graphics_Direct3D11", "Win32_Graphics_Direct3D12", "Win32_Graphics_Dxgi", "Win32_Graphics_Dxgi_Common", "Win32_Security"] }
+wgpu = { workspace = true, features = ["dx12"] }

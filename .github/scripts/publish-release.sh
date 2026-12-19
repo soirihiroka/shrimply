@@ -12,10 +12,16 @@ if [[ -z "${channel}" ]]; then
   esac
 fi
 
+short_sha="${GITHUB_SHA:0:12}"
+release_date="$(TZ=UTC git show -s --format=%cd --date='format-local:%Y-%m-%d %H:%M:%S UTC' "${GITHUB_SHA}")"
+version="$(python3 -c 'import sys, tomllib; print(tomllib.load(open(sys.argv[1], "rb"))["workspace"]["package"]["version"])' "${GITHUB_WORKSPACE}/Cargo.toml")"
+
 case "${channel}" in
   tumbleweed)
     branch=main
     label="Shrimply Tumbleweed"
+    tag="${channel}-${version}"
+    title="${label} ${version}"
     prefix="shrimply"
     winget_id="Soirihiroka.Shrimply.Tumbleweed"
     macos_app="Shrimply.app"
@@ -26,6 +32,9 @@ case "${channel}" in
   dev)
     branch=dev
     label="Shrimply Dev"
+    timestamp="$(TZ=UTC git show -s --format=%cd --date=format-local:%Y%m%dT%H%M%SZ "${GITHUB_SHA}")"
+    tag="${channel}-${timestamp}-${version}-${short_sha}"
+    title="${label} ${release_date} (${short_sha})"
     prefix="shrimply-dev"
     winget_id="Soirihiroka.Shrimply.Dev"
     macos_app="Shrimply Dev.app"
@@ -39,11 +48,6 @@ case "${channel}" in
     ;;
 esac
 
-short_sha="${GITHUB_SHA:0:12}"
-timestamp="$(TZ=UTC git show -s --format=%cd --date=format-local:%Y%m%dT%H%M%SZ "${GITHUB_SHA}")"
-release_date="$(TZ=UTC git show -s --format=%cd --date='format-local:%Y-%m-%d %H:%M:%S UTC' "${GITHUB_SHA}")"
-version="$(python3 -c 'import sys, tomllib; print(tomllib.load(open(sys.argv[1], "rb"))["workspace"]["package"]["version"])' "${GITHUB_WORKSPACE}/Cargo.toml")"
-tag="${channel}-${timestamp}-${version}-${short_sha}"
 release_api="repos/${GITHUB_REPOSITORY}/releases/tags/${tag}"
 if ! gh api "${release_api}" >/dev/null 2>&1; then
   latest="$(gh api "repos/${GITHUB_REPOSITORY}/git/ref/heads/${branch}" --jq '.object.sha')"
@@ -63,7 +67,7 @@ Automated ${label} build of commit [\`${short_sha}\`](${GITHUB_SERVER_URL}/${GIT
 Platform assets are added as their builds finish. GitHub displays the SHA-256 checksum beside each download.
 
 - **Windows x86-64:** [Install with WinGet](https://github.com/soirihiroka/shrimply-winget#install) (\`${winget_id}\`). To run this build directly, extract \`${prefix}-windows-x86_64.zip\` and run \`shrimply.exe\`.
-- **macOS Apple Silicon:** Unzip \`${prefix}-macos-arm64.zip\` and move \`${macos_app}\` to Applications. It is ad-hoc signed.
+- **macOS:** Unzip \`${prefix}-macos-arm64.zip\` (Apple Silicon) or \`${prefix}-macos-x86_64.zip\` (Intel) and move \`${macos_app}\` to Applications. It is ad-hoc signed.
 - **Android ARM64:** Unzip \`${prefix}-android-arm64.zip\` and install the enclosed APK or [use Obtainium](${docs_url}/docs/editor/android).
 - **Linux Flatpak:** [Install ${label} with updates](https://soirihiroka.github.io/shrimply/${flatpak_ref}) or download the bundle and run \`flatpak install --user ./${prefix}-x86_64.flatpak\`.
 EOF
@@ -72,7 +76,7 @@ EOF
   [[ -z "${existing}" || "${existing}" == "${GITHUB_SHA}" ]]
   if ! gh release create "${tag}" \
     --target "${GITHUB_SHA}" \
-    --title "${label} ${release_date} (${short_sha})" \
+    --title "${title}" \
     --notes-file "${release_notes}" \
     "${release_flags[@]}"; then
     gh api "${release_api}" >/dev/null

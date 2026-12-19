@@ -3,10 +3,13 @@
 ## Gereksinimler
 
 - **İşletim Sistemi:** macOS 15 veya üzeri.
-- **Donanım:** Apple Silicon Mac.
-- **Paket yöneticisi:** [Homebrew](https://brew.sh).
+- **Donanım:** Apple Silicon veya Intel Mac.
 
-## Homebrew ile kurulum
+## Intel Mac’e kurulum
+
+[Sürümler](https://github.com/soirihiroka/shrimply/releases) sayfasından `macos-x86_64.zip` arşivini indirin, arşivi açın ve uygulamayı Uygulamalar klasörüne taşıyın.
+
+## Homebrew ile kurulum (Apple Silicon)
 
 Shrimply cask'ini kurun:
 

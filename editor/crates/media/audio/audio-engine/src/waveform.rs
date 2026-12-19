@@ -123,7 +123,7 @@ impl Clip {
                 item.end.saturating_sub(item.start),
                 item.time_offset,
                 item.source_duration,
-                item.playback_speed.to_string(),
+                &item.playback_speed,
                 item.repeat_strategy,
                 item.speed_method,
                 generator,
@@ -291,7 +291,7 @@ impl Waveform {
     /// A whole source with no time remapping uses its existing bins directly.
     pub fn unmodified(&self, item: &AudioItem, track_gain_db: f32, length: usize) -> bool {
         item.time_offset == panko_core::Time::ZERO
-            && item.playback_speed == shrimply_project_document::project::default_playback_speed()
+            && shrimply_project_document::project::playback_speed_is_default(&item.playback_speed)
             && self.peaks.len() == length
             && item.transitions.intro.is_none()
             && item.transitions.outro.is_none()

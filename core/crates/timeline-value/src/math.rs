@@ -8,9 +8,9 @@ use panko_core::Fraction;
 use unicode_segmentation::UnicodeSegmentation;
 
 use crate::{
-    TextInterpolation, Time, TimelineCurveKeyframe, TimelineKeyframe, TimelineScalar,
-    TimelineTextKeyframe, TimelineValueType, TimelineVector, fraction_denominator,
-    fraction_numerator,
+    Interpolation, TextInterpolation, Time, TimelineCurveKeyframe, TimelineFraction,
+    TimelineKeyframe, TimelineScalar, TimelineTextKeyframe, TimelineValueType, TimelineVector,
+    fraction_denominator, fraction_numerator,
 };
 
 pub(crate) fn scalar_value_at<T: TimelineScalar>(
@@ -24,6 +24,30 @@ pub(crate) fn scalar_value_at<T: TimelineScalar>(
     let right_value = right.value.to_f64();
     let progress = left.interpolation_to_next.value(progress);
     T::from_f64(left_value + (right_value - left_value) * progress)
+}
+
+pub(crate) fn fraction_value_at(
+    keyframes: &[TimelineCurveKeyframe<TimelineFraction>],
+    time: Time,
+) -> TimelineFraction {
+    let Some((left, right, progress)) = keyframe_segment::<TimelineFraction>(keyframes, time)
+    else {
+        return endpoint_value::<TimelineFraction>(keyframes, time);
+    };
+    if left.value == right.value || progress <= 0.0 {
+        return left.value;
+    }
+    if progress >= 1.0 {
+        return right.value;
+    }
+    match left.interpolation_to_next {
+        Interpolation::Jump => left.value,
+        Interpolation::Instant => right.value,
+        interp => {
+            let l = left.value.to_f64();
+            TimelineFraction::from_f64(l + (right.value.to_f64() - l) * interp.value(progress))
+        }
+    }
 }
 
 pub fn vector_value_at<T: TimelineVector>(keyframes: &[TimelineCurveKeyframe<T>], time: Time) -> T {

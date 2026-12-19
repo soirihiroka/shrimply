@@ -848,7 +848,9 @@ pub(crate) fn set_properties(
         _ => return Err("one or more properties do not apply to this clip kind".into()),
     };
     if let Some(speed) = speed {
-        *playback_speed = speed;
+        playback_speed.set_const(shrimply_property_model::timeline_value::TimelineFraction(
+            speed,
+        ));
     }
     if let Some(repeat) = request.repeat_strategy {
         *repeat_strategy = repeat;

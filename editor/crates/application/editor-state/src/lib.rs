@@ -13,7 +13,8 @@ pub mod manim_status {
         player: &crate::player_state::SharedPlayerState,
         update: Update,
     ) {
-        if let Some(result) = shrimply_manim_state::apply(&mut project.borrow_mut(), update) {
+        let result = shrimply_manim_state::apply(&mut project.borrow_mut(), update);
+        if let Some(result) = result {
             crate::player_state::refresh_project(
                 player,
                 crate::player_state::ProjectChange {

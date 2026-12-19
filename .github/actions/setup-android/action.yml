@@ -69,7 +69,7 @@ runs:
     - name: Read pinned media library commits
       id: ffmpeg
       shell: bash
-      run: echo "revision=$(git ls-files -s external/{ffmpeg,ogg,vorbis,opus,libvpx,x264,x265} | git hash-object --stdin)" >> "${GITHUB_OUTPUT}"
+      run: echo "revision=$(git ls-files -s external/{ffmpeg,vorbis,opus,libvpx,x264,x265} | git hash-object --stdin)" >> "${GITHUB_OUTPUT}"
 
     - name: Restore Android native dependencies
       id: android-native-cache
@@ -80,7 +80,7 @@ runs:
         paths: |
           target/android-native/arm64-v8a/release/install
           target/android-native/arm64-v8a/release/*.sha256
-        key: android-native-v4-${{ runner.os }}-arm64-v8a-release-${{ env.ANDROID_NDK_VERSION }}-${{ steps.ffmpeg.outputs.revision }}-${{ hashFiles('Cargo.lock', 'Makefile', 'packaging/android-*.py', 'packaging/native_sources.py', 'packaging/*.patch') }}
+        key: android-native-v4-${{ runner.os }}-arm64-v8a-release-${{ env.ANDROID_NDK_VERSION }}-${{ steps.ffmpeg.outputs.revision }}-${{ hashFiles('Cargo.lock', 'Makefile', 'rust-toolchain.toml', 'packaging/android-*.py', 'packaging/native_sources.py', 'packaging/*.patch', 'vendor/ogg/**') }}
         restore-prefix: android-native-v4-${{ runner.os }}-arm64-v8a-release-${{ env.ANDROID_NDK_VERSION }}-
 
     - name: Build Android native dependencies

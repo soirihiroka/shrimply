@@ -18,6 +18,8 @@ pub(crate) fn register(output: &mut Vec<Builtin>) {
             -> Type::Element, image, r#"Render an image or texture. Use fit="cover" for a centered crop. For SVG images, use part or exclude with a single node id, preserving the original frame."#;
         source "Video"("src": Type::String, ..base(), ?"fit": fit(), ?"offset": Type::duration(), ?"rate": Type::number(), ?"loop": Type::Bool)
             -> Type::Element, image, "Play a seekable video on the scene timeline. Offset is the starting source time, rate defaults to 1, and loop defaults to false.";
+        source "Asciinema"("src": Type::String, ..base(), ?"theme": Type::string_choices(ika::asciinema::ThemePreset::ALL.iter().map(|t| t.as_str())), ?"font": Type::Font, ?"font_size": Type::number(), ?"line_height": Type::number(), ?"padding": Type::number(), ?"cursor": Type::Bool, ?"cursor_style": Type::string_choices(ika::asciinema::CursorStyle::ALL.iter().map(|s| s.as_str())), ?"cursor_blink": Type::Bool, ?"fit": fit(), ?"offset": Type::duration(), ?"rate": Type::number(), ?"loop": Type::Bool)
+            -> Type::Element, image, "Play an asciinema (.cast) terminal recording on the scene timeline. Offset is the starting source time, rate defaults to 1, and loop defaults to false.";
         pure "Icon"("name": Type::String, ..base(), ?"set": Type::string_choices(media::IconSet::NAMES), ?"variant": Type::String)
             -> Type::Element, icon, concat!(
                 "Draw a bundled Adwaita, Fluent UI System, or Material Symbols icon with a color or gradient fill. ",
@@ -37,10 +39,10 @@ pub(crate) fn resource(path: &str, asset: Arc<media::Asset>) -> Result<Value, St
     );
     let [width, height] = math::media::intrinsic_size([asset.width, asset.height])?;
     native::make_element_with_geometry(
-        if asset.kind == media::Kind::Video {
-            "Video"
-        } else {
-            "Image"
+        match asset.kind {
+            media::Kind::Video => "Video",
+            media::Kind::Asciinema => "Asciinema",
+            _ => "Image",
         },
         &args,
         Geometry::Media {

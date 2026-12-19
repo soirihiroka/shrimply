@@ -296,7 +296,7 @@ impl SequenceTimeline {
             return false;
         };
         macro_rules! roll_cut {
-            ($items:expr, $fit:expr, $on_roll:expr) => {{
+            ($items:expr, $fit:expr, $kf_origin:expr, $on_roll:expr) => {{
                 let Some((out_item, in_item)) = adjacent_pair_mut(&mut $items, out_id, in_id)
                 else {
                     return false;
@@ -311,13 +311,15 @@ impl SequenceTimeline {
                 {
                     return false;
                 }
-                $on_roll(&mut *in_item);
+                let kf_origin = ($kf_origin)(&*in_item);
                 in_item.time_offset = shifted_media_source_offset(
                     in_item.time_offset,
                     in_item.start,
                     cut,
-                    in_item.playback_speed,
+                    kf_origin,
+                    &in_item.playback_speed,
                 );
+                $on_roll(&mut *in_item);
                 out_item.end = cut;
                 in_item.start = cut;
                 $fit(out_item);
@@ -329,6 +331,7 @@ impl SequenceTimeline {
             TrackMut::Video(t) => roll_cut!(
                 t.items,
                 fit_visual_transitions,
+                |inc: &crate::project::VideoItem| inc.animation_time_offset,
                 |inc: &mut crate::project::VideoItem| {
                     inc.animation_time_offset = Time {
                         seconds: inc.animation_time_offset.seconds + cut.seconds
@@ -336,7 +339,17 @@ impl SequenceTimeline {
                     };
                 }
             ),
-            TrackMut::Audio(t) => roll_cut!(t.items, fit_audio_transitions, |_| {}),
+            TrackMut::Audio(t) => roll_cut!(
+                t.items,
+                fit_audio_transitions,
+                |_: &crate::project::AudioItem| Time::ZERO,
+                |inc: &mut crate::project::AudioItem| {
+                    crate::project::shift_playback_speed_keyframes(
+                        &mut inc.playback_speed,
+                        inc.start.signed_sub(cut),
+                    );
+                }
+            ),
             _ => false,
         }
     }

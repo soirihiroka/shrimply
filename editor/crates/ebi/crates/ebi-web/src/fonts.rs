@@ -14,7 +14,7 @@ use std::{
 use wasm_bindgen::{JsCast, JsError, JsValue};
 use wasm_bindgen_futures::{JsFuture, future_to_promise};
 use web_sys::{
-    FontFace, Headers, ReadableStreamDefaultReader, Request, RequestCache, RequestInit,
+    Blob, FontFace, Headers, ReadableStreamDefaultReader, Request, RequestCache, RequestInit,
     RequestRedirect, Response, ResponseInit, Window,
 };
 
@@ -73,8 +73,29 @@ impl WebSources {
         std::mem::take(self.missing_video.get_mut())
     }
 
+    pub fn invalidate_local(&mut self, path: &str) {
+        self.video.get_mut().remove(&path.to_owned());
+    }
+
+    pub fn clear_local(&mut self) {
+        let keys: Vec<String> = self.local.files.keys().cloned().collect();
+        self.local.files.clear();
+        let video = self.video.get_mut();
+        for key in keys {
+            video.remove(&key);
+        }
+    }
+
     pub async fn probe_video(&mut self, path: String) -> Result<(), JsError> {
-        let source = ika::video::Source::probe(JsValue::from_str(&path))
+        let input = if let Some(bytes) = self.local.files.get(&path) {
+            let parts = Array::of1(&Uint8Array::from(bytes.as_slice()));
+            Blob::new_with_u8_array_sequence(&parts)
+                .map_err(|e| js_error(&format!("video '{path}'"), e))?
+                .into()
+        } else {
+            JsValue::from_str(&path)
+        };
+        let source = ika::video::Source::probe(input)
             .await
             .map_err(|e| JsError::new(&format!("video '{path}': {e}")))?;
         let retained = path.len() + std::mem::size_of::<ika::video::Source>();
@@ -123,7 +144,7 @@ impl Sources for WebSources {
         if let Some(source) = self.video.borrow_mut().get(&path.to_owned()) {
             return Ok(source.as_ref().clone());
         }
-        if is_remote(path) {
+        if is_remote(path) || self.local.files.contains_key(path) {
             self.missing_video.borrow_mut().insert(path.into());
         }
         Err(format!("seekable video '{path}' has not been loaded"))

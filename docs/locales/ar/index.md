@@ -3,7 +3,7 @@
 ## المحرر
 
 <span id="run-shrimply"></span><span id="create-a-project"></span><span id="open-a-project"></span>
-- [التثبيت](editor/install.md): التثبيت عبر Flatpak على [Linux](editor/linux.md)، أو Homebrew على [macOS](editor/macos.md)، أو WinGet على [Windows](editor/windows.md)، أو Obtainium على [Android](editor/android.md)، أو تشغيل إصدار [الويب](editor/web.md) على [shrimply.pages.dev/editor](https://shrimply.pages.dev/editor/).
+- [التثبيت](editor/install.md): التثبيت عبر Flatpak على [Linux](editor/linux.md)، أو Homebrew على [macOS](editor/macos.md)، أو WinGet على [Windows](editor/windows.md)، أو Obtainium على [Android](editor/android.md)، أو تجربة إصدار [الويب](editor/web.md) التجريبي على [shrimply.pages.dev/editor](https://shrimply.pages.dev/editor/) (غير موصى به للعمل الفعلي).
 - [مساحة العمل](editor/index.md): المعاينة، والفاحص، وحاوية الوسائط، ونطاقات المراقبة المتكيفة مع السياق، ومراقبة مستويات الصوت.
 - [الوسائط](editor/media.md): الصيغ المدعومة، وإعادة التغليف لصيغ MKV/WebM، ومقاطع Krita وEbi والمقاطع ثلاثية الأبعاد، والترجمات النصية.
 - <span id="build-a-timeline"></span>[الخط الزمني](editor/timeline.md): المسارات، وشريط الأدوات، وأوضاع السحب، والمحاذاة على الإيقاع، والتسجيل، وإعدادات الاختصارات المسبقة.

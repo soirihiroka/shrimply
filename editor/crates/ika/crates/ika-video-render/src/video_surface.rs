@@ -1,24 +1,114 @@
-use crate::{Buffer, Renderer, Submission, device::checked_rgba_bytes};
+use crate::{Buffer, Renderer, Submission, SubmissionState, device::checked_rgba_bytes};
 use ffmpeg_next::{self as ffmpeg, format::Pixel, sys};
 use ika_compositing::wgpu_util;
-use shrimply_visual_frame::{VideoFrame, math::video_color};
-use std::borrow::Cow;
+use shrimply_visual_frame::{
+    VideoFrame,
+    math::{VideoColor, video_color},
+};
+use std::{borrow::Cow, sync::Arc};
 
-pub fn decoder_backend(
-    _parameters: Option<&ffmpeg::codec::Parameters>,
-) -> Result<ika_video::DecoderBackend, String> {
-    Ok(ika_video::DecoderBackend::Software)
+pub(crate) struct Nv12TextureInput<'a> {
+    pub(crate) y_view: &'a wgpu::TextureView,
+    pub(crate) uv_view: &'a wgpu::TextureView,
+    pub(crate) uv_size: [u32; 2],
+    pub(crate) crop_origin: [u32; 2],
+    pub(crate) width: u32,
+    pub(crate) height: u32,
+    pub(crate) color: VideoColor,
+    pub(crate) p010: bool,
 }
 
-fn yuv_layout(width: u32, height: u32, is_10bit: bool) -> (usize, usize, usize, usize) {
+pub(crate) struct Nv12UploadTextures {
+    size: [u32; 2],
+    y_texture: wgpu::Texture,
+    y_view: wgpu::TextureView,
+    uv_texture: wgpu::Texture,
+    uv_view: wgpu::TextureView,
+}
+
+fn yuv_layout(width: u32, height: u32, is_10bit: bool) -> (usize, usize, usize) {
     let bpp = if is_10bit { 2 } else { 1 };
     let y_pitch = (width as usize * bpp).next_multiple_of(4);
     let uv_pitch = (width.div_ceil(2) as usize * 2 * bpp).next_multiple_of(4);
     let uv_h = height.div_ceil(2) as usize;
-    (bpp, y_pitch, uv_pitch, uv_h)
+    (y_pitch, uv_pitch, uv_h)
+}
+
+fn surface_format(frame: &ffmpeg::frame::Video) -> Option<Pixel> {
+    let ctx = unsafe { (*frame.as_ptr()).hw_frames_ctx.as_ref()? };
+    Some(Pixel::from(unsafe {
+        (*ctx.data.cast::<sys::AVHWFramesContext>()).sw_format
+    }))
 }
 
 impl Renderer {
+    fn video_planes(
+        &mut self,
+        source: &VideoFrame,
+        (y_pitch, uv_pitch, uv_h): (usize, usize, usize),
+        format: Pixel,
+    ) -> Result<(Buffer, Buffer), String> {
+        let frame = source.native();
+        let width = frame.width() as usize;
+        let height = frame.height() as usize;
+        #[cfg(any(target_os = "linux", windows))]
+        {
+            let y_len = y_pitch * height;
+            let uv_len = uv_pitch * uv_h;
+            if let Some(shared) =
+                self.cuda_input
+                    .prepare(&self.device.device, frame, (y_len + uv_len) as u64)
+            {
+                self.cuda_input.read_decoder(frame, [y_pitch, uv_pitch])?;
+                let y = self.allocate(y_len)?;
+                let uv = self.allocate(uv_len)?;
+                let mut encoder =
+                    self.device
+                        .device
+                        .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                            label: Some("Ika CUDA import"),
+                        });
+                encoder.copy_buffer_to_buffer(&shared, 0, y.raw(), 0, y_len as u64);
+                encoder.copy_buffer_to_buffer(&shared, y_len as u64, uv.raw(), 0, uv_len as u64);
+                self.cuda_input.submit(&self.device.queue, encoder)?;
+                shrimply_profiling::increment("Video transfer / CUDA to Vulkan");
+                return Ok((y, uv));
+            }
+        }
+        let downloaded = source.download()?;
+        let frame = downloaded.as_ref().unwrap_or(frame);
+        if frame.format() != format {
+            return Err(format!(
+                "Expected {format:?} video planes, received {:?}",
+                frame.format()
+            ));
+        }
+        let sample_bytes = if format == Pixel::P010LE { 2 } else { 1 };
+        let y_bytes = plane_bytes(frame, 0, width * sample_bytes, height, y_pitch)?;
+        if format == Pixel::YUV420P {
+            // Store U and V consecutively so the same shader can sample planar
+            // and interleaved input without a CPU conversion or a third binding.
+            let plane_len = uv_pitch * uv_h;
+            let uv = self.allocate(2 * plane_len)?;
+            for (offset, index) in [(0, 1), (plane_len, 2)] {
+                let bytes = plane_bytes(frame, index, width.div_ceil(2), uv_h, uv_pitch)?;
+                self.device
+                    .queue
+                    .write_buffer(uv.raw(), offset as u64, &bytes);
+            }
+            shrimply_profiling::increment("Video transfer / Planar YUV420P upload");
+            return Ok((self.upload(&y_bytes)?, uv));
+        }
+        let uv_bytes = plane_bytes(
+            frame,
+            1,
+            width.div_ceil(2) * 2 * sample_bytes,
+            uv_h,
+            uv_pitch,
+        )?;
+        Ok((self.upload(&y_bytes)?, self.upload(&uv_bytes)?))
+    }
+
     fn upload_rgba_plane(
         &self,
         frame: &ffmpeg::frame::Video,
@@ -38,153 +128,21 @@ impl Renderer {
         ))
     }
 
-    pub(crate) fn import_video(
-        &mut self,
-        source: &VideoFrame,
-    ) -> Result<(Buffer, Submission), String> {
-        let downloaded = source.download()?;
-        let frame = downloaded.as_ref().unwrap_or_else(|| source.native());
-        let width = frame.width();
-        let height = frame.height();
-        let count = (width as usize)
-            .checked_mul(height as usize)
-            .ok_or("Video dimensions overflow")?;
-        let rgba_bytes = checked_rgba_bytes(width, height, "Video frame")?;
-
-        match frame.format() {
-            Pixel::RGBA => self.upload_rgba_plane(frame, width, height),
-            Pixel::RGBA64LE => {
-                let row = width as usize * 8;
-                let packed = plane_bytes(frame, 0, row, height as usize, row)?;
-                let input = self.upload(&packed)?;
-                let output = self.allocate(rgba_bytes)?;
-                let mut args = self.arguments("rgba16_to_rgba8")?;
-                args.set_buffer("input", &input)?
-                    .set_buffer("output", &output)?
-                    .set_val("width", width)?
-                    .set_val("height", height)?;
-                let submission = self.dispatch(args, [width as usize, height as usize, 1])?;
-                Ok((output, submission))
-            }
-            Pixel::NV12 | Pixel::P010LE => {
-                let is_10bit = frame.format() == Pixel::P010LE;
-                let (bpp, y_pitch, uv_pitch, uv_h) = yuv_layout(width, height, is_10bit);
-                let y_bytes =
-                    plane_bytes(frame, 0, width as usize * bpp, height as usize, y_pitch)?;
-                let uv_bytes = plane_bytes(
-                    frame,
-                    1,
-                    width.div_ceil(2) as usize * 2 * bpp,
-                    uv_h,
-                    uv_pitch,
-                )?;
-                let mut stages = Vec::with_capacity(if is_10bit { 3 } else { 1 });
-                let (y_buf, uv_buf, y_p, uv_p) = if is_10bit {
-                    let (_, y8_pitch, uv8_pitch, _) = yuv_layout(width, height, false);
-                    let y_out_len = y8_pitch * height as usize;
-                    let uv_out_len = uv8_pitch * uv_h;
-                    let mut combined = Vec::with_capacity(y_bytes.len() + uv_bytes.len());
-                    combined.extend_from_slice(&y_bytes);
-                    combined.extend_from_slice(&uv_bytes);
-                    let combined_in = self.upload(&combined)?;
-                    let y_out = self.allocate(y_out_len)?;
-                    let uv_out = self.allocate(uv_out_len)?;
-                    for (out, out_len, y_count) in [
-                        (&y_out, y_out_len, y_out_len as u32),
-                        (&uv_out, uv_out_len, 0u32),
-                    ] {
-                        let mut args = self.arguments("p010_to_nv12")?;
-                        args.set_buffer("input", &combined_in)?
-                            .set_buffer("output", out)?
-                            .set_val("count", out_len as u32)?
-                            .set_val("y_count", y_count)?
-                            .set_val("uv_offset", y_bytes.len() as u32)?;
-                        stages.push((args, [out_len.div_ceil(4), 1, 1]));
-                    }
-                    (y_out, uv_out, y8_pitch as u32, uv8_pitch as u32)
-                } else {
-                    (
-                        self.upload(&y_bytes)?,
-                        self.upload(&uv_bytes)?,
-                        y_pitch as u32,
-                        uv_pitch as u32,
-                    )
-                };
-                let output = self.allocate(rgba_bytes)?;
-                let color = video_color(frame)?;
-                let mut args = self.arguments("nv12_to_rgba")?;
-                args.set_buffer("y_plane", &y_buf)?
-                    .set_buffer("uv_plane", &uv_buf)?
-                    .set_val("y_pitch", y_p)?
-                    .set_val("uv_pitch", uv_p)?
-                    .set_val("width", width)?
-                    .set_val("height", height)?
-                    .set_buffer("output", &output)?
-                    .set_val("coefficients", color.coefficients)?
-                    .set_val("full_range", u8::from(color.full_range))?
-                    .set_val("chroma_offset", color.chroma_offset)?;
-                stages.push((args, [count, 1, 1]));
-                let submission =
-                    self.dispatch_batch_extents(stages.iter().map(|(a, e)| (a, *e)))?;
-                Ok((output, submission))
-            }
-            other => {
-                let reuse = self
-                    .sw_scaler
-                    .as_ref()
-                    .is_some_and(|(fmt, w, h, _)| *fmt == other && *w == width && *h == height);
-                if !reuse {
-                    let scaler = ffmpeg::software::scaling::Context::get(
-                        other,
-                        width,
-                        height,
-                        Pixel::RGBA,
-                        width,
-                        height,
-                        ffmpeg::software::scaling::Flags::BILINEAR,
-                    )
-                    .map_err(|e| format!("Create video converter from {other:?}: {e}"))?;
-                    self.sw_scaler = Some((other, width, height, scaler));
-                }
-                let mut converted = ffmpeg::frame::Video::empty();
-                self.sw_scaler
-                    .as_mut()
-                    .unwrap()
-                    .3
-                    .run(frame, &mut converted)
-                    .map_err(|e| format!("Convert video frame from {other:?}: {e}"))?;
-                self.upload_rgba_plane(&converted, width, height)
-            }
-        }
-    }
-
-    /// Convert RGBA on GPU to NV12 or P010 and write into the encoder surface.
-    pub fn write_video(
-        &mut self,
+    pub(crate) fn encode_rgba_to_yuv_planes(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
         rgba: &Buffer,
-        destination: &mut ffmpeg::frame::Video,
-    ) -> Result<(), String> {
-        let width = destination.width();
-        let height = destination.height();
-        if checked_rgba_bytes(width, height, "Encoder RGBA")? != rgba.len() {
-            return Err("RGBA buffer does not match encoder dimensions".into());
-        }
-        let is_hw = unsafe { !(*destination.as_ptr()).hw_frames_ctx.is_null() };
-        let sw_format = if is_hw {
-            unsafe {
-                let ctx = (*destination.as_ptr()).hw_frames_ctx;
-                Pixel::from((*((*ctx).data.cast::<sys::AVHWFramesContext>())).sw_format)
-            }
-        } else {
-            destination.format()
-        };
-        let is_10bit = matches!(sw_format, Pixel::P010LE | Pixel::P010BE);
-        let (_, y_pitch, uv_pitch, ch) = yuv_layout(width, height, is_10bit);
-        let y_len = y_pitch * height as usize;
-        let uv_len = uv_pitch * ch;
-        let y_buf = self.allocate(y_len)?;
-        let uv_buf = self.allocate(uv_len)?;
-
+        width: u32,
+        height: u32,
+        is_10bit: bool,
+        row_align: usize,
+    ) -> Result<(Buffer, Buffer, usize, usize, usize), String> {
+        let bpp = if is_10bit { 2 } else { 1 };
+        let y_pitch = (width as usize * bpp).next_multiple_of(row_align);
+        let uv_pitch = (width.div_ceil(2) as usize * 2 * bpp).next_multiple_of(row_align);
+        let uv_h = height.div_ceil(2) as usize;
+        let y_buf = self.allocate(y_pitch * height as usize)?;
+        let uv_buf = self.allocate(uv_pitch * uv_h)?;
         let (luma_kernel, chroma_kernel) = if is_10bit {
             ("rgba_to_p010_luma", "rgba_to_p010_chroma")
         } else {
@@ -204,24 +162,290 @@ impl Renderer {
             .set_buffer("uv_plane", &uv_buf)?
             .set_val("uv_pitch", uv_pitch as u32)?
             .set_val("has_rgba", 1u32)?;
+        self.encode_batch_extents(
+            encoder,
+            [
+                (&a_y, [(y_pitch >> 2) * height as usize, 1, 1]),
+                (&a_uv, [(uv_pitch >> 2) * uv_h, 1, 1]),
+            ],
+        );
+        Ok((y_buf, uv_buf, y_pitch, uv_pitch, uv_h))
+    }
 
-        let y_copy = (y_len as u64).next_multiple_of(4);
-        let uv_copy = (uv_len as u64).next_multiple_of(4);
-        let total = y_copy + uv_copy;
-        let needs_alloc = self
-            .export_staging
+    pub(crate) fn encode_nv12_texture_to_rgba(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        input: Nv12TextureInput<'_>,
+    ) -> Result<Buffer, String> {
+        let output = self.allocate(checked_rgba_bytes(
+            input.width,
+            input.height,
+            "Video frame",
+        )?)?;
+        let mut args = self.arguments("video_nv12_texture_to_rgba")?;
+        args.set_texture("y_tex", input.y_view)?
+            .set_texture("uv_tex", input.uv_view)?
+            .set_sampler("uv_sampler", &self.linear_sampler)?
+            .set_buffer("output", &output)?
+            .set_val("crop_origin", input.crop_origin)?
+            .set_val("width", input.width)?
+            .set_val("height", input.height)?
+            .set_val("coefficients", input.color.coefficients)?
+            .set_val("full_range", u32::from(input.color.full_range))?
+            .set_val("chroma_offset", input.color.chroma_offset)?
+            .set_val(
+                "uv_size",
+                [input.uv_size[0] as f32, input.uv_size[1] as f32],
+            )?
+            .set_val("p010", u32::from(input.p010))?;
+        self.encode_batch_extents(
+            encoder,
+            [(&args, [input.width as usize, input.height as usize, 1])],
+        );
+        Ok(output)
+    }
+
+    fn import_nv12_texture(
+        &mut self,
+        frame: &ffmpeg::frame::Video,
+        width: u32,
+        height: u32,
+        color: VideoColor,
+    ) -> Result<(Buffer, Submission), String> {
+        let uv_w = width.div_ceil(2);
+        let uv_h = height.div_ceil(2);
+        let plane_slice =
+            |plane: usize, row_bytes: usize, rows: u32| -> Result<(&[u8], u32), String> {
+                let stride = frame.stride(plane);
+                let required = stride
+                    .checked_mul(rows.saturating_sub(1) as usize)
+                    .and_then(|n| n.checked_add(row_bytes))
+                    .ok_or("Decoded NV12 frame dimensions overflow")?;
+                let data = frame.data(plane);
+                let stride_u32 =
+                    u32::try_from(stride).map_err(|_| "Decoded NV12 stride overflow")?;
+                if stride < row_bytes || data.len() < required {
+                    return Err("Decoded NV12 frame is smaller than its dimensions".into());
+                }
+                Ok((&data[..required], stride_u32))
+            };
+        let (y_slice, y_stride) = plane_slice(0, width as usize, height)?;
+        let (uv_slice, uv_stride) = plane_slice(1, uv_w as usize * 2, uv_h)?;
+
+        if self
+            .nv12_upload
             .as_ref()
-            .is_none_or(|(_, cap)| *cap < total);
-        if needs_alloc {
-            let staging = wgpu_util::buffer(
+            .is_none_or(|t| t.size != [width, height])
+        {
+            let usage = wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST;
+            let y_texture = wgpu_util::texture_2d(
                 &self.device.device,
-                "Ika export readback",
-                total,
-                wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+                "Ika NV12 Y upload",
+                [width, height],
+                1,
+                1,
+                wgpu::TextureFormat::R8Unorm,
+                usage,
             );
-            self.export_staging = Some((staging, total));
+            let uv_texture = wgpu_util::texture_2d(
+                &self.device.device,
+                "Ika NV12 UV upload",
+                [uv_w, uv_h],
+                1,
+                1,
+                wgpu::TextureFormat::Rg8Unorm,
+                usage,
+            );
+            let y_view = y_texture.create_view(&Default::default());
+            let uv_view = uv_texture.create_view(&Default::default());
+            self.nv12_upload = Some(Nv12UploadTextures {
+                size: [width, height],
+                y_texture,
+                y_view,
+                uv_texture,
+                uv_view,
+            });
         }
-        let staging = self.export_staging.as_ref().unwrap().0.clone();
+        let textures = self.nv12_upload.as_ref().expect("NV12 upload textures");
+        let upload_plane = |texture: &wgpu::Texture, data: &[u8], stride: u32, w: u32, h: u32| {
+            self.device.queue.write_texture(
+                texture.as_image_copy(),
+                data,
+                wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(stride),
+                    rows_per_image: Some(h),
+                },
+                wgpu::Extent3d {
+                    width: w,
+                    height: h,
+                    depth_or_array_layers: 1,
+                },
+            );
+        };
+        upload_plane(&textures.y_texture, y_slice, y_stride, width, height);
+        upload_plane(&textures.uv_texture, uv_slice, uv_stride, uv_w, uv_h);
+
+        let _ = self.flush_frame_encoder();
+        let mut encoder =
+            self.device
+                .device
+                .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                    label: Some("Ika NV12 texture upload -> RGBA"),
+                });
+        let output = self.encode_nv12_texture_to_rgba(
+            &mut encoder,
+            Nv12TextureInput {
+                y_view: &textures.y_view,
+                uv_view: &textures.uv_view,
+                uv_size: [uv_w, uv_h],
+                crop_origin: [0, 0],
+                width,
+                height,
+                color,
+                p010: false,
+            },
+        )?;
+        let state = SubmissionState::pending();
+        state.attach_submit(&self.device, Some(encoder.finish()), output.clone());
+        self.reset_uniform_cursor();
+        shrimply_profiling::increment("Video transfer / NV12 texture upload");
+        Ok((output, Submission::from_state(self.device.clone(), state)))
+    }
+
+    pub(crate) fn import_video(
+        &mut self,
+        source: &Arc<VideoFrame>,
+    ) -> Result<(Buffer, Submission), String> {
+        let frame = source.native();
+        #[cfg(target_os = "android")]
+        if frame.format() == Pixel::MEDIACODEC {
+            return self.import_android_video(source);
+        }
+        #[cfg(target_os = "macos")]
+        if let Some(imported) = self.try_import_macos_video(source)? {
+            return Ok(imported);
+        }
+        #[cfg(target_os = "linux")]
+        if let Some(imported) = self.try_import_vaapi_video(source)? {
+            return Ok(imported);
+        }
+        #[cfg(windows)]
+        if let Some(imported) = self.try_import_windows_video(source)? {
+            return Ok(imported);
+        }
+        let width = frame.width();
+        let height = frame.height();
+        let rgba_bytes = checked_rgba_bytes(width, height, "Video frame")?;
+
+        let sw_surface = surface_format(frame);
+        let format = sw_surface.unwrap_or_else(|| frame.format());
+        if sw_surface.is_none()
+            && format == Pixel::NV12
+            && let Ok(color) = video_color(frame)
+        {
+            return self.import_nv12_texture(frame, width, height, color);
+        }
+        if matches!(format, Pixel::NV12 | Pixel::P010LE | Pixel::YUV420P)
+            && let Ok(color) = video_color(frame)
+        {
+            let p010 = format == Pixel::P010LE;
+            let (y_pitch, mut uv_pitch, uv_h) = yuv_layout(width, height, p010);
+            if format == Pixel::YUV420P {
+                uv_pitch = (width.div_ceil(2) as usize).next_multiple_of(4);
+            }
+            let (y_buf, uv_buf) = self.video_planes(source, (y_pitch, uv_pitch, uv_h), format)?;
+            let output = self.allocate(rgba_bytes)?;
+            let mut args = self.arguments("video_420_to_rgba")?;
+            args.set_buffer("y_plane", &y_buf)?
+                .set_buffer("uv_plane", &uv_buf)?
+                .set_val("y_pitch", y_pitch as u32)?
+                .set_val("uv_pitch", uv_pitch as u32)?
+                .set_val("width", width)?
+                .set_val("height", height)?
+                .set_buffer("output", &output)?
+                .set_val("p010", u32::from(p010))?
+                .set_val("planar", u32::from(format == Pixel::YUV420P))?
+                .set_val("coefficients", color.coefficients)?
+                .set_val("full_range", u32::from(color.full_range))?
+                .set_val("chroma_offset", color.chroma_offset)?;
+            let submission = self.dispatch(args, [width as usize, height as usize, 1])?;
+            return Ok((output, submission));
+        }
+        let downloaded = source.download()?;
+        let frame = downloaded.as_ref().unwrap_or(frame);
+        match frame.format() {
+            Pixel::RGBA => self.upload_rgba_plane(frame, width, height),
+            Pixel::RGBA64LE => {
+                let row = width as usize * 8;
+                let packed = plane_bytes(frame, 0, row, height as usize, row)?;
+                let input = self.upload(&packed)?;
+                let output = self.allocate(rgba_bytes)?;
+                let mut args = self.arguments("rgba16_to_rgba8")?;
+                args.set_buffer("input", &input)?
+                    .set_buffer("output", &output)?
+                    .set_val("width", width)?
+                    .set_val("height", height)?;
+                let submission = self.dispatch(args, [width as usize, height as usize, 1])?;
+                Ok((output, submission))
+            }
+            // Preserve the original bit depth and matrix through conversion to RGBA.
+            _ => {
+                let scaler = match &mut self.sw_scaler {
+                    Some(scaler) => scaler,
+                    empty @ None => empty.insert(ika_video::RgbFrameConverter::new(Pixel::RGBA)?),
+                };
+                let converted = scaler.convert(frame)?;
+                self.upload_rgba_plane(&converted, width, height)
+            }
+        }
+    }
+
+    /// Convert RGBA on GPU to NV12 or P010 and write into the encoder surface.
+    pub fn write_video(
+        &mut self,
+        rgba: &Buffer,
+        destination: &mut ffmpeg::frame::Video,
+    ) -> Result<(), String> {
+        let width = destination.width();
+        let height = destination.height();
+        if checked_rgba_bytes(width, height, "Encoder RGBA")? != rgba.len() {
+            return Err("RGBA buffer does not match encoder dimensions".into());
+        }
+        #[cfg(target_os = "macos")]
+        if self.try_write_macos_video(rgba, destination)? {
+            return Ok(());
+        }
+        let surface = surface_format(destination);
+        let sw_format = surface.unwrap_or_else(|| destination.format());
+        let is_10bit = matches!(sw_format, Pixel::P010LE | Pixel::P010BE);
+        let (y_pitch, uv_pitch, ch) = yuv_layout(width, height, is_10bit);
+        let y_len = y_pitch * height as usize;
+        let uv_len = uv_pitch * ch;
+        let y_copy = y_len as u64;
+        let uv_copy = uv_len as u64;
+        let total = y_copy + uv_copy;
+        #[cfg(any(target_os = "linux", windows))]
+        let shared = self
+            .cuda_output
+            .prepare(&self.device.device, destination, total);
+        #[cfg(not(any(target_os = "linux", windows)))]
+        let shared: Option<wgpu::Buffer> = None;
+        let staging = shared.as_ref().cloned().unwrap_or_else(|| {
+            if self
+                .export_staging
+                .as_ref()
+                .is_none_or(|b| b.size() < total)
+            {
+                self.export_staging = Some(wgpu_util::buffer(
+                    &self.device.device,
+                    "Ika export readback",
+                    total,
+                    wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+                ));
+            }
+            self.export_staging.as_ref().unwrap().clone()
+        });
         let _ = self.flush_frame_encoder();
         let mut encoder =
             self.device
@@ -229,18 +453,28 @@ impl Renderer {
                 .create_command_encoder(&wgpu::CommandEncoderDescriptor {
                     label: Some("Ika video export"),
                 });
-        self.encode_batch_extents(
-            &mut encoder,
-            [
-                (&a_y, [(y_pitch >> 2) * height as usize, 1, 1]),
-                (&a_uv, [(uv_pitch >> 2) * ch, 1, 1]),
-            ],
-        );
+        let (y_buf, uv_buf, _, _, _) =
+            self.encode_rgba_to_yuv_planes(&mut encoder, rgba, width, height, is_10bit, 4)?;
         encoder.copy_buffer_to_buffer(y_buf.raw(), 0, &staging, 0, y_copy);
         encoder.copy_buffer_to_buffer(uv_buf.raw(), 0, &staging, y_copy, uv_copy);
-        let submission = self.device.queue.submit(Some(encoder.finish()));
+        #[cfg(any(target_os = "linux", windows))]
+        if shared.is_some() {
+            self.cuda_output.submit(&self.device.queue, encoder)?;
+            self.reset_uniform_cursor();
+            self.cuda_output
+                .write_encoder(destination, [y_pitch, uv_pitch])?;
+            shrimply_profiling::increment("Video transfer / Vulkan to CUDA");
+            return Ok(());
+        }
+        let submission = self
+            .device
+            .queue
+            .submit(Some(encoder.finish()))
+            .ok_or("Video readback submission failed")?;
         self.reset_uniform_cursor();
-        if let Err(error) = wgpu_util::map_buffer_sync(&self.device.device, &staging, submission) {
+        if let Err(error) =
+            wgpu_util::map_buffer_sync(&self.device.device, &staging, Some(submission))
+        {
             self.export_staging = None;
             return Err(error);
         }
@@ -251,23 +485,18 @@ impl Renderer {
                 .map_err(|error| format!("GPU export readback range failed: {error}"))?;
             let y_slice = &mapped[..y_len];
             let uv_slice = &mapped[y_copy as usize..y_copy as usize + uv_len];
-            if is_hw {
-                // Reuse one persistent scratch buffer instead of 2x per-frame mmap+memcpy.
-                let needed = y_len + uv_len;
-                self.export_hw_scratch.clear();
-                self.export_hw_scratch.reserve(needed);
-                self.export_hw_scratch.extend_from_slice(y_slice);
-                self.export_hw_scratch.extend_from_slice(uv_slice);
-                let (y_bytes, uv_bytes) = self.export_hw_scratch.split_at_mut(y_len);
+            if surface.is_some() {
+                // FFmpeg reads these planes synchronously. Keep the mapped view alive
+                // until the transfer returns, without an intermediate CPU copy.
                 let mut packed = ffmpeg::frame::Video::empty();
                 unsafe {
                     let raw = packed.as_mut_ptr();
                     (*raw).format = sys::AVPixelFormat::from(sw_format) as i32;
                     (*raw).width = width as i32;
                     (*raw).height = height as i32;
-                    (*raw).data[0] = y_bytes.as_mut_ptr();
+                    (*raw).data[0] = y_slice.as_ptr().cast_mut();
                     (*raw).linesize[0] = y_pitch as i32;
-                    (*raw).data[1] = uv_bytes.as_mut_ptr();
+                    (*raw).data[1] = uv_slice.as_ptr().cast_mut();
                     (*raw).linesize[1] = uv_pitch as i32;
                     let status = sys::av_hwframe_transfer_data(destination.as_mut_ptr(), raw, 0);
                     (*raw).data[0] = std::ptr::null_mut();

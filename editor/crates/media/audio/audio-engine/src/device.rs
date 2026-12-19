@@ -248,7 +248,15 @@ impl PlayerState {
 
     fn runtime(&mut self, levels: &SharedAudioLevels) -> Option<&AudioRuntime> {
         self.collect_failure(false);
-        if self.stopped || self.failure.is_some() {
+        // A silent timeline uses the player clock, even without an output device.
+        if self.stopped
+            || self.failure.is_some()
+            || !self
+                .project
+                .audio_tracks
+                .iter()
+                .any(|track| track.enabled && !track.items.is_empty())
+        {
             return None;
         }
         if self.runtime.is_none() {

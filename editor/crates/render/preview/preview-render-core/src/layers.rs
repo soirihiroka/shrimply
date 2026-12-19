@@ -243,20 +243,36 @@ impl Scene {
                     }
                 }
             }
-            VideoItemContent::Blender(_) => {
-                let source = match self.blender.entry(item.id) {
-                    Entry::Occupied(entry) => entry.into_mut(),
-                    Entry::Vacant(entry) => entry.insert(
-                        shrimply_visual_core::blender::Source::new(item, project.canvas_size)?,
-                    ),
+            VideoItemContent::Blender(_) | VideoItemContent::MotionCanvas(_) => {
+                let status = if matches!(item.content, VideoItemContent::Blender(_)) {
+                    let source = match self.blender.entry(item.id) {
+                        Entry::Occupied(entry) => entry.into_mut(),
+                        Entry::Vacant(entry) => entry.insert(
+                            shrimply_visual_core::blender::Source::new(item, project.canvas_size)?,
+                        ),
+                    };
+                    source.poll(
+                        item,
+                        project.canvas_size,
+                        content_time,
+                        self.requested_accuracy.content_accurate(),
+                        self.source_waker.as_ref(),
+                    )?
+                } else {
+                    let source = match self.motion_canvas.entry(item.id) {
+                        Entry::Occupied(entry) => entry.into_mut(),
+                        Entry::Vacant(entry) => {
+                            entry.insert(shrimply_visual_core::motion_canvas::Source::new(item)?)
+                        }
+                    };
+                    source.poll(
+                        item,
+                        project.canvas_size,
+                        content_time,
+                        self.requested_accuracy.content_accurate(),
+                        self.source_waker.as_ref(),
+                    )?
                 };
-                let status = source.poll(
-                    item,
-                    project.canvas_size,
-                    content_time,
-                    self.requested_accuracy.content_accurate(),
-                    self.source_waker.as_ref(),
-                )?;
                 let frame = match status {
                     shrimply_visual_core::blender::Status::Empty => return Ok(None),
                     shrimply_visual_core::blender::Status::Loading => {
@@ -388,7 +404,12 @@ impl Scene {
                     frame = held.frame.clone();
                 }
                 let (width, height) = (frame.width, frame.height);
-                let extra = crate::live_clip_frame_transform(item, &frame);
+                let extra = crate::math::live_clip_frame_transform(
+                    item,
+                    [width, height],
+                    [frame.display_width, frame.display_height],
+                    frame.rotation_degrees,
+                );
                 Ok(Some(ResolvedSource {
                     source: Source::LivePreview(frame),
                     width,
@@ -413,7 +434,17 @@ impl Scene {
                     height,
                     presentation_time: image.presentation_time,
                     scale: image.display_scale,
-                    raster_transform_extra: None,
+                    raster_transform_extra: item
+                        .live_item()
+                        .and_then(|clip| clip.recorded_frame)
+                        .map(|frame| {
+                            crate::math::live_clip_frame_transform(
+                                item,
+                                [width, height],
+                                frame.size,
+                                frame.rotation_degrees,
+                            )
+                        }),
                 }))
             }
         }
@@ -515,6 +546,7 @@ impl Scene {
                     | VideoItemContent::Text(_)
                     | VideoItemContent::Paint(_)
                     | VideoItemContent::Svg
+                    | VideoItemContent::Asciinema(_)
             ) || shrimply_visual_core::vectorize::Plan::modifier_for_item(item)
                 .is_some();
             let mask_screen = prepared
@@ -551,6 +583,11 @@ impl Scene {
                             Some(media::Frame::Svg(svg)) => Some(svg.clone()),
                             _ => None,
                         },
+                        asciinema: match self.media.frame(&address, media::Plane::Content) {
+                            Some(media::Frame::Asciinema(rec)) => Some(Arc::clone(rec)),
+                            _ => None,
+                        },
+                        source_time: prepared.time,
                     })
                 })
                 .transpose()?;
@@ -668,6 +705,7 @@ impl Scene {
                             && matches!(
                                 item.content,
                                 VideoItemContent::Blender(_)
+                                    | VideoItemContent::MotionCanvas(_)
                                     | VideoItemContent::Manim(_)
                                     | VideoItemContent::Ebi(_)
                             ) =>

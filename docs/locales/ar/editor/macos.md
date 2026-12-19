@@ -3,10 +3,13 @@
 ## المتطلبات
 
 - **نظام التشغيل:** macOS 15 أو أحدث.
-- **العتاد:** جهاز Mac بمعالج Apple Silicon.
-- **مدير الحزم:** [Homebrew](https://brew.sh).
+- **العتاد:** جهاز Mac بمعالج Apple Silicon أو Intel.
 
-## التثبيت باستخدام Homebrew
+## التثبيت على أجهزة Mac بمعالج Intel
+
+نزّل الملف `macos-x86_64.zip` من [الإصدارات](https://github.com/soirihiroka/shrimply/releases) وفك ضغطه وانقل التطبيق إلى مجلد التطبيقات.
+
+## التثبيت باستخدام Homebrew (Apple Silicon)
 
 ثبّت حزمة Shrimply cask:
 

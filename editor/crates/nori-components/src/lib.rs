@@ -11,6 +11,10 @@ pub use check_button::CheckButton;
 pub mod code_editor;
 #[cfg(feature = "code-editor")]
 pub use code_editor::CodeEditor;
+pub mod color_grading;
+pub use color_grading::{
+    ColorGradingState, ColorGradingValues, GradingAction, GradingParam, GradingTab, GradingWheel,
+};
 mod combo_row;
 pub use combo_row::ComboRow;
 mod composition;

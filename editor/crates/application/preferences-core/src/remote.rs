@@ -117,6 +117,10 @@ pub enum DesktopCommand {
     BlenderCancel,
     BlenderClear,
     BlenderSet,
+    ChromePick,
+    ChromeCancel,
+    ChromeClear,
+    ChromeSet,
     CliInstall,
     Copilot(CopilotCommand),
     Codec(CodecCommand),
@@ -635,26 +639,32 @@ fn preference_row(s: &super::PreferencesSnapshot, id: Id) -> SettingsRow {
             display: s.default_text_font_family.name().to_owned(),
             google: matches!(s.default_text_font_family, FontFamily::GoogleFonts { .. }),
         },
-        Id::BlenderBinary => ControlKind::Actions(vec![SettingsAction::form(
-            label.clone(),
-            FormTarget::Editor(FormSpec {
-                title: label.clone(),
-                fields: vec![FormField {
-                    label: String::new(),
-                    value: s
-                        .blender_binary
-                        .as_ref()
-                        .map_or_else(String::new, |p| p.to_string_lossy().into_owned()),
-                    password: false,
-                }],
-                confirm_label: text("Apply").into_owned(),
-                cancel_label: text("Cancel").into_owned(),
-                pending_label: None,
-                probe_server: false,
-                discover_servers: None,
-                submit: FormSubmit::PreferenceText(id),
-            }),
-        )]),
+        Id::BlenderBinary | Id::ChromeBinary => {
+            let binary = if id == Id::BlenderBinary {
+                &s.blender_binary
+            } else {
+                &s.chrome_binary
+            };
+            ControlKind::Actions(vec![SettingsAction::form(
+                label.clone(),
+                FormTarget::Editor(FormSpec {
+                    title: label.clone(),
+                    fields: vec![FormField {
+                        label: String::new(),
+                        value: binary
+                            .as_ref()
+                            .map_or_else(String::new, |p| p.to_string_lossy().into_owned()),
+                        password: false,
+                    }],
+                    confirm_label: text("Apply").into_owned(),
+                    cancel_label: text("Cancel").into_owned(),
+                    pending_label: None,
+                    probe_server: false,
+                    discover_servers: None,
+                    submit: FormSubmit::PreferenceText(id),
+                }),
+            )])
+        }
     };
     SettingsRow::new(label, kind)
         .subtitle(text(p.subtitle))

@@ -8,9 +8,10 @@ use libc::EAGAIN;
 use panko_core::{Fraction, time_from_sample_frame};
 use shrimply_asset::AssetSnapshot;
 use shrimply_project_document::project::{
-    AudioItem, AudioSource, AudioSpeedMethod, AudioTrack, Project, Time, audio_source_time_at,
-    default_playback_speed, fraction_denominator, fraction_numerator, playback_speed_is_negative,
-    playback_speed_is_zero, playback_speed_or_default,
+    AudioItem, AudioSource, AudioSpeedMethod, AudioTrack, Project, SpeedCurve, Time,
+    audio_source_time_at, default_playback_speed, fraction_denominator, fraction_numerator,
+    playback_speed_const, playback_speed_is_negative, playback_speed_is_zero,
+    playback_speed_or_default, repeat_source_secs,
 };
 
 use super::{CHANNELS, codec};
@@ -714,12 +715,15 @@ impl AudioDecoderSession {
         frame_count: usize,
         samples: &mut Vec<f32>,
     ) -> Result<(), String> {
-        if playback_speed_is_zero(item.playback_speed) {
+        let Some(playback_speed) = playback_speed_const(&item.playback_speed) else {
+            *samples = self.decode_remapped_item_frames(item, timeline_start_frame, frame_count)?;
+            return Ok(());
+        };
+        if playback_speed_is_zero(playback_speed) {
             samples.clear();
             samples.resize(frame_count * CHANNELS, 0.0);
             return Ok(());
         }
-        let playback_speed = playback_speed_or_default(item.playback_speed);
         let timeline_start = time_from_sample_frame(timeline_start_frame, self.sample_rate);
         let timeline_end = time_from_sample_frame(
             timeline_start_frame.saturating_add(frame_count as u64),
@@ -829,8 +833,9 @@ impl AudioDecoderSession {
         timeline_start_frame: u64,
         frame_count: usize,
     ) -> Result<Vec<f32>, String> {
-        if item.speed_method == AudioSpeedMethod::PreservePitch {
-            let playback_speed = playback_speed_or_default(item.playback_speed);
+        if item.speed_method == AudioSpeedMethod::PreservePitch
+            && let Some(playback_speed) = playback_speed_const(&item.playback_speed)
+        {
             let num = fraction_numerator(playback_speed).unsigned_abs().max(1);
             let den = fraction_denominator(playback_speed).unsigned_abs().max(1);
             let source_frames = scaled_frame_count(frame_count, playback_speed);
@@ -856,6 +861,141 @@ impl AudioDecoderSession {
         self.decode_sampled_item_frames(item, frame_count, |frame| {
             time_from_sample_frame(timeline_start_frame.saturating_add(frame as u64), sr)
         })
+    }
+
+    fn decode_remapped_item_frames(
+        &mut self,
+        item: &AudioItem,
+        timeline_start_frame: u64,
+        frame_count: usize,
+    ) -> Result<Vec<f32>, String> {
+        let source_end_frame = item.source_duration.as_sample_frame(self.sample_rate);
+        if frame_count == 0 || source_end_frame == 0 {
+            return Ok(vec![0.0; frame_count * CHANNELS]);
+        }
+        let curve = SpeedCurve::new(&item.playback_speed);
+        let sr = f64::from(self.sample_rate);
+        let item_start_secs = item.start.as_secs_f64();
+        let offset_secs = item.time_offset.as_secs_f64();
+        let source_dur_secs = item.source_duration.as_secs_f64();
+        let last_src = (source_end_frame - 1) as f64;
+        let sample_at = |local_secs: f64| -> Option<(f64, f32)> {
+            let speed = curve.speed_at_secs(local_secs).abs();
+            if speed < 1e-4 {
+                return None;
+            }
+            let elapsed = offset_secs + curve.integrate_secs(0.0, local_secs);
+            let src_secs = repeat_source_secs(source_dur_secs, elapsed, item.repeat_strategy)?;
+            let gain = (speed / 0.02).min(1.0) as f32;
+            Some(((src_secs * sr).clamp(0.0, last_src), gain))
+        };
+
+        if item.speed_method == AudioSpeedMethod::PreservePitch {
+            const BLOCK: usize = 2400;
+            let mut output = vec![0.0; frame_count * CHANNELS];
+            let mut cursor = 0;
+            while cursor < frame_count {
+                let len = (frame_count - cursor).min(BLOCK);
+                let t0 = (timeline_start_frame + cursor as u64) as f64 / sr - item_start_secs;
+                let t1 =
+                    (timeline_start_frame + (cursor + len) as u64) as f64 / sr - item_start_secs;
+                let dt = t1 - t0;
+                let avg = if dt > 0.0 {
+                    curve.integrate_secs(t0, t1) / dt
+                } else {
+                    0.0
+                };
+                let avg_abs = avg.abs();
+                let sign_consistent = curve.sign_consistent(t0, t1);
+                let block_out = if sign_consistent && (0.05..=100.0).contains(&avg_abs) {
+                    let avg_frac =
+                        shrimply_property_model::timeline_value::bounded_fraction_from_f64(avg_abs);
+                    let src_count = scaled_frame_count(len, avg_frac).max(1);
+                    let positions: Vec<_> = (0..src_count)
+                        .map(|i| {
+                            let u = i as f64 / src_count as f64;
+                            sample_at(t0 + dt * u)
+                        })
+                        .collect();
+                    let raw = self.decode_windowed_interpolated(&positions, source_end_frame)?;
+                    try_tempo_adjust(item, &raw, avg_frac, self.sample_rate, len)
+                        .unwrap_or_else(|| naive_speed_samples(&raw, avg_frac, len))
+                } else {
+                    let positions: Vec<_> = (0..len)
+                        .map(|i| {
+                            sample_at(
+                                (timeline_start_frame + (cursor + i) as u64) as f64 / sr
+                                    - item_start_secs,
+                            )
+                        })
+                        .collect();
+                    self.decode_windowed_interpolated(&positions, source_end_frame)?
+                };
+                let dst = &mut output[cursor * CHANNELS..(cursor + len) * CHANNELS];
+                let copy_len = dst.len().min(block_out.len());
+                dst[..copy_len].copy_from_slice(&block_out[..copy_len]);
+                cursor += len;
+            }
+            return Ok(output);
+        }
+
+        let positions: Vec<_> = (0..frame_count)
+            .map(|i| sample_at((timeline_start_frame + i as u64) as f64 / sr - item_start_secs))
+            .collect();
+        self.decode_windowed_interpolated(&positions, source_end_frame)
+    }
+
+    fn decode_windowed_interpolated(
+        &mut self,
+        positions: &[Option<(f64, f32)>],
+        source_end_frame: u64,
+    ) -> Result<Vec<f32>, String> {
+        let count = positions.len();
+        let mut output = vec![0.0; count * CHANNELS];
+        if count == 0 || source_end_frame == 0 {
+            return Ok(output);
+        }
+        let max_span = (count as u64).saturating_mul(16).max(65_536);
+        let max_idx = source_end_frame - 1;
+        let mut window: Vec<[f32; CHANNELS]> = Vec::new();
+        let mut cursor = 0;
+        while cursor < count {
+            let Some((pos, _)) = positions[cursor] else {
+                cursor += 1;
+                continue;
+            };
+            let first = (pos.floor() as u64).min(max_idx);
+            let (mut low, mut high) = (first, (first + 1).min(max_idx));
+            let begin = cursor;
+            while let Some(&Some((p, _))) = positions.get(cursor) {
+                let idx = (p.floor() as u64).min(max_idx);
+                let next_low = low.min(idx);
+                let next_high = high.max((idx + 1).min(max_idx));
+                if next_high - next_low > max_span {
+                    break;
+                }
+                low = next_low;
+                high = next_high;
+                cursor += 1;
+            }
+            let win_len = (high - low + 1) as usize;
+            window.resize(win_len, [0.0; CHANNELS]);
+            self.decode_frames_into(low, &mut window)?;
+            let out_chunks = &mut output.as_chunks_mut::<CHANNELS>().0[begin..cursor];
+            for (dst, slot) in out_chunks.iter_mut().zip(&positions[begin..cursor]) {
+                let Some((p, gain)) = *slot else {
+                    continue;
+                };
+                let left_abs = (p.floor() as u64).min(max_idx);
+                let right_abs = (left_abs + 1).min(max_idx);
+                let frac = (p - left_abs as f64).clamp(0.0, 1.0) as f32;
+                let l = window[(left_abs - low) as usize];
+                let r = window[(right_abs - low) as usize];
+                dst[0] = (l[0] + (r[0] - l[0]) * frac) * gain;
+                dst[1] = (l[1] + (r[1] - l[1]) * frac) * gain;
+            }
+        }
+        Ok(output)
     }
 
     fn decode_sampled_item_frames(

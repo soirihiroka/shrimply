@@ -1,0 +1,1361 @@
+diff --git a/naga/src/back/spv/image.rs b/naga/src/back/spv/image.rs
+index 1db4f19..ad732f9 100644
+--- a/naga/src/back/spv/image.rs
++++ b/naga/src/back/spv/image.rs
+@@ -836,12 +836,19 @@ impl BlockContext<'_> {
+             result_type_id
+         };
+ 
+-        // OpTypeSampledImage
+-        let image_type_id = self.get_handle_type_id(image_type);
+-        let sampled_image_type_id =
+-            self.get_type_id(LookupType::Local(LocalType::SampledImage { image_type_id }));
+-
+-        let sampler_id = self.get_handle_id(sampler);
++        let combined_image_sampler = matches!(
++            self.ir_function.expressions[image],
++            crate::Expression::GlobalVariable(handle)
++                if self.writer.global_variables[handle].combined_image_sampler
++        );
++        let (sampled_image_type_id, sampler_id) = if combined_image_sampler {
++            (0, 0)
++        } else {
++            let image_type_id = self.get_handle_type_id(image_type);
++            let sampled_image_type_id =
++                self.get_type_id(LookupType::Local(LocalType::SampledImage { image_type_id }));
++            (sampled_image_type_id, self.get_handle_id(sampler))
++        };
+ 
+         let mut coordinates = self.write_image_coordinates(coordinate, array_index, block)?;
+         let is_cube = matches!(
+@@ -971,13 +978,18 @@ impl BlockContext<'_> {
+             coordinates.value_id
+         };
+ 
+-        let sampled_image_id = self.gen_id();
+-        block.body.push(Instruction::sampled_image(
+-            sampled_image_type_id,
+-            sampled_image_id,
+-            image_id,
+-            sampler_id,
+-        ));
++        let sampled_image_id = if combined_image_sampler {
++            image_id
++        } else {
++            let id = self.gen_id();
++            block.body.push(Instruction::sampled_image(
++                sampled_image_type_id,
++                id,
++                image_id,
++                sampler_id,
++            ));
++            id
++        };
+         let id = self.gen_id();
+ 
+         let depth_id = depth_ref.map(|handle| self.cached[handle]);
+diff --git a/naga/src/back/spv/mod.rs b/naga/src/back/spv/mod.rs
+index 7edda44..e873859 100644
+--- a/naga/src/back/spv/mod.rs
++++ b/naga/src/back/spv/mod.rs
+@@ -762,6 +762,7 @@ struct GlobalVariable {
+     ///
+     /// [`var_id`]: GlobalVariable::var_id
+     access_id: Word,
++    combined_image_sampler: bool,
+ }
+ 
+ impl GlobalVariable {
+@@ -770,6 +771,7 @@ impl GlobalVariable {
+             var_id: 0,
+             handle_id: 0,
+             access_id: 0,
++            combined_image_sampler: false,
+         }
+     }
+ 
+@@ -778,6 +780,16 @@ impl GlobalVariable {
+             var_id: id,
+             handle_id: 0,
+             access_id: 0,
++            combined_image_sampler: false,
++        }
++    }
++
++    const fn new_combined(id: Word) -> Self {
++        Self {
++            var_id: id,
++            handle_id: 0,
++            access_id: 0,
++            combined_image_sampler: true,
+         }
+     }
+ 
+diff --git a/naga/src/back/spv/writer.rs b/naga/src/back/spv/writer.rs
+index 6635f16..bdb9db4 100644
+--- a/naga/src/back/spv/writer.rs
++++ b/naga/src/back/spv/writer.rs
+@@ -587,6 +587,8 @@ impl Writer {
+                 binding: res_binding.binding,
+                 binding_array_size: None,
+                 external_texture: false,
++                combined_image_sampler: false,
++                combined_sampler_skip: false,
+             }),
+             None => Err(Error::MissingBinding(*res_binding)),
+         }
+@@ -1609,6 +1611,9 @@ impl Writer {
+             }
+ 
+             let mut gv = self.global_variables[handle].clone();
++            if gv.var_id == 0 {
++                continue;
++            }
+             if let Some(ref mut iface) = interface {
+                 // Have to include global variables in the interface
+                 if self.physical_layout.version >= 0x10400 && iface.task_payload != Some(handle) {
+@@ -1624,7 +1629,14 @@ impl Writer {
+                 _ => {
+                     // Handle globals are pre-emitted and should be loaded automatically.
+                     if var.space == crate::AddressSpace::Handle {
+-                        let var_type_id = self.get_handle_type_id(var.ty);
++                        let var_type_id = if gv.combined_image_sampler {
++                            let image_type_id = self.get_handle_type_id(var.ty);
++                            self.get_type_id(LookupType::Local(LocalType::SampledImage {
++                                image_type_id,
++                            }))
++                        } else {
++                            self.get_handle_type_id(var.ty)
++                        };
+                         let id = self.id_gen.next();
+                         prelude
+                             .body
+@@ -3557,6 +3569,12 @@ impl Writer {
+     ) -> Result<Word, Error> {
+         use spirv::Decoration;
+ 
++        if let Some(ref res_binding) = global_variable.binding {
++            if self.resolve_resource_binding(res_binding)?.combined_sampler_skip {
++                return Ok(0);
++            }
++        }
++
+         let id = self.id_gen.next();
+         let class = map_storage_class(global_variable.space);
+ 
+@@ -3615,6 +3633,17 @@ impl Writer {
+             self.decorate(id, Decoration::DescriptorSet, &[bind_target.descriptor_set]);
+             self.decorate(id, Decoration::Binding, &[bind_target.binding]);
+ 
++            if bind_target.combined_image_sampler {
++                let image_type_id = self.get_handle_type_id(global_variable.ty);
++                let sampled_image_type_id = self.get_type_id(LookupType::Local(
++                    LocalType::SampledImage { image_type_id },
++                ));
++                substitute_inner_type_lookup = Some(LookupType::Local(LocalType::Pointer {
++                    base: sampled_image_type_id,
++                    class,
++                }));
++            }
++
+             if let Some(remapped_binding_array_size) = bind_target.binding_array_size {
+                 if let crate::TypeInner::BindingArray { base, .. } =
+                     ir_module.types[global_variable.ty].inner
+@@ -3962,7 +3991,17 @@ impl Writer {
+                 }
+                 _ => {
+                     let id = self.write_global_variable(ir_module, var)?;
+-                    GlobalVariable::new(id)
++                    let combined = var
++                        .binding
++                        .and_then(|b| self.binding_map.get(&b))
++                        .is_some_and(|b| b.combined_image_sampler);
++                    if id == 0 {
++                        GlobalVariable::dummy()
++                    } else if combined {
++                        GlobalVariable::new_combined(id)
++                    } else {
++                        GlobalVariable::new(id)
++                    }
+                 }
+             };
+             self.global_variables.insert(handle, gvar);
+diff --git a/naga-types/src/spv.rs b/naga-types/src/spv.rs
+index e178a32..2744f6e 100644
+--- a/naga-types/src/spv.rs
++++ b/naga-types/src/spv.rs
+@@ -8,6 +8,10 @@ pub struct BindingInfo {
+     pub binding_array_size: Option<u32>,
+     #[cfg_attr(feature = "deserialize", serde(default))]
+     pub external_texture: bool,
++    #[cfg_attr(feature = "deserialize", serde(default))]
++    pub combined_image_sampler: bool,
++    #[cfg_attr(feature = "deserialize", serde(default))]
++    pub combined_sampler_skip: bool,
+ }
+ 
+ // Using `BTreeMap` instead of `HashMap` so that we can hash itself.
+diff --git a/wgpu/src/api/device.rs b/wgpu/src/api/device.rs
+index ca32f0d..f59c88b 100644
+--- a/wgpu/src/api/device.rs
++++ b/wgpu/src/api/device.rs
+@@ -406,6 +406,46 @@ impl Device {
+         }
+     }
+ 
++    /// Creates a [`Sampler`] from a HAL sampler.
++    ///
++    /// # Safety
++    /// - `hal_sampler` must have been created on this device.
++    #[cfg(wgpu_core)]
++    #[must_use]
++    pub unsafe fn create_sampler_from_hal<A: hal::Api>(
++        &self,
++        hal_sampler: A::Sampler,
++        desc: &SamplerDescriptor<'_>,
++    ) -> Sampler {
++        let sampler = unsafe {
++            let core_device = self.inner.as_core();
++            core_device.create_sampler_from_hal::<A>(hal_sampler, desc)
++        };
++        Sampler {
++            inner: sampler.into(),
++        }
++    }
++
++    /// Creates a [`BindGroupLayout`] from a HAL bind group layout.
++    ///
++    /// # Safety
++    /// - `hal_bgl` must have been created on this device with entries matching `desc`.
++    #[cfg(wgpu_core)]
++    #[must_use]
++    pub unsafe fn create_bind_group_layout_from_hal<A: hal::Api>(
++        &self,
++        hal_bgl: A::BindGroupLayout,
++        desc: &BindGroupLayoutDescriptor<'_>,
++    ) -> BindGroupLayout {
++        let layout = unsafe {
++            let core_device = self.inner.as_core();
++            core_device.create_bind_group_layout_from_hal::<A>(hal_bgl, desc)
++        };
++        BindGroupLayout {
++            inner: layout.into(),
++        }
++    }
++
+     /// Wraps a foreign [`webgpu::GpuTexture`] (e.g. a canvas `getCurrentTexture()` result)
+     /// as a [`Texture`] without any copy.
+     ///
+diff --git a/wgpu/src/api/sampler.rs b/wgpu/src/api/sampler.rs
+index 6a7a221..875b19d 100644
+--- a/wgpu/src/api/sampler.rs
++++ b/wgpu/src/api/sampler.rs
+@@ -43,6 +43,14 @@ impl Sampler {
+     pub fn as_core(&self) -> Option<alloc::sync::Arc<wgc::resource::Sampler>> {
+         self.inner.as_core_opt().map(|s| s.as_core())
+     }
++
++    /// Get the `wgpu_hal` sampler from this `Sampler`.
++    ///
++    /// # Safety
++    /// - The returned HAL sampler must not be destroyed manually.
++    pub unsafe fn as_hal<A: hal::Api>(&self) -> Option<&A::Sampler> {
++        self.inner.as_core_opt()?.wgpu_sampler.raw_hal::<A>()
++    }
+ }
+ 
+ /// Describes a [`Sampler`].
+diff --git a/wgpu/src/backend/wgpu_core.rs b/wgpu/src/backend/wgpu_core.rs
+index 043a2f5..d7e6224 100644
+--- a/wgpu/src/backend/wgpu_core.rs
++++ b/wgpu/src/backend/wgpu_core.rs
+@@ -248,6 +248,58 @@ impl CoreDevice {
+         CoreTexture { wgpu_texture }
+     }
+ 
++    fn map_sampler_descriptor<'a>(
++        desc: &crate::SamplerDescriptor<'a>,
++    ) -> wgc::resource::SamplerDescriptor<'a> {
++        wgc::resource::SamplerDescriptor {
++            label: desc.label.map(Borrowed),
++            address_modes: [
++                desc.address_mode_u,
++                desc.address_mode_v,
++                desc.address_mode_w,
++            ],
++            mag_filter: desc.mag_filter,
++            min_filter: desc.min_filter,
++            mipmap_filter: desc.mipmap_filter,
++            lod_min_clamp: desc.lod_min_clamp,
++            lod_max_clamp: desc.lod_max_clamp,
++            compare: desc.compare,
++            anisotropy_clamp: desc.anisotropy_clamp,
++            border_color: desc.border_color,
++        }
++    }
++
++    pub unsafe fn create_sampler_from_hal<A: hal::Api>(
++        &self,
++        hal_sampler: A::Sampler,
++        desc: &crate::SamplerDescriptor<'_>,
++    ) -> CoreSampler {
++        let descriptor = Self::map_sampler_descriptor(desc);
++        let wgpu_sampler = unsafe {
++            self.wgpu_device
++                .create_sampler_from_hal(Box::new(hal_sampler), &descriptor)
++        };
++        CoreSampler { wgpu_sampler }
++    }
++
++    pub unsafe fn create_bind_group_layout_from_hal<A: hal::Api>(
++        &self,
++        hal_bgl: A::BindGroupLayout,
++        desc: &crate::BindGroupLayoutDescriptor<'_>,
++    ) -> CoreBindGroupLayout {
++        let descriptor = wgc::binding_model::BindGroupLayoutDescriptor {
++            label: desc.label.map(Borrowed),
++            entries: Borrowed(desc.entries),
++        };
++        let wgpu_bind_group_layout = unsafe {
++            self.wgpu_device
++                .create_bind_group_layout_from_hal(Box::new(hal_bgl), &descriptor)
++        };
++        CoreBindGroupLayout {
++            wgpu_bind_group_layout,
++        }
++    }
++
+     /// # Safety
+     ///
+     /// - `hal_buffer` must be created from `device`.
+@@ -1625,23 +1677,7 @@ impl dispatch::DeviceInterface for CoreDevice {
+     }
+ 
+     fn create_sampler(&self, desc: &crate::SamplerDescriptor<'_>) -> dispatch::DispatchSampler {
+-        let descriptor = wgc::resource::SamplerDescriptor {
+-            label: desc.label.map(Borrowed),
+-            address_modes: [
+-                desc.address_mode_u,
+-                desc.address_mode_v,
+-                desc.address_mode_w,
+-            ],
+-            mag_filter: desc.mag_filter,
+-            min_filter: desc.min_filter,
+-            mipmap_filter: desc.mipmap_filter,
+-            lod_min_clamp: desc.lod_min_clamp,
+-            lod_max_clamp: desc.lod_max_clamp,
+-            compare: desc.compare,
+-            anisotropy_clamp: desc.anisotropy_clamp,
+-            border_color: desc.border_color,
+-        };
+-
++        let descriptor = Self::map_sampler_descriptor(desc);
+         let wgpu_sampler = self.wgpu_device.create_sampler(&descriptor);
+         CoreSampler { wgpu_sampler }.into()
+     }
+diff --git a/wgpu-core/src/device/resource.rs b/wgpu-core/src/device/resource.rs
+index 46824f3..6b9f9fe 100644
+--- a/wgpu-core/src/device/resource.rs
++++ b/wgpu-core/src/device/resource.rs
+@@ -2460,6 +2460,33 @@ impl Device {
+         sampler
+     }
+ 
++    /// Wraps a HAL sampler directly into a `wgpu_core::resource::Sampler`.
++    ///
++    /// # Safety
++    /// - `hal_sampler` must have been created on this device.
++    pub unsafe fn create_sampler_from_hal(
++        self: &Arc<Self>,
++        hal_sampler: Box<dyn hal::DynSampler>,
++        desc: &resource::SamplerDescriptor,
++    ) -> Arc<Sampler> {
++        profiling::scope!("Device::create_sampler_from_hal");
++        if let Err(err) = self.check_is_valid() {
++            unsafe { self.raw().destroy_sampler(hal_sampler) };
++            self.handle_error(err, desc.label.as_deref(), "Device::create_sampler_from_hal");
++            return Sampler::invalid(Arc::clone(self), desc);
++        }
++        Arc::new(Sampler {
++            raw: ResourceState::Valid(hal_sampler),
++            device: Arc::clone(self),
++            label: desc.label.to_string(),
++            tracking_data: TrackingData::new(self.tracker_indices.samplers.clone()),
++            comparison: desc.compare.is_some(),
++            filtering: desc.min_filter == wgt::FilterMode::Linear
++                || desc.mag_filter == wgt::FilterMode::Linear
++                || desc.mipmap_filter == wgt::MipmapFilterMode::Linear,
++        })
++    }
++
+     pub(crate) fn create_sampler_inner(
+         self: &Arc<Self>,
+         desc: &resource::SamplerDescriptor,
+@@ -3336,6 +3363,25 @@ impl Device {
+             entries: &hal_bindings,
+         };
+ 
++        let count_validator = self.validate_bind_group_layout_counts(&entry_map)?;
++
++        let raw = unsafe { self.raw().create_bind_group_layout(&hal_desc) }
++            .map_err(|e| self.handle_hal_error(e))?;
++
++        Ok(self.build_bind_group_layout(
++            raw,
++            origin,
++            count_validator,
++            entry_map,
++            OnceCell::new(),
++            label.to_string(),
++        ))
++    }
++
++    fn validate_bind_group_layout_counts(
++        &self,
++        entry_map: &bgl::EntryMap,
++    ) -> Result<binding_model::BindingTypeMaxCountValidator, CreateBindGroupLayoutError> {
+         let mut count_validator = binding_model::BindingTypeMaxCountValidator::default();
+         for entry in entry_map.values() {
+             count_validator.add_binding(entry);
+@@ -3348,11 +3394,19 @@ impl Device {
+ 
+         // Validate that binding arrays don't conflict with dynamic offsets.
+         count_validator.validate_binding_arrays()?;
++        Ok(count_validator)
++    }
+ 
+-        let raw = unsafe { self.raw().create_bind_group_layout(&hal_desc) }
+-            .map_err(|e| self.handle_hal_error(e))?;
+-
+-        let late_sized_bindings = entry_map
++    fn build_bind_group_layout(
++        self: &Arc<Self>,
++        raw: Box<dyn hal::DynBindGroupLayout>,
++        origin: bgl::Origin,
++        binding_count_validator: binding_model::BindingTypeMaxCountValidator,
++        entries: bgl::EntryMap,
++        exclusive_pipeline: OnceCell<binding_model::ExclusivePipeline>,
++        label: String,
++    ) -> Arc<BindGroupLayout> {
++        let late_sized_bindings = entries
+             .values()
+             .filter(|entry| {
+                 matches!(
+@@ -3366,22 +3420,60 @@ impl Device {
+             .map(|entry| entry.binding)
+             .collect();
+ 
+-        let bgl = BindGroupLayout {
++        Arc::new(BindGroupLayout {
+             state: ResourceState::Valid(BindGroupLayoutState {
+                 raw: binding_model::RawBindGroupLayout::Owning(ManuallyDrop::new(raw)),
+                 origin,
+-                binding_count_validator: count_validator,
++                binding_count_validator,
+             }),
+             device: self.clone(),
+-            entries: entry_map,
++            entries,
+             late_sized_bindings,
+-            exclusive_pipeline: OnceCell::new(),
+-            label: label.to_string(),
+-        };
+-
+-        let bgl = Arc::new(bgl);
++            exclusive_pipeline,
++            label,
++        })
++    }
+ 
+-        Ok(bgl)
++    /// Wraps a HAL bind group layout (such as one with Vulkan immutable YCbCr
++    /// samplers) directly into a `wgpu_core::binding_model::BindGroupLayout`.
++    ///
++    /// # Safety
++    /// - `hal_bgl` must have been created on this device with entries matching `desc`.
++    pub unsafe fn create_bind_group_layout_from_hal<BGLE>(
++        self: &Arc<Self>,
++        hal_bgl: Box<dyn hal::DynBindGroupLayout>,
++        desc: &binding_model::BindGroupLayoutDescriptor<BGLE>,
++    ) -> Arc<BindGroupLayout>
++    where
++        BGLE: TryInto<wgt::BindGroupLayoutEntry> + Copy,
++        CreateBindGroupLayoutError: From<<BGLE as TryInto<wgt::BindGroupLayoutEntry>>::Error>,
++    {
++        profiling::scope!("Device::create_bind_group_layout_from_hal");
++        let validate = || -> Result<_, CreateBindGroupLayoutError> {
++            self.check_is_valid()?;
++            let entry_map = bgl::EntryMap::from_entries(&desc.entries)?;
++            let count_validator = self.validate_bind_group_layout_counts(&entry_map)?;
++            Ok((entry_map, count_validator))
++        };
++        match validate() {
++            Ok((entry_map, count_validator)) => self.build_bind_group_layout(
++                hal_bgl,
++                bgl::Origin::Derived,
++                count_validator,
++                entry_map,
++                OnceCell::from(binding_model::ExclusivePipeline::None),
++                desc.label.to_string(),
++            ),
++            Err(err) => {
++                unsafe { self.raw().destroy_bind_group_layout(hal_bgl) };
++                self.handle_error(
++                    err,
++                    desc.label.as_deref(),
++                    "Device::create_bind_group_layout_from_hal",
++                );
++                BindGroupLayout::invalid(self, desc.label.to_string())
++            }
++        }
+     }
+ 
+     fn create_buffer_binding<'a>(
+diff --git a/wgpu-core/src/resource.rs b/wgpu-core/src/resource.rs
+index e0f0b05..2b4574b 100644
+--- a/wgpu-core/src/resource.rs
++++ b/wgpu-core/src/resource.rs
+@@ -3302,6 +3302,11 @@ impl Sampler {
+             .ok_or_else(|| InvalidResourceError(self.error_ident()))
+     }
+ 
++    /// Returns the underlying HAL sampler if valid and matching backend `A`.
++    pub fn raw_hal<A: hal::Api>(&self) -> Option<&A::Sampler> {
++        self.raw().ok()?.as_any().downcast_ref::<A::Sampler>()
++    }
++
+     pub(crate) fn invalid(device: Arc<Device>, desc: &SamplerDescriptor) -> Arc<Self> {
+         Arc::new(Sampler {
+             raw: ResourceState::Invalid,
+diff --git a/wgpu-hal/src/vulkan/adapter.rs b/wgpu-hal/src/vulkan/adapter.rs
+index d4b2b88..9eecf0d 100644
+--- a/wgpu-hal/src/vulkan/adapter.rs
++++ b/wgpu-hal/src/vulkan/adapter.rs
+@@ -337,6 +337,9 @@ impl PhysicalDeviceFeatures {
+         if let Some(ref mut feature) = self.shader_draw_parameters {
+             info = info.push_next(feature);
+         }
++        if let Some(ref mut feature) = self.sampler_ycbcr_conversion {
++            info = info.push_next(feature);
++        }
+         info
+     }
+ 
+@@ -519,10 +522,13 @@ impl PhysicalDeviceFeatures {
+                 None
+             },
+             sampler_ycbcr_conversion: if device_api_version >= vk::API_VERSION_1_1
+-                || enabled_extensions.contains(&khr::sampler_ycbcr_conversion::NAME)
++                && phd_features
++                    .sampler_ycbcr_conversion
++                    .is_some_and(|f| f.sampler_ycbcr_conversion == vk::TRUE)
+             {
+                 Some(
+-                    vk::PhysicalDeviceSamplerYcbcrConversionFeatures::default(), // .sampler_ycbcr_conversion(requested_features.contains(wgt::Features::TEXTURE_FORMAT_NV12))
++                    vk::PhysicalDeviceSamplerYcbcrConversionFeatures::default()
++                        .sampler_ycbcr_conversion(true),
+                 )
+             } else {
+                 None
+@@ -2645,6 +2651,10 @@ impl super::Instance {
+         let private_caps = super::PrivateCapabilities {
+             image_view_usage: phd_capabilities.device_api_version >= vk::API_VERSION_1_1
+                 || phd_capabilities.supports_extension(khr::maintenance2::NAME),
++            sampler_ycbcr_conversion: phd_capabilities.device_api_version >= vk::API_VERSION_1_1
++                && phd_features
++                    .sampler_ycbcr_conversion
++                    .is_some_and(|f| f.sampler_ycbcr_conversion == vk::TRUE),
+             // Two proprietary drivers advertise timeline semaphores that we can't rely on:
+             // - VeriSilicon's, as on NXP's i.MX 8 SoCs, crashes in `vkQueueSubmit` with them.
+             //   It reports `VK_DRIVER_ID_MESA_RADV` as its driver ID, so only the vendor ID
+diff --git a/wgpu-hal/src/vulkan/descriptor.rs b/wgpu-hal/src/vulkan/descriptor.rs
+index 24c0c4a..c272ede 100644
+--- a/wgpu-hal/src/vulkan/descriptor.rs
++++ b/wgpu-hal/src/vulkan/descriptor.rs
+@@ -11,6 +11,7 @@ const POOL_MAX_SETS: u32 = 512;
+ #[derive(Debug, Default, Clone, PartialEq, Eq, Hash)]
+ pub struct DescriptorCounts {
+     pub sampler: u32,
++    pub combined_image_sampler: u32,
+     pub sampled_image: u32,
+     pub storage_image: u32,
+     pub uniform_buffer: u32,
+@@ -23,6 +24,7 @@ pub struct DescriptorCounts {
+ impl DescriptorCounts {
+     fn total(&self) -> u32 {
+         self.sampler
++            + self.combined_image_sampler
+             + self.sampled_image
+             + self.storage_image
+             + self.uniform_buffer
+@@ -358,11 +360,12 @@ fn create_descriptor_pool(
+ ) -> Result<Pool, crate::DeviceError> {
+     let counts = &key.counts;
+ 
+-    const NR_OF_DESCRIPTOR_TYPES: usize = 8;
++    const NR_OF_DESCRIPTOR_TYPES: usize = 9;
+ 
+     use vk::DescriptorType as Dt;
+     let counts: [_; NR_OF_DESCRIPTOR_TYPES] = [
+         (Dt::SAMPLER, counts.sampler),
++        (Dt::COMBINED_IMAGE_SAMPLER, counts.combined_image_sampler),
+         (Dt::SAMPLED_IMAGE, counts.sampled_image),
+         (Dt::STORAGE_IMAGE, counts.storage_image),
+         (Dt::UNIFORM_BUFFER, counts.uniform_buffer),
+diff --git a/wgpu-hal/src/vulkan/device.rs b/wgpu-hal/src/vulkan/device.rs
+index 0db84ec..222e253 100644
+--- a/wgpu-hal/src/vulkan/device.rs
++++ b/wgpu-hal/src/vulkan/device.rs
+@@ -331,9 +331,361 @@ impl super::Device {
+             copy_size: desc.copy_extent(),
+             identity,
+             present_transition: super::PresentTransition::PresentSrc,
++            ycbcr_conversion: None,
+         }
+     }
+ 
++    /// Reports whether `VK_KHR_sampler_ycbcr_conversion` is enabled on this device.
++    pub fn supports_sampler_ycbcr_conversion(&self) -> bool {
++        self.shared.private_caps.sampler_ycbcr_conversion
++    }
++
++    /// Creates a `Texture` wrapping a raw `vk::Image` backed by an external
++    /// YCbCr format (such as an Android `AHardwareBuffer`), attaching the
++    /// `VkSamplerYcbcrConversion` used whenever views are created from it.
++    ///
++    /// # Safety
++    /// - `vk_image` must have been created for the same external format as `conversion`.
++    /// - `conversion` must outlive any `TextureView` created from this texture.
++    pub unsafe fn texture_from_raw_external_ycbcr(
++        &self,
++        vk_image: vk::Image,
++        desc: &crate::TextureDescriptor,
++        conversion: vk::SamplerYcbcrConversion,
++        drop_callback: Option<crate::DropCallback>,
++        memory: super::TextureMemory,
++    ) -> super::Texture {
++        let mut texture = unsafe { self.texture_from_raw(vk_image, desc, drop_callback, memory) };
++        texture.ycbcr_conversion = Some(conversion);
++        texture
++    }
++
++    /// Creates an immutable Vulkan sampler bound to a `VkSamplerYcbcrConversion`
++    /// for sampling an external YCbCr format (e.g. `VkExternalFormatANDROID`).
++    ///
++    /// # Safety
++    /// - `VK_KHR_sampler_ycbcr_conversion` must be enabled on the device.
++    /// - `external_format` and conversion parameters must match the target external image.
++    #[cfg(target_os = "android")]
++    pub unsafe fn create_external_ycbcr_sampler(
++        &self,
++        external_format: u64,
++        ycbcr_model: vk::SamplerYcbcrModelConversion,
++        ycbcr_range: vk::SamplerYcbcrRange,
++        components: vk::ComponentMapping,
++        x_chroma_offset: vk::ChromaLocation,
++        y_chroma_offset: vk::ChromaLocation,
++        sample_filter: vk::Filter,
++        chroma_filter: vk::Filter,
++    ) -> Result<super::Sampler, crate::DeviceError> {
++        let mut ext_format =
++            vk::ExternalFormatANDROID::default().external_format(external_format);
++        let conv_info = vk::SamplerYcbcrConversionCreateInfo::default()
++            .format(vk::Format::UNDEFINED)
++            .ycbcr_model(ycbcr_model)
++            .ycbcr_range(ycbcr_range)
++            .components(components)
++            .x_chroma_offset(x_chroma_offset)
++            .y_chroma_offset(y_chroma_offset)
++            .chroma_filter(chroma_filter)
++            .force_explicit_reconstruction(false)
++            .push_next(&mut ext_format);
++        let conversion = unsafe {
++            self.shared
++                .raw
++                .create_sampler_ycbcr_conversion(&conv_info, None)
++        }
++        .map_err(super::map_host_device_oom_err)?;
++
++        let mut conv_chain = vk::SamplerYcbcrConversionInfo::default().conversion(conversion);
++        let create_info = vk::SamplerCreateInfo::default()
++            .mag_filter(sample_filter)
++            .min_filter(sample_filter)
++            .mipmap_mode(vk::SamplerMipmapMode::NEAREST)
++            .address_mode_u(vk::SamplerAddressMode::CLAMP_TO_EDGE)
++            .address_mode_v(vk::SamplerAddressMode::CLAMP_TO_EDGE)
++            .address_mode_w(vk::SamplerAddressMode::CLAMP_TO_EDGE)
++            .anisotropy_enable(false)
++            .unnormalized_coordinates(false);
++        let chained = create_info.push_next(&mut conv_chain);
++        let raw = match unsafe { self.shared.raw.create_sampler(&chained, None) } {
++            Ok(sampler) => sampler,
++            Err(err) => {
++                unsafe {
++                    self.shared
++                        .raw
++                        .destroy_sampler_ycbcr_conversion(conversion, None)
++                };
++                return Err(super::map_host_device_oom_err(err));
++            }
++        };
++        self.counters.samplers.add(1);
++        Ok(super::Sampler {
++            raw,
++            create_info,
++            ycbcr_conversion: Some(conversion),
++        })
++    }
++
++    /// Creates a `BindGroupLayout` where each `(texture_binding, sampler_binding, sampler)`
++    /// pair is lowered to a Vulkan `COMBINED_IMAGE_SAMPLER` with `sampler` baked as an
++    /// immutable sampler, and `sampler_binding` is folded into `texture_binding`.
++    ///
++    /// # Safety
++    /// - Each `sampler` must outlive the returned `BindGroupLayout` and any pipelines using it.
++    pub unsafe fn create_bind_group_layout_with_immutable_samplers(
++        &self,
++        desc: &crate::BindGroupLayoutDescriptor,
++        immutable_samplers: &[(u32, u32, &super::Sampler)],
++    ) -> Result<super::BindGroupLayout, crate::DeviceError> {
++        unsafe { self.create_bind_group_layout_inner(desc, immutable_samplers) }
++    }
++
++    unsafe fn create_bind_group_layout_inner(
++        &self,
++        desc: &crate::BindGroupLayoutDescriptor,
++        immutable_samplers: &[(u32, u32, &super::Sampler)],
++    ) -> Result<super::BindGroupLayout, crate::DeviceError> {
++        // Iterate through the entries and accumulate our Vulkan
++        // DescriptorSetLayoutBindings and DescriptorBindingFlags, as well as
++        // our binding map and our descriptor counts.
++        // Note: not bothering with on stack arrays here as it's low frequency
++        let mut vk_bindings = Vec::new();
++        let mut binding_flags = Vec::new();
++        let mut binding_map = Vec::new();
++        let mut next_binding = 0;
++        let mut contains_binding_arrays = false;
++        let mut desc_count = DescriptorCounts::default();
++        for &(tex_b, samp_b, _) in immutable_samplers {
++            assert!(
++                tex_b != samp_b,
++                "Immutable combined image sampler texture and sampler bindings must be distinct"
++            );
++        }
++        let immutable_raw: Vec<vk::Sampler> =
++            immutable_samplers.iter().map(|(_, _, s)| s.raw).collect();
++        for entry in desc.entries {
++            if entry.count.is_some() {
++                contains_binding_arrays = true;
++            }
++
++            let partially_bound = desc
++                .flags
++                .contains(crate::BindGroupLayoutFlags::PARTIALLY_BOUND);
++            let mut flags = vk::DescriptorBindingFlags::empty();
++            if partially_bound && entry.count.is_some() {
++                flags |= vk::DescriptorBindingFlags::PARTIALLY_BOUND;
++            }
++            if entry.count.is_some() {
++                flags |= vk::DescriptorBindingFlags::UPDATE_AFTER_BIND;
++            }
++
++            let count = entry.count.map_or(1, |c| c.get());
++            let immutable_tex_idx = immutable_samplers
++                .iter()
++                .position(|&(tex_b, _, _)| tex_b == entry.binding);
++            let skip_sampler = immutable_samplers
++                .iter()
++                .any(|&(_, samp_b, _)| samp_b == entry.binding);
++
++            if skip_sampler {
++                binding_map.push((
++                    entry.binding,
++                    super::BindingInfo {
++                        binding: next_binding,
++                        binding_array_size: None,
++                        external_texture: false,
++                        combined_image_sampler: false,
++                        combined_sampler_skip: true,
++                    },
++                ));
++                continue;
++            }
++
++            match entry.ty {
++                wgt::BindingType::ExternalTexture => {
++                    assert!(
++                        count == 1 && entry.count.is_none() && flags.is_empty(),
++                        "ExternalTexture binding arrays are not supported"
++                    );
++                    vk_bindings.extend((next_binding..next_binding + 3).map(|binding| {
++                        vk::DescriptorSetLayoutBinding {
++                            binding,
++                            descriptor_type: vk::DescriptorType::SAMPLED_IMAGE,
++                            descriptor_count: 1,
++                            stage_flags: conv::map_shader_stage(entry.visibility),
++                            p_immutable_samplers: ptr::null(),
++                            _marker: Default::default(),
++                        }
++                    }));
++                    vk_bindings.push(vk::DescriptorSetLayoutBinding {
++                        binding: next_binding + 3,
++                        descriptor_type: vk::DescriptorType::UNIFORM_BUFFER,
++                        descriptor_count: 1,
++                        stage_flags: conv::map_shader_stage(entry.visibility),
++                        p_immutable_samplers: ptr::null(),
++                        _marker: Default::default(),
++                    });
++                    binding_flags.extend(core::iter::repeat_n(flags, 4));
++                    binding_map.push((
++                        entry.binding,
++                        super::BindingInfo {
++                            binding: next_binding,
++                            binding_array_size: None,
++                            external_texture: true,
++                            combined_image_sampler: false,
++                            combined_sampler_skip: false,
++                        },
++                    ));
++                    next_binding += 4;
++                }
++                _ if immutable_tex_idx.is_some() => {
++                    assert!(
++                        matches!(entry.ty, wgt::BindingType::Texture { .. })
++                            && entry.count.is_none(),
++                        "Immutable combined image samplers only support single sampled textures"
++                    );
++                    let idx = immutable_tex_idx.unwrap();
++                    vk_bindings.push(vk::DescriptorSetLayoutBinding {
++                        binding: next_binding,
++                        descriptor_type: vk::DescriptorType::COMBINED_IMAGE_SAMPLER,
++                        descriptor_count: 1,
++                        stage_flags: conv::map_shader_stage(entry.visibility),
++                        p_immutable_samplers: &immutable_raw[idx],
++                        _marker: Default::default(),
++                    });
++                    binding_flags.push(flags);
++                    binding_map.push((
++                        entry.binding,
++                        super::BindingInfo {
++                            binding: next_binding,
++                            binding_array_size: None,
++                            external_texture: false,
++                            combined_image_sampler: true,
++                            combined_sampler_skip: false,
++                        },
++                    ));
++                    next_binding += 1;
++                }
++                _ => {
++                    vk_bindings.push(vk::DescriptorSetLayoutBinding {
++                        binding: next_binding,
++                        descriptor_type: conv::map_binding_type(entry.ty),
++                        descriptor_count: count,
++                        stage_flags: conv::map_shader_stage(entry.visibility),
++                        p_immutable_samplers: ptr::null(),
++                        _marker: Default::default(),
++                    });
++                    binding_flags.push(flags);
++                    binding_map.push((
++                        entry.binding,
++                        super::BindingInfo {
++                            binding: next_binding,
++                            binding_array_size: entry.count,
++                            external_texture: false,
++                            combined_image_sampler: false,
++                            combined_sampler_skip: false,
++                        },
++                    ));
++                    next_binding += 1;
++                }
++            }
++
++            match entry.ty {
++                wgt::BindingType::Buffer {
++                    ty,
++                    has_dynamic_offset,
++                    ..
++                } => match ty {
++                    wgt::BufferBindingType::Uniform => {
++                        if has_dynamic_offset {
++                            desc_count.uniform_buffer_dynamic += count;
++                        } else {
++                            desc_count.uniform_buffer += count;
++                        }
++                    }
++                    wgt::BufferBindingType::Storage { .. } => {
++                        if has_dynamic_offset {
++                            desc_count.storage_buffer_dynamic += count;
++                        } else {
++                            desc_count.storage_buffer += count;
++                        }
++                    }
++                },
++                wgt::BindingType::Sampler { .. } => {
++                    desc_count.sampler += count;
++                }
++                wgt::BindingType::Texture { .. } => {
++                    if immutable_tex_idx.is_some() {
++                        desc_count.combined_image_sampler += count;
++                    } else {
++                        desc_count.sampled_image += count;
++                    }
++                }
++                wgt::BindingType::StorageTexture { .. } => {
++                    desc_count.storage_image += count;
++                }
++                wgt::BindingType::AccelerationStructure { .. } => {
++                    desc_count.acceleration_structure += count;
++                }
++                wgt::BindingType::ExternalTexture => {
++                    desc_count.sampled_image += 3;
++                    desc_count.uniform_buffer += 1;
++                }
++            }
++        }
++
++        let vk_info = vk::DescriptorSetLayoutCreateInfo::default()
++            .bindings(&vk_bindings)
++            .flags(if contains_binding_arrays {
++                vk::DescriptorSetLayoutCreateFlags::UPDATE_AFTER_BIND_POOL
++            } else {
++                vk::DescriptorSetLayoutCreateFlags::empty()
++            });
++
++        let mut binding_flag_info =
++            vk::DescriptorSetLayoutBindingFlagsCreateInfo::default().binding_flags(&binding_flags);
++
++        let vk_info = vk_info.push_next(&mut binding_flag_info);
++
++        let raw = unsafe {
++            self.shared
++                .raw
++                .create_descriptor_set_layout(&vk_info, None)
++                .map_err(super::map_host_device_oom_err)?
++        };
++
++        if let Some(label) = desc.label {
++            unsafe { self.shared.set_object_name(raw, label) };
++        }
++
++        let layout = super::BindGroupLayout {
++            raw,
++            desc_count,
++            entries: desc.entries.into(),
++            binding_map,
++            contains_binding_arrays,
++        };
++
++        let result = self
++            .desc_allocator
++            .lock()
++            .register_layout(&self.shared.raw, &layout);
++        if let Err(err) = result {
++            unsafe {
++                self.shared
++                    .raw
++                    .destroy_descriptor_set_layout(layout.raw, None)
++            };
++            return Err(err);
++        }
++
++        self.counters.bind_group_layouts.add(1);
++
++        Ok(layout)
++    }
++
++
+     fn find_memory_type_index(
+         &self,
+         type_bits_req: u32,
+@@ -1384,19 +1736,36 @@ impl crate::Device for super::Device {
+         }
+ 
+         let subresource_range = conv::map_subresource_range(&desc.range, texture.format);
+-        let raw_format = self.shared.private_caps.map_texture_format(desc.format);
++        let (raw_format, components) = if texture.ycbcr_conversion.is_some() {
++            (vk::Format::UNDEFINED, vk::ComponentMapping::default())
++        } else {
++            (
++                self.shared.private_caps.map_texture_format(desc.format),
++                conv::map_texture_component_swizzle(swizzle),
++            )
++        };
+         let mut vk_info = vk::ImageViewCreateInfo::default()
+             .flags(vk::ImageViewCreateFlags::empty())
+             .image(texture.raw)
+             .view_type(conv::map_view_dimension(desc.dimension))
+             .format(raw_format)
+             .subresource_range(subresource_range)
+-            .components(conv::map_texture_component_swizzle(swizzle));
++            .components(components);
+         let layers =
+             NonZeroU32::new(subresource_range.layer_count).expect("Unexpected zero layer count");
+ 
++        let mut ycbcr_info = texture
++            .ycbcr_conversion
++            .map(|conversion| vk::SamplerYcbcrConversionInfo::default().conversion(conversion));
++        if let Some(ref mut ycbcr_info) = ycbcr_info {
++            vk_info = vk_info.push_next(ycbcr_info);
++        }
++
+         let mut image_view_info;
+-        if self.shared.private_caps.image_view_usage && !desc.usage.is_empty() {
++        if self.shared.private_caps.image_view_usage
++            && !desc.usage.is_empty()
++            && texture.ycbcr_conversion.is_none()
++        {
+             image_view_info =
+                 vk::ImageViewUsageCreateInfo::default().usage(conv::map_texture_usage(desc.usage));
+             vk_info = vk_info.push_next(&mut image_view_info);
+@@ -1481,14 +1850,27 @@ impl crate::Device for super::Device {
+ 
+         self.counters.samplers.add(1);
+ 
+-        Ok(super::Sampler { raw, create_info })
++        Ok(super::Sampler {
++            raw,
++            create_info,
++            ycbcr_conversion: None,
++        })
+     }
+     unsafe fn destroy_sampler(&self, sampler: super::Sampler) {
+-        self.shared.sampler_cache.lock().destroy_sampler(
+-            &self.shared.raw,
+-            sampler.create_info,
+-            sampler.raw,
+-        );
++        if let Some(conversion) = sampler.ycbcr_conversion {
++            unsafe {
++                self.shared.raw.destroy_sampler(sampler.raw, None);
++                self.shared
++                    .raw
++                    .destroy_sampler_ycbcr_conversion(conversion, None);
++            }
++        } else {
++            self.shared.sampler_cache.lock().destroy_sampler(
++                &self.shared.raw,
++                sampler.create_info,
++                sampler.raw,
++            );
++        }
+ 
+         self.counters.samplers.sub(1);
+     }
+@@ -1531,178 +1913,7 @@ impl crate::Device for super::Device {
+         &self,
+         desc: &crate::BindGroupLayoutDescriptor,
+     ) -> Result<super::BindGroupLayout, crate::DeviceError> {
+-        // Iterate through the entries and accumulate our Vulkan
+-        // DescriptorSetLayoutBindings and DescriptorBindingFlags, as well as
+-        // our binding map and our descriptor counts.
+-        // Note: not bothering with on stack arrays here as it's low frequency
+-        let mut vk_bindings = Vec::new();
+-        let mut binding_flags = Vec::new();
+-        let mut binding_map = Vec::new();
+-        let mut next_binding = 0;
+-        let mut contains_binding_arrays = false;
+-        let mut desc_count = DescriptorCounts::default();
+-        for entry in desc.entries {
+-            if entry.count.is_some() {
+-                contains_binding_arrays = true;
+-            }
+-
+-            let partially_bound = desc
+-                .flags
+-                .contains(crate::BindGroupLayoutFlags::PARTIALLY_BOUND);
+-            let mut flags = vk::DescriptorBindingFlags::empty();
+-            if partially_bound && entry.count.is_some() {
+-                flags |= vk::DescriptorBindingFlags::PARTIALLY_BOUND;
+-            }
+-            if entry.count.is_some() {
+-                flags |= vk::DescriptorBindingFlags::UPDATE_AFTER_BIND;
+-            }
+-
+-            let count = entry.count.map_or(1, |c| c.get());
+-            match entry.ty {
+-                wgt::BindingType::ExternalTexture => {
+-                    assert!(
+-                        count == 1 && entry.count.is_none() && flags.is_empty(),
+-                        "ExternalTexture binding arrays are not supported"
+-                    );
+-                    vk_bindings.extend((next_binding..next_binding + 3).map(|binding| {
+-                        vk::DescriptorSetLayoutBinding {
+-                            binding,
+-                            descriptor_type: vk::DescriptorType::SAMPLED_IMAGE,
+-                            descriptor_count: 1,
+-                            stage_flags: conv::map_shader_stage(entry.visibility),
+-                            p_immutable_samplers: ptr::null(),
+-                            _marker: Default::default(),
+-                        }
+-                    }));
+-                    vk_bindings.push(vk::DescriptorSetLayoutBinding {
+-                        binding: next_binding + 3,
+-                        descriptor_type: vk::DescriptorType::UNIFORM_BUFFER,
+-                        descriptor_count: 1,
+-                        stage_flags: conv::map_shader_stage(entry.visibility),
+-                        p_immutable_samplers: ptr::null(),
+-                        _marker: Default::default(),
+-                    });
+-                    binding_flags.extend(core::iter::repeat_n(flags, 4));
+-                    binding_map.push((
+-                        entry.binding,
+-                        super::BindingInfo {
+-                            binding: next_binding,
+-                            binding_array_size: None,
+-                            external_texture: true,
+-                        },
+-                    ));
+-                    next_binding += 4;
+-                }
+-                _ => {
+-                    vk_bindings.push(vk::DescriptorSetLayoutBinding {
+-                        binding: next_binding,
+-                        descriptor_type: conv::map_binding_type(entry.ty),
+-                        descriptor_count: count,
+-                        stage_flags: conv::map_shader_stage(entry.visibility),
+-                        p_immutable_samplers: ptr::null(),
+-                        _marker: Default::default(),
+-                    });
+-                    binding_flags.push(flags);
+-                    binding_map.push((
+-                        entry.binding,
+-                        super::BindingInfo {
+-                            binding: next_binding,
+-                            binding_array_size: entry.count,
+-                            external_texture: false,
+-                        },
+-                    ));
+-                    next_binding += 1;
+-                }
+-            }
+-
+-            match entry.ty {
+-                wgt::BindingType::Buffer {
+-                    ty,
+-                    has_dynamic_offset,
+-                    ..
+-                } => match ty {
+-                    wgt::BufferBindingType::Uniform => {
+-                        if has_dynamic_offset {
+-                            desc_count.uniform_buffer_dynamic += count;
+-                        } else {
+-                            desc_count.uniform_buffer += count;
+-                        }
+-                    }
+-                    wgt::BufferBindingType::Storage { .. } => {
+-                        if has_dynamic_offset {
+-                            desc_count.storage_buffer_dynamic += count;
+-                        } else {
+-                            desc_count.storage_buffer += count;
+-                        }
+-                    }
+-                },
+-                wgt::BindingType::Sampler { .. } => {
+-                    desc_count.sampler += count;
+-                }
+-                wgt::BindingType::Texture { .. } => {
+-                    desc_count.sampled_image += count;
+-                }
+-                wgt::BindingType::StorageTexture { .. } => {
+-                    desc_count.storage_image += count;
+-                }
+-                wgt::BindingType::AccelerationStructure { .. } => {
+-                    desc_count.acceleration_structure += count;
+-                }
+-                wgt::BindingType::ExternalTexture => {
+-                    desc_count.sampled_image += 3;
+-                    desc_count.uniform_buffer += 1;
+-                }
+-            }
+-        }
+-
+-        let vk_info = vk::DescriptorSetLayoutCreateInfo::default()
+-            .bindings(&vk_bindings)
+-            .flags(if contains_binding_arrays {
+-                vk::DescriptorSetLayoutCreateFlags::UPDATE_AFTER_BIND_POOL
+-            } else {
+-                vk::DescriptorSetLayoutCreateFlags::empty()
+-            });
+-
+-        let mut binding_flag_info =
+-            vk::DescriptorSetLayoutBindingFlagsCreateInfo::default().binding_flags(&binding_flags);
+-
+-        let vk_info = vk_info.push_next(&mut binding_flag_info);
+-
+-        let raw = unsafe {
+-            self.shared
+-                .raw
+-                .create_descriptor_set_layout(&vk_info, None)
+-                .map_err(super::map_host_device_oom_err)?
+-        };
+-
+-        if let Some(label) = desc.label {
+-            unsafe { self.shared.set_object_name(raw, label) };
+-        }
+-
+-        let layout = super::BindGroupLayout {
+-            raw,
+-            desc_count,
+-            entries: desc.entries.into(),
+-            binding_map,
+-            contains_binding_arrays,
+-        };
+-
+-        let result = self
+-            .desc_allocator
+-            .lock()
+-            .register_layout(&self.shared.raw, &layout);
+-        if let Err(err) = result {
+-            unsafe {
+-                self.shared
+-                    .raw
+-                    .destroy_descriptor_set_layout(layout.raw, None)
+-            };
+-            return Err(err);
+-        }
+-
+-        self.counters.bind_group_layouts.add(1);
+-
+-        Ok(layout)
++        unsafe { self.create_bind_group_layout_inner(desc, &[]) }
+     }
+     unsafe fn destroy_bind_group_layout(&self, bg_layout: super::BindGroupLayout) {
+         self.desc_allocator
+@@ -1786,6 +1997,8 @@ impl crate::Device for super::Device {
+                         binding: binding_info.binding,
+                         binding_array_size: binding_info.binding_array_size.map(NonZeroU32::get),
+                         external_texture: binding_info.external_texture,
++                        combined_image_sampler: binding_info.combined_image_sampler,
++                        combined_sampler_skip: binding_info.combined_sampler_skip,
+                     },
+                 );
+             }
+@@ -1902,7 +2115,6 @@ impl crate::Device for super::Device {
+                 .expect("internal error: no layout entry found with binding slot");
+             (layout, entry)
+         });
+-        let mut next_binding = 0;
+         for (layout, entry) in layout_and_entry_iter {
+             let dst_set = set.raw();
+ 
+@@ -1958,6 +2170,17 @@ impl crate::Device for super::Device {
+                 infos
+             }
+ 
++            let binding_info = desc
++                .layout
++                .binding_map
++                .iter()
++                .find(|&&(b, _)| b == entry.binding)
++                .map(|&(_, info)| info)
++                .expect("internal error: no binding_map entry found with binding slot");
++            if binding_info.combined_sampler_skip {
++                continue;
++            }
++            let mut next_binding = binding_info.binding;
+             match layout.ty {
+                 wgt::BindingType::Sampler(_) => {
+                     let start = entry.resource_index;
+@@ -1974,18 +2197,22 @@ impl crate::Device for super::Device {
+                             .descriptor_type(conv::map_binding_type(layout.ty))
+                             .image_info(local_image_infos),
+                     );
+-                    next_binding += 1;
+                 }
+                 wgt::BindingType::Texture { .. } | wgt::BindingType::StorageTexture { .. } => {
+                     let start = entry.resource_index;
+                     let end = start + entry.count;
++                    let descriptor_type = if binding_info.combined_image_sampler {
++                        vk::DescriptorType::COMBINED_IMAGE_SAMPLER
++                    } else {
++                        conv::map_binding_type(layout.ty)
++                    };
+                     image_infos = add_image_descriptor_writes(
+                         image_infos,
+                         &mut writes,
+                         dst_set,
+                         &mut next_binding,
+                         &desc.textures[start as usize..end as usize],
+-                        conv::map_binding_type(layout.ty),
++                        descriptor_type,
+                     );
+                 }
+                 wgt::BindingType::Buffer { .. } => {
+@@ -2031,7 +2258,6 @@ impl crate::Device for super::Device {
+                             .descriptor_count(entry.count)
+                             .push_next(local_acceleration_structure_infos),
+                     );
+-                    next_binding += 1;
+                 }
+                 wgt::BindingType::ExternalTexture => {
+                     assert!(
+diff --git a/wgpu-hal/src/vulkan/mod.rs b/wgpu-hal/src/vulkan/mod.rs
+index 7e58268..7dc8205 100644
+--- a/wgpu-hal/src/vulkan/mod.rs
++++ b/wgpu-hal/src/vulkan/mod.rs
+@@ -447,6 +447,7 @@ struct RayTracingDeviceExtensionFunctions {
+ #[derive(Clone, Debug)]
+ struct PrivateCapabilities {
+     image_view_usage: bool,
++    sampler_ycbcr_conversion: bool,
+     timeline_semaphores: bool,
+     texture_d24: bool,
+     texture_d24_s8: bool,
+@@ -1028,6 +1029,7 @@ pub struct Texture {
+     identity: ResourceIdentity<vk::Image>,
+     /// What a transition of this texture to `TextureUses::PRESENT` does.
+     present_transition: PresentTransition,
++    ycbcr_conversion: Option<vk::SamplerYcbcrConversion>,
+ 
+     // The `drop_guard` field must be the last field of this struct so it is dropped last.
+     // Do not add new fields after it.
+@@ -1089,6 +1091,15 @@ impl TextureView {
+ pub struct Sampler {
+     raw: vk::Sampler,
+     create_info: vk::SamplerCreateInfo<'static>,
++    ycbcr_conversion: Option<vk::SamplerYcbcrConversion>,
++}
++
++impl Sampler {
++    /// Returns the attached `VkSamplerYcbcrConversion`, if this sampler was
++    /// created for an external YCbCr format.
++    pub fn ycbcr_conversion(&self) -> Option<vk::SamplerYcbcrConversion> {
++        self.ycbcr_conversion
++    }
+ }
+ 
+ impl crate::DynSampler for Sampler {}
+@@ -1101,6 +1112,8 @@ struct BindingInfo {
+     binding: u32,
+     binding_array_size: Option<NonZeroU32>,
+     external_texture: bool,
++    combined_image_sampler: bool,
++    combined_sampler_skip: bool,
+ }
+ 
+ #[derive(Debug)]
+diff --git a/wgpu-hal/src/vulkan/swapchain/dxgi.rs b/wgpu-hal/src/vulkan/swapchain/dxgi.rs
+index 5138f34..fe50d31 100644
+--- a/wgpu-hal/src/vulkan/swapchain/dxgi.rs
++++ b/wgpu-hal/src/vulkan/swapchain/dxgi.rs
+@@ -1133,6 +1133,7 @@ impl Swapchain for DxgiSwapchain {
+                 identity,
+                 // D3D12 interop needs to happen through `COMMON` in D3D12 and `GENERAL` in Vulkan.
+                 present_transition: crate::vulkan::PresentTransition::ReleaseToExternal,
++                ycbcr_conversion: None,
+             },
+             metadata: Box::new(DxgiSurfaceTextureMetadata {
+                 vulkan_progress: self.vulkan_progress.vk,
+diff --git a/wgpu-hal/src/vulkan/swapchain/native.rs b/wgpu-hal/src/vulkan/swapchain/native.rs
+index 3f62860..34dc88d 100644
+--- a/wgpu-hal/src/vulkan/swapchain/native.rs
++++ b/wgpu-hal/src/vulkan/swapchain/native.rs
+@@ -586,6 +586,7 @@ impl Swapchain for NativeSwapchain {
+                 },
+                 identity,
+                 present_transition: crate::vulkan::PresentTransition::PresentSrc,
++                ycbcr_conversion: None,
+             },
+             metadata: Box::new(NativeSurfaceTextureMetadata {
+                 acquire_semaphores: acquire_semaphore_arc,

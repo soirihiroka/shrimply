@@ -1,6 +1,6 @@
-# Ebi Presenter
+# Presenter
 
-Buka dek salindia 2D terbatas secara langsung dengan `ebi-presenter deck.ebi`.
+Pratinjau web Ebi otomatis membuka animasi berdurasi terbatas dengan jeda `page()` sebagai presentasi. Gunakan panah untuk berpindah halaman dan ikon empat sudut untuk masuk atau keluar dari layar penuh.
 
 * Pemutaran dimulai saat dibuka dan dijeda pada pemberhentian `page()` pertama.
 * <kbd>Right</kbd>, <kbd>Page Down</kbd>, atau <kbd>Space</kbd> maju ke pemberhentian berikutnya.
@@ -14,25 +14,6 @@ terakhir. Rendering Ebi biasa memperlakukan `page()` sebagai durasi nol. Gunakan
 `wait(duration)` untuk jeda berwaktu. Lapisan tetap bertahan lintas halaman, jadi sembunyikan atau
 animasikan keluar elemen-elemen sebelumnya saat maju.
 
-```ebi
-let first = <Text font_size={64pt}>First page</Text>
-first
-page()
-first.shift([-120%, 0%], duration=0s)
-let second = <Text font_size={64pt}>Second page</Text>
-second
-page()
-second.shift([-120%, 0%], duration=300ms)
-let third = <Text font_size={64pt}>Third page</Text>
-third
-page()
+```ebi-scene
+scenes/presenter.ebi
 ```
-
-## Arsip rilis
-
-Tag yang diawali dengan `ebi-presenter-v` menerbitkan arsip rilis ke GitHub
-Releases:
-
-* **Linux (x86_64)** menargetkan Ubuntu 26.04 dengan Vulkan serta Wayland atau X11.
-* **macOS (Apple Silicon)**: menyertakan pustaka asli di `lib/`; simpan direktori
-  tersebut di samping file eksekusi.

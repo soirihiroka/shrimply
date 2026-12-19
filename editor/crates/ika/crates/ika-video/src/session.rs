@@ -392,6 +392,11 @@ impl VideoDecoderSession {
         dispatch_session!(&self.0, d => d.dimensions())
     }
 
+    #[cfg(target_os = "android")]
+    pub fn uses_mediacodec(&self) -> bool {
+        matches!(&self.0, Session::Ffmpeg(d) if d.decoder_name.ends_with("_mediacodec"))
+    }
+
     pub fn rotation_degrees(&self) -> i32 {
         match &self.0 {
             Session::Ffmpeg(d) => d.rotation_degrees(),
@@ -1450,7 +1455,9 @@ impl FfmpegSession {
                 self.frame_index += 1;
                 self.record_first_frame(&decoded);
                 #[cfg(target_os = "android")]
-                let frame = if let Some(pool) = &self.android_pool {
+                let frame = if let Some(pool) = &self.android_pool
+                    && decoded.format() == ffmpeg::format::Pixel::MEDIACODEC
+                {
                     VideoFrame::from_android(decoded, pool.clone())?
                 } else {
                     VideoFrame::new(decoded)?
@@ -1565,7 +1572,7 @@ impl FfmpegSession {
                 flags = (*context).flags,
                 low_delay = ((*context).flags & sys::AV_CODEC_FLAG_LOW_DELAY as i32) != 0,
                 frame_format = ?frame.format(),
-                hardware_decoded = hw_ctx.is_some(),
+                hardware_surface = hw_ctx.is_some(),
                 software_format = ?software_format,
                 coded_width = (*context).coded_width,
                 coded_height = (*context).coded_height,

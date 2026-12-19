@@ -122,6 +122,8 @@ foreach ($option in @(
     "--enable-libx265",
     "--enable-cuda",
     "--enable-ffnvcodec",
+    "--enable-amf",
+    "--enable-libvpl",
     "--enable-nvenc",
     "--enable-nvdec",
     "--enable-cuvid"
@@ -129,12 +131,14 @@ foreach ($option in @(
     Assert-Contains $version ([regex]::Escape($option)) "configure option $option"
 }
 $encoders = Invoke-PinnedFfmpeg "encoders" @("-hide_banner", "-encoders")
-foreach ($encoder in @("aac", "libmp3lame", "libopus", "libvorbis", "libvpx", "libvpx-vp9", "h264_nvenc", "hevc_nvenc", "libx264", "libx265")) {
+foreach ($encoder in @("aac", "libmp3lame", "libopus", "libvorbis", "libvpx", "libvpx-vp9", "h264_nvenc", "hevc_nvenc", "av1_nvenc", "h264_amf", "hevc_amf", "av1_amf", "h264_qsv", "hevc_qsv", "av1_qsv", "libx264", "libx265")) {
     Assert-Contains $encoders "(?m)\b$encoder\b" "encoder $encoder"
 }
 
 $hwaccels = Invoke-PinnedFfmpeg "hwaccels" @("-hide_banner", "-hwaccels")
-Assert-Contains $hwaccels '(?m)^cuda\r?$' "CUDA hardware acceleration"
+foreach ($backend in @("cuda", "d3d11va", "qsv")) {
+    Assert-Contains $hwaccels "(?m)^$backend\r?$" "$backend hardware acceleration"
+}
 
 Invoke-PinnedFfmpeg "aac" @(
     "-hide_banner", "-loglevel", "verbose",

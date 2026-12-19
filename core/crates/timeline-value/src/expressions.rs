@@ -1,4 +1,7 @@
-use crate::{Fraction, TimelineBool, TimelineEnum, fraction_from_integer};
+use crate::{
+    Fraction, TimelineBool, TimelineEnum, TimelineFraction, fraction_from_integer,
+    fraction_is_finite,
+};
 use ebi_core::{List, ListLength, Number, Type, Unit, Value};
 use panko::{Color, Vec2, Vec3};
 
@@ -95,6 +98,25 @@ impl TimelineExpressionValue for f32 {
 
     fn expression_output(&self, output: Value) -> Option<Self> {
         expression_f32(&output)
+    }
+}
+
+impl TimelineExpressionValue for TimelineFraction {
+    fn expression_type() -> Type {
+        Type::Numeric(Unit::Number)
+    }
+
+    fn expression_input(&self) -> Result<Value, String> {
+        Ok(Value::Number(Number {
+            value: self.0,
+            unit: Unit::Number,
+        }))
+    }
+
+    fn expression_output(&self, output: Value) -> Option<Self> {
+        let number = output.number().ok()?;
+        (number.unit == Unit::Number && fraction_is_finite(number.value))
+            .then_some(Self(number.value))
     }
 }
 

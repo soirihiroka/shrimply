@@ -1,4 +1,6 @@
-# Web
+# Web (Eksperymentalny)
+
+Edytor webowy ma charakter eksperymentalny i nie jest zalecany do rzeczywistej pracy. Do prawdziwych projektów użyj natywnej kompilacji.
 
 ## Wymagania
 

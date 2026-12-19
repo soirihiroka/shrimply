@@ -9,6 +9,9 @@ pub(crate) struct State {
     pub scrubbing: Option<(usize, [panko_core::Fraction; 3])>,
     pub eq_drag: Option<(usize, usize, [f32; 14])>,
     pub eq_plots: std::collections::HashMap<usize, Rect>,
+    pub grading_states: std::collections::HashMap<uuid::Uuid, nori_ui::ColorGradingState>,
+    pub grading_live: Option<(uuid::Uuid, nori_ui::ColorGradingValues)>,
+    pub grading_wb_pick: Option<(usize, uuid::Uuid)>,
     pub focus_regions: Vec<(Rect, shrimply_inspector_core::item::ControlPreviewFocus)>,
     pub focused: Option<Action>,
     pub graphs: graph::Graphs,
@@ -386,6 +389,12 @@ pub(crate) struct Edit {
     property: Property,
 }
 
+fn is_fraction(control: &InspectorControl) -> bool {
+    control.kind == ControlKind::Fraction
+        || (control.kind == ControlKind::LayeredNumber
+            && control.scalar_storage == shrimply_inspector_core::ScalarStorage::Fraction)
+}
+
 pub(crate) fn selected(control: &InspectorControl) -> Option<usize> {
     control
         .values
@@ -405,7 +414,7 @@ pub(crate) fn value(control: &InspectorControl, axis: usize) -> std::borrow::Cow
     if control.kind.is_vector() {
         return (&control.components[axis]).into();
     }
-    if control.kind == ControlKind::Fraction {
+    if is_fraction(control) {
         let [n, d] = control.components.as_slice() else {
             panic!("fraction needs exact components")
         };
@@ -518,7 +527,7 @@ impl Property {
     ) -> Result<[panko_core::Fraction; 3], String> {
         let control = &self.control;
         let target = &self.target;
-        if control.kind == ControlKind::Fraction {
+        if is_fraction(control) {
             let spec = config(control);
             let value = number::clamped_value(next, spec.minimum, spec.maximum);
             inspector.set_basic_control_fraction(target, control, value)?;
@@ -579,7 +588,7 @@ impl Edit {
             value - spec.drag_step
         };
         let next = number::clamped_value(next, spec.minimum, spec.maximum);
-        let text = if control.kind == ControlKind::Fraction {
+        let text = if is_fraction(control) {
             next.to_string()
         } else {
             number::format_value(&spec, next)
@@ -974,4 +983,357 @@ pub(super) fn modifier_menu_choices(property: &Rc<Property>, query: &str) -> Vec
             )
         })
         .collect()
+}
+
+pub(crate) fn grading_values_from_control(
+    control: &InspectorControl,
+) -> nori_ui::ColorGradingValues {
+    let parsed: Vec<f32> = control
+        .components
+        .iter()
+        .filter_map(|s| s.parse::<f32>().ok())
+        .collect();
+    if let Ok(arr) = <[f32; 31]>::try_from(parsed) {
+        nori_ui::ColorGradingValues::from_array(arr)
+    } else {
+        nori_ui::ColorGradingValues::default()
+    }
+}
+
+pub(crate) struct ColorGradingDrag {
+    target: shrimply_inspector_core::InspectorTarget,
+    modifier_id: uuid::Uuid,
+    action: nori_ui::GradingAction,
+    values: nori_ui::ColorGradingValues,
+    is_slider: bool,
+    transaction: Option<Box<shrimply_inspector_core::InspectorEditTransaction>>,
+    moved: bool,
+}
+
+impl ColorGradingDrag {
+    fn apply_deferred(&mut self, editor: &mut Editor) -> Result<(), String> {
+        let transaction = match &mut self.transaction {
+            Some(t) => t,
+            None => self
+                .transaction
+                .insert(Box::new(editor.inspector.begin_control_edit(&self.target)?)),
+        };
+        let target = &self.target;
+        let modifier_id = self.modifier_id;
+        let arr = self.values.to_array();
+        let next = transaction.apply(&editor.inspector, |inspector| {
+            inspector.set_color_grading(
+                target,
+                modifier_id,
+                &arr,
+                shrimply_inspector_core::InspectorCommit::Deferred,
+            )
+        })?;
+        self.values = nori_ui::ColorGradingValues::from_array(next);
+        self.moved = true;
+        editor.inspector_state.grading_live = Some((self.modifier_id, self.values));
+        editor.layers.inspector.invalidate();
+        Ok(())
+    }
+
+    pub(super) fn finish(self, editor: &mut Editor, commit: bool) -> Result<(), String> {
+        editor.inspector_state.grading_live = None;
+        if let Some(state) = editor
+            .inspector_state
+            .grading_states
+            .get_mut(&self.modifier_id)
+        {
+            state.release();
+        }
+        let Some(edit) = self.transaction else {
+            return Ok(());
+        };
+        let result = if commit && self.moved {
+            edit.finish(&editor.inspector)
+        } else {
+            edit.cancel(&editor.inspector)
+        };
+        editor.reload_document();
+        result
+    }
+}
+
+impl App {
+    pub(super) fn begin_color_grading_drag(
+        &mut self,
+        index: usize,
+        action: nori_ui::GradingAction,
+        point: Vec2,
+    ) -> bool {
+        let shift = self.ui.modifiers.shift;
+        let Screen::Editor(editor) = &mut self.screen else {
+            return false;
+        };
+        let Some(control) = editor.inspector_control(self.inspector_tab, index) else {
+            return false;
+        };
+        if control.kind != ControlKind::ColorGrading || !control.value_editable() {
+            return false;
+        }
+        let Some(modifier_id) = control.target_id else {
+            return false;
+        };
+        let mut values = editor
+            .inspector_state
+            .grading_live
+            .filter(|(id, _)| *id == modifier_id)
+            .map(|(_, v)| v)
+            .unwrap_or_else(|| grading_values_from_control(control));
+        let before = values;
+        let state = editor
+            .inspector_state
+            .grading_states
+            .entry(modifier_id)
+            .or_default();
+        let consumed = state.press(&mut values, action, point, shift);
+        let is_slider =
+            !consumed && matches!(action, nori_ui::GradingAction::Param(p) if p.is_slider());
+        if !consumed && !is_slider {
+            return false;
+        }
+        let mut drag = ColorGradingDrag {
+            target: editor.document.target.clone(),
+            modifier_id,
+            action,
+            values,
+            is_slider,
+            transaction: None,
+            moved: false,
+        };
+        if is_slider {
+            if let Some(fraction) = self.ui.controls.drag_slider(point, shift, 0.1)
+                && state.apply_slider(&mut drag.values, action, fraction)
+                && let Err(error) = drag.apply_deferred(editor)
+            {
+                self.ui.cancel_controls();
+                let _ = drag.finish(editor, false);
+                self.report(error);
+                return true;
+            }
+        } else if drag.values != before
+            && let Err(error) = drag.apply_deferred(editor)
+        {
+            self.ui.cancel_controls();
+            let _ = drag.finish(editor, false);
+            self.report(error);
+            return true;
+        }
+        editor.layers.inspector.invalidate();
+        self.ui.gesture = Gesture::ColorGrading(Box::new(drag));
+        true
+    }
+
+    pub(super) fn drag_color_grading(&mut self, point: Vec2) -> bool {
+        let shift = self.ui.modifiers.shift;
+        let (Gesture::ColorGrading(drag), Screen::Editor(editor)) =
+            (&mut self.ui.gesture, &mut self.screen)
+        else {
+            return false;
+        };
+        if editor.document.target != drag.target {
+            self.finish_color_grading(false);
+            return true;
+        }
+        let state = editor
+            .inspector_state
+            .grading_states
+            .entry(drag.modifier_id)
+            .or_default();
+        let changed = if drag.is_slider {
+            self.ui
+                .controls
+                .drag_slider(point, shift, 0.1)
+                .is_some_and(|fraction| state.apply_slider(&mut drag.values, drag.action, fraction))
+        } else {
+            let before = drag.values;
+            state.drag(&mut drag.values, drag.action, point, shift);
+            drag.values != before
+        };
+        if changed && let Err(error) = drag.apply_deferred(editor) {
+            self.finish_color_grading(false);
+            self.report(error);
+        }
+        true
+    }
+
+    pub(super) fn finish_color_grading(&mut self, commit: bool) -> bool {
+        if !matches!(self.ui.gesture, Gesture::ColorGrading(_)) {
+            return false;
+        }
+        let Gesture::ColorGrading(drag) = std::mem::take(&mut self.ui.gesture) else {
+            unreachable!()
+        };
+        self.ui.cancel_controls();
+        if let Screen::Editor(editor) = &mut self.screen
+            && let Err(error) = drag.finish(editor, commit)
+        {
+            self.report(error);
+        }
+        true
+    }
+
+    pub(super) fn activate_color_grading(
+        &mut self,
+        index: usize,
+        action: nori_ui::GradingAction,
+    ) -> Result<(), String> {
+        let Screen::Editor(editor) = &mut self.screen else {
+            return Ok(());
+        };
+        let Some(control) = editor.inspector_control(self.inspector_tab, index) else {
+            return Ok(());
+        };
+        if control.kind != ControlKind::ColorGrading {
+            return Ok(());
+        }
+        let Some(modifier_id) = control.target_id else {
+            return Ok(());
+        };
+        let editable = control.value_editable();
+        if matches!(action, nori_ui::GradingAction::ToggleWhiteBalancePicker) {
+            let picking = editor.inspector_state.grading_wb_pick != Some((index, modifier_id));
+            editor.inspector_state.grading_wb_pick = picking.then_some((index, modifier_id));
+            editor
+                .inspector_state
+                .grading_states
+                .entry(modifier_id)
+                .or_default()
+                .picking_white_balance = picking;
+            editor.layers.inspector.invalidate();
+            return Ok(());
+        }
+        let mut values = grading_values_from_control(control);
+        let state = editor
+            .inspector_state
+            .grading_states
+            .entry(modifier_id)
+            .or_default();
+        let changed = state.activate(&mut values, action);
+        if changed && editable {
+            let target = editor.document.target.clone();
+            let arr = values.to_array();
+            editor.inspector.set_color_grading(
+                &target,
+                modifier_id,
+                &arr,
+                shrimply_inspector_core::InspectorCommit::Immediate("Color grading"),
+            )?;
+            editor.reload_document();
+        }
+        editor.layers.inspector.invalidate();
+        Ok(())
+    }
+
+    pub(super) fn clear_wb_pick(&mut self) {
+        if let Screen::Editor(editor) = &mut self.screen
+            && let Some((_, modifier_id)) = editor.inspector_state.grading_wb_pick.take()
+        {
+            if let Some(state) = editor.inspector_state.grading_states.get_mut(&modifier_id) {
+                state.picking_white_balance = false;
+            }
+            editor.layers.inspector.invalidate();
+        }
+    }
+
+    pub(super) fn sample_preview_white_balance(
+        &mut self,
+        preview_rect: Rect,
+        position: Vec2,
+    ) -> bool {
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = (preview_rect, position);
+            false
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let Screen::Editor(editor) = &mut self.screen else {
+                return false;
+            };
+            let Some((index, modifier_id)) = editor.inspector_state.grading_wb_pick else {
+                return false;
+            };
+            let surface_layout = editor.element_layout(preview_rect);
+            let local = position - preview_rect.min;
+            if !surface_layout.clip_rect.contains(local)
+                || !surface_layout.viewport.content_rect.contains(local)
+            {
+                return true;
+            }
+            editor.inspector_state.grading_wb_pick = None;
+            if let Some(state) = editor.inspector_state.grading_states.get_mut(&modifier_id) {
+                state.picking_white_balance = false;
+            }
+            editor.layers.inspector.invalidate();
+
+            let Some(frame) = editor.frame.as_ref() else {
+                self.ui
+                    .toasts
+                    .push("No preview frame is available to sample");
+                return true;
+            };
+            let Some(control) = editor.inspector_control(self.inspector_tab, index) else {
+                return true;
+            };
+            if control.kind != ControlKind::ColorGrading
+                || control.target_id != Some(modifier_id)
+                || !control.value_editable()
+            {
+                return true;
+            }
+            let Ok(rgba) = frame.capture_rgba() else {
+                self.ui.toasts.push("Failed to read preview frame");
+                return true;
+            };
+            let w = rgba.width;
+            let h = rgba.height;
+            if w <= 0 || h <= 0 {
+                return true;
+            }
+            let canvas_pt = surface_layout.viewport.screen_point_to_canvas(local);
+            let canvas_size = surface_layout.viewport.canvas_size;
+            let u = (canvas_pt.x / canvas_size.x.max(1.0)).clamp(0.0, 1.0);
+            let v = (canvas_pt.y / canvas_size.y.max(1.0)).clamp(0.0, 1.0);
+            let cx = ((u * (w - 1) as f32).round() as i32).clamp(0, w - 1);
+            let cy = ((v * (h - 1) as f32).round() as i32).clamp(0, h - 1);
+            let mut sum = [0.0_f32; 3];
+            let mut count = 0.0_f32;
+            for dy in -1..=1 {
+                for dx in -1..=1 {
+                    let px = (cx + dx).clamp(0, w - 1) as usize;
+                    let py = (cy + dy).clamp(0, h - 1) as usize;
+                    let off = (py * rgba.width as usize + px) * 4;
+                    if off + 2 < rgba.pixels.len() {
+                        sum[0] += rgba.pixels[off] as f32 / 255.0;
+                        sum[1] += rgba.pixels[off + 1] as f32 / 255.0;
+                        sum[2] += rgba.pixels[off + 2] as f32 / 255.0;
+                        count += 1.0;
+                    }
+                }
+            }
+            if count > 0.0 {
+                let rgb = [sum[0] / count, sum[1] / count, sum[2] / count];
+                let mut values = grading_values_from_control(control);
+                values.apply_white_balance_sample(rgb);
+                let target = editor.document.target.clone();
+                let arr = values.to_array();
+                if let Err(error) = editor.inspector.set_color_grading(
+                    &target,
+                    modifier_id,
+                    &arr,
+                    shrimply_inspector_core::InspectorCommit::Immediate("White balance"),
+                ) {
+                    self.report(error);
+                } else {
+                    editor.reload_document();
+                }
+            }
+            true
+        }
+    }
 }

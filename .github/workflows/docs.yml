@@ -8,18 +8,20 @@ on:
       - "project-server/**"
       - "packaging/android/**"
       - "packaging/linux/**"
-      - "packaging/macos/**"
+      - "packaging/macos/*.patch"
+      - "packaging/macos/*.plist"
+      - "packaging/macos/*.py"
+      - "packaging/macos/*.sh"
+      - "packaging/macos/README.md"
       - "packaging/windows/**"
       - "vendor/nonfree-codec/**"
       - "editor/crates/binaries/editor-android/**"
-      - "editor/crates/ebi/crates/ebi-presenter/**"
       - "editor/crates/ebi/editors/**"
       - ".github/workflows/android.yml"
       - ".github/workflows/blackmagic-codecs.yml"
       - ".github/workflows/check.yml"
       - ".github/workflows/compute-server.yml"
       - ".github/workflows/ebi-extensions.yml"
-      - ".github/workflows/ebi-presenter.yml"
       - ".github/workflows/flatpak.yml"
       - ".github/workflows/macos.yml"
       - ".github/workflows/nix.yml"
@@ -106,7 +108,7 @@ jobs:
           persist-credentials: false
 
       - name: Check out documentation inputs
-        run: git submodule update --init --depth 1 external/adwaita-icon-theme external/icon-development-kit external/ffmpeg
+        run: git submodule update --init --depth 1 external/adwaita-icon-theme external/icon-development-kit external/ffmpeg external/wgpu
 
       - uses: oven-sh/setup-bun@v2
         with:
@@ -169,6 +171,7 @@ jobs:
       contents: write
     env:
       CARGO_BUILD_JOBS: 2
+      SHRIMPLY_RELEASE_CHANNEL: ${{ github.ref == 'refs/heads/main' && 'tumbleweed' || 'dev' }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -196,7 +199,7 @@ jobs:
 
       - name: Check out web editor inputs
         if: steps.wasm.outputs.cache-hit != 'true'
-        run: git submodule update --init --depth 1 external/adwaita-icon-theme external/icon-development-kit external/ffmpeg external/winit external/vtracer external/ogg external/vorbis external/opus external/libvpx external/x264 external/x265 external/aom
+        run: git submodule update --init --depth 1 external/adwaita-icon-theme external/icon-development-kit external/ffmpeg external/winit external/wgpu external/vtracer external/vorbis external/opus external/libvpx external/x264 external/x265 external/aom
 
       - name: Free space for web editor build
         if: steps.wasm.outputs.cache-hit != 'true'

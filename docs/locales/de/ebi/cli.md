@@ -1,4 +1,4 @@
-# Ebi-CLI
+# CLI
 
 Das [Desktop-CLI-Installationsprogramm](../editor/cli.md) richtet sowohl `ebi` als auch
 `shrimply` ein. Du kannst Ebi-Werkzeuge direkt über `ebi` oder über `shrimply ebi` ausführen.

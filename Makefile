@@ -76,8 +76,8 @@ DESKTOP_FILE := assets/dev.shrimply.Shrimply.desktop
 ifneq ($(PREFIX),/app)
 DESKTOP_PATHS = -e 's|^Exec=.*|Exec="$(BINDIR)/$(BIN_NAME)" %f|' -e 's|^TryExec=.*|TryExec=$(BINDIR)/$(BIN_NAME)|'
 endif
-APP_ICON := assets/icons/dev.shrimply.Shrimply.svg
-MACOS_ICON_SOURCE := packaging/macos/Shrimply.icon
+APP_ICON = $(if $(or $(filter dev,$(SHRIMPLY_RELEASE_CHANNEL)),$(filter %.Dev,$(APP_ID))),assets/icons/dev.shrimply.Shrimply.Dev.svg,assets/icons/dev.shrimply.Shrimply.svg)
+MACOS_ICON_SOURCE = $(if $(filter dev,$(SHRIMPLY_RELEASE_CHANNEL)),packaging/macos/dev/Shrimply.icon,packaging/macos/Shrimply.icon)
 MACOS_ICON_DIR := $(CARGO_TARGET_DIR)/macos-icon
 MACOS_APP := $(CARGO_TARGET_DIR)/debug/Shrimply.app
 MACOS_DEPLOYMENT_TARGET ?= 15.0
@@ -155,10 +155,10 @@ MACOS_FFMPEG := $(abspath $(CARGO_TARGET_DIR)/macos-ffmpeg)
 macos-ffmpeg:
 	MACOSX_DEPLOYMENT_TARGET=$(MACOS_DEPLOYMENT_TARGET) uv run --no-project --python 3.13 python packaging/macos-ffmpeg.py "$(MACOS_FFMPEG)"
 
-MACOS_BUILD_ENV = $(HOST_MEDIA_ENV) RUSTFLAGS="-C prefer-dynamic -C link-arg=-Wl,-rpath,$(RUST_LIBDIR)" LIBRARY_PATH="$(MACOS_FFMPEG)/install/lib:$$(brew --prefix)/lib" PKG_CONFIG="$$(brew --prefix pkgconf)/bin/pkg-config" CLANG_PATH="$$(brew --prefix llvm@22)/bin/clang" LIBCLANG_PATH="$$(brew --prefix llvm@22)/lib"
+MACOS_BUILD_ENV = $(HOST_MEDIA_ENV) RUSTFLAGS="-C prefer-dynamic -C link-arg=-Wl,-rpath,$(RUST_LIBDIR)" LIBRARY_PATH="$(MACOS_FFMPEG)/install/lib:$$(brew --prefix)/lib" PKG_CONFIG="$$(brew --prefix pkgconf)/bin/pkg-config" CLANG_PATH="$(or $(CLANG_PATH),$$(brew --prefix llvm@22)/bin/clang)" LIBCLANG_PATH="$(or $(LIBCLANG_PATH),$$(brew --prefix llvm@22)/lib)"
 
 macos-icon:
-	mkdir -p "$(MACOS_ICON_DIR)"
+	rm -rf "$(MACOS_ICON_DIR)" && mkdir -p "$(MACOS_ICON_DIR)"
 	xcrun actool "$(MACOS_ICON_SOURCE)" --compile "$(MACOS_ICON_DIR)" \
 		--app-icon Shrimply --platform macosx --target-device mac \
 		--minimum-deployment-target $(MACOS_DEPLOYMENT_TARGET) \
@@ -270,7 +270,8 @@ nori-web: | prepare-winit
 	$(MAKE) -C editor/crates/ika/crates/ika-video web BUILD="$(abspath $(NORI_WEB_DIR))/decode" OUTPUT="$(abspath $(NORI_WEB_OUT))"
 	$(MAKE) -C editor/crates/ika/crates/ika-video web EDITOR_EXPORT=1 BUILD="$(abspath $(NORI_WEB_DIR))/codec" OUTPUT="$(abspath $(NORI_WEB_OUT))"
 	cd $(NORI_BROWSER) && bun install --frozen-lockfile && bun run lint && bun run tsc --outDir "$(abspath $(NORI_WEB_OUT))" && bun run tsc -p tsconfig.worker.json --outDir "$(abspath $(NORI_WEB_OUT))"
-	cp $(NORI_BROWSER)/index.html docs/source/_static/shrimply.svg editor/crates/ika-icons/catalogs/*-LICENSE "$(NORI_WEB_OUT)/"
+	cp $(NORI_BROWSER)/index.html editor/crates/ika-icons/catalogs/*-LICENSE "$(NORI_WEB_OUT)/"
+	cp "$(APP_ICON)" "$(NORI_WEB_OUT)/shrimply.svg"
 	uv run --no-project --python 3.13 python packaging/nori-web-assets.py "$(NORI_WEB_OUT)"
 
 dev-nori-web: nori-web
@@ -409,7 +410,7 @@ deps-fedora:
 ifeq ($(HOST_OS),Linux)
 .PHONY: flatpak-fetch
 flatpak-fetch:
-	python3 packaging/winit.py
+	python3 packaging/winit.py winit wgpu
 	$(CARGO) fetch --locked --target "$(WORKER_PLATFORM)"
 	$(MAKE) -C vendor/nonfree-codec fetch
 
@@ -548,6 +549,6 @@ ANDROID_MEDIA_ENV = SYSTEM_DEPS_LINK=static PKG_CONFIG_ALLOW_CROSS=1 PKG_CONFIG_
 # The root workspace resolves the patched dependency even for metadata and fmt.
 .PHONY: prepare-winit
 prepare-winit:
-	@$(PYTHON) packaging/winit.py
+	@$(PYTHON) packaging/winit.py winit wgpu
 
-build release fmt fmt-check lint test clean macos-release windows-package nori-check nori-build nori-release android-check android-dependency-check: | prepare-winit
+build release fmt fmt-check lint test clean macos-release windows-package nori-check nori-build nori-release ebi-check android-check android-dependency-check: | prepare-winit

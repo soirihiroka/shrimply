@@ -2,7 +2,10 @@ use crate::audio::beat::{self, BeatMap, BeatState, MarkerKind};
 use crate::draw_state::TimelineDraw;
 use crate::drawing::decoration::dashed_vertical_segments;
 use crate::items::TrackKind;
-use crate::project::{Project, Time, fraction_as_f64, playback_speed_or_default};
+use crate::project::{
+    Project, Time, fraction_as_f64, playback_speed_at, playback_speed_const,
+    playback_speed_is_const_zero,
+};
 use crate::renderer::{Color, FontId, Stroke, TextAnchor, vec2};
 use crate::{RULER_HEIGHT, TimelineViewState, row_screen_y, time_to_x};
 use std::borrow::Cow;
@@ -96,10 +99,15 @@ fn markers(
             let Some(BeatState::Ready(analysis)) = beats.get(&item.id) else {
                 continue;
             };
-            let speed = fraction_as_f64(playback_speed_or_default(item.playback_speed)).abs();
-            if speed <= f64::EPSILON || analysis.sample_rate == 0 {
+            if playback_speed_is_const_zero(&item.playback_speed) || analysis.sample_rate == 0 {
                 continue;
             }
+            let speed = fraction_as_f64(
+                playback_speed_const(&item.playback_speed)
+                    .unwrap_or_else(|| playback_speed_at(&item.playback_speed, Time::ZERO)),
+            )
+            .abs()
+            .max(0.05);
             let beat_spacing_px = analysis.period_frames as f64
                 / f64::from(analysis.sample_rate)
                 / speed

@@ -34,7 +34,8 @@ wgpu = { workspace = true, features = ["metal"] }
 ndk = { version = "0.9", default-features = false }
 ffmpeg-next = { workspace = true, features = ["static"] }
 
-[target.'cfg(target_os = "linux")'.dependencies]
+[target.'cfg(any(target_os = "linux", windows))'.dependencies]
+ash = { version = "0.38", default-features = false }
 libloading.workspace = true
 
 [target.'cfg(any(target_os = "linux", target_os = "macos", windows))'.dependencies]

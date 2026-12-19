@@ -15,7 +15,7 @@ uuid = { workspace = true, features = ["v4"] }
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 shrimply-project-document = { workspace = true, features = ["preview"] }
 shrimply-visual-modifiers = { workspace = true, features = ["preview", "text-mesh"] }
-ika = { workspace = true, features = ["compositing", "media", "video"] }
+ika = { workspace = true, features = ["compositing", "media", "video", "asciinema-render"] }
 shrimply-video-decoder.workspace = true
 shrimply-media-info.workspace = true
 ebi-lang = { workspace = true, features = ["native-text", "media"] }
@@ -24,6 +24,7 @@ ffmpeg-next.workspace = true
 hashbrown.workspace = true
 shrimply-3dgs-core = { workspace = true }
 shrimply-blender-core.workspace = true
+shrimply-motion-canvas-core.workspace = true
 percent-encoding = "2"
 roxmltree.workspace = true
 serde_json.workspace = true

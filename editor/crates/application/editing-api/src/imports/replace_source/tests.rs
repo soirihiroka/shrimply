@@ -47,7 +47,7 @@ impl Fixture {
         item.animation_time_offset = Time {
             seconds: panko_core::fraction_new(1, 5),
         };
-        item.playback_speed = panko_core::fraction_new(2, 3);
+        item.playback_speed = panko_core::fraction_new(2, 3).into();
         item.source_width = 640;
         item.source_height = 360;
         item.modifiers

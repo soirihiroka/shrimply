@@ -76,7 +76,7 @@ if [[ -n "${RED_EULA:-}" ]]; then
     red_archive="$cache/R3DSDKv9_2_1.zip"
     fetch_sdk "${RED_SDK_URL:-https://downloads.reddigitalcinema.com/software/sdk/R3D/9.2/R3DSDKv9_2_1.zip}" \
         4da91e3394718afbeec701ccc547bc03644e4a2a1c8d7819a7664c8338cbc3df "$red_archive"
-    unzip -q "$red_archive" -d "$scratch/red-sdk"
+    "$python" -m zipfile -e "$red_archive" "$scratch/red-sdk"
     red_sdk="$scratch/red-sdk/R3DSDKv9_2_1"
     stage="$scratch/r3d"
     adapter_build="$scratch/red-adapter"

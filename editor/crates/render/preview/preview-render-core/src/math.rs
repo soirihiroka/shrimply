@@ -85,6 +85,27 @@ pub fn resize_playback_canvas(
     true
 }
 
+/// Use the same slot-to-frame mapping before and after recording. Keep the
+/// user's animated position, anchor, scale and rotation outside this mapping.
+pub(crate) fn live_clip_frame_transform(
+    item: &shrimply_project_document::VideoItem,
+    size: [u32; 2],
+    display: [u32; 2],
+    rotation: i32,
+) -> panko::Mat3 {
+    use shrimply_video_recording::live_preview::oriented_size;
+    let bounds =
+        shrimply_preview_interaction_nori::provider::live_frame_bounds(item, display, rotation);
+    panko_geometry::ResolvedTransform2D {
+        position: bounds.center(),
+        anchor: oriented_size(size, 0) * 0.5,
+        scale: bounds.size() / oriented_size(size, rotation),
+        rotation_degrees: rotation as f32,
+        ..panko_geometry::ResolvedTransform2D::IDENTITY
+    }
+    .matrix()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -95,6 +116,32 @@ mod tests {
     };
     use shrimply_property_model::timeline_value::TimelineValue;
     use shrimply_visual_core::generated::CanvasExtent;
+
+    #[test]
+    fn playback_keeps_portrait_camera_frames_inside_the_live_clip() {
+        let item = VideoItem::live_video_item(
+            CanvasSize {
+                width: 1920,
+                height: 1080,
+            },
+            Time::ZERO,
+            Time::from_seconds(3),
+            Default::default(),
+        );
+        let pixels = [1280, 720];
+        for rotation in [90, 270] {
+            let map = live_clip_frame_transform(&item, pixels, pixels, rotation);
+            let center = map.transform_point2(panko::vec2(640., 360.));
+            assert!(center.distance(panko::vec2(960., 540.)) < 0.001);
+            let corner = map.transform_point2(panko::Vec2::ZERO);
+            let expected = if rotation == 90 {
+                panko::vec2(1263.75, 0.)
+            } else {
+                panko::vec2(656.25, 1080.)
+            };
+            assert!(corner.distance(expected) < 0.001);
+        }
+    }
 
     #[test]
     fn playback_retains_static_shapes_and_replaces_them_at_a_cut() {

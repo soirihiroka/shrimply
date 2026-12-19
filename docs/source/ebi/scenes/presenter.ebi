@@ -1,0 +1,14 @@
+let first = <Text font_size={64pt} font_weight={650} fill="blue2">First page</Text>
+let second = <Text font_size={64pt} font_weight={650} fill="orange3">Second page</Text>
+let third = <Text font_size={64pt} font_weight={650} fill="green3">Third page</Text>
+
+first.write(duration=800ms)
+page()
+
+first.shift([-120%, 0%], duration=350ms, ease="smootherstep")
+second.fade_in(duration=400ms)
+page()
+
+second.shift([0%, -120%], duration=350ms, ease="smootherstep")
+third.write(duration=650ms)
+page()

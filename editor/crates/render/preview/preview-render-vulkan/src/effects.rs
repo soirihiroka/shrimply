@@ -1,7 +1,7 @@
 use crate::gpu::{Arguments, Buffer, Renderer, Submission};
 use shrimply_preview_render_core::Layer;
 use shrimply_render_core::Nv12LayerParams;
-use shrimply_render_core::effects::{BufferSlot, PixelEffect, SpatialState, Value};
+use shrimply_render_core::effects::{BufferSlot, PixelEffect, PointOp, SpatialState, Value};
 use shrimply_render_core::math::{Mat3, Vec2};
 use shrimply_visual_core::alpha_mask::ResolvedShapeAlphaMask;
 use shrimply_visual_core::raster_modifiers::{ExternalDependency, Operation};
@@ -369,6 +369,7 @@ fn apply_modifiers(
     } = resources;
     let size = layer.render_size;
     let mut pixel_batch = Vec::new();
+    let mut point_batch: Vec<PointOp> = Vec::new();
     let flush_pixels = |batch: &mut Vec<PixelEffect>,
                         renderer: &mut Renderer,
                         input: Buffer,
@@ -381,13 +382,48 @@ fn apply_modifiers(
         batch.clear();
         res
     };
-    for modifier in &layer.effects {
-        if modifier.alpha_mask.is_none()
-            && let Operation::Pixel(effect) = modifier.operation
-        {
-            pixel_batch.push(effect);
-            continue;
+    let flush_points = |batch: &mut Vec<PointOp>,
+                        renderer: &mut Renderer,
+                        sources: &mut crate::sources::Sources,
+                        input: Buffer,
+                        state: SpatialState,
+                        submissions: &mut Vec<Submission>| {
+        if batch.is_empty() {
+            return Ok((state, input));
         }
+        let res = apply_point_pipeline(renderer, sources, input, state, batch, size, submissions);
+        batch.clear();
+        res
+    };
+    for modifier in &layer.effects {
+        if modifier.alpha_mask.is_none() {
+            if let Some(op) = modifier.operation.point_op(None) {
+                (state, input) =
+                    flush_pixels(&mut pixel_batch, renderer, input, state, submissions)?;
+                point_batch.push(op);
+                continue;
+            }
+            if let Operation::Pixel(effect) = modifier.operation {
+                (state, input) = flush_points(
+                    &mut point_batch,
+                    renderer,
+                    sources,
+                    input,
+                    state,
+                    submissions,
+                )?;
+                pixel_batch.push(effect);
+                continue;
+            }
+        }
+        (state, input) = flush_points(
+            &mut point_batch,
+            renderer,
+            sources,
+            input,
+            state,
+            submissions,
+        )?;
         (state, input) = flush_pixels(&mut pixel_batch, renderer, input, state, submissions)?;
         let original = modifier
             .alpha_mask
@@ -428,8 +464,19 @@ fn apply_modifiers(
                     )?;
                     (state, out)
                 }
-                Operation::ColorGrading(effect) => {
-                    apply_color_grading(renderer, sources, input, state, effect, size, submissions)?
+                op @ (Operation::ColorSpaceTransform(_)
+                | Operation::ColorGrading(_)
+                | Operation::Lut(_)) => {
+                    let point_op = op.point_op(None).expect("color point op");
+                    apply_point_pipeline(
+                        renderer,
+                        sources,
+                        input,
+                        state,
+                        &[point_op],
+                        size,
+                        submissions,
+                    )?
                 }
                 Operation::Sam2Mask(effect) if sam2_target == Some(&effect.target) => {
                     let (state, input) = materialize(renderer, input, state, size, submissions)?;
@@ -599,38 +646,52 @@ fn apply_modifiers(
             state = SpatialState::identity(baked_params);
         }
     }
+    (state, input) = flush_points(
+        &mut point_batch,
+        renderer,
+        sources,
+        input,
+        state,
+        submissions,
+    )?;
     flush_pixels(&mut pixel_batch, renderer, input, state, submissions)
 }
 
-fn apply_color_grading(
+fn apply_point_pipeline(
     renderer: &mut Renderer,
     sources: &mut crate::sources::Sources,
     input: Buffer,
     state: SpatialState,
-    e: &shrimply_render_core::ColorGradingSpec,
+    ops: &[PointOp],
     size: (u32, u32),
     submissions: &mut Vec<Submission>,
 ) -> Result<(SpatialState, Buffer), String> {
+    let Some(encoded) = shrimply_render_core::effects::encode_point_pipeline(ops) else {
+        return Ok((state, input));
+    };
     let (state, input) = materialize(renderer, input, state, size, submissions)?;
-    let lut_buf = e
-        .lut
-        .as_ref()
-        .map(|lut| sources.lut(renderer, lut))
-        .transpose()?;
-    let settings = shrimply_render_core::effects::grading_settings(e);
+    let op_buf = unsafe { upload_pod(renderer, &encoded.op_words) }?;
+    let lut_buf = match encoded.luts.as_slice() {
+        [] => None,
+        [single] => Some(sources.lut(renderer, single)?),
+        many => Some(renderer.upload(&shrimply_render_core::effects::pack_luts_bytes(many))?),
+    };
+    let op_word_count = u32::try_from(encoded.op_words.len())
+        .map_err(|_| "Point pipeline op stream is too large")?;
     let out = dispatch_rgba(
         renderer,
         size,
-        "Color grading",
-        "color_grading",
+        "Point pipeline",
+        "point_pipeline",
         true,
         |args, output, _| {
             args.set_buffer("input", &input)?
                 .set_buffer("out", output)?
+                .set_buffer("op_words", &op_buf)?
+                .set_opt_buffer("lut_data", lut_buf.as_ref())?
                 .set_val("width", size.0)?
                 .set_val("height", size.1)?
-                .set_opt_buffer("lut_data", lut_buf.as_ref())?;
-            args.set("settings", settings.as_flattened())?;
+                .set_val("op_word_count", op_word_count)?;
             Ok(())
         },
         submissions,

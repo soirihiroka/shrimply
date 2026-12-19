@@ -6,7 +6,7 @@ use shrimply_project_document::project::{Asset, AssetSnapshot};
 use shrimply_project_document::project::{ItemAddress, Project, Time, VideoItem};
 use shrimply_project_evaluation::{TransformExpressionCache, VisualEvaluation};
 use shrimply_render_core::CubeLut;
-pub use shrimply_render_core::effects::SpatialState;
+pub use shrimply_render_core::effects::{PointOp, SpatialState};
 pub use shrimply_render_core::filters;
 pub fn project_lut(project: &Project, path: &str) -> Result<Option<Arc<CubeLut>>, String> {
     let path = path.trim();
@@ -84,7 +84,9 @@ pub fn rgba_params(
 pub enum Operation {
     Pixel(PixelEffect),
     Dithering(Dithering),
+    ColorSpaceTransform(shrimply_render_core::ColorSpaceTransformSpec),
     ColorGrading(shrimply_render_core::ColorGradingSpec),
+    Lut(shrimply_render_core::LutSpec),
     Sam2Mask(crate::masks::Sam2Mask),
     TransparentFillMask(crate::masks::FillMask),
     Mask(ExternalMask),
@@ -109,6 +111,20 @@ pub struct Dithering {
 }
 
 impl Operation {
+    /// Convert this operation into a fused [`PointOp`] if it only reads pixel `(x, y)`.
+    pub fn point_op(&self, pixel_scale: Option<panko::Vec2>) -> Option<PointOp> {
+        match self {
+            Self::ColorSpaceTransform(e) => Some(PointOp::Cst(*e)),
+            Self::ColorGrading(e) => Some(PointOp::ColorGrading(*e)),
+            Self::Lut(e) => Some(PointOp::Lut(e.clone())),
+            Self::Pixel(effect) => {
+                let effect = pixel_scale.map_or(*effect, |scale| scaled(*effect, scale));
+                PointOp::from_pixel(effect)
+            }
+            _ => None,
+        }
+    }
+
     pub fn apply_spatial(&self, state: &mut shrimply_render_core::effects::SpatialState) -> bool {
         match self {
             Self::Transform(transform) => state.transform = transform.matrix * state.transform,
@@ -423,7 +439,15 @@ pub fn modifier(
                 .map(|c| e.resolve(c).to_rgba_u32())
                 .collect(),
         })),
-        RasterModifierEffect::ColorGrading(m) => {
+        RasterModifierEffect::ColorSpaceTransform(m) => Some(Operation::ColorSpaceTransform(
+            shrimply_render_core::ColorSpaceTransformSpec {
+                input_transfer: m.input_transfer,
+                input_gamut: m.input_gamut,
+                output_transfer: m.output_transfer,
+                output_gamut: m.output_gamut,
+            },
+        )),
+        RasterModifierEffect::Lut(m) => {
             let lookup = |result: Result<Option<Arc<CubeLut>>, String>| {
                 if request.require_complete_assets {
                     result
@@ -431,34 +455,23 @@ pub fn modifier(
                     Ok(result.ok().flatten())
                 }
             };
-            let (input_transfer, output_transfer, input_gamut, output_gamut, lut) =
-                if m.use_embedded_braw_lut {
-                    (
-                        Default::default(),
-                        Default::default(),
-                        Default::default(),
-                        Default::default(),
-                        lookup(embedded_braw_lut_for_grade(&request.item.file))?,
-                    )
-                } else {
-                    (
-                        m.input_transfer,
-                        m.output_transfer,
-                        m.input_gamut,
-                        m.output_gamut,
-                        lookup(project_lut(request.project, &m.lut_path))?,
-                    )
-                };
+            let lut = if m.use_embedded_braw_lut {
+                lookup(embedded_braw_lut_for_grade(&request.item.file))?
+            } else {
+                lookup(project_lut(request.project, &m.lut_path))?
+            };
+            Some(Operation::Lut(shrimply_render_core::LutSpec {
+                lut,
+                intensity: e.s01(&m.intensity),
+            }))
+        }
+        RasterModifierEffect::ColorGrading(m) => {
             let lift = m.lift.each_ref().map(|v| e.sc(v, -1.0, 1.0));
             let gamma = m.gamma.each_ref().map(|v| e.sc(v, 0.1, 4.0));
             let gain = m.gain.each_ref().map(|v| e.sc(v, 0.0, 4.0));
             let offset = m.offset.each_ref().map(|v| e.sc(v, -1.0, 1.0));
             Some(Operation::ColorGrading(
                 shrimply_render_core::ColorGradingSpec {
-                    input_transfer,
-                    output_transfer,
-                    input_gamut,
-                    output_gamut,
                     kelvin: e.sc(&m.kelvin, 2000.0, 15000.0),
                     tint: e.sc(&m.tint, -100.0, 100.0),
                     exposure: e.sc(&m.exposure, -10.0, 10.0),
@@ -472,6 +485,9 @@ pub fn modifier(
                     gamma,
                     gain,
                     offset,
+                    lift_saturation: e.sc(&m.lift_saturation, 0.0, 2.0),
+                    gamma_saturation: e.sc(&m.gamma_saturation, 0.0, 2.0),
+                    gain_saturation: e.sc(&m.gain_saturation, 0.0, 2.0),
                     hue_shift: e.resolve(&m.hue_shift) / 360.0,
                     vibrance: e.sc(&m.vibrance, -1.0, 1.0),
                     mix: e.s01(&m.mix),
@@ -479,9 +495,6 @@ pub fn modifier(
                     hue_range: (e.resolve(&m.hue_range) / 360.0).clamp(0.0, 1.0),
                     luma_min: e.s01(&m.luma_min),
                     luma_max: e.s01(&m.luma_max),
-                    lut,
-                    lut_intensity: e.s01(&m.lut_intensity),
-                    lut_before_grade: m.use_embedded_braw_lut || m.lut_before_grade,
                 },
             ))
         }

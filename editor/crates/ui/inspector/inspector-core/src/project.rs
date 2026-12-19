@@ -34,6 +34,10 @@ pub fn media_bin(project: &Project) -> InspectorSection {
     let project = project.indexed_assets().unwrap_or(Cow::Borrowed(project));
     #[cfg(not(target_arch = "wasm32"))]
     let sync_store = sync_store();
+    #[cfg(not(target_arch = "wasm32"))]
+    let allow_local_only = sync_store.is_none();
+    #[cfg(target_arch = "wasm32")]
+    let allow_local_only = false;
     let mut paths: Vec<_> = project
         .asset_files
         .keys()
@@ -61,6 +65,9 @@ pub fn media_bin(project: &Project) -> InspectorSection {
         let kind = file_kind(asset.map_or(Path::new(path), project::Asset::path));
         let insertable = match kind {
             Some(FileKind::Visual(VisualMediaKind::Ebi)) => true,
+            Some(FileKind::Visual(
+                VisualMediaKind::Manim | VisualMediaKind::Blender | VisualMediaKind::MotionCanvas,
+            )) if !allow_local_only => false,
             Some(FileKind::Audio | FileKind::Vtt | FileKind::Visual(_)) => asset.is_some(),
             _ => false,
         };
@@ -74,9 +81,11 @@ pub fn media_bin(project: &Project) -> InspectorSection {
                     Some(FileKind::RemuxToMp4 | FileKind::Visual(VisualMediaKind::Video)) => {
                         "clapper-symbolic"
                     }
-                    Some(FileKind::Visual(VisualMediaKind::Ebi | VisualMediaKind::Manim)) => {
-                        "code-symbolic"
-                    }
+                    Some(FileKind::Visual(
+                        VisualMediaKind::Ebi
+                        | VisualMediaKind::Manim
+                        | VisualMediaKind::MotionCanvas,
+                    )) => "code-symbolic",
                     Some(FileKind::Visual(_)) => "image-symbolic",
                     Some(FileKind::Vtt) => "media-view-subtitles-symbolic",
                     None => "text-x-generic-symbolic",
@@ -387,8 +396,11 @@ impl crate::InspectorController {
         if self.target() != crate::InspectorTarget::MediaBin {
             return Err("Open the Media Bin before importing files".into());
         }
-        let mut imports = self.bin_imports.borrow_mut();
         let path = project::active_project_path();
+        for file in &files {
+            imports::validate_shared_source(file, &path)?;
+        }
+        let mut imports = self.bin_imports.borrow_mut();
         if imports.project_path.as_ref() != Some(&path) {
             *imports = BinImports {
                 project_path: Some(path),

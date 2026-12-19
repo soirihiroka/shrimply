@@ -39,10 +39,7 @@ use shrimply_project_document::timeline_search;
 use shrimply_property_model::timeline_value::*;
 use shrimply_visual_modifiers::{ModifierEffect, scene_3d::Scene3dModifierEffect};
 #[cfg(not(target_arch = "wasm32"))]
-use shrimply_visual_modifiers::{
-    RasterModifierEffect,
-    color_grading::{ColorGradingModifier, ColorGradingTransfer},
-};
+use shrimply_visual_modifiers::{RasterModifierEffect, color_grading::ColorGradingTransfer};
 
 use shrimply_timeline_edit::{ItemKey, TrackKind, insert_sorted, next_group_id};
 
@@ -73,10 +70,12 @@ pub enum VisualMediaKind {
     AnimatedImage,
     Gif,
     Svg,
+    Asciinema,
     Pdf,
     Manim,
     Ebi,
     Blender,
+    MotionCanvas,
     LayeredImage,
     Obj,
     Gaussian,
@@ -156,7 +155,7 @@ pub fn approve_inspection(path: &Path) -> Result<(), String> {
     if matches!(
         file_kind(path),
         Some(FileKind::Visual(
-            VisualMediaKind::Manim | VisualMediaKind::Blender
+            VisualMediaKind::Manim | VisualMediaKind::Blender | VisualMediaKind::MotionCanvas
         ))
     ) {
         shrimply_trust_core::approve_import(vec![path.to_owned()])?;
@@ -257,12 +256,17 @@ pub fn file_kind(path: &Path) -> Option<FileKind> {
     if ebi_lang::is_source_extension(extension) {
         return Some(FileKind::Visual(Ebi));
     }
+    #[cfg(not(target_arch = "wasm32"))]
+    if shrimply_motion_canvas_core::is_project_file(path) {
+        return Some(FileKind::Visual(MotionCanvas));
+    }
     Some(match extension.to_ascii_lowercase().as_str() {
         "mp4" | "m4v" | "mov" | "mkv" | "webm" | "mxf" | "avi" | "mpg" | "mpeg" | "ts" | "m2ts"
         | "mts" | "ogv" | "flv" | "wmv" | "asf" | "nut" | "dv" | "3gp" | "3g2" | "apng"
         | "braw" | "r3d" => FileKind::Visual(Video),
         "gif" => FileKind::Visual(Gif),
         "svg" => FileKind::Visual(Svg),
+        "cast" => FileKind::Visual(Asciinema),
         "pdf" => FileKind::Visual(Pdf),
         "py" => FileKind::Visual(Manim),
         #[cfg(not(target_arch = "wasm32"))]
@@ -565,14 +569,20 @@ pub fn inspect_asset(
             info.caption_cues = caption_cues;
             Ok(info)
         }
-        FileKind::Visual(kind @ (VisualMediaKind::Manim | VisualMediaKind::Blender)) => {
+        FileKind::Visual(
+            kind @ (VisualMediaKind::Manim
+            | VisualMediaKind::Blender
+            | VisualMediaKind::MotionCanvas),
+        ) => {
             shrimply_trust_core::require(path)?;
-            let duration = if kind == VisualMediaKind::Blender {
-                Time {
+            let duration = match kind {
+                VisualMediaKind::Blender => Time {
                     seconds: shrimply_blender_core::file_duration(path)?,
-                }
-            } else {
-                default_visual_duration
+                },
+                VisualMediaKind::MotionCanvas => Time {
+                    seconds: shrimply_motion_canvas_core::file_duration(path)?,
+                },
+                _ => default_visual_duration,
             };
             snapshot.verify_current()?;
             Ok(MediaInfo::single_visual(
@@ -636,6 +646,23 @@ pub fn inspect_asset(
             );
             info.video_fps = video_fps;
             Ok(info)
+        }
+        FileKind::Visual(VisualMediaKind::Asciinema) => {
+            let bytes = snapshot.read_bounded(ika::media::MAX_SOURCE_BYTES)?;
+            let recording = ika::asciinema::Recording::parse(&bytes)?;
+            let [w, h] =
+                ika::asciinema::natural_size(&recording, &ika::asciinema::Style::default());
+            let duration = Time {
+                seconds: recording.duration_fraction(),
+            };
+            snapshot.verify_current()?;
+            Ok(MediaInfo::single_visual(
+                source,
+                snapshot,
+                duration,
+                VisualMediaKind::Asciinema,
+                UVec2::new(w.round().max(1.0) as u32, h.round().max(1.0) as u32),
+            ))
         }
         FileKind::Visual(VisualMediaKind::Pdf) => {
             let pages = pdf_page_sizes(&snapshot)?;
@@ -977,10 +1004,12 @@ impl VisualMediaKind {
             VisualMediaKind::Gif => VideoItemContent::Gif,
             VisualMediaKind::AnimatedImage => VideoItemContent::AnimatedImage,
             VisualMediaKind::Svg => VideoItemContent::Svg,
+            VisualMediaKind::Asciinema => VideoItemContent::Asciinema(Box::default()),
             VisualMediaKind::Pdf => VideoItemContent::Pdf(Box::default()),
             VisualMediaKind::Manim => VideoItemContent::Manim(Box::default()),
             VisualMediaKind::Ebi => VideoItemContent::Ebi(Box::default()),
             VisualMediaKind::Blender => VideoItemContent::Blender(Box::default()),
+            VisualMediaKind::MotionCanvas => VideoItemContent::MotionCanvas(Box::default()),
             VisualMediaKind::LayeredImage => {
                 VideoItemContent::LayeredImage(Box::new(LayeredImageItem {
                     layers: layers.to_vec(),
@@ -1002,30 +1031,46 @@ pub fn modifiers_for_import(info: &MediaInfo) -> Vec<VisualModifier> {
         if !braw && !extension.eq_ignore_ascii_case("r3d") {
             return Vec::new();
         }
-        let mut grade = ColorGradingModifier::default();
+        let mut modifiers = Vec::new();
         // RED and Blackmagic sidecars are developed by their SDKs.
         if braw
             && !ika::video::braw_uses_sdk_sidecar(&info.snapshot)
             && let Ok(mut reader) = info.snapshot.open_reader()
         {
             use ika::compositing::grading::{BrawInputTransform, read_braw_input_transform};
+            use shrimply_visual_modifiers::color_grading::{
+                ColorSpaceTransformModifier, LutModifier,
+            };
 
             match read_braw_input_transform(&mut reader) {
-                Ok(BrawInputTransform::Embedded) => grade.use_embedded_braw_lut = true,
+                Ok(BrawInputTransform::Embedded) => {
+                    modifiers.push(VisualModifier::new(ModifierEffect::raster(
+                        RasterModifierEffect::Lut(LutModifier {
+                            use_embedded_braw_lut: true,
+                            ..Default::default()
+                        }),
+                    )));
+                }
                 Ok(BrawInputTransform::Convert { transfer, gamut }) => {
-                    grade.input_transfer = transfer;
-                    grade.input_gamut = gamut;
-                    grade.output_transfer = match transfer {
-                        ColorGradingTransfer::Rec709 => transfer,
-                        _ => ColorGradingTransfer::BmdExtendedVideo,
-                    };
+                    modifiers.push(VisualModifier::new(ModifierEffect::raster(
+                        RasterModifierEffect::ColorSpaceTransform(ColorSpaceTransformModifier {
+                            input_transfer: transfer,
+                            input_gamut: gamut,
+                            output_transfer: match transfer {
+                                ColorGradingTransfer::Rec709 => transfer,
+                                _ => ColorGradingTransfer::BmdExtendedVideo,
+                            },
+                            ..Default::default()
+                        }),
+                    )));
                 }
                 _ => {}
             }
         }
-        return vec![VisualModifier::new(ModifierEffect::raster(
-            RasterModifierEffect::ColorGrading(Box::new(grade)),
-        ))];
+        modifiers.push(VisualModifier::new(ModifierEffect::raster(
+            RasterModifierEffect::ColorGrading(Box::default()),
+        )));
+        return modifiers;
     }
     if info.visual_kind != Some(VisualMediaKind::Obj) {
         return Vec::new();

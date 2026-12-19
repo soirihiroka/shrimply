@@ -7,6 +7,7 @@ macro_rules! native_mods {
 }
 
 pub mod alpha_mask;
+pub mod asciinema;
 pub mod background;
 pub mod blur;
 pub mod clip_transition;
@@ -34,6 +35,7 @@ pub mod ebi;
 
 native_mods! {
     pub mod blender;
+    pub mod motion_canvas;
     pub mod camera_reconstruction;
     pub mod ebi;
     pub mod gaussian;

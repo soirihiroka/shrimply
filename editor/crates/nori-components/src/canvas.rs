@@ -740,26 +740,40 @@ impl<'a> Painter<'a> {
         }
     }
 
-    pub fn linear_gradient<const N: usize>(
+    pub fn linear_gradient(
         &self,
         rect: Rect,
         vertical: bool,
         corners: Corners,
-        stops: [(f32, Color); N],
+        stops: impl IntoIterator<Item = (f32, Color)>,
     ) {
         let end = if vertical {
             vec2(rect.left(), rect.bottom())
         } else {
             vec2(rect.right(), rect.top())
         };
-        let axis = ika::gpu::scene::Brush::linear_axis(rect.min, end, Affine2::IDENTITY);
-        let stops = stops
+        self.linear_gradient_along(rect, rect.min, end, corners, stops);
+    }
+
+    pub fn linear_gradient_along(
+        &self,
+        rect: Rect,
+        start: Vec2,
+        end: Vec2,
+        corners: Corners,
+        stops: impl IntoIterator<Item = (f32, Color)>,
+    ) {
+        let axis = ika::gpu::scene::Brush::linear_axis(start, end, Affine2::IDENTITY);
+        let stops: Vec<[f32; 5]> = stops
             .into_iter()
             .map(|(t, c)| {
                 let [r, g, b, a] = c.to_array();
                 [r, g, b, a, t]
             })
             .collect();
+        if stops.is_empty() {
+            return;
+        }
         self.canvas.rect_brush(
             ika_rect(rect),
             corners,

@@ -20,12 +20,18 @@ def main():
     root = Path(sys.argv[1]).resolve()
     prefix = root / "install"
     patch = Path(__file__).resolve().parent / "macos/ffmpeg-hardware.patch"
-    # Preserve the Homebrew build's codec and filter choices without carrying
-    # its build machine's paths into the editor's dylibs.
-    installed = Path(output("brew", "--prefix", "ffmpeg")) / "bin/ffmpeg"
-    flags = [flag for flag in shlex.split(output(str(installed), "-hide_banner", "-buildconf"))
-             if flag.startswith(("--enable-", "--disable-"))]
-    deps = sorted({"libvorbis", "libvpx", *output("brew", "deps", "--union", "--installed", "ffmpeg", "libvorbis", "libvpx").splitlines()})
+    if platform.machine() == "x86_64":
+        # Avoid building another FFmpeg and all its tools from source on Intel.
+        deps = ["lame", "libogg", "libvorbis", "libvpx", "opus", "x264", "x265"]
+        flags = ["--enable-gpl", "--enable-libmp3lame", "--enable-libopus",
+                 "--enable-libx264", "--enable-libx265", "--disable-debug"]
+    else:
+        # Preserve the Homebrew build's codec and filter choices without carrying
+        # its build machine's paths into the editor's dylibs.
+        installed = Path(output("brew", "--prefix", "ffmpeg")) / "bin/ffmpeg"
+        flags = [flag for flag in shlex.split(output(str(installed), "-hide_banner", "-buildconf"))
+                 if flag.startswith(("--enable-", "--disable-"))]
+        deps = sorted({"libvorbis", "libvpx", *output("brew", "deps", "--union", "--installed", "ffmpeg", "libvorbis", "libvpx").splitlines()})
     brew = Path(output("brew", "--prefix"))
     paths = [brew / "opt" / name for name in deps]
     env = os.environ.copy()
@@ -39,7 +45,7 @@ def main():
     key = hashlib.sha256(patch.read_bytes() + Path(__file__).read_bytes() +
                          repr((ffmpeg_revision(), platform.machine(), str(prefix), flags,
                                env.get("MACOSX_DEPLOYMENT_TARGET"), output("xcrun", "--show-sdk-version"),
-                               output("brew", "list", "--versions", "ffmpeg", *deps))).encode()).hexdigest()
+                               output("brew", "list", "--versions", *deps))).encode()).hexdigest()
     root.mkdir(parents=True, exist_ok=True)
     with (root / ".lock").open("w") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)

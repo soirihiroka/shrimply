@@ -15,7 +15,6 @@ const submodules = [
   "external/adwaita-icon-theme",
   "external/icon-development-kit",
   "external/ffmpeg",
-  "external/ogg",
   "external/vorbis",
   "external/opus",
   "external/libvpx",
@@ -23,12 +22,12 @@ const submodules = [
   "external/x265",
   "external/aom",
   "external/winit",
+  "external/wgpu",
   "external/vtracer",
 ] as const;
 const ignoredPrefixes = [
   "vendor/nonfree-codec/",
   "editor/crates/binaries/editor-android/",
-  "editor/crates/ebi/crates/ebi-presenter/",
   "editor/crates/ebi/editors/",
 ];
 
@@ -40,14 +39,17 @@ export async function editorRuntimeKey() {
     "Makefile",
     "rust-toolchain.toml",
     "external/winit.patch",
+    "external/wgpu.patch",
     "packaging/winit.py",
     "packaging/nori-web-assets.py",
     "packaging/nori-web-codecs.py",
     "packaging/native_sources.py",
     "docs/editor-web.ts",
     "docs/wasm-tools.ts",
-    "docs/source/_static/shrimply.svg",
     "assets",
+    "packaging/macos/Shrimply.icon/Assets/Shrimp.svg",
+    "packaging/macos/Shrimply.icon/Assets/Eye.svg",
+    "packaging/macos/dev/Shrimply.icon/Assets/Shrimp.svg",
     "core",
     "editor",
     "vendor",
@@ -64,7 +66,7 @@ export async function editorRuntimeKey() {
     && !ignoredPrefixes.some((prefix) => path.startsWith(prefix))
     && existsSync(resolve(repository, path)),
   );
-  return hashRuntimeInputs(repository, submodules, files);
+  return hashRuntimeInputs(repository, submodules, files, [Bun.env.SHRIMPLY_RELEASE_CHANNEL]);
 }
 
 async function buildEditor() {
@@ -164,7 +166,8 @@ export async function stagePages() {
   }
 
   const index = renderHostedIndex(await Bun.file(indexPath).text(), parts.map(part => `${part}?v=${version}`))
-    .replace("./shrimply-nori.js", `./shrimply-nori.js?v=${version}`);
+    .replace("./shrimply-nori.js", `./shrimply-nori.js?v=${version}`)
+    .replace("./shrimply.svg", `./shrimply.svg?v=${version}`);
   await Bun.write(join(pagesDir, "index.html"), index);
 
   for (const relative of new Bun.Glob("**/*").scanSync({ cwd: pagesDir, onlyFiles: true })) {

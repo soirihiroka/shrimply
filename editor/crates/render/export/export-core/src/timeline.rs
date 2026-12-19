@@ -3,7 +3,7 @@ mod math;
 mod xml;
 
 use crate::project::{
-    ItemRef, Project, TrackRef, VisualSource, default_playback_speed, project_directory,
+    ItemRef, Project, TrackRef, VisualSource, playback_speed_is_default, project_directory,
 };
 use math::Cut;
 use panko_core::{Time, fraction_as_f64};
@@ -121,7 +121,7 @@ impl<'a> Timeline<'a> {
                             v.visibility.value_at(Time::ZERO).get(),
                             offset,
                             duration,
-                            v.playback_speed,
+                            &v.playback_speed,
                             v.track_id,
                         )
                     }
@@ -129,7 +129,7 @@ impl<'a> Timeline<'a> {
                         a.enabled,
                         a.time_offset,
                         a.source_duration,
-                        a.playback_speed,
+                        &a.playback_speed,
                         a.track_id,
                     ),
                     _ => continue,
@@ -144,7 +144,7 @@ impl<'a> Timeline<'a> {
                         path.display()
                     ));
                 }
-                if speed != default_playback_speed() {
+                if !playback_speed_is_default(speed) {
                     return Err(format!(
                         "Timeline export requires normal playback speed for {}.",
                         path.display()

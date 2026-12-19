@@ -4219,3 +4219,101 @@ ar = "جارٍ تحضير الصوت…"
 vi = "Đang chuẩn bị âm thanh…"
 hi = "ऑडियो तैयार किया जा रहा है…"
 he = "מכין שמע…"
+
+["RGB Parade"]
+en = "RGB Parade"
+es = "Desfile RGB"
+fr = "Parade RVB"
+de = "RGB-Parade"
+ja = "RGBパレード"
+zh-CN = "RGB 分量图"
+zh-TW = "RGB 分量圖"
+ko = "RGB 퍼레이드"
+ru = "RGB-парад"
+pt = "Parada RGB"
+tr = "RGB Geçidi"
+it = "Parata RGB"
+id = "Parade RGB"
+pl = "Parada RGB"
+ar = "عرض RGB"
+vi = "Biểu đồ RGB"
+hi = "RGB परेड"
+he = "מצעד RGB"
+
+["Vectorscope"]
+en = "Vectorscope"
+es = "Vectorscopio"
+fr = "Vecteurscope"
+de = "Vektorskop"
+ja = "ベクトルスコープ"
+zh-CN = "矢量示波器"
+zh-TW = "向量示波器"
+ko = "벡터스코프"
+ru = "Вектороскоп"
+pt = "Vetorscópio"
+tr = "Vektörskop"
+it = "Vettorscopio"
+id = "Vektorskop"
+pl = "Wektoroskop"
+ar = "منظار المتجهات"
+vi = "Biểu đồ vectơ"
+hi = "वेक्टरस्कोप"
+he = "וקטורסקופ"
+
+["Histogram"]
+en = "Histogram"
+es = "Histograma"
+fr = "Histogramme"
+de = "Histogramm"
+ja = "ヒストグラム"
+zh-CN = "直方图"
+zh-TW = "直方圖"
+ko = "히스토그램"
+ru = "Гистограмма"
+pt = "Histograma"
+tr = "Histogram"
+it = "Istogramma"
+id = "Histogram"
+pl = "Histogram"
+ar = "المدرج التكراري"
+vi = "Biểu đồ tần suất"
+hi = "हिस्टोग्राम"
+he = "היסטוגרמה"
+
+["CIE Chromaticity"]
+en = "CIE Chromaticity"
+es = "Cromaticidad CIE"
+fr = "Chromaticité CIE"
+de = "CIE-Farbtafel"
+ja = "CIE色度図"
+zh-CN = "CIE 色度图"
+zh-TW = "CIE 色度圖"
+ko = "CIE 색도도"
+ru = "Цветность CIE"
+pt = "Cromaticidade CIE"
+tr = "CIE Renklilik"
+it = "Cromaticità CIE"
+id = "Kromatisitas CIE"
+pl = "Chromatyczność CIE"
+ar = "اللونية CIE"
+vi = "Sắc độ CIE"
+hi = "CIE क्रोमैटिसिटी"
+he = "כרומטיות CIE"
+
+["Motion Canvas"]
+en = "Motion Canvas"
+
+["Browser"]
+en = "Browser"
+
+["Browser Binary"]
+en = "Browser Binary"
+
+["Choose Browser Binary"]
+en = "Choose Browser Binary"
+
+["Checking browser…"]
+en = "Checking browser…"
+
+["Could not configure browser"]
+en = "Could not configure browser"

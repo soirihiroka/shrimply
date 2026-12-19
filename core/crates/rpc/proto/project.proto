@@ -165,6 +165,8 @@ message LiveFrame {
   // Zlib-compressed row-major 8-bit alpha at the encoded video dimensions.
   // An empty mask leaves the decoded video pixels unchanged.
   bytes alpha_zlib = 12;
+  // Clockwise display orientation of the encoded camera image.
+  uint32 rotation_degrees = 13;
 }
 message LiveUpload {
   oneof packet {

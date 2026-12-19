@@ -3,25 +3,26 @@ use serde_json::json;
 use shrimply_project_document::project::{
     ClipFrameRate, MAX_MOTION_BLUR_SAMPLES, MAX_MOTION_BLUR_SHUTTER_ANGLE_DEGREES,
     MAX_MOTION_BLUR_SHUTTER_PHASE_DEGREES, MIN_MOTION_BLUR_SAMPLES,
-    MIN_MOTION_BLUR_SHUTTER_ANGLE_DEGREES, MIN_MOTION_BLUR_SHUTTER_PHASE_DEGREES, RepeatStrategy,
-    Time, VideoItem, VideoItemContent, VisualMotionBlur, default_playback_speed,
-    frame_rate_choices, native_playback_fps,
+    MIN_MOTION_BLUR_SHUTTER_ANGLE_DEGREES, MIN_MOTION_BLUR_SHUTTER_PHASE_DEGREES, PlaybackSpeed,
+    RepeatStrategy, Time, VideoItem, VideoItemContent, VisualMotionBlur, default_playback_speed,
+    frame_rate_choices, native_playback_fps, playback_speed_at,
+};
+use shrimply_property_model::timeline_value::{
+    CurveEditPolicy, CurveKeyframeInsert, TimelineBase, TimelineFraction, edit_curve_value,
 };
 
 use crate::{
-    BasicInspectorAction, ControlKind, InspectorControl, InspectorItem, InspectorSection,
-    NumberSpec,
+    BasicInspectorAction, ControlKind, InspectorControl, InspectorItem, InspectorRuntime,
+    InspectorSection, LayeredState, NumberSpec,
 };
 
 use super::VideoReset;
 
-pub(crate) fn card(item: &VideoItem) -> InspectorItem {
+pub(crate) fn card(item: &VideoItem, runtime: InspectorRuntime) -> InspectorItem {
     let (mut section, mut fractions, mut values) =
         (InspectorSection::default(), Vec::new(), Vec::new());
     if item.supports_playback_speed() {
-        let value =
-            shrimply_project_document::project::playback_speed_or_default(item.playback_speed);
-        section.add(speed_control(value).live_commit("video-speed"));
+        section.add(speed_control(&item.playback_speed, runtime).live_commit("video-speed"));
         fractions.push(("/playback_speed", default_playback_speed()));
     }
     section.add(frame_rate("/frame_rate_limit", item.frame_rate_limit()));
@@ -40,8 +41,13 @@ pub(crate) fn card(item: &VideoItem) -> InspectorItem {
     ))
 }
 
-pub fn speed_control(value: Fraction) -> InspectorControl {
-    InspectorControl::new(ControlKind::Fraction, "/playback_speed", "Speed")
+pub fn speed_control(speed: &PlaybackSpeed, runtime: InspectorRuntime) -> InspectorControl {
+    let time = runtime.keyframe_playhead.unwrap_or(Time::ZERO);
+    let value = playback_speed_at(speed, time);
+    InspectorControl::new(ControlKind::LayeredNumber, "/playback_speed", "Speed")
+        .fraction_timeline()
+        .without_expression()
+        .value(panko_core::fraction_as_f64(value).to_string())
         .components(vec![
             panko_core::fraction_numerator(value).to_string(),
             panko_core::fraction_denominator(value).to_string(),
@@ -53,12 +59,19 @@ pub fn speed_control(value: Fraction) -> InspectorControl {
             ..NumberSpec::default()
         })
         .width_characters(9)
+        .layered("/playback_speed", LayeredState::from(speed))
+        .timeline(
+            speed.id,
+            crate::keyframe_graph::raw_graph(speed, runtime, |v| panko_core::fraction_as_f64(v.0)),
+        )
 }
 
 pub(super) fn set_fraction(
     item: &mut VideoItem,
     path: &str,
     value: Fraction,
+    keyframe_time: Option<Time>,
+    reset_keyframes: bool,
 ) -> Result<bool, String> {
     if !fraction_is_finite(value) {
         return Err("video fraction must be finite".into());
@@ -66,22 +79,39 @@ pub(super) fn set_fraction(
     match path {
         "/playback_speed" => {
             let value = shrimply_project_document::project::playback_speed_or_default(value);
-            if item.playback_speed == value {
-                return Ok(false);
+            if reset_keyframes || matches!(item.playback_speed.base, TimelineBase::Const(_)) {
+                if let TimelineBase::Const(current) = &item.playback_speed.base {
+                    let current = current.0;
+                    if current == value {
+                        return Ok(false);
+                    }
+                    let neg = shrimply_project_document::project::playback_speed_is_negative;
+                    let zero = shrimply_project_document::project::playback_speed_is_zero;
+                    if !zero(current) && !zero(value) && neg(current) != neg(value) {
+                        item.time_offset =
+                            shrimply_project_document::project::video_source_time_at(
+                                item, item.end,
+                            )
+                            .unwrap_or(if neg(value) {
+                                item.source_duration
+                            } else {
+                                Time::ZERO
+                            });
+                    }
+                }
+                return Ok(item.playback_speed.set_const(TimelineFraction(value)));
             }
-            let neg = shrimply_project_document::project::playback_speed_is_negative;
-            let zero = shrimply_project_document::project::playback_speed_is_zero;
-            if !zero(item.playback_speed) && !zero(value) && neg(item.playback_speed) != neg(value)
-            {
-                item.time_offset =
-                    shrimply_project_document::project::video_source_time_at(item, item.end)
-                        .unwrap_or(if neg(value) {
-                            item.source_duration
-                        } else {
-                            Time::ZERO
-                        });
-            }
-            item.playback_speed = value;
+            let time = keyframe_time.ok_or("speed keyframe time is no longer available")?;
+            return Ok(edit_curve_value(
+                &mut item.playback_speed,
+                time,
+                TimelineFraction(value),
+                PartialEq::eq,
+                CurveEditPolicy {
+                    unchanged_keyframe_is_noop: true,
+                    insert: CurveKeyframeInsert::InheritPreviousInterpolation,
+                },
+            ));
         }
         "/frame_rate_limit" => {
             if value < native_playback_fps() {
@@ -196,7 +226,7 @@ pub(super) fn set_field(
             if d <= 0 {
                 return Err("video frame-rate denominator must be positive".into());
             }
-            set_fraction(item, path, panko_core::fraction_new(n, d))
+            set_fraction(item, path, panko_core::fraction_new(n, d), None, false)
         })(),
         "/repeat_strategy" if matches!(item.content, VideoItemContent::Ebi(_)) => {
             Err("Ebi repetition is defined in the source animation".into())

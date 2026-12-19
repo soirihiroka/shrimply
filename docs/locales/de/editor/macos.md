@@ -3,10 +3,13 @@
 ## Voraussetzungen
 
 - **Betriebssystem:** macOS 15 oder neuer.
-- **Hardware:** Apple-Silicon-Mac.
-- **Paketmanager:** [Homebrew](https://brew.sh).
+- **Hardware:** Mac mit Apple Silicon oder Intel.
 
-## Mit Homebrew installieren
+## Installation auf Intel-Macs
+
+Lade das Archiv `macos-x86_64.zip` von der [Releases-Seite](https://github.com/soirihiroka/shrimply/releases) herunter, entpacke es und verschiebe die App in den Ordner „Programme“.
+
+## Mit Homebrew installieren (Apple Silicon)
 
 Installiere das Shrimply-Cask:
 

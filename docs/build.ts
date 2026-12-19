@@ -1,12 +1,14 @@
+import { build as viteBuild } from "vite";
 import { existsSync } from "node:fs";
 import { rm } from "node:fs/promises";
 import { basename, posix, resolve, sep } from "node:path";
 import { playgroundMarkup, type PlaygroundMode } from "../editor/crates/ebi/web/playground-markup";
+import { rawStudioTemplates, type StudioTemplate } from "./ebi-studio-templates";
 import { ebiCodeTools, offline, packages, playground } from "./ebi-web";
 import { highlightCode } from "./highlight";
 import { defaultLocale, localePrefix, locales, messages, type LocaleCode } from "./locales";
 import { pageTree, sections } from "./navigation";
-import { origin, renderLanding, renderPage, type Heading } from "./page";
+import { origin, renderEbiStudio, renderLanding, renderPage, type Heading } from "./page";
 
 export const source = import.meta.dir + "/source";
 export const localesDir = import.meta.dir + "/locales";
@@ -306,7 +308,21 @@ export async function renderSite() {
   const obtainium = englishPages.get("editor/android")?.obtainium;
   if (!flatpak || !homebrew || !powershell || !obtainium) throw new Error("Missing homepage installation instructions in the platform guides");
 
-  const documents = new Map<string, string>();
+  const studioTemplates: Record<string, StudioTemplate> = Object.fromEntries(
+    Object.entries(rawStudioTemplates).map(([id, tpl]) => [
+      id,
+      {
+        ...tpl,
+        files: Object.fromEntries(
+          Object.entries(tpl.files).map(([path, content]) => [
+            path,
+            path.endsWith(".ebi") ? formatEbi(content) : content,
+          ]),
+        ),
+      },
+    ]),
+  );
+  const documents = new Map<string, string>([["/ebi/index.html", renderEbiStudio(studioTemplates)]]);
   for (const { code: locale } of locales) {
     const prefix = localePrefix(locale);
     const pages = localePages.get(locale)!;
@@ -342,15 +358,31 @@ export async function renderSite() {
 }
 
 async function bundleScripts() {
-  const scripts = await Bun.build({
-    entrypoints: [import.meta.dir + "/browser.ts", import.meta.dir + "/install.ts"],
-    target: "browser",
-    format: "iife",
-    define: { EBI_RUNTIME_PATHS: JSON.stringify(runtimePaths) },
-    minify: true,
-  });
-  if (!scripts.success) throw new AggregateError(scripts.logs, "Could not build the documentation scripts");
-  return new Map(scripts.outputs.map((script) => ["/docs/_static/" + basename(script.path), script]));
+  const entries = ["browser", "install", "ebi-studio"] as const;
+  const outputs = await Promise.all(entries.map(async (name) => {
+    const built = await viteBuild({
+      root: import.meta.dir,
+      configFile: false,
+      publicDir: false,
+      logLevel: "warn",
+      define: { EBI_RUNTIME_PATHS: JSON.stringify(runtimePaths) },
+      build: {
+        write: false,
+        emptyOutDir: false,
+        lib: {
+          entry: resolve(import.meta.dir, name + ".ts"),
+          formats: ["iife"],
+          name: "shrimply_" + name.replaceAll("-", "_"),
+          fileName: () => name + ".js",
+        },
+      },
+    });
+    const bundles = Array.isArray(built) ? built : [built];
+    const chunk = bundles.flatMap((b) => ("output" in b ? b.output : [])).find((o) => o.type === "chunk");
+    if (!chunk || chunk.type !== "chunk") throw new Error(`Could not build documentation script ${name}.ts`);
+    return [`/docs/_static/${name}.js`, chunk.code] as const;
+  }));
+  return new Map(outputs);
 }
 
 if (import.meta.main) {

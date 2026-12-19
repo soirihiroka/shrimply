@@ -7,6 +7,8 @@ license = "GPL-3.0-or-later"
 [features]
 webgl = ["ika-wgpu/webgl"]
 animation = ["dep:ika-animation"]
+asciinema = ["dep:avt", "dep:serde", "dep:serde_json", "dep:panko", "dep:panko-core", "fonts"]
+asciinema-render = ["asciinema", "draw", "scene", "ika-fonts/system", "portable-text", "dep:shrimply-resource-pipeline"]
 compositing = ["dep:ika-compositing"]
 draw = ["dep:ika-2d"]
 draw-svg = ["draw", "ika-2d/svg"]
@@ -26,7 +28,11 @@ scene = ["gpu", "ika-wgpu/scene", "dep:wgpu"]
 video = ["dep:ika-video"]
 
 [dependencies]
+avt = { version = "0.18", optional = true }
+serde = { workspace = true, features = ["derive"], optional = true }
+serde_json = { workspace = true, optional = true }
 panko = { workspace = true, optional = true }
+panko-core = { workspace = true, optional = true }
 panko-geometry = { workspace = true, optional = true }
 shrimply-resource-pipeline = { workspace = true, optional = true }
 ika-animation = { path = "crates/ika-animation", optional = true }

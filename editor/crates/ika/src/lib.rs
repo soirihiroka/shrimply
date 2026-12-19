@@ -15,6 +15,8 @@ pub use ika_wgpu as gpu;
 
 #[cfg(feature = "animation")]
 pub use ika_animation as animation;
+#[cfg(feature = "asciinema")]
+pub mod asciinema;
 #[cfg(feature = "icons")]
 pub mod icons;
 #[cfg(all(feature = "media", not(target_arch = "wasm32")))]
@@ -41,7 +43,12 @@ pub(crate) fn snapped_cache_scale(scale: f32) -> f32 {
     }
 }
 
-#[cfg(any(feature = "overlay", feature = "icon-draw", feature = "svg"))]
+#[cfg(any(
+    feature = "overlay",
+    feature = "icon-draw",
+    feature = "svg",
+    feature = "asciinema-render"
+))]
 pub(crate) fn with_save<T>(canvas: &gpu::canvas::Canvas, draw: impl FnOnce() -> T) -> T {
     canvas.save();
     let out = draw();
@@ -49,7 +56,12 @@ pub(crate) fn with_save<T>(canvas: &gpu::canvas::Canvas, draw: impl FnOnce() -> 
     out
 }
 
-#[cfg(any(feature = "overlay", feature = "icon-draw", feature = "svg"))]
+#[cfg(any(
+    feature = "overlay",
+    feature = "icon-draw",
+    feature = "svg",
+    feature = "asciinema-render"
+))]
 pub(crate) fn with_layer<T>(
     canvas: &gpu::canvas::Canvas,
     opacity: f32,
@@ -62,7 +74,7 @@ pub(crate) fn with_layer<T>(
     out
 }
 
-#[cfg(any(feature = "icon-draw", feature = "svg"))]
+#[cfg(any(feature = "icon-draw", feature = "svg", feature = "asciinema-render"))]
 pub(crate) fn with_opacity<T>(
     canvas: &gpu::canvas::Canvas,
     opacity: f32,
@@ -75,7 +87,7 @@ pub(crate) fn with_opacity<T>(
     }
 }
 
-#[cfg(any(feature = "icon-draw", feature = "svg"))]
+#[cfg(any(feature = "icon-draw", feature = "svg", feature = "asciinema-render"))]
 pub(crate) fn check_bounds(
     bounds: draw::Rect,
     err: &str,

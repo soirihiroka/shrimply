@@ -55,13 +55,18 @@ export async function findBindgen(lockfile: string, toolsDir: string, cwd: strin
   return binary;
 }
 
-export async function hashRuntimeInputs(repository: string, submodules: readonly string[], files: readonly string[]) {
+export async function hashRuntimeInputs(
+  repository: string,
+  submodules: readonly string[],
+  files: readonly string[],
+  extra: readonly (string | undefined)[] = [],
+) {
   const hash = new Bun.CryptoHasher("sha256");
   hash.update(JSON.stringify([
     Bun.version, process.platform, process.arch,
     Bun.env.RUSTUP_TOOLCHAIN, Bun.env.RUSTFLAGS, Bun.env.CARGO_ENCODED_RUSTFLAGS,
     Bun.env.CC_wasm32_unknown_unknown, Bun.env.CFLAGS_wasm32_unknown_unknown,
-    Bun.env.EMSDK_VERSION, Bun.env.WEB_PROFILE,
+    Bun.env.EMSDK_VERSION, Bun.env.WEB_PROFILE, ...extra,
   ]));
   for (const submodule of submodules) {
     const rev = Bun.spawnSync(["git", "rev-parse", "HEAD:" + submodule], { cwd: repository });

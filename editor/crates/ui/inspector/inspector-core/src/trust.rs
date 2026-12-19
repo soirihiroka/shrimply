@@ -19,7 +19,9 @@ impl InspectorController {
             let item = project.video_item(address)?;
             if !matches!(
                 item.content,
-                VideoItemContent::Manim(_) | VideoItemContent::Blender(_)
+                VideoItemContent::Manim(_)
+                    | VideoItemContent::Blender(_)
+                    | VideoItemContent::MotionCanvas(_)
             ) {
                 return None;
             }
@@ -42,7 +44,9 @@ impl InspectorController {
                 if item.file != old
                     || !matches!(
                         item.content,
-                        VideoItemContent::Manim(_) | VideoItemContent::Blender(_)
+                        VideoItemContent::Manim(_)
+                            | VideoItemContent::Blender(_)
+                            | VideoItemContent::MotionCanvas(_)
                     )
                 {
                     return Err("Clip source changed while awaiting trust; retry the edit".into());

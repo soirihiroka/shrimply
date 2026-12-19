@@ -9,7 +9,7 @@ const docsLocales = normalizePath(localesDir) + "/";
 const htmlAssets = new HTMLRewriter()
   .on("script[src]", {
     element(script) {
-      const entry = script.getAttribute("src")?.match(/(?:^|\/)(browser|install)\.js$/);
+      const entry = script.getAttribute("src")?.match(/(?:^|\/)(browser|install|ebi-studio)\.js$/);
       if (!entry) return;
       script.setAttribute("src", "/" + entry[1] + ".ts");
       script.setAttribute("type", "module");
@@ -20,6 +20,7 @@ const htmlAssets = new HTMLRewriter()
     element(link) {
       const href = link.getAttribute("href");
       if (href?.endsWith("/docs.css")) link.setAttribute("href", "/source/_static/docs.css");
+      if (href?.endsWith("/ebi-studio.css")) link.setAttribute("href", "/source/_static/ebi-studio.css");
       if (href?.endsWith("/playground.css")) link.setAttribute("href", ebiStyles);
     },
   });
@@ -32,12 +33,11 @@ const server = await createServer({
   publicDir: false,
   server: {
     host: "127.0.0.1",
-    strictPort: true,
     fs: { allow: [import.meta.dir, ebiWeb] },
     watch: { ignored: ["**/build/**", "**/.venv/**"] },
   },
   resolve: { alias: { "../_ebi/syntax.css": resolve(ebiWeb, "syntax.css") } },
-  optimizeDeps: { entries: ["browser.ts", "install.ts"] },
+  optimizeDeps: { entries: ["browser.ts", "install.ts", "ebi-studio.ts"] },
   plugins: [{
     name: "shrimply-docs",
     configureServer(vite) {

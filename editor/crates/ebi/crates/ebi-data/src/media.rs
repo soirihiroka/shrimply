@@ -82,6 +82,7 @@ mod portable {
             Source::Shader(image) => Ok(Arc::new(Prepared::Shader(image.clone()))),
             Source::Kernel(_) => Err("an unsized shader requires Image layout".into()),
             Source::Video(_) => Err("video requires a timeline render".into()),
+            Source::Asciinema(_) => Err("asciinema requires a timeline render".into()),
         }
     }
 

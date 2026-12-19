@@ -14,7 +14,10 @@ pub fn create_project_file(path: &Path, project: &Project) -> Result<(), String>
 pub fn create_new_project_file(path: &Path, project: &Project) -> Result<(), String> {
     let bytes = encode_project(path, project)?;
     atomic_file::create(path, &bytes)
-        .map_err(|error| format!("could not create {}: {error}", path.display()))
+        .map_err(|error| format!("could not create {}: {error}", path.display()))?;
+    #[cfg(target_os = "android")]
+    super::publish_document(path)?;
+    Ok(())
 }
 
 pub(super) fn read_project(path: &Path) -> Result<(Project, String), String> {
@@ -30,7 +33,10 @@ pub(super) fn read_project(path: &Path) -> Result<(Project, String), String> {
 
 pub(super) fn write_project(path: &Path, project: &Project) -> Result<String, String> {
     let bytes = encode_project(path, project)?;
-    write_checkpoint(path, &bytes)
+    let digest = write_checkpoint(path, &bytes)?;
+    #[cfg(target_os = "android")]
+    super::publish_document(path)?;
+    Ok(digest)
 }
 
 pub(super) fn encode_project(path: &Path, project: &Project) -> Result<Vec<u8>, String> {

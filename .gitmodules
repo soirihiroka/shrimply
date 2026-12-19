@@ -24,10 +24,6 @@
 	path = external/winit
 	url = https://github.com/rust-windowing/winit.git
 	shallow = true
-[submodule "external/ogg"]
-	path = external/ogg
-	url = https://github.com/xiph/ogg.git
-	shallow = true
 [submodule "external/vorbis"]
 	path = external/vorbis
 	url = https://github.com/xiph/vorbis.git
@@ -51,4 +47,8 @@
 [submodule "external/aom"]
 	path = external/aom
 	url = https://aomedia.googlesource.com/aom.git
+	shallow = true
+[submodule "external/wgpu"]
+	path = external/wgpu
+	url = https://github.com/gfx-rs/wgpu.git
 	shallow = true

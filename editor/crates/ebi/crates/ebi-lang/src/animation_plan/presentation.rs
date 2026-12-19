@@ -15,7 +15,39 @@ pub struct Presentation {
     pub stops: Vec<PageStop>,
 }
 
+fn plan_contains_page(node: &plan::Animation) -> bool {
+    match node.node.as_ref() {
+        Node::Page => true,
+        Node::Container(children)
+        | Node::Effect { children, .. }
+        | Node::Scope { children, .. } => children.iter().any(|child| plan_contains_page(child)),
+        Node::Repeat { animation, .. } => plan_contains_page(animation),
+        _ => false,
+    }
+}
+
 impl Prepared {
+    /// Whether any node in the evaluated plan is an explicit `page()` stop.
+    pub fn contains_page(&self) -> bool {
+        plan_contains_page(&self.plan)
+    }
+
+    /// Whether the evaluated outer sequence contains at least one explicit `page()` stop.
+    pub fn has_pages(&self) -> bool {
+        !self.animation.indefinite
+            && match self.plan.node.as_ref() {
+                Node::Page => true,
+                Node::Container(children) | Node::Scope { children, .. }
+                    if self.plan.style.flow == Flow::Sequence =>
+                {
+                    children
+                        .iter()
+                        .any(|child| matches!(child.node.as_ref(), Node::Page))
+                }
+                _ => false,
+            }
+    }
+
     /// Lower the same source for interactive playback, giving static pages distinct times.
     /// Source-time contracts have already been checked on the ordinary timeline.
     pub fn presentation(&self) -> Result<Presentation, Diagnostic> {

@@ -32,6 +32,8 @@ export async function ebiRuntimeKey() {
     "Cargo.toml",
     "core/Cargo.toml",
     "rust-toolchain.toml",
+    "external/wgpu.patch",
+    "packaging/winit.py",
     "editor/crates/ebi/Cargo.toml",
     "editor/crates/ebi/Cargo.lock",
     "editor/crates/ebi/Makefile",
@@ -64,7 +66,7 @@ export async function ebiRuntimeKey() {
         [...new Bun.Glob(dir + "/" + suffix).scanSync({ cwd: repository, dot: true })]),
     ]),
   ];
-  return hashRuntimeInputs(repository, ["external/ffmpeg"], files);
+  return hashRuntimeInputs(repository, ["external/ffmpeg", "external/wgpu"], files);
 }
 
 if (import.meta.main) console.log(await ebiRuntimeKey());

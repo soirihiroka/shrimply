@@ -214,7 +214,7 @@ pub fn effective_item_at(
     effective.source_height = entry.height;
     effective.source_duration = entry.duration;
     effective.time_offset = entry.time_offset;
-    effective.playback_speed = entry.playback_speed;
+    effective.playback_speed = entry.playback_speed.into();
     effective.playback_fps = entry.fps;
     effective.repeat_strategy = if matches!(item.repeat_strategy, RepeatStrategy::Hold) {
         RepeatStrategy::Hold

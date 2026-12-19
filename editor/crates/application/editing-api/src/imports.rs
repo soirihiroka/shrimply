@@ -116,6 +116,35 @@ pub fn is_ebi(path: &Path) -> bool {
     native::file_kind(path) == Some(native::FileKind::Visual(native::VisualMediaKind::Ebi))
 }
 
+pub fn is_local_only_source(path: &Path) -> bool {
+    matches!(
+        native::file_kind(path),
+        Some(native::FileKind::Visual(
+            native::VisualMediaKind::Manim
+                | native::VisualMediaKind::Blender
+                | native::VisualMediaKind::MotionCanvas
+        ))
+    )
+}
+
+pub fn validate_shared_source(path: &Path, project_path: &Path) -> Result<(), String> {
+    validate_shared_source_as(path, path, project_path)
+}
+
+pub fn validate_shared_source_as(
+    source: &Path,
+    display: &Path,
+    project_path: &Path,
+) -> Result<(), String> {
+    if is_local_only_source(source) && shrimply_path_core::is_remote_session_path(project_path) {
+        return Err(format!(
+            "Shared projects do not support Blender, Manim, or Motion Canvas scenes. Render {} to a media file before importing it.",
+            display.display()
+        ));
+    }
+    Ok(())
+}
+
 fn canonicalize(path: &Path, label: &str) -> Result<PathBuf, String> {
     path.canonicalize().map_err(|e| format!("{label}: {e}"))
 }
@@ -489,6 +518,7 @@ fn prepare_import_sources(
     let mut imported = Vec::with_capacity(entries.len());
     for entry in entries {
         let path = Path::new(&entry.source);
+        validate_shared_source(path, project_path)?;
         if !link && is_ebi(path) {
             let info = import_ebi(prepared, path, copy_root, project_path, default_duration)?;
             imported.push(Some(Box::new(info)));
@@ -523,8 +553,9 @@ fn inspect_staged_file(
     default_duration: Time,
 ) -> Result<native::MediaInfo, String> {
     prepare_import_source(&mut source, link)?;
+    let linked = source.inspect == source.stored;
     let mut info = native::inspect(source.inspect, project.canvas_size, default_duration)?;
-    if link {
+    if linked {
         linked_sources.push(info.snapshot.clone());
     }
     let backing = Asset::new(source.stored);
@@ -1168,6 +1199,17 @@ struct SourcePaths {
     original_backing: Option<PathBuf>,
 }
 
+impl SourcePaths {
+    fn linked(source: PathBuf) -> Self {
+        Self {
+            inspect: source.clone(),
+            original: source.clone(),
+            stored: source,
+            original_backing: None,
+        }
+    }
+}
+
 struct StagedDirectory {
     staging: PathBuf,
     final_path: PathBuf,
@@ -1221,22 +1263,11 @@ fn stage_sources(
         .map(|path| canonicalize(path, &format!("could not resolve {}", path.display())))
         .collect::<Result<_, _>>()?;
     if link {
-        return Ok((
-            sources
-                .into_iter()
-                .map(|s| SourcePaths {
-                    inspect: s.clone(),
-                    original: s.clone(),
-                    stored: s,
-                    original_backing: None,
-                })
-                .collect(),
-            None,
-        ));
+        return Ok((sources.into_iter().map(SourcePaths::linked).collect(), None));
     }
-    let guard = stage_imported(project_path)?;
-    let (final_path, staging) = (&guard.final_path, &guard.staging);
     if let Some(root) = copy_root {
+        let guard = stage_imported(project_path)?;
+        let (final_path, staging) = (&guard.final_path, &guard.staging);
         let root = canonicalize(Path::new(root), "could not resolve copy_root")?;
         if final_path.starts_with(&root) {
             return Err(format!(
@@ -1270,10 +1301,21 @@ fn stage_sources(
             .collect();
         return Ok((mapped, Some(guard)));
     }
+    let mut guard: Option<StagedDirectory> = None;
     let mapped = sources
         .into_iter()
         .enumerate()
         .map(|(index, source)| {
+            // Blender and Manim execute directly against local paths and external
+            // sibling imports/assets, so keep them linked in place instead of copying.
+            if is_local_only_source(&source) {
+                return Ok(SourcePaths::linked(source));
+            }
+            let dir = match &mut guard {
+                Some(dir) => dir,
+                None => guard.insert(stage_imported(project_path)?),
+            };
+            let (final_path, staging) = (&dir.final_path, &dir.staging);
             let base = crate::ebi_files::sanitized_name(
                 source
                     .file_name()
@@ -1300,7 +1342,7 @@ fn stage_sources(
             })
         })
         .collect::<Result<Vec<_>, String>>()?;
-    Ok((mapped, Some(guard)))
+    Ok((mapped, guard))
 }
 
 fn stage_imported(project_path: &Path) -> Result<StagedDirectory, String> {

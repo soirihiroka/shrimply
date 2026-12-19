@@ -54,6 +54,7 @@ enum Kind {
     Animation,
     Image,
     Svg,
+    Asciinema,
     Pdf(u32),
     LayeredImage,
 }
@@ -100,6 +101,7 @@ impl Request {
             VideoItemContent::Gif | VideoItemContent::AnimatedImage => Kind::Animation,
             VideoItemContent::Image => Kind::Image,
             VideoItemContent::Svg => Kind::Svg,
+            VideoItemContent::Asciinema(_) => Kind::Asciinema,
             VideoItemContent::Pdf(ref pdf) => Kind::Pdf(pdf.page),
             VideoItemContent::LayeredImage(_) => Kind::LayeredImage,
             _ => return None,
@@ -160,6 +162,7 @@ pub enum Frame {
     Offline(String),
     Image(ImageFrame),
     Svg(SvgFrame),
+    Asciinema(Arc<ika::asciinema::Recording>),
     LayeredImage(LayeredImageFrame),
 }
 
@@ -191,6 +194,7 @@ impl Frame {
                 .archive_bytes
                 .saturating_add(frame.document.layers.len().saturating_mul(64 * 1024)),
             Self::Svg(_) => 64 * 1024,
+            Self::Asciinema(rec) => rec.retained_bytes(),
             Self::Offline(error) => error.len(),
             Self::Loading(_) => 0,
         }
@@ -581,8 +585,18 @@ impl Media {
         Ok(ready)
     }
 
-    /// Only an absent source or an outstanding remote read needs loading feedback.
-    /// An initialized decoder can keep presenting its last sample during playback.
+    /// Keep the last composite until the worker has polled each source. A new
+    /// clip address or a local decode in progress doesn't imply a network wait.
+    pub fn awaiting_sample(&self) -> bool {
+        self.requested
+            .iter()
+            .any(|req| match self.frames.get(&req.id) {
+                None => true,
+                Some((_, Frame::Loading(input))) => !req.source.file.remote() || input.ready(),
+                _ => false,
+            })
+    }
+
     pub fn screen(
         &self,
         address: &ItemAddress,
@@ -598,7 +612,7 @@ impl Media {
                         Ok(Some(crate::MediaScreen::Offline))
                     };
                 }
-                None | Some((_, Frame::Loading(_))) => loading = true,
+                Some((_, Frame::Loading(_))) => loading = true,
                 _ => {}
             }
         }
@@ -618,7 +632,10 @@ impl Drop for Media {
         self.shared.epoch.fetch_add(1, Ordering::Relaxed);
         self.shared.lock().stop = true;
         self.shared.wake.notify_one();
-        drop(self.worker.take());
+        // Release decoder pools before process shutdown tears down the GPU driver.
+        if let Some(worker) = self.worker.take() {
+            worker.join().expect("preview media worker failed");
+        }
     }
 }
 
@@ -668,6 +685,10 @@ fn worker(shared: Arc<Shared>) {
                     .expect("preview media slots poisoned");
             }
             if slots.stop {
+                drop(slots);
+                if let Some(lane) = &mut secondary {
+                    lane.clear();
+                }
                 return;
             }
             let maximum = slots.decoder_limit.take();
@@ -927,6 +948,7 @@ fn decode_still(source: &Source, key: &StillKey, bytes: Vec<u8>) -> Result<Frame
                 None,
             )
         }
+        Kind::Asciinema => Frame::Asciinema(Arc::new(ika::asciinema::Recording::parse(&bytes)?)),
         Kind::Svg => {
             let svg = shrimply_project_document::svg_color::apply_overrides(
                 std::str::from_utf8(&bytes).map_err(|e| e.to_string())?,

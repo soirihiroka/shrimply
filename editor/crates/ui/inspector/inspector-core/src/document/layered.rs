@@ -4,7 +4,7 @@ use serde::de::DeserializeOwned;
 use shrimply_project_document::project::{PaintDrawing, Time};
 use shrimply_property_model::Color;
 use shrimply_property_model::timeline_value::{
-    TimelineBase, TimelineBool, TimelineStep, TimelineValue, TimelineValueType,
+    TimelineBase, TimelineBool, TimelineFraction, TimelineStep, TimelineValue, TimelineValueType,
 };
 
 use crate::{
@@ -39,6 +39,9 @@ impl InspectorController {
         target: &InspectorTarget,
         control: &InspectorControl,
     ) -> Result<InspectorExpressionOutput<String>, String> {
+        if !control.supports_expression {
+            return Err("control does not support expressions".into());
+        }
         let path = control.timeline_path.as_deref().unwrap_or(&control.path);
         let digits = usize::try_from(control.number.digits).expect("nonnegative digits");
         macro_rules! eval_fmt {
@@ -133,7 +136,26 @@ impl InspectorController {
         });
         match control.kind {
             ControlKind::LayeredNumber
-                if control.scalar_storage != crate::section::ScalarStorage::UnsignedInteger =>
+                if control.scalar_storage == crate::section::ScalarStorage::Fraction =>
+            {
+                self.edit_json_timeline::<TimelineFraction>(
+                    target,
+                    path,
+                    EditKind::Structural,
+                    commit,
+                    |v, rt| {
+                        let time = rt
+                            .keyframe_playhead
+                            .ok_or("keyframe time is no longer available")?;
+                        let current = v.value_at(time);
+                        Ok(crate::keyframe_model::set_keyframes_enabled(
+                            v, time, current, enabled,
+                        ))
+                    },
+                )
+            }
+            ControlKind::LayeredNumber
+                if control.scalar_storage == crate::section::ScalarStorage::Float =>
             {
                 self.set_kfs_enabled::<f32>(target, path, enabled, commit, |tl| {
                     match &mut tl.base {
@@ -171,6 +193,9 @@ impl InspectorController {
         control: &InspectorControl,
         enabled: bool,
     ) -> Result<(), String> {
+        if !control.supports_expression {
+            return Err("control does not support expressions".into());
+        }
         if let Some(result) = self.edit_live_automation(
             target,
             control,
@@ -201,6 +226,9 @@ impl InspectorController {
         control: &InspectorControl,
         source: &str,
     ) -> Result<(), String> {
+        if !control.supports_expression {
+            return Err("control does not support expressions".into());
+        }
         self.ensure_control_timeline(target, control)?;
         let path = control.timeline_path.as_deref().unwrap_or(&control.path);
         self.set_expression_source(

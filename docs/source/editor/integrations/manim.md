@@ -6,6 +6,12 @@ transparent background.
 
 Manim files need approval before they run. See [Source trust](../integrations.md#source-trust).
 
+Manim scenes work only in local desktop projects and are not compatible with
+shared [Project Server](../../servers/project-server.md) projects or the
+[web editor](../web.md). Because Manim executes Python directly against local
+files and may import sibling modules or external assets, render Manim scenes to
+media files before adding them to a shared project.
+
 ## Create a scene
 
 Shrimply uses a pinned version of ManimGL. On Windows and Flatpak, the first

@@ -1,4 +1,6 @@
-# Web
+# Web (Deneysel)
+
+Web düzenleyicisi deneyseldir ve gerçek çalışmalar için önerilmez. Gerçek projeler için yerel derlemeyi kullanın.
 
 ## Gereksinimler
 

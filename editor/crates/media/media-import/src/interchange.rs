@@ -181,7 +181,7 @@ impl MediaClip {
             self.stream,
             Asset::new(&self.path),
         );
-        item.playback_speed = self.speed;
+        item.playback_speed = self.speed.into();
         item.group_id = self.group_id;
         if self.level != 1.0 {
             item.compositing.opacity = TimelineValue::new_const(self.level.min(1.0));

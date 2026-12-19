@@ -1,7 +1,7 @@
 use panko_core::fit_nonnegative_fraction_pair;
 use shrimply_project_document::project::{
     AudioItem, AudioTrack, CaptionTrack, CommentTrack, ItemAddress, ItemKind, Project, ProjectItem,
-    SequenceScopeId, Time, TrackAddress, TrackMut, VideoItem, VisualTrack, scaled_time_delta,
+    SequenceScopeId, Time, TrackAddress, TrackMut, VideoItem, VisualTrack,
 };
 use uuid::Uuid;
 
@@ -307,7 +307,8 @@ pub fn resize_video(item: &mut VideoItem, start: Time, end: Time, mode: ResizeMo
                 item.time_offset,
                 item.start,
                 start,
-                item.playback_speed,
+                item.animation_time_offset,
+                &item.playback_speed,
             );
             item.animation_time_offset.seconds += start.signed_sub(item.start).seconds;
         }
@@ -323,8 +324,17 @@ pub fn resize_video(item: &mut VideoItem, start: Time, end: Time, mode: ResizeMo
 
 pub fn resize_audio(item: &mut AudioItem, start: Time, end: Time, mode: ResizeMode) {
     if start != item.start {
-        item.time_offset =
-            shifted_media_source_offset(item.time_offset, item.start, start, item.playback_speed);
+        item.time_offset = shifted_media_source_offset(
+            item.time_offset,
+            item.start,
+            start,
+            Time::ZERO,
+            &item.playback_speed,
+        );
+        shrimply_project_document::project::shift_playback_speed_keyframes(
+            &mut item.playback_speed,
+            item.start.signed_sub(start),
+        );
         if mode == ResizeMode::Trim {
             item.transitions.intro = None;
         }
@@ -342,12 +352,21 @@ pub fn shifted_media_source_offset(
     offset: Time,
     old_start: Time,
     new_start: Time,
-    playback_speed: panko_core::Fraction,
+    keyframe_origin: Time,
+    playback_speed: &shrimply_project_document::project::PlaybackSpeed,
 ) -> Time {
-    offset.saturating_add(scaled_time_delta(
+    let k1 = shrimply_project_document::project::safe_add_time(
+        keyframe_origin,
         new_start.signed_sub(old_start),
-        playback_speed,
-    ))
+    );
+    shrimply_project_document::project::safe_add_time(
+        offset,
+        shrimply_project_document::project::integrate_playback_speed(
+            playback_speed,
+            keyframe_origin,
+            k1,
+        ),
+    )
 }
 
 macro_rules! fit_item_transitions {
@@ -428,7 +447,7 @@ pub fn split_item_address(
         }};
     }
     macro_rules! split_media {
-        ($left:expr, $right:expr, $regen:path, $fit:path) => {{
+        ($left:expr, $right:expr, $kf_origin:expr, $regen:path, $fit:path) => {{
             let source_start = $right.start;
             let source_offset = $right.time_offset;
             split_timed!($left, $right);
@@ -440,7 +459,8 @@ pub fn split_item_address(
                 source_offset,
                 source_start,
                 cut,
-                $right.playback_speed,
+                $kf_origin,
+                &$right.playback_speed,
             );
             $fit($left);
             $fit($right);
@@ -451,9 +471,11 @@ pub fn split_item_address(
         (ProjectItem::Caption(l), ProjectItem::Caption(r)) => split_timed!(l, r),
         (ProjectItem::Video(l), ProjectItem::Video(r)) => {
             let source_start = r.start;
+            let kf_origin = r.animation_time_offset;
             split_media!(
                 l,
                 r,
+                kf_origin,
                 Project::regenerate_video_property_ids,
                 fit_visual_transitions
             );
@@ -462,11 +484,17 @@ pub fn split_item_address(
                 .saturating_add(cut.saturating_sub(source_start));
         }
         (ProjectItem::Audio(l), ProjectItem::Audio(r)) => {
+            let source_start = r.start;
             split_media!(
                 l,
                 r,
+                Time::ZERO,
                 Project::regenerate_audio_property_ids,
                 fit_audio_transitions
+            );
+            shrimply_project_document::project::shift_playback_speed_keyframes(
+                &mut r.playback_speed,
+                source_start.signed_sub(cut),
             );
         }
         _ => unreachable!("cloned timeline item kinds must match"),

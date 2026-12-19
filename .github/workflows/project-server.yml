@@ -75,7 +75,7 @@ jobs:
           SHRIMPLY_PROJECT_SERVER_USERNAME: editor
           SHRIMPLY_PROJECT_SERVER_PASSWORD: ci-smoke-test
         run: |
-          expected="$(python3 -c 'import tomllib; print(tomllib.load(open("project-server/Cargo.toml", "rb"))["workspace"]["package"]["version"])')"
+          expected="$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["workspace"]["package"]["version"])')"
           test "$(docker run --rm "$SERVER_IMAGE:$IMAGE_TAG" --version)" = "shrimply-project-server ${expected}"
           exposed="$(docker image inspect --format '{{range $port, $_ := .Config.ExposedPorts}}{{$port}}{{end}}' "$SERVER_IMAGE:$IMAGE_TAG")"
           port="${exposed%/tcp}"

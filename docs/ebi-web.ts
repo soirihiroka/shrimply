@@ -27,8 +27,8 @@ async function bundleLocal(name: string) {
   // encoded text evenly and reassemble it before decoding on file:// pages.
   const split = gzip.length / 2;
   await Bun.write(join(pkg, name + "_local.1.js"), `window.ebiLocal.gzip += ${JSON.stringify(gzip.slice(split))};`);
-  await Bun.write(local, `import init, { CodeEditor, EditorGpu, Evaluator, Player, configure_video_worker, format_source, highlight_source, load_editor_font } from "./${name}.js";
-window.ebiLocal = { default: init, CodeEditor, EditorGpu, Evaluator, Player, configure_video_worker, format_source, highlight_source, load_editor_font, gzip: ${JSON.stringify(gzip.slice(0, split))} };`);
+  await Bun.write(local, `import init, { CodeEditor, EditorGpu, Evaluator, Player, configure_video_worker, export_zip, format_source, highlight_source, import_zip, load_editor_font } from "./${name}.js";
+window.ebiLocal = { default: init, CodeEditor, EditorGpu, Evaluator, Player, configure_video_worker, export_zip, format_source, highlight_source, import_zip, load_editor_font, gzip: ${JSON.stringify(gzip.slice(0, split))} };`);
   try {
     const localBuild = await Bun.build({
       entrypoints: [local],

@@ -30,3 +30,6 @@ pollster = "1"
 wgpu = { version = "31", default-features = false, features = ["webgpu"] }
 wasm-bindgen = "0.2"
 wasm-bindgen-futures = "0.4"
+
+[patch.crates-io]
+wgpu = { path = "../../../target/wgpu/wgpu" }

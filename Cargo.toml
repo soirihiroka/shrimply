@@ -30,6 +30,7 @@ members = [
     "editor/crates/media/audio/transcription",
     "editor/crates/diagnostics/profiling",
     "editor/crates/media/visual/blender/blender-core",
+    "editor/crates/media/visual/motion-canvas/motion-canvas-core",
     "editor/crates/project-evaluation",
     "editor/crates/render/export/export-core",
     "editor/crates/media/visual/manim/manim-bridge",
@@ -92,10 +93,10 @@ members = [
     "editor/crates/media/visual/3d/render-3d-core",
 ]
 default-members = ["editor/crates/binaries/editor-nori"]
-exclude = ["external/winit", "target/winit", "core", "project-server", "external/vtracer", "editor/crates/ebi", "vendor/libcodec/shrimply-aac", "vendor/nonfree-codec/codec-ipc", "vendor/nonfree-codec/worker"]
+exclude = ["external/winit", "target/winit", "external/wgpu", "target/wgpu", "core", "project-server", "external/vtracer", "editor/crates/ebi", "vendor/libcodec/shrimply-aac", "vendor/ogg", "vendor/nonfree-codec/codec-ipc", "vendor/nonfree-codec/worker"]
 
 [workspace.package]
-version = "0.2.1"
+version = "0.3.0"
 
 [workspace.dependencies]
 shrimply-3dgs-shaders = { path = "editor/crates/media/visual/3d/3dgs/3dgs-shaders" }
@@ -148,6 +149,7 @@ shrimply-audio-engine = { path = "editor/crates/media/audio/audio-engine" }
 shrimply-audio-modifiers = { path = "core/crates/media/audio/audio-modifiers" }
 shrimply-background = { path = "core/crates/media/visual/background" }
 shrimply-blender-core = { path = "editor/crates/media/visual/blender/blender-core" }
+shrimply-motion-canvas-core = { path = "editor/crates/media/visual/motion-canvas/motion-canvas-core" }
 shrimply-components-nori = { path = "editor/crates/ui/components/components-nori" }
 shrimply-compute-client = { path = "core/crates/integrations/compute-client" }
 shrimply-editor-state = { path = "editor/crates/application/editor-state" }
@@ -382,3 +384,5 @@ opt-level = 2
 
 [patch.crates-io]
 winit = { path = "target/winit" }
+naga = { path = "target/wgpu/naga" }
+wgpu = { path = "target/wgpu/wgpu" }

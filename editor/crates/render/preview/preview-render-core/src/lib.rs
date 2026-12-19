@@ -319,6 +319,7 @@ mod native {
         pub(crate) manim_updates: Vec<shrimply_manim_state::Update>,
         loading: bool,
         pub(crate) blender: HashMap<uuid::Uuid, shrimply_visual_core::blender::Source>,
+        pub(crate) motion_canvas: HashMap<uuid::Uuid, shrimply_visual_core::motion_canvas::Source>,
         pub(crate) blender_images:
             HashMap<uuid::Uuid, (Arc<shrimply_visual_core::blender::Frame>, Raster)>,
         pub(crate) gaussians: HashMap<uuid::Uuid, shrimply_visual_core::gaussian::Source>,
@@ -363,25 +364,6 @@ mod native {
             return Some(Cow::Owned(live));
         }
         Some(item)
-    }
-
-    pub fn live_clip_frame_transform(
-        item: &shrimply_project_document::VideoItem,
-        frame: &LivePreviewFrame,
-    ) -> panko::Mat3 {
-        let pixels =
-            panko::Vec2::new(frame.width as f32, frame.height as f32).max(panko::Vec2::ONE);
-        let bounds = shrimply_preview_interaction_nori::provider::live_frame_bounds(item, frame);
-        let oriented = frame.oriented_size(pixels);
-        Mat3::from_translation(bounds.min)
-            * Mat3::from_scale(bounds.size() / oriented)
-            * panko_geometry::ResolvedTransform2D {
-                position: oriented * 0.5,
-                anchor: pixels * 0.5,
-                rotation_degrees: frame.rotation_degrees as f32,
-                ..panko_geometry::ResolvedTransform2D::IDENTITY
-            }
-            .matrix()
     }
 
     pub fn live_recording_transform(
@@ -641,6 +623,7 @@ mod native {
             self.loading = false;
             self.loading_delay = Default::default();
             self.blender.clear();
+            self.motion_canvas.clear();
             self.blender_images.clear();
             self.gaussians.clear();
             self.objs.clear();
@@ -670,8 +653,12 @@ mod native {
             retain_items(&mut self.blender, project, |i, _| {
                 matches!(i.content, VideoItemContent::Blender(_))
             });
-            self.blender_images
-                .retain(|id, _| self.blender.contains_key(id));
+            retain_items(&mut self.motion_canvas, project, |i, _| {
+                matches!(i.content, VideoItemContent::MotionCanvas(_))
+            });
+            self.blender_images.retain(|id, _| {
+                self.blender.contains_key(id) || self.motion_canvas.contains_key(id)
+            });
             retain_items(&mut self.gaussians, project, |i, s| s.matches(i));
             retain_items(&mut self.objs, project, |i, _| {
                 matches!(i.content, VideoItemContent::Obj(_))
@@ -727,7 +714,7 @@ mod native {
             let samples_ready = self
                 .media
                 .request(requests, accuracy.continuous_playback().then_some(time))?;
-            if !samples_ready && self.strict_sources {
+            if !samples_ready && (self.strict_sources || self.media.awaiting_sample()) {
                 return Ok(None);
             }
             self.live_recording_generation = live_generation;

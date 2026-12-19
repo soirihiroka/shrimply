@@ -54,14 +54,15 @@ wait(300ms)
 
 केवल उसी सबट्री को रेंडर करने के लिए `part="needle"` और बाक़ी सब कुछ रेंडर करने के लिए `exclude="needle"` का उपयोग करके किसी ड्रॉ करने योग्य SVG एलिमेंट या ग्रुप `id` (`#` के बिना) को लक्षित करें। दोनों लेयर SVG के viewBox, पैरेंट ट्रांसफ़ॉर्म, मास्क और क्लिप को सुरक्षित रखती हैं और इमेज फ़्रेम के केंद्र के चारों ओर घूमती हैं (जैसा कि इस [डायल SVG](../../img/ebi-dial.svg) में है):
 
-```ebi-demo
+```ebi-demo-open
 let dial = "https://raw.githubusercontent.com/soirihiroka/shrimply/main/docs/source/img/ebi-dial.svg"
 let hand = <Image src={dial} part="needle" width={180pt} rotation={-125deg}
     x_align={Align.Center} y_align={Align.Center}/>
 <Image src={dial} exclude="needle" width={180pt} x_align={Align.Center} y_align={Align.Center}/>
 hand.rotate_to(95deg, duration=1.6s, ease="smootherstep")
-hand.rotate_to(35deg, duration=1s)
-wait(500ms)
+hand.rotate_to(35deg, duration=900ms)
+wait(400ms)
+hand.rotate_to(-125deg, duration=900ms, ease="smootherstep")
 ```
 
 प्रत्येक `<Image>` मुख्य ड्रॉइंग ट्री में अधिकतम एक अद्वितीय `id` चुनता है (`<defs>` के भीतर के ID या अनुपस्थित/डुप्लिकेट ID तैयारी के समय विफल हो जाते हैं)।

@@ -89,16 +89,124 @@ impl<T> AsyncTask<T> {
 }
 
 #[derive(Default)]
+struct BinarySlot {
+    picker: bool,
+    task: AsyncTask<PathBuf>,
+    error: Option<String>,
+}
+
+struct BinaryGroupSpec {
+    group_label: &'static str,
+    row_label: &'static str,
+    picker_title: &'static str,
+    checking_label: &'static str,
+    error_label: &'static str,
+    pick: DesktopCommand,
+    cancel: DesktopCommand,
+    clear: DesktopCommand,
+    set: DesktopCommand,
+}
+
+impl BinarySlot {
+    fn poll_apply(
+        &mut self,
+        store: &SharedPreferences,
+        apply: fn(&SharedPreferences, Option<PathBuf>),
+    ) {
+        if let Some(result) = self.task.poll() {
+            match result {
+                Ok(path) => apply(store, Some(path)),
+                Err(error) => self.error = Some(error),
+            }
+        }
+    }
+
+    fn decorate_picker(&self, document: &mut SettingsDocument, spec: &BinaryGroupSpec) {
+        if self.picker {
+            document.source_picker = Some(SourcePicker {
+                title: text(spec.picker_title).into_owned(),
+                accept_label: String::new(),
+                folder: false,
+                mixed: false,
+                complete: SettingsCommand::Desktop(spec.set.clone()),
+                cancel: SettingsCommand::Desktop(spec.cancel.clone()),
+            });
+        }
+    }
+
+    fn decorate_group(
+        &self,
+        groups: &mut [SettingsGroup],
+        binary: Option<&Path>,
+        spec: &BinaryGroupSpec,
+    ) {
+        let group_label = text(spec.group_label);
+        let Some(group) = groups.iter_mut().find(|g| g.label == group_label.as_ref()) else {
+            return;
+        };
+        let subtitle = binary.map_or_else(
+            || text("Not configured").into_owned(),
+            |p| p.display().to_string(),
+        );
+        let ready = !self.task.pending();
+        let (label, command) = if binary.is_some() {
+            ("Clear", SettingsCommand::Desktop(spec.clear.clone()))
+        } else {
+            ("Choose…", SettingsCommand::Desktop(spec.pick.clone()))
+        };
+        let mut rows = vec![SettingsRow::actions(
+            text(spec.row_label),
+            subtitle,
+            vec![SettingsAction::command(text(label), command).enabled(ready)],
+        )];
+        if !ready {
+            rows.push(SettingsRow::loading(spec.checking_label));
+        }
+        if let Some(error) = &self.error {
+            rows.push(SettingsRow::text(text(spec.error_label), error));
+        }
+        group.rows = rows;
+    }
+}
+
+fn blender_spec() -> BinaryGroupSpec {
+    BinaryGroupSpec {
+        group_label: "Blender",
+        row_label: "Blender Binary",
+        picker_title: "Choose Blender Binary",
+        checking_label: "Checking Blender…",
+        error_label: "Could not configure Blender",
+        pick: DesktopCommand::BlenderPick,
+        cancel: DesktopCommand::BlenderCancel,
+        clear: DesktopCommand::BlenderClear,
+        set: DesktopCommand::BlenderSet,
+    }
+}
+
+fn chrome_spec() -> BinaryGroupSpec {
+    BinaryGroupSpec {
+        group_label: "Browser",
+        row_label: "Browser Binary",
+        picker_title: "Choose Browser Binary",
+        checking_label: "Checking browser…",
+        error_label: "Could not configure browser",
+        pick: DesktopCommand::ChromePick,
+        cancel: DesktopCommand::ChromeCancel,
+        clear: DesktopCommand::ChromeClear,
+        set: DesktopCommand::ChromeSet,
+    }
+}
+
+#[derive(Default)]
 pub(super) struct Settings {
     #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     nonfree: super::nonfree::Settings,
-    blender_picker: bool,
+    blender: BinarySlot,
+    chrome: BinarySlot,
     copilot_login: Option<u64>,
     copilot: super::copilot::Settings,
-    blender: AsyncTask<PathBuf>,
     cli: AsyncTask<Option<String>>,
     cli_status: Option<Result<Option<String>, String>>,
-    error: Option<String>,
 }
 
 impl Settings {
@@ -107,7 +215,7 @@ impl Settings {
         if self.nonfree.has_overlay() {
             return true;
         }
-        self.blender_picker || self.copilot_login.is_some()
+        self.blender.picker || self.chrome.picker || self.copilot_login.is_some()
     }
 
     pub(super) fn close(&mut self) {
@@ -116,7 +224,8 @@ impl Settings {
         if let Some(login) = self.copilot_login.take() {
             super::copilot::cancel_login(login);
         }
-        self.blender_picker = false;
+        self.blender.picker = false;
+        self.chrome.picker = false;
     }
 
     pub(super) fn pending(&self) -> bool {
@@ -124,7 +233,8 @@ impl Settings {
         if self.nonfree.pending() {
             return true;
         }
-        self.blender.pending()
+        self.blender.task.pending()
+            || self.chrome.task.pending()
             || self.cli.pending()
             || self.copilot.pending(self.copilot_login.is_some())
     }
@@ -134,7 +244,10 @@ impl Settings {
         if self.nonfree.ready() {
             return true;
         }
-        self.blender.is_ready() || self.cli.is_ready() || self.copilot.installing_ready()
+        self.blender.task.is_ready()
+            || self.chrome.task.is_ready()
+            || self.cli.is_ready()
+            || self.copilot.installing_ready()
     }
 
     pub(super) fn poll_changes(&self, integrations_visible: bool) -> bool {
@@ -145,25 +258,17 @@ impl Settings {
         #[cfg(any(target_os = "linux", target_os = "macos", windows))]
         self.nonfree.decorate(document);
         self.copilot.poll_install();
-        if let Some(result) = self.blender.poll() {
-            match result {
-                Ok(path) => preferences::apply_blender_binary(store, Some(path)),
-                Err(error) => self.error = Some(error),
-            }
-        }
+        self.blender
+            .poll_apply(store, preferences::apply_blender_binary);
+        self.chrome
+            .poll_apply(store, preferences::apply_chrome_binary);
         if let Some(result) = self.cli.poll() {
             self.cli_status = Some(result);
         }
-        if self.blender_picker {
-            document.source_picker = Some(SourcePicker {
-                title: text("Choose Blender Binary").into_owned(),
-                accept_label: String::new(),
-                folder: false,
-                mixed: false,
-                complete: SettingsCommand::Desktop(DesktopCommand::BlenderSet),
-                cancel: SettingsCommand::Desktop(DesktopCommand::BlenderCancel),
-            });
-        }
+        let blender = blender_spec();
+        let chrome = chrome_spec();
+        self.blender.decorate_picker(document, &blender);
+        self.chrome.decorate_picker(document, &chrome);
         super::copilot::poll();
         if let Some(login) = self.copilot_login {
             document.copilot_login = super::copilot::state(login);
@@ -177,45 +282,11 @@ impl Settings {
         if self.cli_status.is_none() && !self.cli.pending() {
             self.check_cli(false);
         }
-        let binary = preferences::snapshot(store).blender_binary;
-        let blender_label = text("Blender");
-        if let Some(group) = page
-            .groups
-            .iter_mut()
-            .find(|g| g.label == blender_label.as_ref())
-        {
-            let subtitle = binary.as_ref().map_or_else(
-                || text("Not configured").into_owned(),
-                |p| p.display().to_string(),
-            );
-            let ready = !self.blender.pending();
-            let (label, command) = if binary.is_some() {
-                (
-                    "Clear",
-                    SettingsCommand::Desktop(DesktopCommand::BlenderClear),
-                )
-            } else {
-                (
-                    "Choose…",
-                    SettingsCommand::Desktop(DesktopCommand::BlenderPick),
-                )
-            };
-            let mut rows = vec![SettingsRow::actions(
-                text("Blender Binary"),
-                subtitle,
-                vec![SettingsAction::command(text(label), command).enabled(ready)],
-            )];
-            if !ready {
-                rows.push(SettingsRow::loading("Checking Blender…"));
-            }
-            if let Some(error) = &self.error {
-                rows.push(SettingsRow::text(
-                    text("Could not configure Blender"),
-                    error,
-                ));
-            }
-            group.rows = rows;
-        }
+        let snap = preferences::snapshot(store);
+        self.blender
+            .decorate_group(&mut page.groups, snap.blender_binary.as_deref(), &blender);
+        self.chrome
+            .decorate_group(&mut page.groups, snap.chrome_binary.as_deref(), &chrome);
         let installed = self
             .cli_status
             .as_ref()
@@ -263,20 +334,47 @@ impl Settings {
             D::Codec(_) => return Err("Codec downloads are unavailable".into()),
             D::Copilot(copilot) => self.copilot.apply(copilot, &mut self.copilot_login)?,
             D::CliInstall if !self.cli.pending() => self.check_cli(true),
-            D::BlenderPick if !self.blender.pending() => self.blender_picker = true,
-            D::BlenderCancel => self.blender_picker = false,
-            D::BlenderClear if !self.blender.pending() => {
-                self.error = None;
+            D::BlenderPick if !self.blender.task.pending() => {
+                self.chrome.picker = false;
+                self.blender.picker = true;
+            }
+            D::BlenderCancel => self.blender.picker = false,
+            D::BlenderClear if !self.blender.task.pending() => {
+                self.blender.error = None;
                 preferences::apply_blender_binary(store, None);
             }
-            D::BlenderSet if self.blender_picker && !self.blender.pending() => {
-                self.blender_picker = false;
-                self.error = None;
+            D::BlenderSet if self.blender.picker && !self.blender.task.pending() => {
+                self.blender.picker = false;
+                self.blender.error = None;
                 let path = path.ok_or("Blender binary is required")?.to_owned();
                 self.blender
+                    .task
                     .start(move || preferences::validate_blender_binary(&path));
             }
-            D::CliInstall | D::BlenderPick | D::BlenderClear | D::BlenderSet => {
+            D::ChromePick if !self.chrome.task.pending() => {
+                self.blender.picker = false;
+                self.chrome.picker = true;
+            }
+            D::ChromeCancel => self.chrome.picker = false,
+            D::ChromeClear if !self.chrome.task.pending() => {
+                self.chrome.error = None;
+                preferences::apply_chrome_binary(store, None);
+            }
+            D::ChromeSet if self.chrome.picker && !self.chrome.task.pending() => {
+                self.chrome.picker = false;
+                self.chrome.error = None;
+                let path = path.ok_or("Browser binary is required")?.to_owned();
+                self.chrome
+                    .task
+                    .start(move || preferences::validate_chrome_binary(&path));
+            }
+            D::CliInstall
+            | D::BlenderPick
+            | D::BlenderClear
+            | D::BlenderSet
+            | D::ChromePick
+            | D::ChromeClear
+            | D::ChromeSet => {
                 return Err("Settings action is unavailable".into());
             }
         }

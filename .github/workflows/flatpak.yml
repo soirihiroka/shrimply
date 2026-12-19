@@ -30,7 +30,6 @@ on:
       - "Cargo.toml"
       - "Makefile"
       - "rust-toolchain.toml"
-      - "!editor/crates/ebi/crates/ebi-presenter/**"
       - "!editor/crates/ika/crates/ika-video/src/browser.rs"
       - "!editor/crates/ebi/crates/ebi-web/**"
       - "!editor/crates/ebi/editors/**"
@@ -107,6 +106,7 @@ jobs:
           test -x "$FLATPAK_BUILD_DIR/files/bin/$FLATPAK_COMMAND"
           grep -Fx "Name=$FLATPAK_APP_NAME" "$FLATPAK_BUILD_DIR/export/$desktop"
           grep -Fx "Icon=$FLATPAK_APP_ID" "$FLATPAK_BUILD_DIR/export/$desktop"
+          cmp "assets/icons/$FLATPAK_APP_ID.svg" "$FLATPAK_BUILD_DIR/export/share/icons/hicolor/scalable/apps/$FLATPAK_APP_ID.svg"
           grep -Fx "Exec=$FLATPAK_COMMAND %f" "$FLATPAK_BUILD_DIR/export/$desktop"
           if grep -Fq 'Binary not found for Exec line' "$RUNNER_TEMP/flatpak-build.log"; then
             exit 1
@@ -305,11 +305,21 @@ jobs:
           grep -Fx "Name=dev.shrimply.Shrimply" "$RUNNER_TEMP/shrimply-tumbleweed.flatpakref"
           grep -Fx "Name=dev.shrimply.Shrimply.Dev" "$RUNNER_TEMP/shrimply-dev.flatpakref"
           flatpak remote-add --user shrimply "$RUNNER_TEMP/shrimply.flatpakrepo"
-          actual=$(flatpak remote-info --user --show-commit shrimply "$FLATPAK_APP_ID")
-          test "$actual" = "$EXPECTED_COMMIT"
+          # Pages can still serve the previous summary just after deployment.
+          verify_commit() {
+            local app=$1 expected=$2 actual attempt
+            for attempt in {1..12}; do
+              if actual=$(flatpak remote-info --user --show-commit shrimply "$app") && [[ "$actual" == "$expected" ]]; then
+                return 0
+              fi
+              echo "$app returned $actual, expected $expected"
+              if (( attempt < 12 )); then sleep 10; fi
+            done
+            return 1
+          }
+          verify_commit "$FLATPAK_APP_ID" "$EXPECTED_COMMIT"
           if [[ -n "$PRESERVED_APP_ID" ]]; then
-            actual_preserved=$(flatpak remote-info --user --show-commit shrimply "$PRESERVED_APP_ID")
-            test "$actual_preserved" = "$PRESERVED_COMMIT"
+            verify_commit "$PRESERVED_APP_ID" "$PRESERVED_COMMIT"
           fi
 
       - name: Publish release

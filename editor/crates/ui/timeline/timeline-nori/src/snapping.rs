@@ -46,21 +46,32 @@ impl TLSnappable for TimelineSnappable<'_> {
                     .collect();
                 targets.extend(item_natural_snap_targets_for_item(project, &track, &item));
                 let marker_source = match item {
-                    ItemRef::Video(v) => {
-                        Some((v.start, v.end, v.time_offset, v.playback_speed, &v.markers))
-                    }
-                    ItemRef::Audio(a) => {
-                        Some((a.start, a.end, a.time_offset, a.playback_speed, &a.markers))
-                    }
+                    ItemRef::Video(v) => Some((
+                        v.start,
+                        v.end,
+                        v.time_offset,
+                        v.animation_time_offset,
+                        &v.playback_speed,
+                        &v.markers,
+                    )),
+                    ItemRef::Audio(a) => Some((
+                        a.start,
+                        a.end,
+                        a.time_offset,
+                        Time::ZERO,
+                        &a.playback_speed,
+                        &a.markers,
+                    )),
                     _ => None,
                 };
-                if let Some((start, end, offset, speed, markers)) = marker_source {
+                if let Some((start, end, offset, kf_origin, speed, markers)) = marker_source {
                     for m in markers {
-                        if let Some(at) = crate::project::clip_marker_timeline_time(
-                            start, end, offset, speed, m.at,
-                        ) && let Some(tl) = project.sequence_time_to_timeline(&track, at)
-                        {
-                            targets.push(tl);
+                        for at in crate::project::clip_marker_timeline_times(
+                            start, end, offset, kf_origin, speed, m.at,
+                        ) {
+                            if let Some(tl) = project.sequence_time_to_timeline(&track, at) {
+                                targets.push(tl);
+                            }
                         }
                     }
                 }
@@ -279,7 +290,7 @@ pub fn update(
                                 seconds: (at.seconds - origin.seconds) / scale,
                             };
                             crate::project::generated_event_neighbors(
-                                timing,
+                                &timing,
                                 &events.index,
                                 events.duration,
                                 local,

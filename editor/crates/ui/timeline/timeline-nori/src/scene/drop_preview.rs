@@ -71,7 +71,9 @@ impl Scene {
                 k,
                 import::FileKind::RemuxToMp4
                     | import::FileKind::Visual(
-                        import::VisualMediaKind::Manim | import::VisualMediaKind::Blender
+                        import::VisualMediaKind::Manim
+                            | import::VisualMediaKind::Blender
+                            | import::VisualMediaKind::MotionCanvas
                     )
             )
         };

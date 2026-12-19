@@ -639,8 +639,14 @@ fn document(
                     hidden_below = usize::MAX;
                     None
                 };
-                let mut layout =
-                    measure_control(ui.scratch, ctx.state, control, index + offset, width);
+                let mut layout = measure_control(
+                    ui.scratch,
+                    &ui.theme,
+                    ctx.state,
+                    control,
+                    index + offset,
+                    width,
+                );
                 layout.tree_expanded = tree_expanded;
                 body += layout.height;
                 layouts.push(layout);
@@ -676,6 +682,7 @@ fn document(
                 ),
             ));
         }
+        let wb_pick = ctx.state.grading_wb_pick;
         let mut controls = |ui: &mut Ui<'_>, rect: Rect| {
             let mut y = rect.bottom() - body + if card.is_some() { 4. } else { 0. };
             for (offset, control) in section.controls.iter().enumerate() {
@@ -706,7 +713,7 @@ fn document(
                 area,
                 Button::new(&title, Action::ExpandSection(id)),
                 expanded,
-                |ui, bounds| header_controls(ui, bounds, id, item, switch_size),
+                |ui, bounds| header_controls(ui, bounds, id, base, item, wb_pick, switch_size),
                 controls,
             );
         } else {
@@ -717,10 +724,29 @@ fn document(
 
 const ACTION_GAP: f32 = 4.;
 
+#[cfg(not(target_arch = "wasm32"))]
+fn color_grading_header_control(item: &InspectorItem) -> Option<(usize, uuid::Uuid, bool)> {
+    item.section
+        .controls
+        .iter()
+        .enumerate()
+        .find_map(|(offset, c)| {
+            (c.kind == ControlKind::ColorGrading)
+                .then(|| c.target_id.map(|id| (offset, id, c.value_editable())))
+                .flatten()
+        })
+}
+
+#[cfg(target_arch = "wasm32")]
+fn color_grading_header_control(_item: &InspectorItem) -> Option<(usize, uuid::Uuid, bool)> {
+    None
+}
+
 fn header_width(item: &InspectorItem, switch: f32) -> f32 {
     let count = item.actions.len()
         + usize::from(item.reset.is_some())
-        + usize::from(item.button_toggle.is_some());
+        + usize::from(item.button_toggle.is_some())
+        + usize::from(color_grading_header_control(item).is_some());
     let buttons = count as f32 * (BUTTON + ACTION_GAP);
     (buttons
         + if item.toggle.is_some() {
@@ -732,7 +758,15 @@ fn header_width(item: &InspectorItem, switch: f32) -> f32 {
         .max(0.)
 }
 
-fn header_controls(ui: &mut Ui<'_>, bounds: Rect, id: usize, item: &InspectorItem, switch: Vec2) {
+fn header_controls(
+    ui: &mut Ui<'_>,
+    bounds: Rect,
+    id: usize,
+    base: usize,
+    item: &InspectorItem,
+    wb_pick: Option<(usize, uuid::Uuid)>,
+    switch: Vec2,
+) {
     let mut x = bounds.left();
     let scale = bounds.width() / header_width(item, switch.x);
     let mut next = |width: f32, height: f32| {
@@ -745,6 +779,28 @@ fn header_controls(ui: &mut Ui<'_>, bounds: Rect, id: usize, item: &InspectorIte
         ui.draw(
             Switch::new(&name, Action::Section(id, HeaderCommand::Toggle)).checked(toggle.active),
             next(switch.x, switch.y),
+        );
+    }
+    if let Some((offset, modifier_id, editable)) = color_grading_header_control(item) {
+        let picking = wb_pick == Some((base + offset, modifier_id));
+        let label = if picking {
+            "Cancel white balance picker"
+        } else {
+            "Pick white balance"
+        };
+        ui.draw(
+            Button::new(
+                label,
+                Action::ColorGrading(
+                    base + offset,
+                    nori_ui::GradingAction::ToggleWhiteBalancePicker,
+                ),
+            )
+            .style(ButtonStyle::TEXT)
+            .selected(picking)
+            .disabled(!editable)
+            .child(Icon::new("pipette-symbolic")),
+            next(BUTTON, BUTTON),
         );
     }
     let mut button = |command, label: &str, icon: &str, enabled: bool, checked: Option<bool>| {
@@ -805,6 +861,7 @@ struct ControlLayout<'a> {
 
 fn measure_control<'a>(
     scratch: nori_ui::frame::FrameScratch<'a>,
+    theme: &impl nori_ui::Theme,
     state: &property::State,
     control: &InspectorControl,
     i: usize,
@@ -841,6 +898,14 @@ fn measure_control<'a>(
                 .max(BUTTON)
         }
         ControlKind::ParametricEq => 148.,
+        ControlKind::ColorGrading => {
+            let default_state = nori_ui::ColorGradingState::default();
+            let cg_state = control
+                .target_id
+                .and_then(|id| state.grading_states.get(&id))
+                .unwrap_or(&default_state);
+            cg_state.height(theme, width)
+        }
         ControlKind::FontFamilies => {
             (BUTTON + 2.) * state.families[&i].len().max(1) as f32 + BUTTON
         }
@@ -1272,6 +1337,10 @@ fn draw_value(
         draw_parametric_eq_curve(ui, ctx, i, row, control);
         return;
     }
+    if control.kind == ControlKind::ColorGrading {
+        draw_color_grading(ui, ctx, i, row, control);
+        return;
+    }
     if control.kind == ControlKind::Action {
         use shrimply_inspector_core::tts::{self, Binding, Part};
         if let Some(Binding::Input {
@@ -1636,5 +1705,30 @@ fn draw_parametric_eq_curve(
                 11.0,
             );
         }
+    });
+}
+
+fn draw_color_grading(
+    ui: &mut Ui<'_>,
+    ctx: &mut List<'_>,
+    index: usize,
+    bounds: Rect,
+    control: &InspectorControl,
+) {
+    let Some(modifier_id) = control.target_id else {
+        return;
+    };
+    let values = ctx
+        .state
+        .grading_live
+        .filter(|(id, _)| *id == modifier_id)
+        .map(|(_, v)| v)
+        .unwrap_or_else(|| property::grading_values_from_control(control));
+    let picking = ctx.state.grading_wb_pick == Some((index, modifier_id));
+    let state = ctx.state.grading_states.entry(modifier_id).or_default();
+    state.bypassed = !control.value_editable();
+    state.picking_white_balance = picking;
+    state.show(ui, bounds, &values, |action| {
+        Action::ColorGrading(index, action)
     });
 }

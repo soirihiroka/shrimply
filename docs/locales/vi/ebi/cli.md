@@ -1,4 +1,4 @@
-# Ebi CLI
+# CLI
 
 [Trình cài đặt CLI trên máy tính](../editor/cli.md) cài đặt cả `ebi` và
 `shrimply`. Bạn có thể chạy trực tiếp các công cụ Ebi bằng `ebi` hoặc thông qua

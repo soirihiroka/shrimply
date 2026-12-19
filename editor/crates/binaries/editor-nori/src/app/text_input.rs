@@ -795,6 +795,9 @@ impl App {
             editor.cancel_preview();
             return;
         };
+        if editor.fullscreen && change.phase == TouchPhase::Begin {
+            editor.reveal_controls();
+        }
         let local = TouchChange {
             point: change.point - bounds.min,
             ..change

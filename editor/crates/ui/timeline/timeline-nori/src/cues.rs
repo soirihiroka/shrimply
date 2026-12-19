@@ -1,7 +1,9 @@
 //! The original source pass owns the handles. Repeated events remain snap targets.
 use super::*;
 use panko_core::events::Cue;
-use project::{GeneratedEventTiming, playback_speed_is_negative, playback_speed_is_zero};
+use project::{
+    GeneratedEventTiming, playback_speed_const, playback_speed_is_negative, playback_speed_is_zero,
+};
 use shrimply_project_document::source_events::{self, Events};
 use std::sync::Arc;
 
@@ -20,40 +22,38 @@ pub(crate) struct Drag {
 
 // Enumerate only visible labels, in display order even on reverse clips.
 // Clamp to the next cue and the clip edge so the hit area equals the painted tag.
-fn labels(
+fn labels<'a>(
     view: TimelineViewState,
-    timing: GeneratedEventTiming,
-    cues: &[Cue],
+    timing: &'a GeneratedEventTiming,
+    cues: &'a [Cue],
     preview: Option<(usize, Time)>,
     left: f64,
     right: f64,
-) -> impl Iterator<Item = (usize, f64, f64)> + '_ {
-    let reverse = playback_speed_is_negative(timing.playback_speed);
+) -> impl Iterator<Item = (usize, f64, f64)> + 'a {
+    let const_speed = playback_speed_const(&timing.playback_speed);
+    let reverse = const_speed.is_some_and(playback_speed_is_negative);
     let index = move |i: usize| if reverse { cues.len() - 1 - i } else { i };
     let screen = move |time: Time| math::time_to_x(time.as_secs_f64(), view.timeline_x(), view);
+    let cue_pos = move |seconds| timing.timeline_position(Time { seconds });
     let x = move |i: usize| {
         let seconds = preview
             .filter(|(j, _)| *j == i)
             .map_or_else(|| cues[i].at, |(_, target)| target.seconds);
-        screen(timing.timeline_position(Time { seconds }))
+        screen(cue_pos(seconds).unwrap_or(timing.end))
     };
     let start = screen(timing.start);
     let end = screen(timing.end);
     let from = start.max(left - MAX_WIDTH);
     let to = end.min(right);
-    let first =
-        if playback_speed_is_zero(timing.playback_speed) || end - start < MIN_DETAILED_ITEM_WIDTH {
-            cues.len()
-        } else if reverse {
-            cues.len()
-                - cues.partition_point(|cue| {
-                    screen(timing.timeline_position(Time { seconds: cue.at })) >= from
-                })
-        } else {
-            cues.partition_point(|cue| {
-                screen(timing.timeline_position(Time { seconds: cue.at })) < from
-            })
-        };
+    let disabled =
+        const_speed.is_none_or(playback_speed_is_zero) || end - start < MIN_DETAILED_ITEM_WIDTH;
+    let first = if disabled {
+        cues.len()
+    } else if reverse {
+        cues.len() - cues.partition_point(|cue| cue_pos(cue.at).is_some_and(|t| screen(t) >= from))
+    } else {
+        cues.partition_point(|cue| cue_pos(cue.at).is_some_and(|t| screen(t) < from))
+    };
     (first..cues.len())
         .map(move |i| (i, x(index(i))))
         .take_while(move |&(_, at)| at <= to)
@@ -89,7 +89,7 @@ pub(crate) fn draw(
         .map(|(_, i, t)| (i, t));
     for (i, x, width) in labels(
         draw.view,
-        timing,
+        &timing,
         cues,
         preview,
         draw.timeline_x,
@@ -121,7 +121,7 @@ pub(crate) fn hit(project: &Project, view: TimelineViewState, x: f64, y: f64) ->
     }
     let events = source_events::for_item(item, project.canvas_size)?;
     let timing = GeneratedEventTiming::from(item);
-    let (index, at, _) = labels(view, timing, &events.index.cues, None, x, x).next()?;
+    let (index, at, _) = labels(view, &timing, &events.index.cues, None, x, x).next()?;
     let target = Time {
         seconds: events.index.cues[index].at,
     };

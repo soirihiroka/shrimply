@@ -4,7 +4,8 @@ use crate::draw_state::{
     LiveRecordingDraw, NaturalEndMarker, PreviewTimeMode, TimelineDraw, WaveformState,
 };
 use crate::geometry::rect;
-use crate::math::{item_rect, preview_media_time_offset, time_to_x};
+use crate::items::shifted_media_source_offset;
+use crate::math::{item_rect, time_to_x};
 use crate::metrics::*;
 use crate::project::{
     AudioItem, AudioSource, CanvasSize, CommentColor, ItemAddress, Time, TransitionSide, VideoItem,
@@ -26,10 +27,12 @@ pub fn video_item_icon(content: &VideoItemContent) -> Icon {
         VideoItemContent::Background(_) => "preferences-desktop-wallpaper-symbolic",
         VideoItemContent::Obj(_) | VideoItemContent::Gaussian(_) => "3d-box-symbolic",
         VideoItemContent::Svg => "draw-symbolic",
+        VideoItemContent::Asciinema(_) => "utilities-terminal-symbolic",
         VideoItemContent::Pdf(_) => "rich-text-symbolic",
         VideoItemContent::Manim(_) => "manim-symbolic",
         VideoItemContent::Ebi(_) => "code-symbolic",
         VideoItemContent::Blender(_) => "blender-symbolic",
+        VideoItemContent::MotionCanvas(_) => "code-symbolic",
         VideoItemContent::FoldedSequence(_) => "layers-and-objects-symbolic",
     })
 }
@@ -152,7 +155,8 @@ pub fn draw_video_clip(
             item.start,
             item.end,
             item.time_offset,
-            item.playback_speed,
+            item.animation_time_offset,
+            &item.playback_speed,
             &item.markers,
             y,
         );
@@ -213,11 +217,12 @@ pub fn preview_video_marker(
     let (time_offset, animation_offset) = match mode {
         PreviewTimeMode::Move => (source.time_offset, source.animation_time_offset),
         PreviewTimeMode::Resize => (
-            preview_media_time_offset(
+            shifted_media_source_offset(
                 source.time_offset,
                 source.start,
                 start,
-                source.playback_speed,
+                source.animation_time_offset,
+                &source.playback_speed,
             ),
             source
                 .animation_time_offset
@@ -245,8 +250,9 @@ pub fn preview_video_marker(
         let (rs, re) = media_real_span(
             start,
             effective_offset,
+            animation_offset,
             source_duration,
-            source.playback_speed,
+            &source.playback_speed,
             source.playback_repeat_strategy(),
         )
         .unzip();
@@ -279,7 +285,7 @@ fn draw_source_events(draw: &TimelineDraw<'_>, item: &VideoItem, events: &Events
     let segments = std::iter::from_fn(|| {
         while cursor < visible_end {
             let next = crate::project::generated_event_neighbors(
-                timing,
+                &timing,
                 &events.index,
                 events.duration,
                 cursor,
@@ -380,48 +386,51 @@ pub fn draw_audio_clip(
             range.0,
             range.1,
             time_offset,
-            item.playback_speed,
+            range.0.signed_sub(waveform_start),
+            &item.playback_speed,
             &item.markers,
             y,
         );
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn draw_clip_markers(
     draw: &TimelineDraw<'_>,
     start: Time,
     end: Time,
     time_offset: Time,
-    playback_speed: panko_core::Fraction,
+    keyframe_origin: Time,
+    playback_speed: &crate::project::PlaybackSpeed,
     markers: &[crate::project::ClipMarker],
     y: f64,
 ) {
     let origin = draw.view.timeline_x();
     for marker in markers {
-        let Some(at) = crate::project::clip_marker_timeline_time(
+        for at in crate::project::clip_marker_timeline_times(
             start,
             end,
             time_offset,
+            keyframe_origin,
             playback_speed,
             marker.at,
-        ) else {
-            continue;
-        };
-        let x = time_to_x(at.as_secs_f64(), origin, draw.view) as f32;
-        if x < origin as f32 - 8.0 || x > (origin + draw.timeline_width) as f32 + 8.0 {
-            continue;
+        ) {
+            let x = time_to_x(at.as_secs_f64(), origin, draw.view) as f32;
+            if x < origin as f32 - 8.0 || x > (origin + draw.timeline_width) as f32 + 8.0 {
+                continue;
+            }
+            let (_, accent) = comment_colors(marker.color);
+            let top = (y + 3.0) as f32;
+            draw.painter
+                .rect_filled(Rect::from_xywh(x - 3.0, top, 6.0, 7.0), 1.5, accent);
+            draw.painter.stroke_segments(
+                [[
+                    panko::vec2(x, top + 7.0),
+                    panko::vec2(x, (y + TRACK_HEIGHT - 3.0) as f32),
+                ]],
+                nori_ui::canvas::Stroke::new(1.0, accent.alpha_multiply(0.55)),
+            );
         }
-        let (_, accent) = comment_colors(marker.color);
-        let top = (y + 3.0) as f32;
-        draw.painter
-            .rect_filled(Rect::from_xywh(x - 3.0, top, 6.0, 7.0), 1.5, accent);
-        draw.painter.stroke_segments(
-            [[
-                panko::vec2(x, top + 7.0),
-                panko::vec2(x, (y + TRACK_HEIGHT - 3.0) as f32),
-            ]],
-            nori_ui::canvas::Stroke::new(1.0, accent.alpha_multiply(0.55)),
-        );
     }
 }
 
@@ -435,7 +444,13 @@ pub fn draw_audio_preview(
     let (time_offset, waveform_start) = match mode {
         PreviewTimeMode::Move => (item.time_offset, range.0),
         PreviewTimeMode::Resize => (
-            preview_media_time_offset(item.time_offset, item.start, range.0, item.playback_speed),
+            shifted_media_source_offset(
+                item.time_offset,
+                item.start,
+                range.0,
+                Time::ZERO,
+                &item.playback_speed,
+            ),
             item.start,
         ),
     };
@@ -503,7 +518,13 @@ fn draw_audio_body(
     if detailed {
         draw_timed_item_box(
             draw,
-            NaturalEndMarker::for_audio(item, start, end, time_offset),
+            NaturalEndMarker::for_audio(
+                item,
+                start,
+                end,
+                time_offset,
+                start.signed_sub(waveform_start),
+            ),
             rect(clip_x, y, clip_width, TRACK_HEIGHT),
             fill_color,
             selected,

@@ -50,7 +50,7 @@ impl Context {
                 Some(extent) => extent == generated_time_viewport(item),
                 None => {
                     item.end.signed_sub(item.start) == duration
-                        && item.playback_speed == panko_core::Fraction::from(1)
+                        && crate::project::playback_speed_is_default(&item.playback_speed)
                         && item.animation_time_offset == Time::ZERO
                 }
             }

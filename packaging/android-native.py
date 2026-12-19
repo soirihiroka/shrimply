@@ -8,7 +8,7 @@ import re
 from pathlib import Path
 import subprocess
 import tomllib
-from native_sources import EXTERNAL, encoder_identity, ffmpeg_source, source, lame_source
+from native_sources import EXTERNAL, build_ogg, encoder_identity, ffmpeg_source, source, lame_source
 
 ANDROID_API = 33
 ABIS = {
@@ -38,10 +38,18 @@ def cmake_build(args, root, name, directory, options):
 
 def build_audio_encoders(args, sources, root, compiler):
     prefix, toolchain = root / "install", compiler.parent
-    ogg = EXTERNAL / "ogg"
     vorbis = EXTERNAL / "vorbis"
     lame = lame_source(sources)
-    cmake_build(args, root, "ogg", ogg, ["-DBUILD_TESTING=OFF", "-DINSTALL_DOCS=OFF"])
+    _, triple = ABIS[args.abi]
+    build_ogg(
+        prefix,
+        triple,
+        str(toolchain / "llvm-ar"),
+        root / "ogg-build",
+        rustflags=("-C", "relocation-model=pic"),
+        opt_level="2" if args.profile == "debug" else "3",
+        debuginfo=args.profile == "debug",
+    )
     cmake_build(args, root, "vorbis", vorbis, [f"-DOGG_ROOT={prefix}", "-DVORBIS_LIBS=-lm"])
     build = root / "lame-build"
     build.mkdir(exist_ok=True)

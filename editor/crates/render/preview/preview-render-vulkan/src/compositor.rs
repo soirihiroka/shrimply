@@ -63,7 +63,7 @@ fn has_uncached_cpu_prep(
             return;
         }
         for m in &node.effects {
-            if let Operation::ColorGrading(spec) = &m.operation
+            if let Operation::Lut(spec) = &m.operation
                 && let Some(lut) = &spec.lut
                 && !compositor.sources.has_lut(lut)
             {
@@ -125,7 +125,7 @@ fn layer_dependencies<'a>(
                         deps.push(edge);
                     }
                 }
-                Operation::ColorGrading(spec) => {
+                Operation::Lut(spec) => {
                     if let Some(lut) = &spec.lut
                         && !compositor.sources.has_lut(lut)
                     {

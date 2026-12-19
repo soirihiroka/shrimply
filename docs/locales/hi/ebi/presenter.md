@@ -1,6 +1,6 @@
-# Ebi Presenter
+# Presenter
 
-`ebi-presenter deck.ebi` के साथ सीधे एक सीमित 2D स्लाइड डेक खोलें।
+Ebi का वेब पूर्वावलोकन सीमित अवधि वाले ऐसे ऐनिमेशन को अपने आप प्रस्तुति के रूप में खोलता है जिनमें `page()` के विराम हैं। पेज बदलने के लिए तीरों और पूर्ण स्क्रीन चालू या बंद करने के लिए चार कोनों वाले आइकन का उपयोग करें।
 
 * खुलते ही प्लेबैक शुरू हो जाता है और पहले `page()` स्टॉप पर रुक जाता है।
 * <kbd>Right</kbd>, <kbd>Page Down</kbd>, या <kbd>Space</kbd> अगले स्टॉप पर ले जाता है।
@@ -14,25 +14,6 @@
 उपयोग करें। लेयर पृष्ठों के पार बनी रहती हैं, इसलिए आगे बढ़ते समय पहले के एलिमेंट
 को छिपाएँ या एनीमेट करके हटाएँ।
 
-```ebi
-let first = <Text font_size={64pt}>First page</Text>
-first
-page()
-first.shift([-120%, 0%], duration=0s)
-let second = <Text font_size={64pt}>Second page</Text>
-second
-page()
-second.shift([-120%, 0%], duration=300ms)
-let third = <Text font_size={64pt}>Third page</Text>
-third
-page()
+```ebi-scene
+scenes/presenter.ebi
 ```
-
-## रिलीज़ आर्काइव
-
-`ebi-presenter-v` से शुरू होने वाले टैग GitHub Releases पर रिलीज़ आर्काइव प्रकाशित
-करते हैं:
-
-* **Linux (x86_64)** Vulkan और Wayland या X11 के साथ Ubuntu 26.04 को लक्षित करता है।
-* **macOS (Apple Silicon)**: इसमें `lib/` में नेटिव लाइब्रेरी शामिल हैं; उस
-  डायरेक्टरी को निष्पादन योग्य फ़ाइल के साथ रखें।

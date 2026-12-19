@@ -263,6 +263,9 @@ impl App {
             | Action::Graph(_)
             | Action::EqPlot(_)
             | Action::EqBand(..) => self.ui.controls.focus(Some(action)),
+            Action::ColorGrading(index, inner) => {
+                self.activate_color_grading(index, inner)?;
+            }
             Action::Picker(action) => {
                 if let Some(dialog) = &mut self.ui.dialog
                     && !matches!(action, PickerAction::Adjust(_))
@@ -521,12 +524,14 @@ impl App {
                 let editor = self.active_editor()?;
                 editor.fullscreen = !editor.fullscreen;
                 editor.reveal_controls();
+                #[cfg(not(target_os = "android"))]
                 let fullscreen = editor
                     .fullscreen
                     .then_some(winit::window::Fullscreen::Borderless(None));
                 if editor.fullscreen {
                     self.pane_focus = Some(Pane::Preview);
                 }
+                #[cfg(not(target_os = "android"))]
                 self.window().set_fullscreen(fullscreen);
                 self.ui.controls.focus(None);
             }
@@ -1316,6 +1321,24 @@ impl App {
                     self.close(event_loop)?;
                 }
             }
+            Command::RetryClose => self.close(event_loop)?,
+            Command::PromptQuitWithoutSaving => {
+                self.ui.dialog = Some(
+                    Dialog::single(
+                        "Quit without saving?",
+                        "Quit anyway",
+                        Command::QuitWithoutSaving,
+                    )
+                    .warning()
+                    .message("Unsaved changes will be lost."),
+                );
+            }
+            Command::QuitWithoutSaving => {
+                #[cfg(not(target_arch = "wasm32"))]
+                self.finish_close(event_loop, false);
+                #[cfg(target_arch = "wasm32")]
+                self.finish_close_project();
+            }
             Command::Caption(edit) => self.edit_caption(edit)?,
             Command::BinAction(shrimply_inspector_core::InspectorControlAction::AddBinFile) => {
                 self.open_path(PathAction::ImportBin)
@@ -1704,7 +1727,9 @@ impl App {
                 self.import_shortcuts(&source)?;
             }
             PathAction::ShortcutFile(shortcuts::FileAction::Export) => {
-                std::fs::write(path, self.export_shortcuts()?).map_err(|e| e.to_string())?;
+                std::fs::write(&path, self.export_shortcuts()?).map_err(|e| e.to_string())?;
+                #[cfg(target_os = "android")]
+                shrimply_project_document::project::publish_document(&path)?;
                 if self.ui.dialog.is_none() {
                     self.ui.dialog = self.ui.modal_parents.pop();
                 }
@@ -2188,20 +2213,26 @@ impl App {
                     self.ui.dialog = None;
                 }
                 match outcome {
-                    Outcome::Complete(done) if self.ui.dialog.is_none() => {
-                        self.ui.dialog = Some(
-                            Dialog::single(
-                                done.title,
-                                "Show in Folder",
-                                Command::ShowFolder(done.path.clone()),
-                            )
-                            .message(done.path.display().to_string()),
-                        );
-                    }
                     Outcome::Complete(done) => {
-                        self.ui
-                            .toasts
-                            .push(format!("{} · {}", done.title, done.path.display()))
+                        #[cfg(target_os = "android")]
+                        let (action, display) = (
+                            "Open",
+                            done.path
+                                .file_name()
+                                .expect("export file")
+                                .to_string_lossy()
+                                .into_owned(),
+                        );
+                        #[cfg(not(target_os = "android"))]
+                        let (action, display) = ("Show in Folder", done.path.display().to_string());
+                        if self.ui.dialog.is_none() {
+                            self.ui.dialog = Some(
+                                Dialog::single(done.title, action, Command::ShowFolder(done.path))
+                                    .message(display),
+                            );
+                        } else {
+                            self.ui.toasts.push(format!("{} · {display}", done.title));
+                        }
                     }
                     Outcome::Cancelled => self
                         .ui
