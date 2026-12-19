@@ -2567,6 +2567,7 @@ dependencies = [
 name = "ika-compositing"
 version = "0.1.0"
 dependencies = [
+ "ash",
  "panko",
  "serde",
  "shrimply-braw",
@@ -5916,6 +5917,7 @@ name = "shrimply-visual-frame"
 version = "0.1.0"
 dependencies = [
  "ffmpeg-next",
+ "libc",
  "ndk",
 ]
 
