@@ -10,6 +10,7 @@ use crate::{
     Buffer, Renderer, Submission, SubmissionState,
     device::{Device, checked_rgba_bytes},
     renderer::{BindingKind, KERNELS, KernelEntry, video_surface::Nv12TextureInput},
+    vk_external,
 };
 use ash::vk;
 use ffmpeg_next::{color, frame::Video as FfmpegVideo};
@@ -313,94 +314,19 @@ fn encode_queue_ownership_barrier(
     image: vk::Image,
     acquire: bool,
 ) -> Result<wgpu::CommandBuffer, String> {
-    let mut encoder = device
-        .device
-        .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-            label: Some(if acquire {
-                "Ika Android AHB acquire"
-            } else {
-                "Ika Android AHB release"
-            }),
-        });
-    with_vk(device, |hal| {
-        let family = hal.queue_family_index();
-        let producer = if hal
-            .enabled_device_extensions()
-            .contains(&ash::ext::queue_family_foreign::NAME)
-        {
-            vk::QUEUE_FAMILY_FOREIGN_EXT
+    vk_external::encode_external_barriers(
+        device,
+        &[image],
+        acquire,
+        vk::ImageLayout::UNDEFINED,
+        if acquire {
+            "Ika Android AHB acquire"
         } else {
-            vk::QUEUE_FAMILY_EXTERNAL
-        };
-        let (
-            old_layout,
-            new_layout,
-            src_family,
-            dst_family,
-            src_stage,
-            dst_stage,
-            src_access,
-            dst_access,
-        ) = if acquire {
-            (
-                vk::ImageLayout::UNDEFINED,
-                vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
-                producer,
-                family,
-                vk::PipelineStageFlags::TOP_OF_PIPE,
-                vk::PipelineStageFlags::COMPUTE_SHADER,
-                vk::AccessFlags::empty(),
-                vk::AccessFlags::SHADER_READ,
-            )
-        } else {
-            (
-                vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
-                vk::ImageLayout::GENERAL,
-                family,
-                producer,
-                vk::PipelineStageFlags::COMPUTE_SHADER,
-                vk::PipelineStageFlags::BOTTOM_OF_PIPE,
-                vk::AccessFlags::SHADER_READ,
-                vk::AccessFlags::empty(),
-            )
-        };
-        let barrier = [vk::ImageMemoryBarrier::default()
-            .old_layout(old_layout)
-            .new_layout(new_layout)
-            .src_queue_family_index(src_family)
-            .dst_queue_family_index(dst_family)
-            .image(image)
-            .subresource_range(
-                vk::ImageSubresourceRange::default()
-                    .aspect_mask(vk::ImageAspectFlags::COLOR)
-                    .level_count(1)
-                    .layer_count(1),
-            )
-            .src_access_mask(src_access)
-            .dst_access_mask(dst_access)];
-        unsafe {
-            encoder.as_hal_mut::<Vulkan, _, _>(|cmd| {
-                let cmd = cmd
-                    .ok_or("Missing Vulkan command buffer for Android AHB ownership barrier")?
-                    .raw_handle();
-                hal.raw_device().cmd_pipeline_barrier(
-                    cmd,
-                    src_stage,
-                    dst_stage,
-                    vk::DependencyFlags::empty(),
-                    &[],
-                    &[],
-                    &barrier,
-                );
-                Ok::<_, String>(())
-            })
-        }
-    })?;
-    Ok(encoder.finish())
+            "Ika Android AHB release"
+        },
+    )
 }
 
-// Field drop order is significant: `pipeline` and `bind_group_layout` must drop
-// before `sampler` (which owns the immutable `VkSampler` + `VkSamplerYcbcrConversion`).
 struct ExternalPipeline {
     pipeline: wgpu::ComputePipeline,
     bind_group_layout: wgpu::BindGroupLayout,
@@ -665,31 +591,7 @@ fn import_ahb_texture(
         height: description.height,
         depth_or_array_layers: 1,
     };
-    let wgpu_desc = wgpu::TextureDescriptor {
-        label: Some(label),
-        size: extent,
-        mip_level_count: 1,
-        sample_count: 1,
-        dimension: wgpu::TextureDimension::D2,
-        format: wgpu_format,
-        usage: wgpu::TextureUsages::TEXTURE_BINDING,
-        view_formats: &[],
-        texture_binding_view_dimension: None,
-    };
-    let hal_desc = wgpu::hal::TextureDescriptor {
-        label: wgpu_desc.label,
-        size: extent,
-        mip_level_count: 1,
-        sample_count: 1,
-        dimension: wgpu::TextureDimension::D2,
-        format: wgpu_format,
-        usage: wgpu::TextureUses::RESOURCE,
-        memory_flags: wgpu::hal::MemoryFlags::empty(),
-        view_formats: Vec::new(),
-        texture_binding_view_dimension: None,
-    };
-
-    let (raw_image, hal_texture) = with_vk(device, |hal| {
+    let (raw_image, texture) = with_vk(device, |hal| {
         let raw = hal.raw_device();
         let mut ext_mem = vk::ExternalMemoryImageCreateInfo::default()
             .handle_types(vk::ExternalMemoryHandleTypeFlags::ANDROID_HARDWARE_BUFFER_ANDROID);
@@ -724,46 +626,20 @@ fn import_ahb_texture(
                 return Err(e);
             }
         };
-        let drop_device = device.clone();
-        let drop_cb: wgpu::hal::DropCallback = Box::new(move || {
-            let _ = with_vk(&drop_device, |hal| {
-                let raw = hal.raw_device();
-                unsafe {
-                    raw.destroy_image(image, None);
-                    raw.free_memory(memory, None);
-                }
-                Ok(())
-            });
-        });
-        let hal_tex = unsafe {
-            if let Some((_, conversion)) = external_ycbcr {
-                hal.texture_from_raw_external_ycbcr(
-                    image,
-                    &hal_desc,
-                    conversion,
-                    Some(drop_cb),
-                    wgpu::hal::vulkan::TextureMemory::External,
-                )
-            } else {
-                hal.texture_from_raw(
-                    image,
-                    &hal_desc,
-                    Some(drop_cb),
-                    wgpu::hal::vulkan::TextureMemory::External,
-                )
-            }
-        };
-        Ok((image, hal_tex))
+        let texture = vk_external::wrap_external_texture(
+            device,
+            hal,
+            image,
+            memory,
+            vk_external::ExternalTextureDesc {
+                extent,
+                format: wgpu_format,
+                label,
+                ycbcr_conversion: external_ycbcr.map(|(_, conversion)| conversion),
+            },
+        );
+        Ok((image, texture))
     })?;
-
-    let texture = unsafe {
-        device.device.create_texture_from_hal::<Vulkan>(
-            hal_texture,
-            &wgpu_desc,
-            wgpu::TextureUses::RESOURCE,
-            true,
-        )
-    };
     shrimply_profiling::increment("Vulkan rendering / Hardware allocations imported");
     Ok((raw_image, texture, [description.width, description.height]))
 }
@@ -987,6 +863,7 @@ impl Renderer {
                             width,
                             height,
                             color,
+                            p010: false,
                         },
                     )
                 },

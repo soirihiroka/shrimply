@@ -858,7 +858,12 @@ fn decode_sample(session: &mut Session, request: &Request) -> Result<(Sample, bo
         use ffmpeg_next::format::Pixel;
         if matches!(
             native.format(),
-            Pixel::VIDEOTOOLBOX | Pixel::CUDA | Pixel::D3D11 | Pixel::VAAPI
+            Pixel::VIDEOTOOLBOX
+                | Pixel::CUDA
+                | Pixel::QSV
+                | Pixel::AMF_SURFACE
+                | Pixel::D3D11
+                | Pixel::VAAPI
         ) && let Some(frames) = hw_frames_context(native)
         {
             let format = frames.sw_format;

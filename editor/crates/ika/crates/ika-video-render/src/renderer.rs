@@ -444,6 +444,8 @@ pub struct Renderer {
     cuda_output: ika_video::cuda::Transfer,
     #[cfg(target_os = "android")]
     pub(crate) android_images: crate::android_image::Importer,
+    #[cfg(windows)]
+    pub(crate) windows_images: crate::windows_image::Importer,
     pub(crate) nv12_upload: Option<video_surface::Nv12UploadTextures>,
     pub(crate) sw_scaler: Option<ika_video::RgbFrameConverter>,
     batch: Mutex<Option<FrameBatch>>,
@@ -489,6 +491,8 @@ impl Renderer {
             cuda_output: Default::default(),
             #[cfg(target_os = "android")]
             android_images: Default::default(),
+            #[cfg(windows)]
+            windows_images: Default::default(),
             nv12_upload: None,
             sw_scaler: None,
             batch: Mutex::new(None),
@@ -524,6 +528,8 @@ impl Renderer {
         }
         #[cfg(target_os = "android")]
         self.android_images.clear();
+        #[cfg(windows)]
+        self.windows_images.clear();
         self.nv12_upload = None;
     }
     pub fn retire_native_transfers(&mut self) -> Result<(), String> {

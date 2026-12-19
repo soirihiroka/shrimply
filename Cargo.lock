@@ -3987,7 +3987,13 @@ dependencies = [
  "half",
  "ika-compositing",
  "ika-video",
+ "libc",
+ "libloading 0.9.1",
  "ndk",
+ "objc2 0.6.5",
+ "objc2-core-video",
+ "objc2-io-surface",
+ "objc2-metal 0.3.2",
  "panko",
  "panko-geometry",
  "pollster",
@@ -4003,6 +4009,7 @@ dependencies = [
  "shrimply-visual-frame",
  "tracing",
  "wgpu",
+ "windows 0.62.2",
 ]
 
 [[package]]
@@ -5836,6 +5843,7 @@ dependencies = [
  "block2 0.6.2",
  "objc2 0.6.5",
  "objc2-foundation 0.3.2",
+ "objc2-io-surface",
 ]
 
 [[package]]

@@ -240,6 +240,8 @@ impl Decoder {
         if matches!(
             frame.format(),
             Pixel::CUDA
+                | Pixel::QSV
+                | Pixel::AMF_SURFACE
                 | Pixel::D3D11
                 | Pixel::VAAPI
                 | Pixel::VULKAN

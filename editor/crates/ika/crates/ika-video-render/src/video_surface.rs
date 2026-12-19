@@ -15,6 +15,7 @@ pub(crate) struct Nv12TextureInput<'a> {
     pub(crate) width: u32,
     pub(crate) height: u32,
     pub(crate) color: VideoColor,
+    pub(crate) p010: bool,
 }
 
 pub(crate) struct Nv12UploadTextures {
@@ -127,6 +128,50 @@ impl Renderer {
         ))
     }
 
+    pub(crate) fn encode_rgba_to_yuv_planes(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        rgba: &Buffer,
+        width: u32,
+        height: u32,
+        is_10bit: bool,
+        row_align: usize,
+    ) -> Result<(Buffer, Buffer, usize, usize, usize), String> {
+        let bpp = if is_10bit { 2 } else { 1 };
+        let y_pitch = (width as usize * bpp).next_multiple_of(row_align);
+        let uv_pitch = (width.div_ceil(2) as usize * 2 * bpp).next_multiple_of(row_align);
+        let uv_h = height.div_ceil(2) as usize;
+        let y_buf = self.allocate(y_pitch * height as usize)?;
+        let uv_buf = self.allocate(uv_pitch * uv_h)?;
+        let (luma_kernel, chroma_kernel) = if is_10bit {
+            ("rgba_to_p010_luma", "rgba_to_p010_chroma")
+        } else {
+            ("rgba_to_nv12_luma", "rgba_to_nv12_chroma")
+        };
+        let mut a_y = self.arguments(luma_kernel)?;
+        a_y.set_buffer("rgba", rgba)?
+            .set_val("width", width)?
+            .set_val("height", height)?
+            .set_buffer("y_plane", &y_buf)?
+            .set_val("y_pitch", y_pitch as u32)?
+            .set_val("has_rgba", 1u32)?;
+        let mut a_uv = self.arguments(chroma_kernel)?;
+        a_uv.set_buffer("rgba", rgba)?
+            .set_val("width", width)?
+            .set_val("height", height)?
+            .set_buffer("uv_plane", &uv_buf)?
+            .set_val("uv_pitch", uv_pitch as u32)?
+            .set_val("has_rgba", 1u32)?;
+        self.encode_batch_extents(
+            encoder,
+            [
+                (&a_y, [(y_pitch >> 2) * height as usize, 1, 1]),
+                (&a_uv, [(uv_pitch >> 2) * uv_h, 1, 1]),
+            ],
+        );
+        Ok((y_buf, uv_buf, y_pitch, uv_pitch, uv_h))
+    }
+
     pub(crate) fn encode_nv12_texture_to_rgba(
         &self,
         encoder: &mut wgpu::CommandEncoder,
@@ -151,7 +196,8 @@ impl Renderer {
             .set_val(
                 "uv_size",
                 [input.uv_size[0] as f32, input.uv_size[1] as f32],
-            )?;
+            )?
+            .set_val("p010", u32::from(input.p010))?;
         self.encode_batch_extents(
             encoder,
             [(&args, [input.width as usize, input.height as usize, 1])],
@@ -257,6 +303,7 @@ impl Renderer {
                 width,
                 height,
                 color,
+                p010: false,
             },
         )?;
         let state = SubmissionState::pending();
@@ -274,6 +321,18 @@ impl Renderer {
         #[cfg(target_os = "android")]
         if frame.format() == Pixel::MEDIACODEC {
             return self.import_android_video(source);
+        }
+        #[cfg(target_os = "macos")]
+        if let Some(imported) = self.try_import_macos_video(source)? {
+            return Ok(imported);
+        }
+        #[cfg(target_os = "linux")]
+        if let Some(imported) = self.try_import_vaapi_video(source)? {
+            return Ok(imported);
+        }
+        #[cfg(windows)]
+        if let Some(imported) = self.try_import_windows_video(source)? {
+            return Ok(imported);
         }
         let width = frame.width();
         let height = frame.height();
@@ -353,35 +412,16 @@ impl Renderer {
         if checked_rgba_bytes(width, height, "Encoder RGBA")? != rgba.len() {
             return Err("RGBA buffer does not match encoder dimensions".into());
         }
+        #[cfg(target_os = "macos")]
+        if self.try_write_macos_video(rgba, destination)? {
+            return Ok(());
+        }
         let surface = surface_format(destination);
         let sw_format = surface.unwrap_or_else(|| destination.format());
         let is_10bit = matches!(sw_format, Pixel::P010LE | Pixel::P010BE);
         let (y_pitch, uv_pitch, ch) = yuv_layout(width, height, is_10bit);
         let y_len = y_pitch * height as usize;
         let uv_len = uv_pitch * ch;
-        let y_buf = self.allocate(y_len)?;
-        let uv_buf = self.allocate(uv_len)?;
-
-        let (luma_kernel, chroma_kernel) = if is_10bit {
-            ("rgba_to_p010_luma", "rgba_to_p010_chroma")
-        } else {
-            ("rgba_to_nv12_luma", "rgba_to_nv12_chroma")
-        };
-        let mut a_y = self.arguments(luma_kernel)?;
-        a_y.set_buffer("rgba", rgba)?
-            .set_val("width", width)?
-            .set_val("height", height)?
-            .set_buffer("y_plane", &y_buf)?
-            .set_val("y_pitch", y_pitch as u32)?
-            .set_val("has_rgba", 1u32)?;
-        let mut a_uv = self.arguments(chroma_kernel)?;
-        a_uv.set_buffer("rgba", rgba)?
-            .set_val("width", width)?
-            .set_val("height", height)?
-            .set_buffer("uv_plane", &uv_buf)?
-            .set_val("uv_pitch", uv_pitch as u32)?
-            .set_val("has_rgba", 1u32)?;
-
         let y_copy = y_len as u64;
         let uv_copy = uv_len as u64;
         let total = y_copy + uv_copy;
@@ -413,13 +453,8 @@ impl Renderer {
                 .create_command_encoder(&wgpu::CommandEncoderDescriptor {
                     label: Some("Ika video export"),
                 });
-        self.encode_batch_extents(
-            &mut encoder,
-            [
-                (&a_y, [(y_pitch >> 2) * height as usize, 1, 1]),
-                (&a_uv, [(uv_pitch >> 2) * ch, 1, 1]),
-            ],
-        );
+        let (y_buf, uv_buf, _, _, _) =
+            self.encode_rgba_to_yuv_planes(&mut encoder, rgba, width, height, is_10bit, 4)?;
         encoder.copy_buffer_to_buffer(y_buf.raw(), 0, &staging, 0, y_copy);
         encoder.copy_buffer_to_buffer(uv_buf.raw(), 0, &staging, y_copy, uv_copy);
         #[cfg(any(target_os = "linux", windows))]

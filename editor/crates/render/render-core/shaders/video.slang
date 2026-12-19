@@ -60,7 +60,8 @@ void video_nv12_texture_to_rgba(uint3 id : SV_DispatchThreadID,
                                 SamplerState uv_sampler, RWStructuredBuffer<uint> output,
                                 uniform uint2 crop_origin, uniform uint width, uniform uint height,
                                 uniform int4 coefficients, uniform uint full_range,
-                                uniform float2 chroma_offset, uniform float2 uv_size) {
+                                uniform float2 chroma_offset, uniform float2 uv_size,
+                                uniform uint p010) {
   uint x = id.x, y = id.y;
   if (x >= width || y >= height) return;
   uint2 src = uint2(x, y) + crop_origin;
@@ -69,6 +70,17 @@ void video_nv12_texture_to_rgba(uint3 id : SV_DispatchThreadID,
   float2 uv_max = max(uv_min, float2(crop_origin + uint2(width, height)) * 0.5f - 0.5f);
   float2 uv_pos = clamp((float2(src) - chroma_offset) * 0.5f + 0.5f, uv_min, uv_max);
   float2 chroma = uv_tex.SampleLevel(uv_sampler, uv_pos / uv_size, 0.0f).xy;
+  if (p010 != 0u) {
+    // R16Unorm / Rg16Unorm divides 16-bit P010 (10-bit << 6) by 65535; rescale to match
+    // video_420_to_rgba fractional 8-bit code values (1020 narrow / 1023 full).
+    float scale = 65535.0f / 65280.0f;
+    luma *= scale;
+    chroma *= scale;
+    if (full_range != 0u) {
+      luma *= 1020.0f / 1023.0f;
+      chroma = (chroma - 128.0f / 255.0f) * (1020.0f / 1023.0f) + 128.0f / 255.0f;
+    }
+  }
   output[y * width + x] = color_to_rgba(from_ycbcr(luma, chroma, coefficients, full_range != 0u));
 }
 

@@ -129,7 +129,12 @@ impl HardwareDevice {
         #[cfg(target_os = "macos")]
         let kinds = [AV_HWDEVICE_TYPE_VIDEOTOOLBOX];
         #[cfg(target_os = "windows")]
-        let kinds = [AV_HWDEVICE_TYPE_CUDA, AV_HWDEVICE_TYPE_D3D11VA];
+        let kinds = [
+            AV_HWDEVICE_TYPE_CUDA,
+            AV_HWDEVICE_TYPE_QSV,
+            AV_HWDEVICE_TYPE_D3D11VA,
+            AV_HWDEVICE_TYPE_AMF,
+        ];
         #[cfg(target_os = "linux")]
         let kinds = [AV_HWDEVICE_TYPE_CUDA, AV_HWDEVICE_TYPE_VAAPI];
         #[cfg(not(any(
@@ -373,6 +378,8 @@ fn hardware_codec(
 fn pixel_format(kind: sys::AVHWDeviceType) -> sys::AVPixelFormat {
     match kind {
         sys::AVHWDeviceType::AV_HWDEVICE_TYPE_CUDA => sys::AVPixelFormat::AV_PIX_FMT_CUDA,
+        sys::AVHWDeviceType::AV_HWDEVICE_TYPE_QSV => sys::AVPixelFormat::AV_PIX_FMT_QSV,
+        sys::AVHWDeviceType::AV_HWDEVICE_TYPE_AMF => sys::AVPixelFormat::AV_PIX_FMT_AMF_SURFACE,
         sys::AVHWDeviceType::AV_HWDEVICE_TYPE_D3D11VA => sys::AVPixelFormat::AV_PIX_FMT_D3D11,
         sys::AVHWDeviceType::AV_HWDEVICE_TYPE_VAAPI => sys::AVPixelFormat::AV_PIX_FMT_VAAPI,
         sys::AVHWDeviceType::AV_HWDEVICE_TYPE_VULKAN => sys::AVPixelFormat::AV_PIX_FMT_VULKAN,
