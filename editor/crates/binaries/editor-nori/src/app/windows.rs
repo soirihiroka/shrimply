@@ -40,7 +40,12 @@ impl App {
         let adapter =
             access::Adapter::with_event_loop_proxy(event_loop, window.native(), self.proxy.clone());
         #[cfg(target_os = "linux")]
-        nori_sys::clipboard::attach(event_loop.owned_display_handle());
+        {
+            let proxy = self.proxy.clone();
+            nori_sys::clipboard::attach(event_loop.owned_display_handle(), move |drop| {
+                let _ = proxy.send_event(Event::WaylandDrop(drop));
+            });
+        }
         window.show(transparent);
         let refresh_monitor = window.native().current_monitor();
         let refresh_interval = monitor_refresh_interval(refresh_monitor.as_ref());

@@ -188,7 +188,6 @@ impl BeatState {
 /// Owns timeline interaction, drawing, selection, media jobs and subscription lifetime.
 pub struct Scene {
     scrollbar_layout: nori::scrollbar::ScrollbarLayout,
-    started_at: Instant,
     scroll: ScrollState,
     pointer: nori::input::PointerState<bool>,
     touch: TouchState,
@@ -381,7 +380,6 @@ impl Scene {
             crate::performance::State::new(project.clone(), player.clone(), playback_performance);
         Self {
             scrollbar_layout: Default::default(),
-            started_at: Instant::now(),
             scroll: Default::default(),
             pointer: Default::default(),
             touch: Default::default(),

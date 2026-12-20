@@ -18,16 +18,6 @@ pub struct Destination {
     target: Target,
     start: Time,
     collision: DragCollisionMode,
-    #[cfg(not(target_arch = "wasm32"))]
-    sync_sources: bool,
-}
-
-impl Destination {
-    #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) fn staged_sources(mut self) -> Self {
-        self.sync_sources = false;
-        self
-    }
 }
 
 pub fn destination(project: &Project, placement: Placement) -> Destination {
@@ -43,8 +33,6 @@ pub fn destination(project: &Project, placement: Placement) -> Destination {
         target: Target::Timeline(track),
         start: placement.start,
         collision: placement.collision,
-        #[cfg(not(target_arch = "wasm32"))]
-        sync_sources: true,
     }
 }
 
@@ -275,6 +263,7 @@ mod desktop {
 
     struct PendingBatch {
         batch: BatchId,
+        project_path: PathBuf,
         origin: AssetOrigin,
         destination: Destination,
         default_duration: Time,
@@ -287,7 +276,7 @@ mod desktop {
         Inspecting {
             prepared: PreparedFiles,
             inspections: Vec<Option<Inspection>>,
-            bundle: Option<(PathBuf, ProcessTask<EbiBundle>)>,
+            bundle: Option<ProcessTask<EbiBundle>>,
         },
         ProjectFile {
             files: BinFiles,
@@ -377,7 +366,7 @@ mod desktop {
         paths: Vec<PathBuf>,
         owned_files: Vec<OwnedFile>,
         // Shared projects retain the external source and its staged original alongside the MP4.
-        remux_sources: HashMap<PathBuf, (PathBuf, PathBuf)>,
+        sync_sources: HashMap<PathBuf, (PathBuf, Option<PathBuf>)>,
     }
 
     /// Owns imports from confirmation through preparation and commit, in submission order.
@@ -387,12 +376,7 @@ mod desktop {
     }
 
     impl Phase {
-        fn new(
-            paths: Vec<PathBuf>,
-            owned_files: Vec<OwnedFile>,
-            project: &Project,
-            default_duration: Time,
-        ) -> Self {
+        fn new(paths: Vec<PathBuf>, owned_files: Vec<OwnedFile>) -> Self {
             let files = PreparedFiles {
                 paths,
                 owned_files,
@@ -405,8 +389,15 @@ mod desktop {
             {
                 Self::Pending(files)
             } else {
-                Self::inspect(files, project, default_duration)
+                Self::prepare(files, project::active_project_path())
             }
+        }
+
+        fn prepare(files: PreparedFiles, project_path: PathBuf) -> Self {
+            Self::Preparing(shrimply_dependency_queue::enqueue_cpu(
+                "Prepare imported media",
+                move |ctx| prepare_paths(files, project_path, ctx.cancellation().clone()),
+            ))
         }
 
         fn inspect(prepared: PreparedFiles, project: &Project, default_duration: Time) -> Self {
@@ -431,12 +422,10 @@ mod desktop {
                 .collect();
             let bundle = (!ebi.is_empty()).then(|| {
                 let draft = project.clone();
-                let path = project::active_project_path();
-                let target = path.clone();
-                let job = shrimply_dependency_queue::enqueue_setup("Import Ebi files", move |_| {
+                let target = project::active_project_path();
+                shrimply_dependency_queue::enqueue_setup("Import Ebi files", move |_| {
                     imports::prepare_ebi_assets(&draft, &ebi, &target, default_duration)
-                });
-                (path, job)
+                })
             });
             Self::Inspecting {
                 prepared,
@@ -454,11 +443,6 @@ mod desktop {
             match self {
                 Self::Pending(_) => return None,
                 Self::ProjectFile { files, preparation } => {
-                    if !files.is_current() {
-                        return Some(Err(
-                            "The project changed while the file drop was pending".into()
-                        ));
-                    }
                     let inspection = preparation.get_or_insert_with(|| {
                         ProjectFileInspection::start(
                             project,
@@ -495,15 +479,8 @@ mod desktop {
             else {
                 unreachable!("prepared import must be inspecting");
             };
-            if let Some((path, job)) = bundle {
-                if *path != project::active_project_path() {
-                    return Some(Err(
-                        "The project changed while the file drop was pending".into()
-                    ));
-                }
-                if !job.has_result() {
-                    return None;
-                }
+            if bundle.as_ref().is_some_and(|job| !job.has_result()) {
+                return None;
             }
             inspections
                 .iter()
@@ -512,14 +489,14 @@ mod desktop {
                 .then_some(Ok(()))
         }
 
-        fn into_inspected(self, sync_sources: bool) -> Result<InspectedBatch, String> {
+        fn into_inspected(self) -> Result<InspectedBatch, String> {
             match self {
                 Self::Inspecting {
                     prepared,
                     inspections,
                     bundle,
                 } => {
-                    let (bundle, mut ebi) = if let Some((_, job)) = bundle {
+                    let (bundle, mut ebi) = if let Some(job) = bundle {
                         let (edit, changes, files) =
                             job.try_take().expect("completed Ebi inspection")?;
                         (Some((edit, changes)), files.into_iter())
@@ -540,21 +517,7 @@ mod desktop {
                         } else {
                             Arc::new(ebi.next().expect("inspected Ebi file"))
                         };
-                        let sync_source = if sync_sources && info.project_file.is_none() {
-                            let backing = info.source.path();
-                            let (local, original) = prepared
-                                .remux_sources
-                                .get(backing)
-                                .map_or((backing, None), |(source, staged)| {
-                                    (source.as_path(), Some(staged.clone()))
-                                });
-                            Some((
-                                local.canonicalize().map_err(|error| error.to_string())?,
-                                original,
-                            ))
-                        } else {
-                            None
-                        };
+                        let sync_source = prepared.sync_sources.get(path).cloned();
                         files.push(InspectedFile {
                             info,
                             project_stamp: None,
@@ -589,7 +552,7 @@ mod desktop {
         ) -> BatchId {
             self.push(
                 AssetOrigin::Imported,
-                destination.staged_sources(),
+                destination,
                 default_duration,
                 Phase::ProjectFile { files, preparation },
             )
@@ -623,7 +586,7 @@ mod desktop {
             });
             self.push(
                 origin,
-                destination.staged_sources(),
+                destination,
                 default_duration,
                 Phase::Preparing(graph.submit(image)),
             );
@@ -634,21 +597,15 @@ mod desktop {
             &mut self,
             paths: Vec<PathBuf>,
             owned_files: Vec<OwnedFile>,
-            project: &Project,
-            mut destination: Destination,
+            destination: Destination,
             default_duration: Time,
         ) -> Result<ImportStart, String> {
             crate::external_content::validate_dropped_files(&paths)?;
-            let active_project = project::active_project_path();
-            for path in &paths {
-                imports::validate_shared_source(path, &active_project)?;
-            }
-            destination.sync_sources = destination.sync_sources && shared_project();
             Ok(self.push(
                 AssetOrigin::Imported,
                 destination,
                 default_duration,
-                Phase::new(paths, owned_files, project, default_duration),
+                Phase::new(paths, owned_files),
             ))
         }
 
@@ -676,9 +633,7 @@ mod desktop {
             if paths.is_empty() {
                 return Err("no import files were selected".into());
             }
-            let active_project = project::active_project_path();
             for path in &paths {
-                imports::validate_shared_source(path, &active_project)?;
                 let is_vtt = import::file_kind(path).ok_or("unsupported file type")?
                     == import::FileKind::Vtt;
                 if (kind == TrackKind::Caption) != is_vtt {
@@ -694,13 +649,12 @@ mod desktop {
                 target: Target::Tracks(tracks),
                 start,
                 collision: DragCollisionMode::NewTrack,
-                sync_sources: shared_project(),
             };
             Ok(self.push(
                 AssetOrigin::Imported,
                 dest,
                 default_duration,
-                Phase::new(paths, Vec::new(), project, default_duration),
+                Phase::new(paths, Vec::new()),
             ))
         }
 
@@ -721,6 +675,7 @@ mod desktop {
             let needs_remux = matches!(phase, Phase::Pending(_));
             self.pending.push_back(PendingBatch {
                 batch,
+                project_path: project::active_project_path(),
                 origin,
                 destination,
                 default_duration,
@@ -745,14 +700,10 @@ mod desktop {
             if !accepted {
                 return Ok(());
             }
-            let sync_directory = pending
-                .destination
-                .sync_sources
-                .then(|| project::project_directory().join("media/sync-imports"));
-            pending.phase = Phase::Preparing(shrimply_dependency_queue::enqueue_cpu(
-                "Remux media",
-                move |ctx| remux_paths(files, sync_directory, ctx.cancellation().clone()),
-            ));
+            if pending.project_path != project::active_project_path() {
+                return Err("Remux request is no longer active".into());
+            }
+            pending.phase = Phase::prepare(files, pending.project_path.clone());
             self.pending.insert(index, pending);
             Ok(())
         }
@@ -766,6 +717,12 @@ mod desktop {
                 return None;
             }
             let pending = self.pending.front_mut()?;
+            if pending.project_path != project::active_project_path() {
+                self.pending.pop_front();
+                return Some(Err(
+                    "The project changed while the file drop was pending".into()
+                ));
+            }
             let status = pending
                 .phase
                 .poll(project, pending.default_duration, wake)?;
@@ -781,7 +738,7 @@ mod desktop {
                 "import-media"
             };
             Some(status.and_then(|()| {
-                let prepared = phase.into_inspected(destination.sync_sources)?;
+                let prepared = phase.into_inspected()?;
                 let staged = if let Some((mut edit, changes)) = prepared.bundle {
                     edit.rebase_import(project, changes)?;
                     Some(edit)
@@ -812,50 +769,54 @@ mod desktop {
         }
     }
 
-    fn remux_paths(
+    fn prepare_paths(
         mut prepared: PreparedFiles,
-        sync_directory: Option<PathBuf>,
+        project_path: PathBuf,
         cancellation: CancelToken,
     ) -> Result<PreparedFiles, String> {
+        for path in &prepared.paths {
+            imports::validate_shared_source(path, &project_path)?;
+        }
+        let sync = prepared.paths.len() != prepared.owned_files.len()
+            && shrimply_project_service::SharedWorkspace::open(&project_path)?.is_some();
         for path in &mut prepared.paths {
             if cancellation.is_cancelled() {
                 return Err("Media import was cancelled".into());
             }
+            let local = sync
+                .then(|| path.canonicalize().map_err(|error| error.to_string()))
+                .transpose()?;
+            let mut original = None;
             if import::file_kind(path) == Some(import::FileKind::RemuxToMp4) {
                 let source = Asset::new(path.clone()).snapshot()?;
-                let sync_original = if let Some(directory) = &sync_directory {
+                if sync {
+                    let directory =
+                        project::project_directory_for(&project_path).join("media/sync-imports");
                     let name = path
                         .file_name()
                         .and_then(|name| name.to_str())
                         .ok_or("Media filename must be valid UTF-8")?;
-                    let staged = import::stage_source_in(path, None, name, directory)?;
+                    let staged = import::stage_source_in(path, None, name, &directory)?;
                     if staged.created {
                         prepared
                             .owned_files
                             .push(OwnedFile::new(staged.path.clone()));
                     }
-                    Some(staged.path)
-                } else {
-                    None
-                };
-                let input = sync_original.as_deref().unwrap_or(path);
+                    original = Some(staged.path);
+                }
+                let input = original.as_deref().unwrap_or(path);
                 let output = import::remux_to_mp4(input, cancellation.clone())?;
                 source.verify_current()?;
-                let original = std::mem::replace(path, output.path().to_owned());
-                if let Some(staged) = sync_original {
-                    prepared
-                        .remux_sources
-                        .insert(path.clone(), (original, staged));
-                }
+                *path = output.path().to_owned();
                 prepared.owned_files.push(output);
+            }
+            if let Some(local) = local {
+                prepared
+                    .sync_sources
+                    .insert(path.clone(), (local, original));
             }
         }
         Ok(prepared)
-    }
-
-    fn shared_project() -> bool {
-        shrimply_project_service::SharedWorkspace::open(&project::active_project_path())
-            .is_ok_and(|workspace| workspace.is_some())
     }
 
     pub(super) fn apply_project_captions(

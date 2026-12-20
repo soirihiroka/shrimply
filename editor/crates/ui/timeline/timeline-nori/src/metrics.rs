@@ -1,5 +1,7 @@
 pub const RULER_HEIGHT: f64 = 44.0;
 pub const TRACK_HEIGHT: f64 = 36.0;
+pub(crate) const ITEM_ICON_SIZE: f32 = 16.0;
+pub(crate) const ITEM_ICON_PADDING: f32 = 6.0;
 pub const ITEM_BORDER_STROKE_WIDTH: f32 = 2.0;
 pub const MIN_ITEM_PIXEL_WIDTH: f64 = 1.0;
 pub const PLAYHEAD_HANDLE_WIDTH: f64 = 16.0;

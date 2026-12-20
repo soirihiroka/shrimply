@@ -115,11 +115,9 @@ pub(super) fn draw(scene: &mut Scene, painter: &Painter, theme: &nori_ui::Resolv
     let focused_transition = selection_state::focused_transition_address(&scene.selection, project);
     scene.waveform_demand.borrow_mut().clear();
 
-    let waveform_animating = effects.stretch_layer(
-        painter.canvas(),
-        viewport.track_bounds(view),
-        scene.scroll.stretch,
-        || {
+    let track_bounds = viewport.track_bounds(view);
+    let waveform_animating =
+        effects.stretch_layer(painter.canvas(), track_bounds, scene.scroll.stretch, || {
             scene.scratch.frame(|scratch| {
                 draw_timeline(TimelineInput {
                     scratch,
@@ -147,12 +145,11 @@ pub(super) fn draw(scene: &mut Scene, painter: &Painter, theme: &nori_ui::Resolv
                     width,
                     height: viewport.height,
                     timeline_width: viewport.timeline_width,
-                    animation_seconds: scene.started_at.elapsed().as_secs_f64(),
+                    track_bounds,
                     waveform_chunks_per_second,
                 })
             })
-        },
-    );
+        });
     #[cfg(not(target_arch = "wasm32"))]
     {
         let visible = scene.waveform_demand.borrow();

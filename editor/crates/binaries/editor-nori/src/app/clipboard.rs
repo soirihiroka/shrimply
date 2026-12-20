@@ -36,7 +36,12 @@ impl CopyText {
 
 type TextReceiver = Box<dyn FnOnce(&mut App, String) -> Result<(), String>>;
 
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) type FileReceiver = Box<dyn FnOnce(&mut App, Vec<PathBuf>) -> Result<(), String>>;
+
 pub(super) enum Request {
+    #[cfg(target_os = "linux")]
+    FileDrop(nori_sys::clipboard::FileDrop, FileReceiver),
     ReadText(TextReceiver),
     Cut(String, Completion),
     Write(CopyText),
@@ -57,6 +62,18 @@ impl Request {
     async fn execute(self, done: &impl Fn(Completion)) -> Result<(), String> {
         match self {
             Self::Write(source) => source.copy().await?,
+            #[cfg(target_os = "linux")]
+            Self::FileDrop(drop, apply) => {
+                let paths = nori_signals::run_blocking(move || {
+                    let paths = timeline::external_content::uri_paths(&drop.read()?);
+                    if paths.is_empty() {
+                        return Err("Drop contains no local files".to_owned());
+                    }
+                    Ok(paths)
+                })
+                .await?;
+                done(Box::new(move |app| apply(app, paths)));
+            }
             Self::ReadText(apply) => {
                 #[cfg(not(target_arch = "wasm32"))]
                 let text = nori_signals::run_blocking(nori_sys::clipboard::paste).await?;
@@ -122,6 +139,73 @@ fn read() -> Result<timeline::external_content::ClipboardContent, String> {
 }
 
 impl App {
+    /// Resolve the target before reading a potentially delayed file list.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn file_receiver(
+        &mut self,
+        point: Option<Vec2>,
+    ) -> Result<Option<FileReceiver>, String> {
+        if self.ui.presenter.is_some() || self.ui.file_picker.is_some() {
+            return Ok(None);
+        }
+        self.cancel_drag();
+        if let Some(field) = self.ui.dialog.as_ref().and_then(|d| d.input.as_ref()) {
+            let revision = field.revision();
+            return Ok(Some(Box::new(move |app, paths| {
+                if let Some(field) = app.ui.dialog.as_mut().and_then(|d| d.input.as_mut())
+                    && field.revision() == revision
+                {
+                    *field = TextField::new(paths[0].display().to_string());
+                }
+                Ok(())
+            })));
+        }
+        if !self.ui.no_overlay() {
+            return Ok(None);
+        }
+        match &self.screen {
+            Screen::Launcher(_) => Ok(Some(Box::new(|app, paths| {
+                if matches!(app.screen, Screen::Launcher(_)) && app.ui.no_overlay() {
+                    app.launch_editor(paths.into_iter().next().expect("nonempty drop"));
+                }
+                Ok(())
+            }))),
+            Screen::Editor(editor) => {
+                let destination = point
+                    .zip(self.layout().and_then(|layout| layout.tracks))
+                    .filter(|(point, tracks)| tracks.contains(*point))
+                    .map(|(point, tracks)| {
+                        editor
+                            .timeline
+                            .external_files_destination(point - tracks.min)
+                    })
+                    .transpose()?;
+                let project = Rc::downgrade(&editor.session.project);
+                let path = timeline::project::active_project_path();
+                let sequence = editor.session.project.borrow().active_sequence();
+                Ok(Some(Box::new(move |app, paths| {
+                    let Screen::Editor(editor) = &mut app.screen else {
+                        return Ok(());
+                    };
+                    if !project.ptr_eq(&Rc::downgrade(&editor.session.project))
+                        || path != timeline::project::active_project_path()
+                        || sequence != editor.session.project.borrow().active_sequence()
+                    {
+                        return Ok(());
+                    }
+                    if let Some(destination) = destination {
+                        let started = editor.timeline.enqueue_external_files(paths, destination)?;
+                        app.confirm_remux(started);
+                        Ok(())
+                    } else {
+                        editor.add_bin_files(paths)
+                    }
+                })))
+            }
+            Screen::Loading(_) | Screen::Revision(_) => Ok(None),
+        }
+    }
+
     pub(super) fn submit_clipboard(&self, request: Request) {
         let submit = self.clipboard.get_or_init(|| {
             let done = self.complete_later();

@@ -153,7 +153,8 @@ pub struct TimelineDraw<'a> {
     pub timeline_width: f64,
     pub waveform_chunks_per_second: u32,
     pub view: TimelineViewState,
-    pub animation_seconds: f64,
+    pub track_bounds: Rect,
+    pub spinner_style: nori_theme::SpinnerStyle,
     pub theme: nori_theme::Colors,
 }
 

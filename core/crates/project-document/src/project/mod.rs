@@ -118,7 +118,8 @@ pub use shrimply_paint_model::{
     ResolvedPaintStrokeOptions, ResolvedPaintTextureOptions,
 };
 pub use shrimply_path_core::{
-    active_project_path, project_directory, recording_directory, set_active_project_path,
+    active_project_path, project_directory, project_directory_for, recording_directory,
+    set_active_project_path,
 };
 pub use shrimply_project_types::tags::{TagEdit, edit_tags, normalize_tags};
 use shrimply_project_types::tags::{deserialize_tags, serialize_tags};

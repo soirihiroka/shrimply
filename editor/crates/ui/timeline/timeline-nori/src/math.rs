@@ -352,3 +352,28 @@ pub(crate) fn for_each_natural_end(
         position = position.saturating_add(interval);
     }
 }
+
+/// The glass underlay extends past the usable track area in both axes.
+pub(crate) fn waveform_spinner_bounds(
+    body: crate::Rect,
+    tracks: crate::Rect,
+) -> Option<crate::Rect> {
+    use crate::metrics::{
+        ITEM_BORDER_STROKE_WIDTH, ITEM_ICON_PADDING, ITEM_ICON_SIZE, MIN_DETAILED_ITEM_WIDTH,
+    };
+    let visible = crate::Rect::from_min_max(body.min.max(tracks.min), body.max.min(tracks.max));
+    let size = visible
+        .expand(-ITEM_BORDER_STROKE_WIDTH)
+        .size()
+        .min_element()
+        .min(ITEM_ICON_SIZE);
+    (size >= MIN_DETAILED_ITEM_WIDTH as f32).then(|| {
+        let padding = ITEM_ICON_PADDING.min((visible.width() - size) * 0.5);
+        crate::Rect::from_xywh(
+            visible.left() + padding,
+            visible.center().y - size * 0.5,
+            size,
+            size,
+        )
+    })
+}

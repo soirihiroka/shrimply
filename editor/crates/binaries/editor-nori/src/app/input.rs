@@ -2511,46 +2511,6 @@ impl App {
         }
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
-    pub(super) fn drop_path(&mut self, path: PathBuf) {
-        self.cancel_drag();
-        if let Some(field) = self
-            .ui
-            .dialog
-            .as_mut()
-            .and_then(|dialog| dialog.input.as_mut())
-        {
-            *field = TextField::new(path.display().to_string());
-            return;
-        }
-        if !self.ui.no_overlay() {
-            return;
-        }
-        let layout = self.layout();
-        let point = self.ui.pointer.position;
-        let result = match &mut self.screen {
-            Screen::Launcher(_) => {
-                self.launch_editor(path);
-                Ok(())
-            }
-            Screen::Editor(editor) => {
-                let tracks = layout.and_then(|layout| layout.tracks);
-                if let Some((point, tracks)) = point
-                    .zip(tracks)
-                    .filter(|(point, tracks)| tracks.contains(*point))
-                {
-                    editor
-                        .timeline
-                        .enqueue_external_files(vec![path], Some(point - tracks.min))
-                        .map(|started| self.confirm_remux(started))
-                } else {
-                    editor.add_bin_files(vec![path])
-                }
-            }
-            Screen::Loading(_) | Screen::Revision(_) => return,
-        };
-        self.report_err(result);
-    }
     pub(super) fn reveal_control(&mut self, action: Action) {
         if let Some(dialog) = &mut self.ui.dialog {
             dialog.reveal_focus(Some(action));

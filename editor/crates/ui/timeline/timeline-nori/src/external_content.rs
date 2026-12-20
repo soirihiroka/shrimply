@@ -223,19 +223,18 @@ impl crate::scene::Scene {
     pub fn enqueue_external_files(
         &mut self,
         paths: Vec<PathBuf>,
-        point: Option<Vec2>,
+        destination: Destination,
     ) -> Result<ImportStart, String> {
-        let destination = self.external_files_destination(point)?;
         self.enqueue_files(paths, Vec::new(), destination)
     }
 
-    fn external_files_destination(&self, point: Option<Vec2>) -> Result<Destination, String> {
-        if point.is_some_and(|point| !self.drop_surface_target(point)) {
-            return Err("files cannot be inserted at this timeline position".into());
-        }
+    pub fn external_files_destination(&self, point: Vec2) -> Result<Destination, String> {
+        let placement = self
+            .external_drop_placement(point)
+            .ok_or("files cannot be inserted at this timeline position")?;
         Ok(crate::import_queue::destination(
             &self.project.borrow(),
-            self.external_placement(point),
+            placement,
         ))
     }
 
@@ -243,15 +242,11 @@ impl crate::scene::Scene {
         &mut self,
         paths: Vec<PathBuf>,
         files: Vec<OwnedFile>,
-        mut destination: Destination,
+        destination: Destination,
     ) -> Result<ImportStart, String> {
-        if !files.is_empty() && files.len() == paths.len() {
-            destination = destination.staged_sources();
-        }
         self.external.imports.enqueue_destination(
             paths,
             files,
-            &self.project.borrow(),
             destination,
             self.default_visual_duration(),
         )
@@ -282,7 +277,7 @@ impl crate::scene::Scene {
         if !files.is_current() {
             return Err("Files belong to a different project".into());
         }
-        let destination = self.external_files_destination(Some(point))?;
+        let destination = self.external_files_destination(point)?;
         self.external.imports.enqueue_project_files(
             files,
             destination,

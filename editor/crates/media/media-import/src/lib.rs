@@ -203,7 +203,7 @@ pub fn request_inspection(
                     .get(&request)
                     .cloned();
                 if let Some(info) = cached
-                    && info.snapshot.ensure_current().is_ok()
+                    && info.snapshot.verify_current().is_ok()
                 {
                     return Ok(info);
                 }
