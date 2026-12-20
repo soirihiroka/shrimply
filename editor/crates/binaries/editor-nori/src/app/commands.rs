@@ -400,7 +400,7 @@ impl App {
             Action::Rename => {
                 self.exit_fullscreen(event_loop);
                 let editor = self.active_editor()?;
-                let mut field = TextField::new(editor.title.name.clone());
+                let mut field = TextField::new(editor.session.project.borrow().name.clone());
                 field.select_all();
                 editor.rename = Some(field);
             }
