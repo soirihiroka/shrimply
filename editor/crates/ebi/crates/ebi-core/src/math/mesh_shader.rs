@@ -557,14 +557,7 @@ pub fn transform(model: &Model, position: [f64; 3]) -> panko::DVec3 {
     x * position[0] + y * position[1] + z * position[2] + offset
 }
 
-pub struct Mesh {
-    pub vertices: Vec<[f32; 3]>,
-    pub normals: Vec<[f32; 3]>,
-    pub indices: Vec<u32>,
-    pub camera: [[f32; 4]; 3],
-    pub zoom: f32,
-    pub weight_z: f32,
-    pub clip_depth: [f32; 2],
+pub struct Material {
     pub vertex: Option<Arc<Program>>,
     pub fragment: Option<Arc<Program>>,
     pub fill: crate::Paint,

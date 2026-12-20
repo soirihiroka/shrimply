@@ -8,6 +8,7 @@ macro_rules! map_enum {
 
 mod environment;
 mod math;
+mod raster;
 pub use environment::{DecodedEnvironment, load_environment};
 
 use std::{fmt, sync::Arc};
@@ -15,7 +16,7 @@ use std::{fmt, sync::Arc};
 use panko::{Color, Mat4, Vec3};
 use shrimply_asset::{Asset, AssetSnapshot};
 
-pub use math::{resolve_scene_uniforms, software_bvh};
+pub use math::software_bvh;
 pub use shrimply_transform_3d::Projection as SceneProjection;
 
 include!(concat!(env!("OUT_DIR"), "/slang_bindings.rs"));
@@ -98,12 +99,6 @@ pub struct SceneRenderParams {
     pub point_lights: Vec<PointLightParams>,
     pub sun_lights: Vec<SunLightParams>,
     pub grounds: Vec<GroundParams>,
-}
-
-impl SceneRenderParams {
-    pub fn uniforms(&self, width: u32, height: u32) -> Result<obj::SceneUniforms, Render3dError> {
-        resolve_scene_uniforms(width, height, self)
-    }
 }
 
 pub(crate) fn map_normal_mode(mode: shrimply_scene_3d::NormalMode) -> obj::NormalMode {
@@ -213,6 +208,7 @@ pub struct ObjRenderSession {
     source_identity: Option<AssetSnapshot>,
     identity: SceneIdentity,
     mesh: shrimply_scene_3d::ObjMesh,
+    raster_atlas: std::sync::OnceLock<Result<ika::gpu::canvas::Bitmap, String>>,
     materials: Vec<obj::ComputeMaterial>,
     geometries: Vec<MeshGeometry>,
     acceleration_instances: Vec<AccelerationInstance>,
@@ -229,9 +225,46 @@ pub struct PreparedFrame {
     pub session: Arc<ObjRenderSession>,
     pub params: SceneRenderParams,
     pub uniforms: obj::SceneUniforms,
+    projection: ika::scene_3d::Projection,
     pub environment: Option<AssetSnapshot>,
     pub width: u32,
     pub height: u32,
+}
+
+impl PreparedFrame {
+    pub fn is_rasterized(&self) -> bool {
+        self.params.scene.renderer == shrimply_scene_3d::SceneRenderer::Rasterization
+    }
+
+    pub fn new(
+        session: Arc<ObjRenderSession>,
+        params: SceneRenderParams,
+        [width, height]: [u32; 2],
+    ) -> Result<Self, String> {
+        let (uniforms, projection) =
+            math::resolve_scene_uniforms(width, height, &params).map_err(|e| e.to_string())?;
+        let environment = if params.scene.renderer == shrimply_scene_3d::SceneRenderer::RayTracing {
+            params
+                .scene
+                .environment
+                .file
+                .as_ref()
+                .map(Asset::snapshot)
+                .transpose()
+                .map_err(|e| e.to_string())?
+        } else {
+            None
+        };
+        Ok(Self {
+            session,
+            params,
+            uniforms,
+            projection,
+            environment,
+            width,
+            height,
+        })
+    }
 }
 
 fn is_opaque(material: &shrimply_scene_3d::MeshMaterial, force_any_hit: bool) -> bool {
@@ -253,6 +286,7 @@ impl ObjRenderSession {
         Self {
             source_identity,
             identity,
+            raster_atlas: Default::default(),
             mesh,
             materials,
             geometries: vec![MeshGeometry {
@@ -577,6 +611,7 @@ impl ObjRenderSession {
         Ok(Self {
             source_identity: None,
             identity,
+            raster_atlas: Default::default(),
             mesh,
             materials: reflected_materials,
             geometries,

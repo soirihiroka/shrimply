@@ -1,0 +1,211 @@
+use super::Projection;
+use panko::{DVec3, Mat4, Vec2, Vec3, Vec4};
+use std::sync::Arc;
+
+impl Projection {
+    /// Centered perspective or orthographic projection with WebGPU depth.
+    pub fn from_matrix(matrix: Mat4, height: u32) -> Self {
+        Self {
+            zoom: matrix.y_axis.y * (height as f32 * 0.5),
+            depth: [matrix.z_axis.z, matrix.w_axis.z],
+            weight: [matrix.z_axis.w, matrix.w_axis.w],
+        }
+    }
+}
+/// Basis for an orbit camera. Projection and clipping stay in double precision
+/// until the scene is packed for WebGPU.
+pub struct View {
+    target: [f64; 3],
+    zoom: f64,
+    focal_distance: f64,
+    perspective: bool,
+    right: DVec3,
+    up: DVec3,
+    depth: DVec3,
+}
+
+impl View {
+    pub fn orbit(
+        angles: [f64; 3],
+        target: [f64; 3],
+        zoom: f64,
+        focal_distance: f64,
+        perspective: bool,
+    ) -> Self {
+        let [azimuth, elevation, roll] = angles.map(f64::to_radians);
+        let ((sin_a, cos_a), (sin_e, cos_e), (sin_r, cos_r)) =
+            (azimuth.sin_cos(), elevation.sin_cos(), roll.sin_cos());
+        let right = DVec3::new(-sin_a, cos_a, 0.);
+        let up = DVec3::new(-sin_e * cos_a, -sin_e * sin_a, cos_e);
+        View {
+            target,
+            zoom,
+            focal_distance,
+            perspective,
+            right: right * cos_r + up * sin_r,
+            up: up * cos_r - right * sin_r,
+            depth: right.cross(up),
+        }
+    }
+
+    /// Project relative to a focal plane, as used by orbit cameras.
+    pub fn projection(&self, far: f64, near: f64) -> Projection {
+        let weight_z = if self.perspective {
+            -1. / self.focal_distance
+        } else {
+            0.
+        };
+        let depth = if near == far {
+            [0.5 * weight_z, 0.5]
+        } else if self.perspective {
+            [near * weight_z / (near - far), (near - 1.) / (near - far)]
+        } else {
+            [-1. / (near - far), near / (near - far)]
+        };
+        Projection {
+            zoom: self.zoom as f32,
+            depth: depth.map(|v| v as f32),
+            weight: [weight_z as f32, 1.],
+        }
+    }
+
+    pub fn transform(&self, point: [f64; 3]) -> DVec3 {
+        self.rotate(DVec3::from_array(point) - DVec3::from_array(self.target))
+    }
+
+    pub fn rotate(&self, p: DVec3) -> DVec3 {
+        DVec3::new(p.dot(self.right), p.dot(self.up), p.dot(self.depth))
+    }
+
+    pub fn near(&self) -> f64 {
+        self.focal_distance * 0.98
+    }
+
+    // Perspective raster depth is affine in reciprocal camera distance
+    // after projection. Orthographic depth is linear in camera-space z.
+    pub fn closeness(&self, z: f64) -> f64 {
+        if self.perspective {
+            self.focal_distance / (self.focal_distance - z)
+        } else {
+            z
+        }
+    }
+
+    pub fn project(&self, p: DVec3) -> [f64; 2] {
+        let scale = if self.perspective {
+            self.closeness(p.z)
+        } else {
+            1.
+        } * self.zoom;
+        [p.x * scale, -p.y * scale]
+    }
+
+    pub fn retained_stroke(
+        &self,
+        points: &Arc<Vec<[f64; 3]>>,
+        depth_scale: f64,
+        origin: DVec3,
+        depth: [f64; 2],
+    ) -> Option<Arc<Stroke>> {
+        if self.perspective {
+            return None;
+        }
+        let first = DVec3::from_array(*points.first()?);
+        let extent = points.iter().fold(DVec3::ZERO, |b, &p| {
+            b.max((DVec3::from_array(p) - first).abs())
+        });
+        if !extent.as_vec3().is_finite() {
+            return None;
+        }
+        // Keep screen error subpixel even when the world-to-camera transform cancels out.
+        let row = |basis: DVec3, scale: f64, offset: f64, error: f64| {
+            let axis = basis * DVec3::new(1., 1., depth_scale) * scale;
+            let bound = axis.abs().dot(extent) + offset.abs();
+            let [x, y, z] = axis.to_array();
+            let packed = [x, y, z, offset].map(|v| v as f32);
+            (bound * f64::from(f32::EPSILON) < error && packed.iter().all(|v| v.is_finite()))
+                .then_some(packed)
+        };
+        let zoom = self.zoom;
+        Some(Arc::new(Stroke {
+            points: points.clone(),
+            camera: [
+                row(self.right, zoom, origin.x * zoom, 1. / 64.)?,
+                row(self.up, -zoom, -origin.y * zoom, 1. / 64.)?,
+                row(self.depth, depth[0], depth[1], 1e-5)?,
+            ],
+        }))
+    }
+
+    pub fn clip<T: Copy>(
+        &self,
+        points: &mut Vec<T>,
+        closed: bool,
+        depth: impl Fn(T) -> f64,
+        mix: impl Fn(T, T, f64) -> T,
+    ) {
+        if !self.perspective || points.is_empty() {
+            return;
+        }
+        let near = self.near();
+        let inside = |p| depth(p) <= near;
+        let cross = |a, b| mix(a, b, (near - depth(a)) / (depth(b) - depth(a)));
+        let original = std::mem::take(points);
+        if closed {
+            let mut a = *original.last().expect("face has at least three vertices");
+            for b in original {
+                if inside(a) != inside(b) {
+                    points.push(cross(a, b));
+                }
+                if inside(b) {
+                    points.push(b);
+                }
+                a = b;
+            }
+        } else if let [a, b] = original.as_slice() {
+            match (inside(*a), inside(*b)) {
+                (true, true) => points.extend([*a, *b]),
+                (true, false) => points.extend([*a, cross(*a, *b)]),
+                (false, true) => points.extend([cross(*a, *b), *b]),
+                (false, false) => {}
+            }
+        } else if inside(original[0]) {
+            points.extend(original);
+        }
+    }
+}
+
+/// An orthographic stroke's fixed world positions and per-frame camera rows.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Stroke {
+    pub points: Arc<Vec<[f64; 3]>>,
+    pub camera: [[f32; 4]; 3],
+}
+
+impl Stroke {
+    pub fn depth_at(&self, point: Vec2, radius: f32) -> Option<f32> {
+        let origin = DVec3::from_array(*self.points.first()?);
+        let rows = self.camera.map(Vec4::from_array);
+        let project = |p| {
+            let rel = (DVec3::from_array(p) - origin).as_vec3().extend(1.);
+            Vec3::from_array(rows.map(|r| r.dot(rel)))
+        };
+        let mut a = project(origin.to_array());
+        let max_d2 = radius * radius;
+        let mut depth = (point.distance_squared(a.truncate()) <= max_d2).then_some(a.z);
+        for &next in &self.points[1..] {
+            let b = project(next);
+            let (start, edge) = (a.truncate(), b.truncate() - a.truncate());
+            let t = (point - start).dot(edge) / edge.length_squared();
+            if point.distance_squared(b.truncate()) <= max_d2 {
+                depth = Some(depth.map_or(b.z, |d| d.min(b.z)));
+            }
+            if (0. ..=1.).contains(&t) && point.distance_squared(start + edge * t) <= max_d2 {
+                let z = a.z + (b.z - a.z) * t;
+                depth = Some(depth.map_or(z, |d| d.min(z)));
+            }
+            a = b;
+        }
+        depth
+    }
+}

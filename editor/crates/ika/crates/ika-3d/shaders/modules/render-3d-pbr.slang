@@ -3,6 +3,7 @@
 module render_3d_pbr;
 
 import render_3d_abi;
+import mesh_material;
 import render_3d_sampling;
 
 static const float MINIMUM_PDF = 0.00001;
@@ -12,16 +13,11 @@ public float aces_tone_map(float v) {
     return saturate((v * (2.51 * v + 0.03)) / (v * (2.43 * v + 0.59) + 0.14));
 }
 
-public float linear_to_srgb(float v) {
-    return v <= 0.0031308 ? v * 12.92 : 1.055 * pow(v, 1.0 / 2.4) - 0.055;
-}
-
 public float srgb_to_linear(float v) {
     return v <= 0.04045 ? v / 12.92 : pow((v + 0.055) / 1.055, 2.4);
 }
 
 public float3 aces_tone_map_rgb(float3 c) { return float3(aces_tone_map(c.r), aces_tone_map(c.g), aces_tone_map(c.b)); }
-public float3 linear_to_srgb_rgb(float3 c) { return float3(linear_to_srgb(c.r), linear_to_srgb(c.g), linear_to_srgb(c.b)); }
 public float3 srgb_to_linear_rgb(float3 c) { return float3(srgb_to_linear(c.r), srgb_to_linear(c.g), srgb_to_linear(c.b)); }
 public float3 tone_map_srgb(float3 c) { return linear_to_srgb_rgb(aces_tone_map_rgb(c)); }
 public float3 display_radiance(float3 radiance, float3 bg) { return linear_to_srgb_rgb(saturate(aces_tone_map_rgb(radiance) + bg)); }

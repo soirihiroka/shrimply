@@ -3874,6 +3874,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "ika-3d"
+version = "0.1.0"
+dependencies = [
+ "ika",
+ "panko",
+ "shrimply-asset",
+ "shrimply-scene-3d",
+ "shrimply-slang-build",
+ "shrimply-transform-3d",
+]
+
+[[package]]
 name = "ika-animation"
 version = "0.1.0"
 dependencies = [
@@ -3985,6 +3997,8 @@ dependencies = [
  "ash",
  "ffmpeg-next",
  "half",
+ "ika",
+ "ika-3d",
  "ika-compositing",
  "ika-video",
  "libc",
@@ -4002,7 +4016,6 @@ dependencies = [
  "shrimply-3dgs-shaders",
  "shrimply-asset",
  "shrimply-profiling",
- "shrimply-render-3d-core",
  "shrimply-render-core",
  "shrimply-scene-3d",
  "shrimply-slang-build",
@@ -8592,6 +8605,7 @@ dependencies = [
  "ebi-lang",
  "hashbrown 0.17.2",
  "ika",
+ "ika-3d",
  "ika-fonts",
  "js-sys",
  "panko",
@@ -8628,7 +8642,6 @@ dependencies = [
  "shrimply-project-types",
  "shrimply-property-model",
  "shrimply-property-transfer",
- "shrimply-render-3d-core",
  "shrimply-resource-pipeline",
  "shrimply-rpc",
  "shrimply-scene-3d",
@@ -9422,18 +9435,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "shrimply-render-3d-core"
-version = "0.1.0"
-dependencies = [
- "ika",
- "panko",
- "shrimply-asset",
- "shrimply-scene-3d",
- "shrimply-slang-build",
- "shrimply-transform-3d",
-]
-
-[[package]]
 name = "shrimply-render-core"
 version = "0.1.0"
 dependencies = [
@@ -9799,6 +9800,7 @@ dependencies = [
  "ebi-runtime",
  "hashbrown 0.17.2",
  "ika",
+ "ika-3d",
  "ika-fonts",
  "num-traits",
  "panko",
@@ -9825,7 +9827,6 @@ dependencies = [
  "shrimply-project-document",
  "shrimply-project-evaluation",
  "shrimply-property-model",
- "shrimply-render-3d-core",
  "shrimply-render-core",
  "shrimply-resource-pipeline",
  "shrimply-rpc",

@@ -90,7 +90,7 @@ members = [
     "vendor/libcodec/shrimply-prores",
     "vendor/libcodec/shrimply-video-codec",
     "vendor/rhubarb-lip-sync",
-    "editor/crates/media/visual/3d/render-3d-core",
+    "editor/crates/ika/crates/ika-3d",
 ]
 default-members = ["editor/crates/binaries/editor-nori"]
 exclude = ["external/winit", "target/winit", "external/wgpu", "target/wgpu", "core", "project-server", "external/vtracer", "editor/crates/ebi", "vendor/libcodec/shrimply-aac", "vendor/ogg", "vendor/nonfree-codec/codec-ipc", "vendor/nonfree-codec/worker"]
@@ -204,7 +204,7 @@ shrimply-project-evaluation = { path = "editor/crates/project-evaluation" }
 shrimply-project-types = { path = "core/crates/project-types" }
 shrimply-property-model = { path = "core/crates/property-model" }
 shrimply-property-transfer = { path = "editor/crates/property-transfer" }
-shrimply-render-3d-core = { path = "editor/crates/media/visual/3d/render-3d-core" }
+ika-3d = { path = "editor/crates/ika/crates/ika-3d" }
 shrimply-render-core = { path = "editor/crates/render/render-core" }
 ika-video-render = { path = "editor/crates/ika/crates/ika-video-render", default-features = false }
 shrimply-resource-pipeline = { path = "core/crates/resource-pipeline" }

@@ -270,6 +270,7 @@ pub fn resolve_obj_scene(
 
     let toon = &scene.material.toon;
     ResolvedObjScene {
+        renderer: scene.renderer,
         model: resolve_struct!(ResolvedTransform3d, &scene.model, eval, cache;
             val: [position, anchor, rotation_degrees, rotation_order, scale],
         ),

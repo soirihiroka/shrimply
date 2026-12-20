@@ -1,5 +1,5 @@
 [package]
-name = "shrimply-render-3d-core"
+name = "ika-3d"
 version = "0.1.0"
 edition = "2024"
 build = "build.rs"

@@ -1,13 +1,8 @@
 module render_3d_material;
 
 import render_3d_abi;
+import mesh_material;
 import render_3d_pbr;
-
-public float wrap_texture_coordinate(float value, uint mode) {
-    if (mode == 0)
-        return saturate(value);
-    return mode == 1 ? 1.0 - abs(frac(value * 0.5) * 2.0 - 1.0) : frac(value);
-}
 
 public float2 mapped_texture_coordinates(TextureMapping mapping, float2 uv) {
     float sine, cosine;

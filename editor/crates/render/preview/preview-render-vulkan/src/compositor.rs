@@ -22,6 +22,10 @@ struct PrepRegistry {
     luts: HashMap<usize, Dependency>,
 }
 
+fn needs_background(layer: &Layer) -> bool {
+    matches!(&layer.source, Source::Obj(plan) if !plan.is_rasterized())
+}
+
 fn visit_layer<'a>(compositor: &Compositor, layer: &'a Layer, visit: &mut impl FnMut(&'a Layer)) {
     visit(layer);
     match &layer.source {
@@ -254,7 +258,7 @@ pub(super) fn render_plan_dag(
                 &mut deps,
             );
         }
-        let obj_background = (matches!(layer.source, Source::Obj(_)) && index > 0).then(|| {
+        let obj_background = (needs_background(layer) && index > 0).then(|| {
             let bg =
                 scheduler.on_caller("obj background", layer_deps[..index].to_vec(), move |_| {
                     let preceding: Vec<RasterLayer> = layer_slots.borrow()[..index]
@@ -318,7 +322,7 @@ fn render_layers(
     let _measurement = shrimply_profiling::measure("Vulkan rendering / Prepare layers");
     let mut result = Vec::with_capacity(source_layers.len());
     for (index, layer) in source_layers.iter().enumerate() {
-        let obj_bg = (matches!(layer.source, Source::Obj(_)) && !result.is_empty())
+        let obj_bg = (needs_background(layer) && !result.is_empty())
             .then(|| composite_into(&mut compositor.renderer, &result, size, 0, submissions))
             .transpose()?;
         result.append(&mut render_layer(

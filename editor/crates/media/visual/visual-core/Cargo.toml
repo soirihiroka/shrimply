@@ -49,7 +49,7 @@ shrimply-compute-client = { workspace = true }
 shrimply-rpc = { workspace = true, features = ["db"] }
 shrimply-text-3d = { workspace = true, features = ["mesh"] }
 shrimply-shape-3d = { workspace = true }
-shrimply-render-3d-core = { workspace = true }
+ika-3d = { workspace = true }
 shrimply-scene-3d = { workspace = true }
 shrimply-transform-3d = { workspace = true }
 shrimply-3dgs-core = { workspace = true }

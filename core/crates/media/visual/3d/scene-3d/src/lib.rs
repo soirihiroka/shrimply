@@ -71,6 +71,12 @@ macro_rules! snake_enum {
 }
 
 snake_enum! {
+    pub enum SceneRenderer {
+        #[default]
+        RayTracing,
+        Rasterization,
+    }
+
     pub enum AntiAliasing {
         #[default]
         None,
@@ -321,11 +327,19 @@ impl Environment3d {
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ObjScene {
+    pub renderer: SceneRenderer,
     pub model: Transform3d,
     pub camera: Camera3d,
     pub material: PbrMaterial,
     pub shadow_receiver: ShadowReceiverPlane3d,
     pub environment: Environment3d,
+}
+
+pub fn supports_rasterization(projection: CameraProjection) -> bool {
+    matches!(
+        projection,
+        CameraProjection::Perspective | CameraProjection::Orthographic
+    )
 }
 
 impl_visit_timelines!(ObjScene, fields: [model, camera, material, shadow_receiver, environment]);
@@ -387,6 +401,7 @@ pub struct ResolvedEnvironment3d {
 
 #[derive(Clone, Debug)]
 pub struct ResolvedObjScene {
+    pub renderer: SceneRenderer,
     pub model: ResolvedTransform3d,
     pub camera: ResolvedCamera3d,
     pub material: ResolvedPbrMaterial,

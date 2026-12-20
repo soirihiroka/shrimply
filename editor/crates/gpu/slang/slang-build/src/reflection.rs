@@ -1073,7 +1073,7 @@ fn generate_wgpu_structs(
         .and_then(Value::as_array)
         .expect("reflected WGSL struct has no fields array");
     let mut struct_str = format!(
-        "    #[repr(C, align({align}))]\n    #[derive(Clone, Copy, Debug, PartialEq)]\n    pub struct {name} {{\n"
+        "    #[repr(C, align({align}))]\n    #[derive(Clone, Copy, Debug, Default, PartialEq)]\n    pub struct {name} {{\n"
     );
     let mut end = 0usize;
     let mut padding = 0usize;
@@ -1119,9 +1119,6 @@ fn generate_wgpu_structs(
         ctor_inits.push(format!("_padding_{padding}: [0; {pad}]"));
     }
     struct_str.push_str("    }\n");
-    struct_str.push_str(&format!(
-        "    impl Default for {name} {{\n        fn default() -> Self {{\n            unsafe {{ ::std::mem::zeroed() }}\n        }}\n    }}\n"
-    ));
     struct_str.push_str(&format!("    impl {name} {{\n"));
     if ctor_args.len() <= 16 {
         struct_str.push_str(&format!(

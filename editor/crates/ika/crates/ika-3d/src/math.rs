@@ -47,11 +47,11 @@ fn fill_array<T: Default, U, const N: usize>(items: &[U], f: impl Fn(&U) -> T) -
     array
 }
 
-pub fn resolve_scene_uniforms(
+pub(crate) fn resolve_scene_uniforms(
     width: u32,
     height: u32,
     params: &SceneRenderParams,
-) -> Result<obj::SceneUniforms, Render3dError> {
+) -> Result<(obj::SceneUniforms, ika::scene_3d::Projection), Render3dError> {
     validate_scene(width, height, params)?;
     let (m, c, mat, env) = (
         &params.scene.model,
@@ -171,7 +171,7 @@ pub fn resolve_scene_uniforms(
             (Vec3::ZERO, Vec3::ZERO, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
         };
 
-    Ok(obj::SceneUniforms {
+    let uniforms = obj::SceneUniforms {
         model: model.to_cols_array(),
         model_inverse: model_inverse.to_cols_array(),
         normal: model_inverse.transpose().to_cols_array(),
@@ -249,7 +249,11 @@ pub fn resolve_scene_uniforms(
         sampling: sampling_budget(&pbr, toon.anti_aliasing, aperture_radius > 0.0),
         pbr,
         toon,
-    })
+    };
+    Ok((
+        uniforms,
+        ika::scene_3d::Projection::from_matrix(projection, height),
+    ))
 }
 
 fn sampling_budget(
@@ -404,4 +408,33 @@ fn toon_settings(p: &SceneRenderParams) -> obj::ToonSettings {
         outline_noise_evolution: o.noise_evolution,
         outline_aggressiveness: o.aggressiveness.clamp(0.1, 8.0),
     }
+}
+
+pub(crate) fn raster_uv(mapping: &obj::TextureMapping, uv: [f32; 4]) -> [f32; 2] {
+    let [x, y, sx, sy] = mapping.transform;
+    let (s, c) = mapping.rotation_filter[0].sin_cos();
+    let (u, v) = (uv[0] * sx, uv[1] * sy);
+    [x + c * u - s * v, y + s * u + c * v]
+}
+
+/// Diffuse vertex lighting. Use Ika's default fill light for unlit scenes.
+pub(crate) fn raster_light(scene: &obj::SceneUniforms, position: Vec3, normal: Vec3) -> Color {
+    let mut light = if scene.sun_light_count == 0 && scene.point_light_count == 0 {
+        let direction = Vec3::new(-0.5, 0.65, 1.).normalize();
+        Vec3::splat(0.45 + 0.55 * normal.dot(direction).abs())
+    } else {
+        Vec3::splat(0.02)
+    };
+    for sun in &scene.sun_lights[..scene.sun_light_count as usize] {
+        let diffuse = normal.dot(-point3(sun.direction_angular_radius)).max(0.);
+        light += point3(sun.color_intensity) * (sun.color_intensity[3] * diffuse);
+    }
+    for point in &scene.point_lights[..scene.point_light_count as usize] {
+        let delta = point3(point.position_radius) - position;
+        let falloff = (1. - delta.length() / point.range_padding[0]).max(0.);
+        let diffuse = normal.dot(delta.normalize_or_zero()).max(0.);
+        light += point3(point.color_intensity)
+            * (point.color_intensity[3] * diffuse * falloff * falloff);
+    }
+    Color::from((light * scene.material[2]).to_array())
 }

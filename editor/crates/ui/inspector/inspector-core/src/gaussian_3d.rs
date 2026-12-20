@@ -46,6 +46,7 @@ pub fn cards(
             orthographic_height: &c.orthographic_height,
             exposure_ev: &c.exposure_ev,
             constrained: false,
+            raster: false,
         },
         |_, _| {},
         |_| {},

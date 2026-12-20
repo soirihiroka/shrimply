@@ -78,6 +78,10 @@ impl Bitmap {
         self.size
     }
 
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+
     pub fn pixels(&self) -> &[u8] {
         &self.pixels
     }

@@ -62,7 +62,7 @@ ika = { workspace = true, features = ["media"] }
 ika-fonts = { workspace = true, features = ["catalog"] }
 shrimply-blender-core = { workspace = true }
 shrimply-motion-canvas-core = { workspace = true }
-shrimply-render-3d-core.workspace = true
+ika-3d.workspace = true
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 ika.workspace = true

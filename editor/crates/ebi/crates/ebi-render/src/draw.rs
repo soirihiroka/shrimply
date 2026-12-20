@@ -371,7 +371,11 @@ pub(crate) enum Command {
     },
     Draw(Box<Primitive>),
     Mesh(
-        Box<(render::Geometry, math::mesh_shader::Mesh)>,
+        Box<(
+            render::Geometry,
+            ika::scene_3d::Projection,
+            ika::scene_3d::Mesh<math::mesh_shader::Material>,
+        )>,
         Rect,
         Arc<crate::Hit>,
     ),
@@ -428,7 +432,7 @@ impl render::DrawCommand for Command {
                         positions: &f.positions,
                         normals: &f.normals,
                         zoom: f.zoom,
-                        weight_z: f.weight_z,
+                        weight: [f.weight_z, 1.],
                         clip_depth: f.clip_depth,
                     }),
                     image: None,
@@ -454,7 +458,8 @@ impl render::DrawCommand for Command {
                 effect: filter.map_or(render::LayerEffect::Normal, render::LayerEffect::Pixel),
             },
             Self::Mesh(draw, ..) => {
-                let (geometry, mesh) = draw.as_ref();
+                let (geometry, projection, mesh) = draw.as_ref();
+                let material = &mesh.material;
                 fn program(p: &math::mesh_shader::Program) -> render::MeshShader<'_> {
                     render::MeshShader {
                         source: &p.source,
@@ -464,19 +469,9 @@ impl render::DrawCommand for Command {
                 render::Command::Mesh {
                     geometry,
                     mesh: render::ProgrammableMesh {
-                        projection: render::Projection {
-                            positions: &mesh.vertices,
-                            normals: &mesh.normals,
-                            zoom: mesh.zoom,
-                            weight_z: mesh.weight_z,
-                            clip_depth: mesh.clip_depth,
-                        },
-                        indices: &mesh.indices,
-                        camera: mesh.camera,
-                        opaque: mesh.opaque,
-                        vertex: mesh.vertex.as_deref().map(program),
-                        fragment: mesh.fragment.as_deref().map(program),
-                        textures: mesh
+                        vertex: material.vertex.as_deref().map(program),
+                        fragment: material.fragment.as_deref().map(program),
+                        textures: material
                             .fragment
                             .iter()
                             .flat_map(|s| s.textures.iter())
@@ -489,11 +484,15 @@ impl render::DrawCommand for Command {
                                 ),
                             })
                             .collect(),
-                        generator: mesh.generator.as_deref().map(|g| render::MeshGenerator {
-                            counts: [g.vertex_count, g.triangle_count],
-                            vertices: program(&g.vertices),
-                            triangles: program(&g.triangles),
-                        }),
+                        generator: material
+                            .generator
+                            .as_deref()
+                            .map(|g| render::MeshGenerator {
+                                counts: [g.vertex_count, g.triangle_count],
+                                vertices: program(&g.vertices),
+                                triangles: program(&g.triangles),
+                            }),
+                        ..mesh.draw(*projection, material.opaque)
                     },
                 }
             }
@@ -623,23 +622,27 @@ impl Command {
                         + draw.hit.as_ref().map_or(0, |h| h.bytes())
                 }
                 Self::Mesh(draw, _, hit) => {
-                    let (geometry, mesh) = draw.as_ref();
+                    let (geometry, _, mesh) = draw.as_ref();
                     hit.bytes()
                         + geometry.retained_bytes()
                         + size_of_val(mesh.vertices.as_slice())
                         + size_of_val(mesh.normals.as_slice())
                         + size_of_val(mesh.indices.as_slice())
-                        + [mesh.vertex.as_deref(), mesh.fragment.as_deref()]
-                            .into_iter()
-                            .flatten()
-                            .map(|p| {
-                                p.source.len()
-                                    + p.varying.len()
-                                    + size_of_val(p.words.as_ref())
-                                    + p.textures.iter().map(&mut charge_texture).sum::<usize>()
-                            })
-                            .sum::<usize>()
+                        + [
+                            mesh.material.vertex.as_deref(),
+                            mesh.material.fragment.as_deref(),
+                        ]
+                        .into_iter()
+                        .flatten()
+                        .map(|p| {
+                            p.source.len()
+                                + p.varying.len()
+                                + size_of_val(p.words.as_ref())
+                                + p.textures.iter().map(&mut charge_texture).sum::<usize>()
+                        })
+                        .sum::<usize>()
                         + mesh
+                            .material
                             .generator
                             .as_ref()
                             .map_or(0, |g| g.vertices.bytes() + g.triangles.bytes())
@@ -1175,15 +1178,22 @@ impl<'a> Drawing<'a> {
         let hit = context.hit(element, rect([x, y, width, height].map(|v| v as f32)));
         context.transform *=
             Affine2::from_translation(Point::new(width as f32 * 0.5, height as f32 * 0.5));
-        for mesh in scene.shader_meshes()? {
-            let vertex_work = mesh.vertex.as_ref().map_or(1, |s| s.work(0));
-            let varying_text = mesh.vertex.as_ref().map_or(0, |s| s.text[1]);
-            let fragment_work = mesh.fragment.as_ref().map_or(1, |s| s.work(varying_text));
-            let vertices = mesh
+        let Some(scene) = scene.shader_meshes()? else {
+            return Ok(());
+        };
+        for mesh in scene.meshes {
+            let material = &mesh.material;
+            let vertex_work = material.vertex.as_ref().map_or(1, |s| s.work(0));
+            let varying_text = material.vertex.as_ref().map_or(0, |s| s.text[1]);
+            let fragment_work = material
+                .fragment
+                .as_ref()
+                .map_or(1, |s| s.work(varying_text));
+            let vertices = material
                 .generator
                 .as_ref()
                 .map_or(mesh.vertices.len(), |g| g.vertex_count as usize);
-            let generation = mesh.generator.as_ref().map_or(0, |g| {
+            let generation = material.generator.as_ref().map_or(0, |g| {
                 mesh_compute_work(g.vertex_count as usize, g.vertices.work(0)).saturating_add(
                     mesh_compute_work(g.triangle_count as usize, g.triangles.work(0)),
                 )
@@ -1195,17 +1205,17 @@ impl<'a> Drawing<'a> {
             self.charge(work).map_err(|error| {
                 format!("{error} (mesh needs {work} units with {remaining} remaining)")
             })?;
-            if mesh.fragment.is_none() && !matches!(mesh.fill, Paint::Solid(_)) {
+            if material.fragment.is_none() && !matches!(material.fill, Paint::Solid(_)) {
                 return Err(
                     "a programmable mesh requires a solid fill or a fragment function".into(),
                 );
             }
             let bounds = rect_size([1., 1.]);
-            let brush = brush_for_paint(&mesh.fill, bounds)?;
+            let brush = brush_for_paint(&material.fill, bounds)?;
             let mut geometry = self.primitive(&context, bounds, brush, 1., None).geometry;
-            geometry.normal = mesh.lit.then_some([0.; 3]);
+            geometry.normal = material.lit.then_some([0.; 3]);
             self.commands.push(Command::Mesh(
-                Box::new((geometry, mesh)),
+                Box::new((geometry, scene.projection, mesh)),
                 viewport,
                 hit.clone(),
             ));

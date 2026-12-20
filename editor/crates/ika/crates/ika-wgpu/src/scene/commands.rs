@@ -307,7 +307,7 @@ pub struct Projection<'a> {
     pub positions: &'a [[f32; 3]],
     pub normals: &'a [[f32; 3]],
     pub zoom: f32,
-    pub weight_z: f32,
+    pub weight: [f32; 2],
     pub clip_depth: [f32; 2],
 }
 
@@ -333,7 +333,19 @@ pub enum MeshPixels<'a> {
     Linear16(&'a [u8]),
 }
 
+/// A diffuse surface with optional base-color texture. Colors are linear RGBA.
+pub struct MeshSurface {
+    pub colors: Vec<u32>,
+    pub uvs: Vec<[f32; 2]>,
+    pub atlas: [f32; 4],
+    pub wrap: [u32; 2],
+    pub alpha_cutoff: Option<f32>,
+    pub nearest: bool,
+    pub texture: Option<crate::canvas::Bitmap>,
+}
+
 pub struct ProgrammableMesh<'a> {
+    pub surface: Option<&'a MeshSurface>,
     pub projection: Projection<'a>,
     pub indices: &'a [u32],
     pub camera: [[f32; 4]; 3],

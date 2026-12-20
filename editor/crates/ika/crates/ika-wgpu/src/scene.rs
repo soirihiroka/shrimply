@@ -1365,17 +1365,49 @@ impl GpuRenderer {
                     let draw = frame.push_paint(geometry, Some(&mesh.projection), region, 0);
                     let paint = &mut frame.paints[draw as usize];
                     [paint.radial[0], paint.radial[1], paint.depth] = mesh.camera;
+                    if let Some(surface) = mesh.surface {
+                        if surface.colors.len() != mesh.projection.positions.len()
+                            || (!mesh.textures.is_empty()
+                                && surface.uvs.len() != surface.colors.len())
+                        {
+                            return Err("Mesh surface attributes do not match its vertices".into());
+                        }
+                        // Imported surfaces use the gradient and normal slots for atlas metadata.
+                        paint.image = [
+                            1,
+                            if mesh.textures.is_empty() {
+                                0
+                            } else if surface.nearest {
+                                2
+                            } else {
+                                1
+                            },
+                            surface.wrap[0],
+                            surface.wrap[1],
+                        ];
+                        paint.normal = surface.atlas;
+                        paint.axis_opacity[0] = surface.alpha_cutoff.unwrap_or(-1.);
+                    }
                     let vertices = mesh
                         .projection
                         .positions
                         .iter()
                         .zip(mesh.projection.normals)
-                        .map(|(&position, &normal)| Vertex {
-                            position,
-                            local: [0.; 2],
-                            uv: [0.; 2],
-                            draw,
-                            normal: pack_normal(normal),
+                        .enumerate()
+                        .map(|(i, (&position, &normal))| {
+                            // Two exact u16 values reuse the otherwise unused local coordinates.
+                            let color = mesh.surface.map_or(0, |s| s.colors[i]);
+                            Vertex {
+                                position,
+                                local: [(color & 0xffff) as f32, (color >> 16) as f32],
+                                uv: mesh
+                                    .surface
+                                    .and_then(|s| s.uvs.get(i))
+                                    .copied()
+                                    .unwrap_or_default(),
+                                draw,
+                                normal: pack_normal(normal),
+                            }
                         });
                     let indices = frame.mesh(vertices, mesh.indices)?;
                     if mesh.textures.len() > mesh::TEXTURE_BINDINGS.len() {
@@ -2595,10 +2627,20 @@ impl FrameData {
             let y = transform.matrix2.y_axis * scale * -face.zoom;
             let offset = (transform.translation - origin) * scale + Vec2::new(-1., 1.);
             [
-                [x.x, y.x, offset.x * face.weight_z, offset.x],
-                [x.y, y.y, offset.y * face.weight_z, offset.y],
+                [
+                    x.x,
+                    y.x,
+                    offset.x * face.weight[0],
+                    offset.x * face.weight[1],
+                ],
+                [
+                    x.y,
+                    y.y,
+                    offset.y * face.weight[0],
+                    offset.y * face.weight[1],
+                ],
                 [0., 0., face.clip_depth[0], face.clip_depth[1]],
-                [0., 0., face.weight_z, 1.],
+                [0., 0., face.weight[0], face.weight[1]],
             ]
         });
         let draw = self.paints.len() as u32;
