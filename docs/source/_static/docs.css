@@ -724,6 +724,11 @@ body:has(> .landing) { display: flex; flex-direction: column; min-height: 100dvh
   min-height: 11.5rem;
   overflow: hidden;
 }
+.bento-open-stage {
+  padding: 0;
+  pointer-events: none;
+  cursor: default;
+}
 .bento-open-art {
   position: absolute;
   inset: 0;
@@ -731,12 +736,14 @@ body:has(> .landing) { display: flex; flex-direction: column; min-height: 100dvh
   width: 100%;
   height: 100%;
 }
-.bento-open-shrimp {
+.bento-open-disc {
+  pointer-events: visiblePainted;
+  user-select: none;
   transform-box: fill-box;
   transform-origin: center;
 }
 @media (prefers-reduced-motion: no-preference) {
-  .bento-open-shrimp { cursor: pointer; }
+  .bento-open-disc { cursor: pointer; }
 }
 .bento-ebi-shape {
   width: 4.5rem;
