@@ -406,6 +406,9 @@ pub fn add_collision_tracks(project: &Project, group: &mut DraggedGroup) {
             .new_tracks
             .extend((0..span).map(|offset| (kind, new_track_base + offset)));
     }
+    group
+        .new_tracks
+        .sort_unstable_by_key(|&(kind, index)| (crate::rows::kind_order(kind), index));
 }
 
 pub fn insert_new_tracks<T: Default>(tracks: &mut Vec<T>, indices: &[usize]) -> Option<()> {

@@ -7,8 +7,10 @@ use nori::animation::{Instant as AnimationInstant, Timing, Transition, ease_out_
 use shrimply_i18n::{text, text_args};
 use std::time::Duration;
 
-fn draw_ghost(draw: &TimelineDraw<'_>, (x, width): (f64, f64), y: f64, status: DragPreviewStatus) {
-    let color = drag_status_color(&draw.theme, true, status);
+fn draw_ghost(draw: &TimelineDraw<'_>, placement: &MovePlacement, y: f64) {
+    let ((start, end), _) = placement.destination;
+    let (x, width) = item_rect(start, end, draw.timeline_x, draw.view);
+    let color = drag_status_color(&draw.theme, true, placement.status);
     draw_framed_rect(
         draw.painter,
         rect(x - 1., y, width + 2., TRACK_HEIGHT - 1.),
@@ -18,48 +20,93 @@ fn draw_ghost(draw: &TimelineDraw<'_>, (x, width): (f64, f64), y: f64, status: D
     );
 }
 
-pub(super) fn draw_import_preview(draw: &TimelineDraw<'_>, preview: &import::ImportPreview) {
-    let span = item_rect(preview.start, preview.end, draw.timeline_x, draw.view);
-    for (kind, base, streams) in [
-        (TrackKind::Video, preview.video_base, preview.video_streams),
-        (TrackKind::Audio, preview.audio_base, preview.audio_streams),
-    ] {
-        for index in base..base + streams {
-            if let Some(row) = draw.layout.preview_row_for_track(kind, index) {
-                draw_ghost(
-                    draw,
-                    span,
-                    row_screen_y(row, draw.view),
-                    DragPreviewStatus::Clear,
-                );
+pub(super) fn draw_import_preview(
+    draw: &TimelineDraw<'_>,
+    drag: &scene::ImportDrag,
+    motion: &mut MovePreview,
+) {
+    let placements = drag
+        .clips
+        .iter()
+        .flat_map(|(clip, icon)| {
+            [
+                (TrackKind::Video, clip.video_base, clip.video_streams),
+                (TrackKind::Audio, clip.audio_base, clip.audio_streams),
+            ]
+            .into_iter()
+            .flat_map(move |(kind, base, count)| {
+                (base..base + count).filter_map(move |track| {
+                    let row = draw.layout.preview_row_for_track(kind, track)?;
+                    Some((kind, row, clip, *icon))
+                })
+            })
+        })
+        .enumerate()
+        .map(|(index, (kind, row, clip, icon))| {
+            let position = ((clip.start, clip.end), row);
+            MovePlacement {
+                index,
+                item: if kind == TrackKind::Video {
+                    MoveItem::Video(icon)
+                } else {
+                    MoveItem::Audio
+                },
+                source: position,
+                destination: position,
+                status: DragPreviewStatus::Clear,
+                valid: true,
             }
+        });
+    if let Some(point) = drag.point {
+        motion.update_pointer(Some(point));
+        motion.draw(draw, None, placements);
+    } else {
+        for placement in placements {
+            draw_ghost(
+                draw,
+                &placement,
+                row_screen_y(placement.destination.1, draw.view),
+            );
+        }
+    }
+}
+
+enum MoveItem {
+    Existing(project::ItemAddress),
+    Video(Icon),
+    Audio,
+}
+
+impl MoveItem {
+    fn kind(&self) -> TrackKind {
+        match self {
+            Self::Existing(address) => address.kind(),
+            Self::Video(_) => TrackKind::Video,
+            Self::Audio => TrackKind::Audio,
         }
     }
 }
 
 #[derive(Default)]
 pub(crate) struct MovePreview {
-    ghosts: HashMap<usize, [Transition; 3]>,
+    pub(crate) ghosts: HashMap<usize, Transition>,
     pointer: Option<Vec2>,
     placements: Vec<MovePlacement>,
+    import_audio: Option<Box<AudioItem>>,
 }
 
 struct MovePlacement {
     index: usize,
-    address: project::ItemAddress,
+    item: MoveItem,
     source: ((Time, Time), usize),
     destination: ((Time, Time), usize),
     status: DragPreviewStatus,
     valid: bool,
-    snap_time: bool,
 }
 
 impl MovePreview {
     pub fn animating(&self) -> bool {
-        self.ghosts
-            .values()
-            .flatten()
-            .any(|transition| transition.pending())
+        self.ghosts.values().any(|transition| transition.pending())
     }
 
     pub(super) fn update_pointer(&mut self, pointer: Option<Vec2>) {
@@ -69,88 +116,105 @@ impl MovePreview {
     fn draw(
         &mut self,
         draw: &TimelineDraw<'_>,
-        grabbed_kind: TrackKind,
+        grabbed_kind: Option<TrackKind>,
         placements: impl IntoIterator<Item = MovePlacement>,
     ) {
         const SNAP_TIMING: Timing = Timing {
             duration: Duration::from_millis(80),
             easing: ease_out_cubic,
         };
-        const IMMEDIATE: Timing = Timing {
-            duration: Duration::ZERO,
-            ..SNAP_TIMING
-        };
-
         self.placements.clear();
         self.placements.extend(placements);
+        let view = draw.view;
+        if grabbed_kind.is_none() {
+            self.ghosts
+                .retain(|index, _| *index < self.placements.len());
+        }
+        let Some(first) = self.placements.first() else {
+            return;
+        };
+        let (grabbed_kind, anchor_time, anchor_y) = if let Some(kind) = grabbed_kind {
+            let start_view = TimelineViewState {
+                scroll_seconds: view.drag_start_scroll_seconds,
+                seconds_per_pixel: view.drag_start_seconds_per_pixel,
+                ..view
+            };
+            (
+                kind,
+                x_to_time(view.drag_start_x, start_view),
+                view.drag_start_y + view.drag_start_scroll_y,
+            )
+        } else {
+            // Grab the leading edge of the nearest stream of the first file.
+            let pointer_y = f64::from(self.pointer.expect("import pointer").y) + view.scroll_y;
+            let distance =
+                |p: &MovePlacement| (row_y(p.source.1) + TRACK_HEIGHT / 2. - pointer_y).abs();
+            let anchor = self
+                .placements
+                .iter()
+                .take_while(|p| p.source.0.0 == first.source.0.0)
+                .min_by(|a, b| distance(a).total_cmp(&distance(b)))
+                .unwrap_or(first);
+            let ((start, _), row) = anchor.source;
+            (
+                anchor.item.kind(),
+                start.as_secs_f64(),
+                row_y(row) + TRACK_HEIGHT / 2.,
+            )
+        };
         let now = AnimationInstant::now();
         for placement in &self.placements {
             if !placement.valid {
                 self.ghosts.remove(&placement.index);
                 continue;
             }
-            let ((start, end), row) = placement.destination;
-            let scale = draw.view.drag_start_seconds_per_pixel;
-            let target = [
-                start.as_secs_f64() / scale,
-                end.as_secs_f64() / scale,
-                row_y(row),
-            ];
-            let [left, right, top] = self
+            let target = row_y(placement.destination.1);
+            let top = self
                 .ghosts
                 .entry(placement.index)
-                .or_insert_with(|| target.map(Transition::new));
-            let h_timing = if placement.snap_time {
-                SNAP_TIMING
-            } else {
-                IMMEDIATE
-            };
-            left.advance(now, target[0], h_timing);
-            right.advance(now, target[1], h_timing);
-            top.advance(now, target[2], SNAP_TIMING);
-            let x = time_to_x(left.value() * scale, draw.timeline_x, draw.view);
-            let width = ((right.value() - left.value()) * scale / draw.view.seconds_per_pixel)
-                .max(MIN_ITEM_PIXEL_WIDTH);
-            draw_ghost(
-                draw,
-                (x, width),
-                top.value() - draw.view.scroll_y,
-                placement.status,
-            );
+                .or_insert_with(|| Transition::new(target));
+            top.advance(now, target, SNAP_TIMING);
+            draw_ghost(draw, placement, top.value() - view.scroll_y);
         }
 
-        let view = draw.view;
         let pointer = self
             .pointer
             .unwrap_or_else(|| vec2(view.drag_start_x as f32, view.drag_start_y as f32));
-        let start_view = TimelineViewState {
-            scroll_seconds: view.drag_start_scroll_seconds,
-            seconds_per_pixel: view.drag_start_seconds_per_pixel,
-            ..view
-        };
-        let time_delta =
-            x_to_time(f64::from(pointer.x), view) - x_to_time(view.drag_start_x, start_view);
-        let row_delta =
-            (f64::from(pointer.y) + view.scroll_y) - (view.drag_start_y + view.drag_start_scroll_y);
+        let time_delta = x_to_time(f64::from(pointer.x), view) - anchor_time;
+        let row_delta = f64::from(pointer.y) + view.scroll_y - anchor_y;
         let grabbed_downward = indices_increase_downward(grabbed_kind);
         let mut shifted = *draw;
         shifted.view.scroll_seconds -= time_delta;
 
         for placement in self.placements.drain(..) {
             let (range, row) = placement.source;
-            let delta = if indices_increase_downward(placement.address.kind()) == grabbed_downward {
+            let delta = if indices_increase_downward(placement.item.kind()) == grabbed_downward {
                 row_delta
             } else {
                 -row_delta
             };
             let y = row_screen_y(row, view) + delta;
-            draw_preview_item(
-                &shifted,
-                &placement.address,
-                range,
-                PreviewTimeMode::Move,
-                y,
-            );
+            match placement.item {
+                MoveItem::Existing(address) => {
+                    draw_preview_item(&shifted, &address, range, PreviewTimeMode::Move, y)
+                }
+                MoveItem::Video(icon) => {
+                    draw_video_item(
+                        &shifted,
+                        NaturalEndMarker::plain(range.0, range.1),
+                        icon,
+                        y,
+                        false,
+                        true,
+                    );
+                }
+                MoveItem::Audio => {
+                    let audio = self.import_audio.get_or_insert_with(Box::default);
+                    (audio.start, audio.end) = range;
+                    audio.source_duration = range.1.signed_sub(range.0);
+                    draw_audio_preview(&shifted, audio, range, PreviewTimeMode::Move, y);
+                }
+            }
             if !placement.valid {
                 draw_status_box(&shifted, range, y, false, placement.status, false);
             }
@@ -162,7 +226,6 @@ pub(super) fn draw_dragged_group(
     draw: &TimelineDraw<'_>,
     group: &DraggedGroup,
     motion: &mut MovePreview,
-    snap_time: bool,
 ) {
     let status = match group.preview_status {
         DragPreviewStatus::Blocked if !group.blocked_indicators.is_empty() => {
@@ -185,16 +248,15 @@ pub(super) fn draw_dragged_group(
             .unwrap_or(source_row);
         Some(MovePlacement {
             index,
-            address,
+            item: MoveItem::Existing(address),
             source: ((item.start, item.end), source_row),
             destination: (range, destination_row),
             status,
             valid: group.valid_drop,
-            snap_time,
         })
     });
     draw_collision_indicators(draw, &group.overwrite_indicators, &group.blocked_indicators);
-    motion.draw(draw, group.grabbed.kind, placements);
+    motion.draw(draw, Some(group.grabbed.kind), placements);
 }
 
 fn draw_preview_item(

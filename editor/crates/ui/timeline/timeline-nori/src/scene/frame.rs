@@ -6,6 +6,14 @@ use crate::timeline_operation::SequenceTimeline;
 pub(super) fn draw(scene: &mut Scene, painter: &Painter, theme: &nori_ui::ResolvedTheme) {
     scene.source_events.take();
     let width = f64::from(scene.viewport.width());
+    #[cfg(not(target_arch = "wasm32"))]
+    if scene
+        .import_preview
+        .as_ref()
+        .is_none_or(|drag| drag.point.is_none())
+    {
+        scene.import_preview = scene.external.imports.preview(&scene.project.borrow());
+    }
     let virtual_tracks = scene.virtual_tracks();
     if scene
         .track_layout
@@ -13,6 +21,8 @@ pub(super) fn draw(scene: &mut Scene, painter: &Painter, theme: &nori_ui::Resolv
         .is_none_or(|layout| layout.virtual_tracks.as_ref() != virtual_tracks)
     {
         scene.track_layout = Some(TrackLayout::build(&scene.project.borrow(), virtual_tracks));
+        // Row numbers from the previous layout can now refer to different tracks.
+        scene.drags.move_preview.ghosts.clear();
     }
     let viewport = scene.track_viewport();
     if viewport.timeline_width <= 0.0 {

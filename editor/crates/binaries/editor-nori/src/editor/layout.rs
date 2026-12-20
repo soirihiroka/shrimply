@@ -203,6 +203,10 @@ impl Layout {
         self.overlay && self.inspector.is_some()
     }
 
+    pub fn track_panel_at(&self, point: Vec2) -> Option<Rect> {
+        self.tracks.filter(|tracks| tracks.contains(point))
+    }
+
     pub fn preview_contains(&self, point: Vec2) -> bool {
         !self.preview_covered() && self.preview.contains(point)
     }

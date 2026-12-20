@@ -20,11 +20,14 @@ mod context_menu;
 pub use context_menu::TimelineContextTarget;
 #[cfg(not(target_arch = "wasm32"))]
 mod drop_preview;
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) use drop_preview::FilePreview;
 mod frame;
 mod input;
 mod keyboard;
 pub use keyboard::{TimelineCommand, TrackDeletion};
 mod placement;
+pub(crate) use placement::ImportDrag;
 pub mod pointer;
 mod scrolling;
 mod sequences;
@@ -119,6 +122,7 @@ pub struct Requests {
 #[derive(Default)]
 pub(crate) struct ExternalContentState {
     drop_preview: Option<drop_preview::DropPreview>,
+    pub(crate) file_hover: Box<[FilePreview]>,
     pub(crate) imports: crate::import_queue::ImportQueue,
 }
 
@@ -209,7 +213,7 @@ pub struct Scene {
     pub property_clipboard: shrimply_property_transfer::SharedClipboard,
     #[cfg(target_arch = "wasm32")]
     pub media_info: HashMap<std::path::PathBuf, Arc<import::MediaInfo>>,
-    import_preview: Option<import::ImportPreview>,
+    import_preview: Option<ImportDrag>,
     scratch: nori_ui::frame::FrameArena,
     waveform_demand: RefCell<hashbrown::HashSet<uuid::Uuid>>,
     #[cfg(not(target_arch = "wasm32"))]

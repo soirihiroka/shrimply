@@ -44,7 +44,7 @@ android {
         manifestPlaceholders["appLabel"] = if (isDevChannel) "Shrimply Dev" else "Shrimply"
         minSdk = 33
         targetSdk = 37
-        versionCode = 6
+        versionCode = 7
         versionName = appVersion.get()
         ndk { abiFilters += providers.gradleProperty("nativeAbi").orElse("arm64-v8a").get() }
     }

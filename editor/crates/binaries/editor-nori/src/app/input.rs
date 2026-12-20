@@ -1111,7 +1111,7 @@ impl App {
             }
             return Dispatch::Handled;
         }
-        if let Some(tracks) = layout.tracks.filter(|tracks| tracks.contains(position)) {
+        if let Some(tracks) = layout.track_panel_at(position) {
             let input = input(tracks);
             if press {
                 if button == PointerButton::Middle
@@ -1325,7 +1325,7 @@ impl App {
         {
             return;
         }
-        if let Some(tracks) = layout.tracks.filter(|tracks| tracks.contains(position)) {
+        if let Some(tracks) = layout.track_panel_at(position) {
             let event = if self.ui.gesture.auto_scroll().is_some() {
                 scroll(position - tracks.min)
             } else {
@@ -1361,7 +1361,7 @@ impl App {
             return Some(TrackpadTarget::Graph(i));
         }
         let layout = self.layout()?;
-        if layout.tracks.is_some_and(|tracks| tracks.contains(point))
+        if layout.track_panel_at(point).is_some()
             || layout
                 .timeline
                 .as_ref()

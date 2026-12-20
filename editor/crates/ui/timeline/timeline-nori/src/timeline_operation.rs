@@ -102,7 +102,13 @@ impl SequenceTimeline {
         if !self.contains_item(project, address) {
             return None;
         }
-        match project.item(address)? {
+        Self::item_transition_durations(project.item(address)?)
+    }
+
+    pub(crate) fn item_transition_durations(
+        item: ItemRef<'_>,
+    ) -> Option<(Option<Time>, Option<Time>)> {
+        match item {
             ItemRef::Video(item)
                 if !matches!(
                     item.content,

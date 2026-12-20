@@ -141,19 +141,22 @@ impl Scene {
                 return false;
             }
             placement::PreviewSpec {
+                icon: drawing::decoration::Icon("layers-and-objects-symbolic"),
                 duration,
                 video_streams: usize::from(!sequence.video_tracks.is_empty()),
                 audio_streams: usize::from(!sequence.audio_tracks.is_empty()),
             }
         };
-        self.set_import_preview(placement, spec)
+        self.set_import_preview(point, placement, [spec])
     }
 
     pub fn drop_sequence(&mut self, id: Uuid, point: Vec2) -> Result<(), String> {
         if !self.preview_sequence(id, point) {
             return Err("Cannot place this sequence here".into());
         }
-        let preview = self.import_preview.take().expect("sequence preview");
+        let mut drag = self.import_preview.take().expect("sequence preview");
+        let (preview, _) = drag.clips.pop().expect("sequence clip");
+        self.drags.move_preview = Default::default();
         let mut edited = self.project.borrow().clone();
         let keys = import::place_sequence(&mut edited, id, &preview);
         self.commit_sequence_clips(edited, keys, "insert-sequence")

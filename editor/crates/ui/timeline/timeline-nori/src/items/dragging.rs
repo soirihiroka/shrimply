@@ -85,9 +85,13 @@ pub fn update_dragged_group(
                     *prev == row
                         && match track {
                             DragTrackRow::Original(_) => true,
-                            DragTrackRow::Provisional(key) => {
-                                group.new_tracks.contains(&(key.kind, key.track_index))
-                            }
+                            DragTrackRow::Provisional(key) => group
+                                .new_tracks
+                                .binary_search_by_key(
+                                    &(kind_order(key.kind), key.track_index),
+                                    |&(kind, index)| (kind_order(kind), index),
+                                )
+                                .is_ok(),
                         }
                 })
                 .unwrap_or_else(|| (row, drag_track_row(project, &group.new_tracks, row)))
@@ -130,15 +134,17 @@ fn resolve_dragged_group(
 ) {
     group.overwrite_indicators.clear();
     group.blocked_indicators.clear();
-    let clear_status = if group.new_tracks.is_empty() {
-        DragPreviewStatus::Clear
-    } else {
-        DragPreviewStatus::NewTrack
+    let clear_status = |group: &DraggedGroup| {
+        if group.new_tracks.is_empty() {
+            DragPreviewStatus::Clear
+        } else {
+            DragPreviewStatus::NewTrack
+        }
     };
     if group.collision_mode == DragCollisionMode::Block {
         if can_place_dragged_group(project, group) {
             group.valid_drop = true;
-            group.preview_status = clear_status;
+            group.preview_status = clear_status(group);
             return;
         }
         if let Some(placements) = dragged_group_placements(project, group) {
@@ -160,11 +166,6 @@ fn resolve_dragged_group(
     {
         add_collision_tracks(project, group);
     }
-    let clear_status = if group.new_tracks.is_empty() {
-        DragPreviewStatus::Clear
-    } else {
-        DragPreviewStatus::NewTrack
-    };
     let Some(placements) = dragged_group_placements(project, group) else {
         group.valid_drop = false;
         group.preview_status = DragPreviewStatus::Blocked;
@@ -193,7 +194,7 @@ fn resolve_dragged_group(
     group.preview_status = if !group.overwrite_indicators.is_empty() {
         DragPreviewStatus::Overwrite
     } else {
-        clear_status
+        clear_status(group)
     };
 }
 

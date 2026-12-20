@@ -719,7 +719,14 @@ pub fn inspect_asset(
                 clamped_canvas(canvas_size),
             ))
         }
-        _ => av::inspect(source, snapshot, file_kind),
+        _ => {
+            let mut info = av::inspect(source, snapshot, file_kind)?;
+            // A valid stream can lack both container and stream timestamps.
+            if info.duration <= Time::ZERO {
+                info.duration = default_visual_duration;
+            }
+            Ok(info)
+        }
     }
 }
 

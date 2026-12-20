@@ -2,7 +2,7 @@ use super::*;
 use crate::drawing::decoration::{
     Icon, draw_icon_with_stylesheet, draw_track_divider, draw_track_toggle_icon,
 };
-use crate::rows::{LayoutRow, TrackLayout, color, projected_track_index, track_at_y};
+use crate::rows::{LayoutRow, TrackLayout, color, track_at_y};
 use nori_theme::{ButtonInput, ButtonStyle, Radius, Theme};
 use renderer::TextAnchor;
 
@@ -61,28 +61,15 @@ pub(crate) fn draw_track_label_pane(
     let (start, end) = visible_row_range(view, vertical_bounds);
     for (row, entry) in layout.entries.iter().enumerate().take(end).skip(start) {
         let y = row_screen_y(row, view);
-        let track_row = match entry {
-            LayoutRow::Virtual(key) => {
-                let label = crate::math::fmt_stack(
-                    &mut text_buf,
-                    format_args!("{}{}", track_index_prefix(key.kind), key.track_index),
-                );
-                draw_track_label(
-                    &row_painter,
-                    y,
-                    label_width,
-                    view.track_index_width,
-                    label,
-                    color(key.kind).alpha_multiply(0.65),
-                    false,
-                    theme,
-                );
-                continue;
-            }
-            LayoutRow::Real(row) => row,
+        let (key, label_color, selected) = match entry {
+            LayoutRow::Virtual(key) => (*key, color(key.kind).alpha_multiply(0.65), false),
+            LayoutRow::Real(row) => (
+                row.key,
+                color(row.key.kind),
+                selected_tracks.contains(&row.address),
+            ),
         };
-        let key = track_row.key;
-        let index = projected_track_index(key, &layout.virtual_tracks);
+        let index = layout.preview_index(key.kind, row);
         let label = crate::math::fmt_stack(
             &mut text_buf,
             format_args!("{}{}", track_index_prefix(key.kind), index),
@@ -93,10 +80,13 @@ pub(crate) fn draw_track_label_pane(
             label_width,
             view.track_index_width,
             label,
-            color(key.kind),
-            selected_tracks.contains(&track_row.address),
+            label_color,
+            selected,
             theme,
         );
+        if matches!(entry, LayoutRow::Virtual(_)) {
+            continue;
+        }
 
         for action in track_buttons(key.kind) {
             let Some(bounds) = crate::math::track_button_bounds_for_row(view, row, action) else {
@@ -191,9 +181,7 @@ fn draw_track_label(
 }
 
 pub fn track_enabled(project: &Project, key: TrackKey) -> bool {
-    selection_state::track_address(project, key)
-        .and_then(|address| project.track(&address))
-        .is_some_and(|track| track.enabled())
+    selection_state::root_track(project, key).is_some_and(|(_, track)| track.enabled())
 }
 
 pub fn track_label_action_at(

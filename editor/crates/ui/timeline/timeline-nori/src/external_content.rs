@@ -51,20 +51,39 @@ pub fn classify_external_text(text: String) -> ExternalText {
         .map_or(ExternalText::Text(text), ExternalText::ImageUrl)
 }
 
-pub(super) fn validate_dropped_files(paths: &[PathBuf]) -> Result<(), String> {
-    if paths.is_empty() {
-        return Err("drop contains no files".into());
+/// A file offer may be valid for a path field or the launcher even when the
+/// timeline rejects it. Keep classification paired with the original order.
+pub struct OfferedFiles {
+    pub(crate) paths: Vec<PathBuf>,
+    pub(crate) kinds: Result<Box<[import::FileKind]>, String>,
+}
+
+impl OfferedFiles {
+    pub fn new(paths: Vec<PathBuf>) -> Result<Self, String> {
+        if paths.is_empty() {
+            return Err("Drop contains no local files".into());
+        }
+        let kinds = paths.iter().map(|path| Self::timeline_kind(path)).collect();
+        Ok(Self { paths, kinds })
     }
-    for path in paths {
-        match crate::import::file_kind(path) {
-            None => return Err(format!("{} has an unsupported file type", path.display())),
-            Some(crate::import::FileKind::Vtt) => {
-                return Err("VTT files must be imported through a caption track".into());
+
+    fn timeline_kind(path: &Path) -> Result<import::FileKind, String> {
+        match import::file_kind(path) {
+            None => Err(format!("{} has an unsupported file type", path.display())),
+            Some(import::FileKind::Vtt) => {
+                Err("VTT files must be imported through a caption track".into())
             }
-            Some(_) => {}
+            Some(kind) => Ok(kind),
         }
     }
-    Ok(())
+
+    pub fn paths(&self) -> &[PathBuf] {
+        &self.paths
+    }
+
+    pub fn into_paths(self) -> Vec<PathBuf> {
+        self.paths
+    }
 }
 
 /// URI lists can contain comments and GNOME's copy/cut operation header.
@@ -84,7 +103,7 @@ pub fn uri_paths(text: &str) -> Vec<PathBuf> {
 pub enum ClipboardContent {
     Text(String),
     Files {
-        paths: Vec<PathBuf>,
+        files: OfferedFiles,
         owned: Vec<OwnedFile>,
     },
 }
@@ -93,7 +112,7 @@ impl ClipboardContent {
     pub fn image(bytes: &[u8]) -> Result<Self, String> {
         let file = store_clipboard_image(&clipboard_directory(), bytes)?;
         Ok(Self::Files {
-            paths: vec![file.path().to_owned()],
+            files: OfferedFiles::new(vec![file.path().to_owned()])?,
             owned: vec![file],
         })
     }
@@ -109,16 +128,18 @@ impl ClipboardContent {
         Self::files(paths)
     }
 
-    pub fn files(mut paths: Vec<PathBuf>) -> Result<Self, String> {
-        validate_dropped_files(&paths)?;
+    pub fn files(paths: Vec<PathBuf>) -> Result<Self, String> {
+        let mut files = OfferedFiles::new(paths)?;
+        let kinds = files.kinds.as_mut().map_err(std::mem::take)?;
         let mut owned = Vec::new();
-        for path in &mut paths {
+        for (path, kind) in files.paths.iter_mut().zip(kinds) {
             if let Some(staged) = store_clipboard_visual_file(path)? {
+                *kind = OfferedFiles::timeline_kind(staged.path())?;
                 *path = staged.path().to_owned();
                 owned.push(staged);
             }
         }
-        Ok(Self::Files { paths, owned })
+        Ok(Self::Files { files, owned })
     }
 }
 
@@ -211,42 +232,42 @@ impl crate::scene::Scene {
                 self.paste_text_at(paste, text)?;
                 Ok(None)
             }
-            ClipboardContent::Files { paths, owned } => {
+            ClipboardContent::Files { files, owned } => {
                 let placement = self.check_paste(paste)?;
                 let destination =
                     crate::import_queue::destination(&self.project.borrow(), placement);
-                self.enqueue_files(paths, owned, destination).map(Some)
+                self.enqueue_files(files, owned, destination).map(Some)
             }
         }
     }
 
     pub fn enqueue_external_files(
         &mut self,
-        paths: Vec<PathBuf>,
+        files: OfferedFiles,
         destination: Destination,
     ) -> Result<ImportStart, String> {
-        self.enqueue_files(paths, Vec::new(), destination)
+        self.enqueue_files(files, Vec::new(), destination)
     }
 
-    pub fn external_files_destination(&self, point: Vec2) -> Result<Destination, String> {
+    pub fn external_files_destination(&mut self, point: Vec2) -> Result<Destination, String> {
         let placement = self
             .external_drop_placement(point)
             .ok_or("files cannot be inserted at this timeline position")?;
-        Ok(crate::import_queue::destination(
-            &self.project.borrow(),
-            placement,
-        ))
+        let mut destination = crate::import_queue::destination(&self.project.borrow(), placement);
+        // Keep active requests alive until the import queue can join them after path validation.
+        destination.preview = std::mem::take(&mut self.external.file_hover);
+        Ok(destination)
     }
 
     fn enqueue_files(
         &mut self,
-        paths: Vec<PathBuf>,
-        files: Vec<OwnedFile>,
+        files: OfferedFiles,
+        owned: Vec<OwnedFile>,
         destination: Destination,
     ) -> Result<ImportStart, String> {
         self.external.imports.enqueue_destination(
-            paths,
             files,
+            owned,
             destination,
             self.default_visual_duration(),
         )
@@ -254,21 +275,6 @@ impl crate::scene::Scene {
 
     pub fn confirm_import_remux(&mut self, batch: BatchId, accepted: bool) -> Result<(), String> {
         self.external.imports.confirm_remux(batch, accepted)
-    }
-
-    /// Finish accepted file drops even while the timeline surface is detached.
-    pub fn poll_external_content(&mut self) -> bool {
-        let mut changed = false;
-        while let Some(completion) = {
-            let mut project = self.project.borrow_mut();
-            self.external.imports.poll(&mut project, self.wake.as_ref())
-        } {
-            match crate::import::finish_track_import(&self.player, &self.selection, completion) {
-                Ok(()) => changed = true,
-                Err(error) => self.pending_errors.push_back(error),
-            }
-        }
-        changed
     }
 
     pub fn drop_bin_files(&mut self, files: BinFiles, point: Vec2) -> Result<(), String> {

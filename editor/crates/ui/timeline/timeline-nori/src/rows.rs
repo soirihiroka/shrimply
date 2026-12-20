@@ -1,5 +1,5 @@
 use crate::items::{ALL_TRACK_KINDS, TimelineTrack, dispatch_track_kind};
-use crate::project::{Project, TrackAddress, TrackKey, TrackKind};
+use crate::project::{Project, TrackAddress, TrackKey, TrackKind, TrackRef};
 use crate::renderer::Color;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -24,32 +24,43 @@ pub(crate) struct TrackLayout {
     pub entries: Vec<LayoutRow>,
     pub virtual_tracks: Box<[(TrackKind, usize)]>,
     root_rows: [Vec<usize>; 4],
+    kind_rows: [std::ops::Range<usize>; 4],
+    rows_by_id: hashbrown::HashMap<(TrackKind, uuid::Uuid), usize>,
 }
 
 impl TrackLayout {
     pub fn build(project: &Project, virtual_tracks: &[(TrackKind, usize)]) -> Self {
         let mut entries = Vec::with_capacity(root_count(project) + virtual_tracks.len());
         let mut root_rows = ALL_TRACK_KINDS.map(|k| vec![0; track_count(project, k)]);
-        for kind in ALL_TRACK_KINDS {
+        let mut rows_by_id = hashbrown::HashMap::with_capacity(root_count(project));
+        let kind_rows = ALL_TRACK_KINDS.map(|kind| {
+            let start = entries.len();
             let count = track_count(project, kind);
             let virtuals = filtered_track_indices(virtual_tracks, kind);
             let total = count + virtuals.len();
             for step in 0..total {
                 let final_idx = visual_index(kind, total, step);
-                if virtuals.binary_search(&final_idx).is_ok() {
-                    entries.push(LayoutRow::Virtual(TrackKey {
-                        kind,
-                        track_index: final_idx,
-                    }));
-                    continue;
-                }
-                let real_idx = final_idx - virtuals.partition_point(|&v| v < final_idx);
+                let real_idx = match virtuals.binary_search(&final_idx) {
+                    Ok(_) => {
+                        entries.push(LayoutRow::Virtual(TrackKey {
+                            kind,
+                            track_index: final_idx,
+                        }));
+                        continue;
+                    }
+                    Err(before) => final_idx - before,
+                };
+                let row = TrackRow::new(project, kind, real_idx);
                 root_rows[kind_order(kind)][real_idx] = entries.len();
-                push_root_track(project, kind, real_idx, &mut entries);
+                rows_by_id.insert((kind, row.address.track_id()), entries.len());
+                entries.push(LayoutRow::Real(row));
             }
-        }
+            start..entries.len()
+        });
         Self {
             entries,
+            kind_rows,
+            rows_by_id,
             root_rows,
             virtual_tracks: virtual_tracks.into(),
         }
@@ -60,25 +71,23 @@ impl TrackLayout {
     }
 
     pub fn preview_row_for_track(&self, kind: TrackKind, track_index: usize) -> Option<usize> {
-        let inserted = self
-            .virtual_tracks
-            .iter()
-            .filter_map(|&(k, i)| (k == kind).then_some(i));
-        match crate::items::original_track_index(track_index, inserted) {
-            Some(original) => self.row_for_track(kind, original),
-            None => self.entries.iter().position(|entry| {
-                matches!(
-                    entry,
-                    LayoutRow::Virtual(key) if key.kind == kind && key.track_index == track_index
-                )
-            }),
-        }
+        // Preview indices already include provisional tracks.
+        let rows = &self.kind_rows[kind_order(kind)];
+        (track_index < rows.len()).then(|| rows.start + visual_index(kind, rows.len(), track_index))
+    }
+
+    pub fn preview_index(&self, kind: TrackKind, row: usize) -> usize {
+        let rows = &self.kind_rows[kind_order(kind)];
+        visual_index(kind, rows.len(), row - rows.start)
     }
 
     pub fn row_for_address(&self, address: &TrackAddress) -> Option<usize> {
-        self.entries
-            .iter()
-            .position(|entry| matches!(entry, LayoutRow::Real(row) if &row.address == address))
+        if !address.is_root() {
+            return None;
+        }
+        self.rows_by_id
+            .get(&(address.kind(), address.track_id()))
+            .copied()
     }
 }
 
@@ -109,30 +118,41 @@ pub(crate) fn root_count(project: &Project) -> usize {
         .sum()
 }
 
-fn push_root_track(
-    project: &Project,
-    kind: TrackKind,
-    track_index: usize,
-    entries: &mut Vec<LayoutRow>,
-) {
-    let address = dispatch_track_kind!(kind, |T| {
-        T::root_track_address(T::tracks(project)[track_index].id())
-    });
-    entries.push(LayoutRow::Real(TrackRow {
-        address,
-        key: TrackKey { kind, track_index },
-    }));
+impl TrackRow {
+    fn new(project: &Project, kind: TrackKind, track_index: usize) -> Self {
+        let key = TrackKey { kind, track_index };
+        let address =
+            crate::selection_state::track_address(project, key).expect("valid root track");
+        Self { key, address }
+    }
+
+    pub(crate) fn at_y(project: &Project, y: f64) -> Option<Self> {
+        let (kind, index, _) = track_at_y(project, y)?;
+        Some(Self::new(project, kind, index))
+    }
+
+    pub(crate) fn current_row(&self, project: &Project) -> Option<usize> {
+        // An async drop may outlive a reorder. Only trust the slot while its ID matches.
+        let key = if crate::selection_state::track_address(project, self.key).as_ref()
+            == Some(&self.address)
+        {
+            self.key
+        } else {
+            crate::selection_state::track_key(project, &self.address)?
+        };
+        row_for_track(project, key.kind, key.track_index)
+    }
 }
 
-pub fn rows(project: &Project) -> Vec<TrackRow> {
-    TrackLayout::build(project, &[])
-        .entries
-        .into_iter()
-        .filter_map(|entry| match entry {
-            LayoutRow::Real(row) => Some(row),
-            LayoutRow::Virtual(_) => None,
+pub(crate) fn root_tracks(project: &Project) -> impl Iterator<Item = (TrackAddress, TrackRef<'_>)> {
+    ALL_TRACK_KINDS.into_iter().flat_map(move |kind| {
+        let count = track_count(project, kind);
+        (0..count).map(move |position| {
+            let track_index = visual_index(kind, count, position);
+            crate::selection_state::root_track(project, TrackKey { kind, track_index })
+                .expect("valid root track")
         })
-        .collect()
+    })
 }
 
 pub fn color(kind: TrackKind) -> Color {
@@ -225,28 +245,35 @@ pub(crate) fn drag_track_row(
     if virtual_tracks.is_empty() {
         return DragTrackRow::Original(row);
     }
-    let layout = TrackLayout::build(project, virtual_tracks);
-    if let Some(LayoutRow::Virtual(key)) = layout.entries.get(row) {
-        return DragTrackRow::Provisional(*key);
+    // Dragged groups keep insertions sorted by kind and then final track index.
+    let mut original_row = row;
+    let mut start = 0;
+    for kind in ALL_TRACK_KINDS {
+        let end = virtual_tracks.partition_point(|&(k, _)| kind_order(k) <= kind_order(kind));
+        let inserted = &virtual_tracks[start..end];
+        let total = track_count(project, kind) + inserted.len();
+        if original_row < total {
+            let index = visual_index(kind, total, original_row);
+            return match inserted.binary_search_by_key(&index, |&(_, i)| i) {
+                Ok(_) => DragTrackRow::Provisional(TrackKey {
+                    kind,
+                    track_index: index,
+                }),
+                Err(before) => DragTrackRow::Original(
+                    row_for_track(project, kind, index - before).expect("real track"),
+                ),
+            };
+        }
+        original_row -= total;
+        start = end;
     }
-    let inserted_before = layout
-        .entries
-        .iter()
-        .take(row)
-        .filter(|entry| matches!(entry, LayoutRow::Virtual(_)))
-        .count();
-    DragTrackRow::Original(row.saturating_sub(inserted_before))
+    DragTrackRow::Original(row - virtual_tracks.len())
 }
 
 pub fn row_for_track(project: &Project, kind: TrackKind, track_index: usize) -> Option<usize> {
     let count = track_count(project, kind);
     (track_index < count)
         .then(|| prior_root_rows(project, kind) + visual_index(kind, count, track_index))
-}
-
-pub fn row_for_address(project: &Project, address: &TrackAddress) -> Option<usize> {
-    let key = crate::selection_state::track_key(project, address)?;
-    row_for_track(project, key.kind, key.track_index)
 }
 
 pub(crate) fn filtered_track_indices(
@@ -260,15 +287,4 @@ pub(crate) fn filtered_track_indices(
     indices.sort_unstable();
     indices.dedup();
     indices
-}
-
-/// Import and drag placement both emit increasing indices within each kind.
-pub fn projected_track_index(key: TrackKey, virtual_tracks: &[(TrackKind, usize)]) -> usize {
-    if virtual_tracks.is_empty() {
-        return key.track_index;
-    }
-    virtual_tracks
-        .iter()
-        .filter_map(|&(k, i)| (k == key.kind).then_some(i))
-        .fold(key.track_index, |idx, ins| idx + usize::from(ins <= idx))
 }

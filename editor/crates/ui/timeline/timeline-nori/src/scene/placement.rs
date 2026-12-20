@@ -3,7 +3,17 @@ use crate::import_queue::Placement;
 #[cfg(target_arch = "wasm32")]
 use shrimply_editing_api::bin_drag::BinFiles;
 
+#[derive(Default)]
+pub(crate) struct ImportDrag {
+    // Released files stay at their snapped destination until the batch finishes.
+    pub point: Option<Vec2>,
+    pub clips: Vec<(import::ImportPreview, drawing::decoration::Icon)>,
+    pub virtual_tracks: Vec<(TrackKind, usize)>,
+}
+
+#[derive(Clone, Copy)]
 pub(super) struct PreviewSpec {
+    pub icon: drawing::decoration::Icon,
     pub duration: Time,
     pub video_streams: usize,
     pub audio_streams: usize,
@@ -12,10 +22,41 @@ pub(super) struct PreviewSpec {
 impl PreviewSpec {
     pub(super) fn from_info(info: &import::MediaInfo) -> Self {
         Self {
+            icon: drawing::video_item_icon(&import::video_content_for_import(info)),
             duration: info.duration,
             video_streams: info.video_streams,
             audio_streams: info.audio_streams,
         }
+    }
+}
+
+impl ImportDrag {
+    pub(super) fn append(
+        &mut self,
+        project: &Project,
+        mut placement: Placement,
+        specs: impl IntoIterator<Item = PreviewSpec>,
+    ) -> bool {
+        for spec in specs {
+            if spec.video_streams == 0 && spec.audio_streams == 0 {
+                return false;
+            }
+            let preview = import::preview(
+                project,
+                placement,
+                spec.duration,
+                spec.video_streams,
+                spec.audio_streams,
+            );
+            for &track in &preview.virtual_tracks {
+                if !self.virtual_tracks.contains(&track) {
+                    self.virtual_tracks.push(track);
+                }
+            }
+            placement.start = preview.end;
+            self.clips.push((preview, spec.icon));
+        }
+        true
     }
 }
 
@@ -74,31 +115,34 @@ impl Scene {
         #[cfg(not(target_arch = "wasm32"))]
         {
             self.external.drop_preview = None;
+            self.external.file_hover = Box::default();
         }
         self.hide_drop_preview();
     }
 
     pub fn hide_drop_preview(&mut self) {
         if self.import_preview.take().is_some() {
+            self.drags.move_preview = Default::default();
             self.media_refresh.redraw.set(true);
         }
     }
 
-    pub(super) fn set_import_preview(&mut self, placement: Placement, spec: PreviewSpec) -> bool {
-        if spec.video_streams == 0 && spec.audio_streams == 0 {
+    pub(super) fn set_import_preview(
+        &mut self,
+        point: Vec2,
+        placement: Placement,
+        specs: impl IntoIterator<Item = PreviewSpec>,
+    ) -> bool {
+        let mut drag = ImportDrag {
+            point: Some(point),
+            ..Default::default()
+        };
+        if !drag.append(&self.project.borrow(), placement, specs) {
             self.hide_drop_preview();
             return false;
         }
         self.media_refresh.redraw.set(true);
-        self.import_preview = Some(import::preview(
-            &self.project.borrow(),
-            spec.duration,
-            spec.video_streams,
-            spec.audio_streams,
-            placement.start,
-            placement.target,
-            placement.collision,
-        ));
+        self.import_preview = Some(drag);
         true
     }
 
@@ -129,19 +173,21 @@ impl Scene {
         let first = files.first();
         if self.project.borrow().text_files.get(first).is_some() {
             return self.set_import_preview(
+                point,
                 placement,
-                PreviewSpec {
+                [PreviewSpec {
+                    icon: drawing::decoration::Icon("code-symbolic"),
                     duration: self.default_visual_duration(),
                     video_streams: 1,
                     audio_streams: 0,
-                },
+                }],
             );
         }
         let Some(info) = self.bin_info(first) else {
             return false;
         };
         !info.caption_cues.is_empty()
-            || self.set_import_preview(placement, PreviewSpec::from_info(&info))
+            || self.set_import_preview(point, placement, [PreviewSpec::from_info(&info)])
     }
 
     #[cfg(target_arch = "wasm32")]

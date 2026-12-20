@@ -91,17 +91,16 @@ if (playhead && lane) {
   });
 }
 
-const openShrimp = document.querySelector<SVGGElement>(".bento-open-shrimp");
-openShrimp?.addEventListener("click", () => {
-  if (reducedMotion.matches) return;
-  openShrimp.animate(
-    [
-      { transform: "scale(1)" },
-      { transform: "scale(0.82)", offset: 0.2 },
-      { transform: "scale(1.26)", offset: 0.56 },
-      { transform: "scale(0.95)", offset: 0.82 },
-      { transform: "scale(1)" },
-    ],
-    { duration: 420, easing: "cubic-bezier(.22, 1, .36, 1)" },
-  );
-});
+const openStage = document.querySelector<HTMLButtonElement>(".bento-open-stage");
+if (openStage) {
+  const updateMotion = () => { openStage.disabled = reducedMotion.matches; };
+  updateMotion();
+  reducedMotion.addEventListener("change", updateMotion);
+  openStage.addEventListener("click", () => {
+    if (reducedMotion.matches) return;
+    openStage.querySelector(".bento-open-disc")?.animate(
+      { transform: ["rotate(0turn)", "rotate(1turn)"] },
+      { duration: 850, easing: "cubic-bezier(.45, 0, .15, 1)", composite: "add" },
+    );
+  });
+}

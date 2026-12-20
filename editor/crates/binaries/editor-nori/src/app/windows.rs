@@ -43,7 +43,7 @@ impl App {
         {
             let proxy = self.proxy.clone();
             nori_sys::clipboard::attach(event_loop.owned_display_handle(), move |drop| {
-                let _ = proxy.send_event(Event::WaylandDrop(drop));
+                let _ = proxy.send_event(Event::WaylandDrag(drop));
             });
         }
         window.show(transparent);

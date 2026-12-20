@@ -6,7 +6,7 @@ pub use crate::{
     TrackKind as SelectedItemKind,
 };
 use shrimply_project_document::project::{
-    ItemAddress, Project, SequenceScopeId, Time, TrackAddress, TransitionSide,
+    ItemAddress, ItemRef, Project, SequenceScopeId, Time, TrackAddress, TrackRef, TransitionSide,
 };
 
 pub type SharedSelectionState = Rc<RefCell<SelectionState>>;
@@ -592,16 +592,25 @@ fn notify_listeners(listeners: Vec<SelectionListener>) {
     }
 }
 
-pub fn item_address(project: &Project, key: SelectedItem) -> Option<ItemAddress> {
-    let track = track_address(
+pub fn root_item(project: &Project, key: SelectedItem) -> Option<(ItemAddress, ItemRef<'_>)> {
+    let (address, track) = root_track(
         project,
         SelectedTrack {
             kind: key.kind,
             track_index: key.track_index,
         },
     )?;
-    let item = project.track(&track)?.items().nth(key.item_index)?;
-    Some(track.item(item.id()))
+    let item = match track {
+        TrackRef::Comment(t) => ItemRef::Comment(t.items.get(key.item_index)?),
+        TrackRef::Caption(t) => ItemRef::Caption(t.items.get(key.item_index)?),
+        TrackRef::Video(t) => ItemRef::Video(t.items.get(key.item_index)?),
+        TrackRef::Audio(t) => ItemRef::Audio(t.items.get(key.item_index)?),
+    };
+    Some((address.item(item.id()), item))
+}
+
+pub fn item_address(project: &Project, key: SelectedItem) -> Option<ItemAddress> {
+    Some(root_item(project, key)?.0)
 }
 
 pub fn item_key(project: &Project, address: &ItemAddress) -> Option<SelectedItem> {
@@ -610,8 +619,8 @@ pub fn item_key(project: &Project, address: &ItemAddress) -> Option<SelectedItem
     }
     let kind = address.kind();
     let track_index = project.root_track_index(kind, address.track_id())?;
-    let item_index = project
-        .track(&address.track())?
+    let (_, track) = root_track(project, SelectedTrack { kind, track_index })?;
+    let item_index = track
         .items()
         .position(|item| item.id() == address.item_id())?;
     Some(SelectedItem {
@@ -621,23 +630,48 @@ pub fn item_key(project: &Project, address: &ItemAddress) -> Option<SelectedItem
     })
 }
 
+pub fn root_track(project: &Project, key: SelectedTrack) -> Option<(TrackAddress, TrackRef<'_>)> {
+    let index = key.track_index;
+    Some(match key.kind {
+        SelectedItemKind::Comment => {
+            let t = project.comment_tracks.get(index)?;
+            (
+                TrackAddress::Comment { track_id: t.id },
+                TrackRef::Comment(t),
+            )
+        }
+        SelectedItemKind::Caption => {
+            let t = project.caption_tracks.get(index)?;
+            (
+                TrackAddress::Caption { track_id: t.id },
+                TrackRef::Caption(t),
+            )
+        }
+        SelectedItemKind::Video => {
+            let t = project.video_tracks.get(index)?;
+            (
+                TrackAddress::Video {
+                    sequence_path: Vec::new(),
+                    track_id: t.id,
+                },
+                TrackRef::Video(t),
+            )
+        }
+        SelectedItemKind::Audio => {
+            let t = project.audio_tracks.get(index)?;
+            (
+                TrackAddress::Audio {
+                    sequence_path: Vec::new(),
+                    track_id: t.id,
+                },
+                TrackRef::Audio(t),
+            )
+        }
+    })
+}
+
 pub fn track_address(project: &Project, key: SelectedTrack) -> Option<TrackAddress> {
-    match key.kind {
-        SelectedItemKind::Comment => Some(TrackAddress::Comment {
-            track_id: project.comment_tracks.get(key.track_index)?.id,
-        }),
-        SelectedItemKind::Caption => Some(TrackAddress::Caption {
-            track_id: project.caption_tracks.get(key.track_index)?.id,
-        }),
-        SelectedItemKind::Video => Some(TrackAddress::Video {
-            sequence_path: Vec::new(),
-            track_id: project.video_tracks.get(key.track_index)?.id,
-        }),
-        SelectedItemKind::Audio => Some(TrackAddress::Audio {
-            sequence_path: Vec::new(),
-            track_id: project.audio_tracks.get(key.track_index)?.id,
-        }),
-    }
+    Some(root_track(project, key)?.0)
 }
 
 pub fn track_key(project: &Project, address: &TrackAddress) -> Option<SelectedTrack> {

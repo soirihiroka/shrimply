@@ -458,7 +458,161 @@
  
 --- a/src/platform_impl/linux/x11/event_processor.rs
 +++ b/src/platform_impl/linux/x11/event_processor.rs
-@@ -1079,7 +1079,6 @@
+@@ -472,22 +472,5 @@
+ 
+         if xev.message_type == atoms[XdndPosition] as c_ulong {
+-            // This event occurs every time the mouse moves while a file's being dragged
+-            // over our window. We emit HoveredFile in response; while the macOS backend
+-            // does that upon a drag entering, XDND doesn't have access to the actual drop
+-            // data until this event. For parity with other platforms, we only emit
+-            // `HoveredFile` the first time, though if winit's API is later extended to
+-            // supply position updates with `HoveredFile` or another event, implementing
+-            // that here would be trivial.
+-
+             let source_window = xev.data.get_long(0) as xproto::Window;
+-
+-            // Equivalent to `(x << shift) | y`
+-            // where `shift = mem::size_of::<c_short>() * 8`
+-            // Note that coordinates are in "desktop space", not "window space"
+-            // (in X11 parlance, they're root window coordinates)
+-            // let packed_coordinates = xev.data.get_long(2);
+-            // let shift = mem::size_of::<libc::c_short>() * 8;
+-            // let x = packed_coordinates >> shift;
+-            // let y = packed_coordinates & !(x << shift);
+ 
+             // By our own state flow, `version` should never be `None` at this point.
+@@ -513,6 +496,17 @@
+             }
+ 
+-            self.dnd.source_window = Some(source_window);
+-            if self.dnd.result.is_none() {
++            // XDND packs the two signed root coordinates into one 32-bit word.
++            let packed = xev.data.get_long(2);
++            if let Some((x, y)) = self.with_window(window, |w| w.inner_position_physical()) {
++                let position = PhysicalPosition::new(
++                    f64::from((packed >> 16) as i16) - f64::from(x),
++                    f64::from(packed as i16) - f64::from(y),
++                );
++                callback(&self.target, Event::WindowEvent {
++                    window_id,
++                    event: WindowEvent::FileDragMoved(position),
++                });
++            }
++            if self.dnd.source_window.replace(source_window).is_none() {
+                 let time = if version >= 1 {
+                     xev.data.get_long(3) as xproto::Timestamp
+@@ -540,29 +534,10 @@
+ 
+         if xev.message_type == atoms[XdndDrop] as c_ulong {
+-            let (source_window, state) = if let Some(source_window) = self.dnd.source_window {
+-                if let Some(Ok(ref path_list)) = self.dnd.result {
+-                    for path in path_list {
+-                        let event = Event::WindowEvent {
+-                            window_id,
+-                            event: WindowEvent::DroppedFile(path.clone()),
+-                        };
+-                        callback(&self.target, event);
+-                    }
+-                }
+-                (source_window, DndState::Accepted)
+-            } else {
+-                // `source_window` won't be part of our DND state if we already rejected the drop in
+-                // our `XdndPosition` handler.
+-                let source_window = xev.data.get_long(0) as xproto::Window;
+-                (source_window, DndState::Rejected)
+-            };
+-
+-            unsafe {
+-                self.dnd
+-                    .send_finished(window, source_window, state)
+-                    .expect("Failed to send `XdndFinished` message.");
+-            }
+-
+-            self.dnd.reset();
++            if self.dnd.source_window.is_some() && self.dnd.result.is_none() {
++                // The selection transfer started on entry and may outlive the button press.
++                self.dnd.dropped = true;
++                return;
++            }
++            self.finish_file_drop(window, xev.data.get_long(0) as xproto::Window, callback);
+             return;
+         }
+@@ -575,4 +550,31 @@
+     }
+ 
++    fn finish_file_drop<T: 'static, F>(&mut self, window: xproto::Window, source: xproto::Window, mut callback: F)
++    where
++        F: FnMut(&RootAEL, Event<T>),
++    {
++        let window_id = mkwid(window);
++        let state = if let Some(Ok(paths)) = self.dnd.result.take() {
++            for path in paths {
++                callback(&self.target, Event::WindowEvent {
++                    window_id,
++                    event: WindowEvent::DroppedFile(path),
++                });
++            }
++            DndState::Accepted
++        } else {
++            callback(&self.target, Event::WindowEvent {
++                window_id,
++                event: WindowEvent::HoveredFileCancelled,
++            });
++            DndState::Rejected
++        };
++        unsafe {
++            self.dnd.send_finished(window, source, state)
++                .expect("Failed to send `XdndFinished` message.");
++        }
++        self.dnd.reset();
++    }
++
+     fn selection_notify<T: 'static, F>(&mut self, xev: &XSelectionEvent, mut callback: F)
+     where
+@@ -588,22 +590,25 @@
+         wt.xconn.set_timestamp(xev.time as xproto::Timestamp);
+ 
+-        if xev.property != atoms[XdndSelection] as c_ulong {
++        let Some(source) = self.dnd.source_window else { return };
++        if xev.selection != atoms[XdndSelection] as c_ulong || self.dnd.result.is_some() {
+             return;
+         }
+ 
+-        // This is where we receive data from drag and drop
+-        self.dnd.result = None;
+-        if let Ok(mut data) = unsafe { self.dnd.read_data(window) } {
+-            let parse_result = self.dnd.parse_data(&mut data);
+-            if let Ok(ref path_list) = parse_result {
+-                for path in path_list {
+-                    let event = Event::WindowEvent {
+-                        window_id,
+-                        event: WindowEvent::HoveredFile(path.clone()),
+-                    };
+-                    callback(&self.target, event);
+-                }
+-            }
+-            self.dnd.result = Some(parse_result);
++        self.dnd.result = Some(if xev.property == atoms[XdndSelection] as c_ulong {
++            unsafe { self.dnd.read_data(window) }
++                .map_err(|_| super::dnd::DndDataParseError::EmptyData)
++                .and_then(|mut data| self.dnd.parse_data(&mut data))
++        } else {
++            Err(super::dnd::DndDataParseError::EmptyData)
++        });
++        if self.dnd.dropped {
++            self.finish_file_drop(window, source, callback);
++        } else if let Some(Ok(ref paths)) = self.dnd.result {
++            for path in paths {
++                callback(&self.target, Event::WindowEvent {
++                    window_id,
++                    event: WindowEvent::HoveredFile(path.clone()),
++                });
++            }
+         }
+     }
+@@ -1077,8 +1082,7 @@
+             },
+ 
 -            // Suppress emulated scroll wheel clicks, since we handle the real motion events for
 -            // those. In practice, even clicky scroll wheels appear to be reported by
 -            // evdev (and XInput2 in turn) as axis motion, so we don't otherwise
@@ -468,7 +622,6 @@
 +            4..=7 if state == ElementState::Released => return,
              4..=7 => WindowEvent::MouseWheel {
                  device_id,
-                 delta: match event.detail {
 --- a/src/platform_impl/android/mod.rs
 +++ b/src/platform_impl/android/mod.rs
 @@ -287,9 +287,14 @@
@@ -543,8 +696,15 @@ diff --git a/src/platform_impl/web/event_loop/runner.rs b/src/platform_impl/web/
                          ),
 --- a/src/event.rs
 +++ b/src/event.rs
-@@ -839,6 +839,9 @@
- /// [`transform`]: https://developer.mozilla.org/en-US/docs/Web/CSS/transform
+@@ -180,4 +180,7 @@
+     DroppedFile(PathBuf),
+ 
++    /// Physical position of a file drag relative to the window's client area.
++    FileDragMoved(PhysicalPosition<f64>),
++
+     /// A file is being hovered over the window.
+     ///
+@@ -840,4 +843,7 @@
  #[derive(Debug, Clone, Copy, PartialEq)]
  pub struct Touch {
 +    /// Original MotionEvent timestamp in Android's monotonic time base.
@@ -552,7 +712,6 @@ diff --git a/src/platform_impl/web/event_loop/runner.rs b/src/platform_impl/web/
 +    pub event_time_nanos: i64,
      pub device_id: DeviceId,
      pub phase: TouchPhase,
-     pub location: PhysicalPosition<f64>,
 --- a/src/platform_impl/android/mod.rs
 +++ b/src/platform_impl/android/mod.rs
 @@ -411,6 +411,7 @@
@@ -612,3 +771,358 @@ diff --git a/src/platform_impl/web/event_loop/runner.rs b/src/platform_impl/web/
 +        let _ = promise.catch(handler);
 +    });
  }
+--- a/src/platform_impl/linux/x11/dnd.rs
++++ b/src/platform_impl/linux/x11/dnd.rs
+@@ -46,4 +46,5 @@
+     // Populated by XdndPosition event handler
+     pub source_window: Option<xproto::Window>,
++    pub dropped: bool,
+     // Populated by SelectionNotify event handler (triggered by XdndPosition event handler)
+     pub result: Option<Result<Vec<PathBuf>, DndDataParseError>>,
+@@ -52,5 +53,5 @@
+ impl Dnd {
+     pub fn new(xconn: Arc<XConnection>) -> Result<Self, X11Error> {
+-        Ok(Dnd { xconn, version: None, type_list: None, source_window: None, result: None })
++        Ok(Dnd { xconn, version: None, type_list: None, source_window: None, dropped: false, result: None })
+     }
+ 
+@@ -59,4 +60,5 @@
+         self.type_list = None;
+         self.source_window = None;
++        self.dropped = false;
+         self.result = None;
+     }
+--- a/src/platform_impl/macos/window_delegate.rs
++++ b/src/platform_impl/macos/window_delegate.rs
+@@ -14,5 +14,5 @@
+     NSAppKitVersionNumber, NSAppKitVersionNumber10_12, NSAppearance, NSAppearanceCustomization,
+     NSAppearanceNameAqua, NSApplication, NSApplicationPresentationOptions, NSBackingStoreType,
+-    NSColor, NSDraggingDestination, NSFilenamesPboardType, NSPasteboard,
++    NSColor, NSDragOperation, NSDraggingDestination, NSFilenamesPboardType, NSPasteboard,
+     NSRequestUserAttentionType, NSScreen, NSView, NSWindowButton, NSWindowDelegate,
+     NSWindowFullScreenButton, NSWindowLevel, NSWindowOcclusionState, NSWindowOrderingMode,
+@@ -122,4 +122,5 @@
+     standard_frame: Cell<Option<NSRect>>,
+     is_simple_fullscreen: Cell<bool>,
++    hovering_files: Cell<bool>,
+     saved_style: Cell<Option<NSWindowStyleMask>>,
+     is_borderless_game: Cell<bool>,
+@@ -368,22 +369,21 @@
+         /// Invoked when the dragged image enters destination bounds or frame
+         #[method(draggingEntered:)]
+-        fn dragging_entered(&self, sender: &NSObject) -> bool {
++        fn dragging_entered(&self, sender: &NSObject) -> NSDragOperation {
+             trace_scope!("draggingEntered:");
+-
+-            use std::path::PathBuf;
+-
+-            let pb: Retained<NSPasteboard> = unsafe { msg_send_id![sender, draggingPasteboard] };
+-            let filenames = match pb.propertyListForType(unsafe { NSFilenamesPboardType }) {
+-                Some(filenames) => filenames,
+-                None => return false.into(),
+-            };
+-            let filenames: Retained<NSArray<NSString>> = unsafe { Retained::cast(filenames) };
+-
+-            filenames.into_iter().for_each(|file| {
+-                let path = PathBuf::from(file.to_string());
+-                self.queue_event(WindowEvent::HoveredFile(path));
+-            });
+-
+-            true
++            self.ivars().hovering_files.set(false);
++
++            if !self.queue_files(sender, WindowEvent::HoveredFile) {
++                return NSDragOperation::None;
++            }
++            self.ivars().hovering_files.set(true);
++            self.drag_position(sender)
++        }
++
++        #[method(draggingUpdated:)]
++        fn dragging_updated(&self, sender: &NSObject) -> NSDragOperation {
++            if !self.ivars().hovering_files.get() {
++                return NSDragOperation::None;
++            }
++            self.drag_position(sender)
+         }
+ 
+@@ -399,20 +399,12 @@
+         fn perform_drag_operation(&self, sender: &NSObject) -> bool {
+             trace_scope!("performDragOperation:");
+-
+-            use std::path::PathBuf;
+-
+-            let pb: Retained<NSPasteboard> = unsafe { msg_send_id![sender, draggingPasteboard] };
+-            let filenames = match pb.propertyListForType(unsafe { NSFilenamesPboardType }) {
+-                Some(filenames) => filenames,
+-                None => return false.into(),
+-            };
+-            let filenames: Retained<NSArray<NSString>> = unsafe { Retained::cast(filenames) };
+-
+-            filenames.into_iter().for_each(|file| {
+-                let path = PathBuf::from(file.to_string());
+-                self.queue_event(WindowEvent::DroppedFile(path));
+-            });
+-
+-            true
++            self.ivars().hovering_files.set(false);
++            self.drag_position(sender);
++
++            let dropped = self.queue_files(sender, WindowEvent::DroppedFile);
++            if !dropped {
++                self.queue_event(WindowEvent::HoveredFileCancelled);
++            }
++            dropped
+         }
+ 
+@@ -427,4 +419,5 @@
+         fn dragging_exited(&self, _sender: Option<&NSObject>) {
+             trace_scope!("draggingExited:");
++            self.ivars().hovering_files.set(false);
+             self.queue_event(WindowEvent::HoveredFileCancelled);
+         }
+@@ -734,4 +727,5 @@
+             standard_frame: Cell::new(None),
+             is_simple_fullscreen: Cell::new(false),
++            hovering_files: Cell::new(false),
+             saved_style: Cell::new(None),
+             is_borderless_game: Cell::new(attrs.platform_specific.borderless_game),
+@@ -815,4 +809,27 @@
+     pub(crate) fn id(&self) -> WindowId {
+         self.window().id()
++    }
++
++    fn queue_files(&self, sender: &NSObject, event: fn(std::path::PathBuf) -> WindowEvent) -> bool {
++        let pb: Retained<NSPasteboard> = unsafe { msg_send_id![sender, draggingPasteboard] };
++        let Some(files) = pb.propertyListForType(unsafe { NSFilenamesPboardType }) else {
++            return false;
++        };
++        let files: Retained<NSArray<NSString>> = unsafe { Retained::cast(files) };
++        if files.is_empty() {
++            return false;
++        }
++        for file in files {
++            self.queue_event(event(file.to_string().into()));
++        }
++        true
++    }
++
++    fn drag_position(&self, sender: &NSObject) -> NSDragOperation {
++        let point: NSPoint = unsafe { objc2::msg_send![sender, draggingLocation] };
++        let point = self.view().convertPoint_fromView(point, None);
++        let position = LogicalPosition::new(point.x, point.y).to_physical(self.scale_factor());
++        self.queue_event(WindowEvent::FileDragMoved(position));
++        NSDragOperation::Copy
+     }
+ 
+--- a/src/platform_impl/windows/drop_handler.rs
++++ b/src/platform_impl/windows/drop_handler.rs
+@@ -8,6 +8,6 @@
+ use windows_sys::Win32::Foundation::{DV_E_FORMATETC, HWND, POINTL, S_OK};
+ use windows_sys::Win32::System::Com::{IDataObject, DVASPECT_CONTENT, FORMATETC, TYMED_HGLOBAL};
+-use windows_sys::Win32::System::Ole::{CF_HDROP, DROPEFFECT_COPY, DROPEFFECT_NONE};
+-use windows_sys::Win32::UI::Shell::{DragFinish, DragQueryFileW, HDROP};
++use windows_sys::Win32::System::Ole::{CF_HDROP, DROPEFFECT_COPY, DROPEFFECT_NONE, ReleaseStgMedium};
++use windows_sys::Win32::UI::Shell::{DragQueryFileW, HDROP};
+ 
+ use tracing::debug;
+@@ -18,5 +18,5 @@
+ use crate::platform_impl::platform::WindowId;
+ 
+-use crate::event::Event;
++use crate::event::{Event, WindowEvent};
+ use crate::window::WindowId as RootWindowId;
+ 
+@@ -27,5 +27,4 @@
+     window: HWND,
+     send_event: Box<dyn Fn(Event<()>)>,
+-    cursor_effect: u32,
+     hovered_is_valid: bool, /* If the currently hovered item is not valid there must not be any
+                              * `HoveredFileCancelled` emitted */
+@@ -44,5 +43,4 @@
+             window,
+             send_event,
+-            cursor_effect: DROPEFFECT_NONE,
+             hovered_is_valid: false,
+         });
+@@ -81,23 +79,12 @@
+         pDataObj: *const IDataObject,
+         _grfKeyState: u32,
+-        _pt: *const POINTL,
++        pt: POINTL,
+         pdwEffect: *mut u32,
+     ) -> HRESULT {
+-        use crate::event::WindowEvent::HoveredFile;
+-        let drop_handler = unsafe { Self::from_interface(this) };
+-        let hdrop = unsafe {
+-            Self::iterate_filenames(pDataObj, |filename| {
+-                drop_handler.send_event(Event::WindowEvent {
+-                    window_id: RootWindowId(WindowId(drop_handler.window)),
+-                    event: HoveredFile(filename),
+-                });
+-            })
++        let handler = unsafe { Self::from_interface(this) };
++        handler.hovered_is_valid = unsafe {
++            *pdwEffect & DROPEFFECT_COPY != 0 && handler.send_files(pDataObj, WindowEvent::HoveredFile)
+         };
+-        drop_handler.hovered_is_valid = hdrop.is_some();
+-        drop_handler.cursor_effect =
+-            if drop_handler.hovered_is_valid { DROPEFFECT_COPY } else { DROPEFFECT_NONE };
+-        unsafe {
+-            *pdwEffect = drop_handler.cursor_effect;
+-        }
++        unsafe { *pdwEffect = handler.drag_position(pt) };
+ 
+         S_OK
+@@ -107,11 +94,9 @@
+         this: *mut IDropTarget,
+         _grfKeyState: u32,
+-        _pt: *const POINTL,
++        pt: POINTL,
+         pdwEffect: *mut u32,
+     ) -> HRESULT {
+-        let drop_handler = unsafe { Self::from_interface(this) };
+-        unsafe {
+-            *pdwEffect = drop_handler.cursor_effect;
+-        }
++        let handler = unsafe { Self::from_interface(this) };
++        unsafe { *pdwEffect = handler.drag_position(pt) };
+ 
+         S_OK
+@@ -119,11 +104,8 @@
+ 
+     pub unsafe extern "system" fn DragLeave(this: *mut IDropTarget) -> HRESULT {
+-        use crate::event::WindowEvent::HoveredFileCancelled;
+-        let drop_handler = unsafe { Self::from_interface(this) };
+-        if drop_handler.hovered_is_valid {
+-            drop_handler.send_event(Event::WindowEvent {
+-                window_id: RootWindowId(WindowId(drop_handler.window)),
+-                event: HoveredFileCancelled,
+-            });
++        let handler = unsafe { Self::from_interface(this) };
++        if handler.hovered_is_valid {
++            handler.send_event(WindowEvent::HoveredFileCancelled);
++            handler.hovered_is_valid = false;
+         }
+ 
+@@ -135,20 +117,16 @@
+         pDataObj: *const IDataObject,
+         _grfKeyState: u32,
+-        _pt: *const POINTL,
+-        _pdwEffect: *mut u32,
+-    ) -> HRESULT {
+-        use crate::event::WindowEvent::DroppedFile;
+-        let drop_handler = unsafe { Self::from_interface(this) };
+-        let hdrop = unsafe {
+-            Self::iterate_filenames(pDataObj, |filename| {
+-                drop_handler.send_event(Event::WindowEvent {
+-                    window_id: RootWindowId(WindowId(drop_handler.window)),
+-                    event: DroppedFile(filename),
+-                });
+-            })
++        pt: POINTL,
++        pdwEffect: *mut u32,
++    ) -> HRESULT {
++        let handler = unsafe { Self::from_interface(this) };
++        let copied = handler.drag_position(pt) == DROPEFFECT_COPY && unsafe {
++            *pdwEffect & DROPEFFECT_COPY != 0 && handler.send_files(pDataObj, WindowEvent::DroppedFile)
+         };
+-        if let Some(hdrop) = hdrop {
+-            unsafe { DragFinish(hdrop) };
+-        }
++        if !copied && handler.hovered_is_valid {
++            handler.send_event(WindowEvent::HoveredFileCancelled);
++        }
++        handler.hovered_is_valid = false;
++        unsafe { *pdwEffect = if copied { DROPEFFECT_COPY } else { DROPEFFECT_NONE } };
+ 
+         S_OK
+@@ -158,9 +136,8 @@
+         unsafe { &mut *(this as *mut _) }
+     }
+-
+-    unsafe fn iterate_filenames<F>(data_obj: *const IDataObject, callback: F) -> Option<HDROP>
+-    where
+-        F: Fn(PathBuf),
+-    {
++}
++
++impl FileDropHandlerData {
++    unsafe fn send_files(&self, data_obj: *const IDataObject, event: fn(PathBuf) -> WindowEvent) -> bool {
+         let drop_format = FORMATETC {
+             cfFormat: CF_HDROP,
+@@ -195,23 +172,40 @@
+                 }
+ 
+-                callback(OsString::from_wide(&path_buf[0..character_count]).into());
++                self.send_event(event(OsString::from_wide(&path_buf[..character_count]).into()));
+             }
+ 
+-            Some(hdrop)
++            unsafe { ReleaseStgMedium(&mut medium) };
++            item_count != 0
+         } else if get_data_result == DV_E_FORMATETC {
+             // If the dropped item is not a file this error will occur.
+             // In this case it is OK to return without taking further action.
+             debug!("Error occurred while processing dropped/hovered item: item is not a file.");
+-            None
++            false
+         } else {
+             debug!("Unexpected error occurred while processing dropped/hovered item.");
+-            None
+-        }
+-    }
+-}
+-
+-impl FileDropHandlerData {
+-    fn send_event(&self, event: Event<()>) {
+-        (self.send_event)(event);
++            false
++        }
++    }
++
++    fn drag_position(&self, pt: POINTL) -> u32 {
++        use windows_sys::Win32::Foundation::POINT;
++        use windows_sys::Win32::Graphics::Gdi::ScreenToClient;
++
++        if !self.hovered_is_valid {
++            return DROPEFFECT_NONE;
++        }
++        let mut point = POINT { x: pt.x, y: pt.y };
++        if unsafe { ScreenToClient(self.window, &mut point) } != 0 {
++            let position = crate::dpi::PhysicalPosition::new(point.x as f64, point.y as f64);
++            self.send_event(WindowEvent::FileDragMoved(position));
++        }
++        DROPEFFECT_COPY
++    }
++
++    fn send_event(&self, event: WindowEvent) {
++        (self.send_event)(Event::WindowEvent {
++            window_id: RootWindowId(WindowId(self.window)),
++            event,
++        });
+     }
+ }
+--- a/src/platform_impl/windows/definitions.rs
++++ b/src/platform_impl/windows/definitions.rs
+@@ -73,5 +73,5 @@
+         pDataObj: *const IDataObject,
+         grfKeyState: u32,
+-        pt: *const POINTL,
++        pt: POINTL,
+         pdwEffect: *mut u32,
+     ) -> HRESULT,
+@@ -79,5 +79,5 @@
+         This: *mut IDropTarget,
+         grfKeyState: u32,
+-        pt: *const POINTL,
++        pt: POINTL,
+         pdwEffect: *mut u32,
+     ) -> HRESULT,
+@@ -87,5 +87,5 @@
+         pDataObj: *const IDataObject,
+         grfKeyState: u32,
+-        pt: *const POINTL,
++        pt: POINTL,
+         pdwEffect: *mut u32,
+     ) -> HRESULT,

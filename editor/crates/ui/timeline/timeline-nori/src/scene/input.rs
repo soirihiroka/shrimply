@@ -419,13 +419,15 @@ impl Scene {
                 self.scroll = Default::default();
                 self.context = Default::default();
                 self.last_playhead_position = None;
-                self.import_preview = None;
             }
             self.track_layout = None;
             self.media_refresh.redraw.set(true);
             self.view.track_index_width = crate::math::track_index_width(&project);
             self.timeline_end = timeline_end(&project);
             drop(project);
+            if sequence_changed {
+                self.clear_drop_preview();
+            }
             self.revision = revision;
             if sequence_changed || self.view.drag_mode != DragMode::Seek {
                 self.cancel_contacts();
@@ -435,7 +437,7 @@ impl Scene {
         }
     }
 
-    pub(super) fn tracks_animating(&self) -> bool {
+    pub fn tracks_animating(&self) -> bool {
         #[cfg(not(target_arch = "wasm32"))]
         // The editor wakes on process completion, including detached timelines.
         if self.wake.is_none() && !self.external.imports.is_empty() {
