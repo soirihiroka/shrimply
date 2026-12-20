@@ -53,18 +53,22 @@ path prefix.
 
 ## Shared projects and version history
 
-Open **Project Settings → History** in the editor or **Properties → History** in the launcher to see the current branch and its
-revisions. **HEAD** marks the open branch. A star marks the default branch.
-Use the arrows to expand or collapse groups and branches. Select a group
-to see its description and actions for its latest revision, or select an
-individual edit to work with that revision.
+Open **Project Settings → History** in the editor or **Properties → History**
+in the launcher. The graph shows all branches, newest revision first. Each
+dot is a revision. Follow a colored line down to see where a branch started.
+**HEAD** marks the open branch and a star marks the default branch.
+
+Select a dot or its row to see the edit, tag description and branch actions.
+Use the arrows to expand or collapse edits. A fork point stays visible even
+when its group is collapsed. The graph shows inherited edits once, on the
+branch where they were made.
 
 - **Preview** opens a read-only copy in a separate desktop window.
 - **Check out** opens an editable copy of any revision. The first change you
   publish creates a shared branch at that revision. Closing without editing
   leaves no new branch.
-- **All branches** shows where each branch forked. Choose one to browse its
-  history, open it, rename it or **Make default**. Changing the default affects
+- Select a revision to open its branch, rename it or **Make default**.
+  Changing the default affects
   future opens. Editors already working on a branch stay there.
 - **Tag** gives a revision a title and optional description. Each tag groups
   every edit since the previous tag, including collaborators’ work. Edits

@@ -43,6 +43,16 @@ impl Dialog {
         let Some(range) = target.range.clone() else {
             return;
         };
+        if let Action::Choice(i) = target.action
+            && let Some(graph) = self.panel.as_mut().and_then(settings::Panel::history_graph)
+            && graph
+                .rows
+                .iter()
+                .any(|row| row.choice == i || row.toggle == Some(i))
+        {
+            graph.scroll.reveal(range);
+            return;
+        }
         self.scroll_target(self.sidebar_action(target.action))
             .reveal(range);
     }
@@ -2546,7 +2556,11 @@ impl App {
             [
                 Some(("Sidebar", &mut dialog.search_scroll)),
                 Some(("Content", &mut dialog.scroll)),
-                None,
+                dialog
+                    .panel
+                    .as_mut()
+                    .and_then(settings::Panel::history_graph)
+                    .map(|graph| ("History", &mut graph.scroll)),
                 None,
             ]
         } else {

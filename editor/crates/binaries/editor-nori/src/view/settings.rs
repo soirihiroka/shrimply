@@ -1,3 +1,5 @@
+mod history;
+
 use super::{Action, FontId, ICON_SIZE, Rect, Ui, vec2};
 use crate::app::{
     Appearance, Choice, Dialog, FocusTarget, TextField,
@@ -27,10 +29,8 @@ const GROUP_SPACING: f32 = 24.0;
 const GROUP_TITLE_GAP: f32 = 6.0;
 const ICON_TARGET: f32 = 30.0;
 
-fn panel_group(theme: Theme, form: bool, rows: &[SettingRow]) -> nori_ui::RowGroup {
-    if matches!(rows.first(), Some(SettingRow::Tree { .. })) {
-        nori_ui::RowGroup::spaced(0.)
-    } else if form {
+fn panel_group(theme: Theme, form: bool) -> nori_ui::RowGroup {
+    if form {
         nori_ui::RowGroup::spaced(12.)
     } else {
         nori_ui::RowGroup::new(&theme)
@@ -55,7 +55,6 @@ fn row_height(theme: Theme, row: &SettingRow, form: bool) -> f32 {
         SettingRow::Footer(_) if form => 44.,
         SettingRow::Footer(_) => theme.sheet_style().control_height,
         SettingRow::Add(_) => 40.,
-        SettingRow::Tree { .. } => nori_ui::tree_view::ROW_HEIGHT,
         SettingRow::Item { .. } if theme.style != Style::MaterialExpressive => base,
         SettingRow::Item { subtitle, .. }
         | SettingRow::Spin { subtitle, .. }
@@ -199,7 +198,7 @@ fn modal_size(
                     .and_then(|layout| layout.groups.get(index))
                     .map_or_else(
                         || {
-                            panel_group(theme, form, &g.rows)
+                            panel_group(theme, form)
                                 .layout(&g.rows, |row| row_height(theme, row, form))
                                 .last()
                                 .map_or(0., |(_, range)| range.end)
@@ -221,6 +220,8 @@ fn modal_size(
             + GROUP_SPACING * groups.len().saturating_sub(1) as f32)
             .min(style.form_max_height.unwrap_or(parent.height()));
         vec2(if form { sp(520.).max(520.) } else { 640. }, height)
+    } else if panel.category == Page::Properties("history") {
+        vec2(1160., 710.)
     } else if panel.server_config {
         vec2(540., 550.)
     } else if panel.category == Page::CaptionSpeech {
@@ -780,7 +781,7 @@ fn measure_page(
     let width = viewport.width();
     body.iter()
         .map(|group| {
-            panel_group(ui.theme, ctx.form, &group.rows)
+            panel_group(ui.theme, ctx.form)
                 .layout(&group.rows, |entry| {
                     measure_row(ui, ctx.choices, entry, ctx.appearance, width, ctx.form)
                 })
@@ -851,12 +852,6 @@ fn push_row_focus(
                 add(*i);
             }
             push(Action::Field(*field), full, true);
-        }
-        SettingRow::Tree { choice, toggle, .. } => {
-            if let Some(i) = toggle {
-                add(*i);
-            }
-            add(*choice);
         }
         SettingRow::Footer(choice) | SettingRow::Add(choice) => add(*choice),
         SettingRow::Item {
@@ -929,6 +924,21 @@ fn draw_sheet_page(
     let panel = dialog.panel.as_mut().expect("settings modal");
     let properties = matches!(panel.category, Page::Properties(_));
     let history = panel.category == Page::Properties("history");
+    let (content, edge_insets) = if let Some(graph) = panel.history_graph() {
+        if dialog.focus_order.is_empty() && ui.is_interactive() {
+            header_focus(&mut dialog.focus_order, ui, 0);
+        }
+        history::draw(
+            ui,
+            content,
+            edge_insets,
+            graph,
+            &dialog.choices,
+            &mut dialog.focus_order,
+        )
+    } else {
+        (content, edge_insets)
+    };
     let (page_padding, group_gap, bottom_padding) = if history {
         (4., 12., 16.)
     } else if properties {
@@ -1038,15 +1048,6 @@ fn draw_sheet_page(
         height += group_height;
     }
     scroll.set_extent(height, viewport.height());
-    if history
-        && remeasure
-        && let Some(Action::Choice(i)) = ui.controls.focused()
-        && i >= panel.pages.len()
-        && let Some(target) = focus_order.iter().find(|t| t.action == Action::Choice(i))
-        && let Some(range) = &target.range
-    {
-        scroll.reveal(range.clone());
-    }
     let scroll_offset = super::scroll_offset(ui, scroll);
     let list = Rect::from_min_size(
         viewport.min + vec2(0.0, page_padding - scroll_offset),
@@ -1129,7 +1130,7 @@ fn draw_sheet_page(
                     }
                     _ => {}
                 }
-                panel_group(theme, form, &group.rows).show_layout(
+                panel_group(theme, form).show_layout(
                     ui,
                     card,
                     group.rows.iter().zip(ranges.iter().cloned()),
@@ -1141,7 +1142,7 @@ fn draw_sheet_page(
                 let layer = group.layer.get_or_insert_with(|| mount.layer());
                 let props = (appearance, draft);
                 // Editable rows need window coordinates for selection and IME placement.
-                // Crop tall trees to the viewport instead of allocating a tile for every edit.
+                // Crop tall groups to the viewport.
                 if draft.is_some() || ink.height() > viewport.height() {
                     layer.draw(ui, ink, &props, |ui, ink| paint(ui, ink.outset(inset)));
                 } else {
@@ -1339,25 +1340,6 @@ fn draw_row(
                 },
                 area,
             );
-        }
-        SettingRow::Tree {
-            choice,
-            depth,
-            toggle,
-        } => {
-            let item = &choices[*choice];
-            let mut row = nori_ui::TreeRow::new(&item.label, *depth)
-                .selected(item.selected)
-                .select(Action::Choice(*choice));
-            if let Some(i) = toggle {
-                row = row
-                    .expanded(Some(choices[*i].selected))
-                    .toggle(Action::Choice(*i));
-            }
-            nori_ui::TreeView::new()
-                .guides(true)
-                .slot(slot)
-                .draw(ui, row);
         }
         SettingRow::Loading(title) => {
             let [label, indicator] = row(

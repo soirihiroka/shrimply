@@ -42,6 +42,17 @@ pub(crate) struct Properties {
     positions: Vec<(usize, Option<usize>)>,
 }
 
+impl Panel {
+    pub(crate) fn history_graph(&mut self) -> Option<&mut model::HistoryGraph> {
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.category == Page::Properties("history") {
+            let graph = &mut self.properties.as_mut()?.history.as_mut()?.graph;
+            return (!graph.rows.is_empty()).then_some(graph);
+        }
+        None
+    }
+}
+
 impl Properties {
     pub(super) fn is_project(&self) -> bool {
         self.target == InspectorTarget::Project

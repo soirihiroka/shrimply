@@ -1,18 +1,16 @@
+use super::model::{HistoryGraph, HistoryLane, HistoryRow};
 use super::*;
 use crate::cross_ui::history::{Action as Op, Job, Update};
 use shrimply_i18n::{text, text_args};
-use shrimply_project_service::{Branch, ProjectLink, RevisionInfo, RevisionList};
-use std::collections::{BTreeMap, BTreeSet};
+use shrimply_project_service::{Branch, RevisionInfo, RevisionList};
+use std::collections::BTreeMap;
 
 pub(super) struct History {
     workspace: history::SharedWorkspace,
-    viewing: ProjectLink,
-    branches: Vec<Branch>,
+    pub(super) graph: HistoryGraph,
     groups: RevisionList,
     expanded: BTreeMap<u64, RevisionList>,
-    selected: Option<(u64, bool)>,
-    collapsed: BTreeSet<usize>,
-    picker: bool,
+    selected: Option<u64>,
     form: Option<Form>,
     draft: Vec<TextField>,
     compare: Option<u64>,
@@ -33,30 +31,14 @@ fn action(label: &str, op: Op) -> Choice {
     Choice::new(text(label), Command::History(op))
 }
 
-fn tree_row(
-    choices: &mut Vec<Choice>,
-    depth: usize,
-    choice: Choice,
-    toggle: Option<Choice>,
-) -> Row {
-    Row::Tree {
-        depth,
-        toggle: toggle.map(|c| c.push_to(choices)),
-        choice: choice.push_to(choices),
-    }
-}
-
 impl History {
     pub(super) fn new(workspace: history::SharedWorkspace) -> Self {
         Self {
-            viewing: workspace.link().clone(),
+            graph: HistoryGraph::default(),
             workspace,
-            branches: Vec::new(),
             groups: RevisionList::default(),
             expanded: BTreeMap::new(),
             selected: None,
-            collapsed: BTreeSet::new(),
-            picker: false,
             form: None,
             draft: Vec::new(),
             compare: None,
@@ -74,7 +56,7 @@ impl History {
         proxy: winit::event_loop::EventLoopProxy<Event>,
     ) {
         self.error = None;
-        let link = self.viewing.clone();
+        let link = self.workspace.link().clone();
         self.pending = Some(runtime.task(
             move || {
                 let _ = proxy.send_event(Event::Wake);
@@ -83,9 +65,12 @@ impl History {
         ));
     }
 
+    fn branch(&self, entry: &RevisionInfo) -> Option<&Branch> {
+        self.groups.branches.iter().find(|b| b.id == entry.branch)
+    }
+
     fn current(&self) -> Option<&Branch> {
-        let id = self.viewing.target.branch_id.to_string();
-        self.branches.iter().find(|b| b.id == id)
+        self.branch(self.find(self.selected?)?)
     }
 
     fn find(&self, rev: u64) -> Option<&RevisionInfo> {
@@ -107,53 +92,106 @@ impl History {
         title
     }
 
-    fn branch_row(
-        &self,
-        choices: &mut Vec<Choice>,
-        i: usize,
-        depth: usize,
-        toggle: Option<Choice>,
-    ) -> Row {
-        let b = &self.branches[i];
-        let mut label = format!("{}   ·   r{}", self.title(b), b.head);
-        if let Some(fork) = b.fork {
-            let origin = text_args("Fork of r%{revision}", &[("revision", fork.to_string())]);
-            if b.name != origin && !b.name.starts_with(&format!("{origin} (")) {
-                label.push_str(&format!("   ·   {origin}"));
+    fn build_graph(&mut self, choices: &mut Vec<Choice>) {
+        let mut lanes = Vec::new();
+        let mut ends = Vec::new();
+        let mut indices = BTreeMap::new();
+        // Branches arrive in fork order. Reuse columns only after their
+        // previous branch ends, leaving a continuous line down to each fork.
+        for (i, b) in self.groups.branches.iter().enumerate() {
+            let column = ends
+                .iter()
+                .position(|&end| b.fork.is_some_and(|fork| end < fork))
+                .unwrap_or(ends.len());
+            if column == ends.len() {
+                ends.push(b.head);
+            } else {
+                ends[column] = b.head;
+            }
+            indices.insert(b.id.as_str(), i);
+            lanes.push(HistoryLane {
+                column,
+                head: b.head,
+                fork: b.fork,
+            });
+        }
+        let mut entries = BTreeMap::new();
+        let mut more = BTreeMap::new();
+        for (&group, page) in &self.expanded {
+            for entry in &page.revisions {
+                entries.insert(entry.revision, entry);
+            }
+            if let Some(before) = page.next_before {
+                more.insert(before, group);
             }
         }
-        tree_row(
-            choices,
-            depth,
-            Choice::new(label, Command::History(Op::Browse(i)))
-                .selected(b.id == self.viewing.target.branch_id.to_string())
-                .selector(format!("branch.{}", b.id)),
-            toggle,
-        )
-    }
-
-    fn branch_picker(&self, choices: &mut Vec<Choice>) -> Group {
-        let mut children = BTreeMap::new();
-        let mut stack = Vec::new();
-        for (i, branch) in self.branches.iter().enumerate().rev() {
-            if let Some(parent) = &branch.parent_branch {
-                children.entry(parent).or_insert_with(Vec::new).push(i);
-            } else {
-                stack.push((i, 0));
-            }
+        // Heads, forks and tags are also real edits. Prefer their group
+        // metadata when the same revision appears in an expanded page.
+        for entry in &self.groups.revisions {
+            entries.insert(entry.revision, entry);
         }
         let mut rows = Vec::new();
-        while let Some((i, depth)) = stack.pop() {
-            let toggle = children.get(&self.branches[i].id).map(|forks| {
-                let open = !self.collapsed.contains(&i);
-                if open {
-                    stack.extend(forks.iter().map(|&child| (child, depth + 1)));
-                }
-                action("Show or hide branches", Op::ToggleBranch(i)).selected(open)
+        for (id, entry) in entries.into_iter().rev() {
+            let Some(&lane) = indices.get(entry.branch.as_str()) else {
+                self.error = Some(text("Branches changed. Refresh history.").into_owned());
+                continue;
+            };
+            let b = &self.groups.branches[lane];
+            let branch = (id == b.head).then(|| self.title(b));
+            let open = self.expanded.contains_key(&id);
+            let toggle = (entry.group_size > 1).then(|| {
+                action("Show or hide edits", Op::Expand(id))
+                    .selected(open)
+                    .selector(format!("group.{id}"))
+                    .push_to(choices)
             });
-            rows.push(self.branch_row(choices, i, depth, toggle));
+            let label = entry.name.clone().unwrap_or_else(|| {
+                if toggle.is_some() && !open {
+                    text("Recent changes").into_owned()
+                } else {
+                    text(&entry.label).into_owned()
+                }
+            });
+            let mut subtitle = format!("r{id}");
+            if toggle.is_some() {
+                subtitle.push_str(&format!(
+                    "   ·   {}",
+                    text_args("%{count} edits", &[("count", entry.group_size.to_string())])
+                ));
+            }
+            if let Some(date) = entry.created_at.and_then(crate::editor::format_date) {
+                subtitle.push_str(&format!("   ·   {date}"));
+            }
+            let choice = Choice::new(label, Command::History(Op::Select(id)))
+                .selected(self.selected == Some(id))
+                .selector(format!("revision.{id}"))
+                .push_to(choices);
+            rows.push(HistoryRow {
+                revision: id,
+                lane,
+                choice,
+                toggle,
+                subtitle,
+                branch,
+                tagged: entry.name.is_some(),
+                more: false,
+            });
+            if let Some(group) = more.get(&id) {
+                rows.push(HistoryRow {
+                    revision: id,
+                    lane,
+                    choice: action("Load older edits", Op::MoreEdits(*group)).push_to(choices),
+                    toggle: None,
+                    subtitle: String::new(),
+                    branch: None,
+                    tagged: false,
+                    more: true,
+                });
+            }
         }
-        Group::new(text("All branches"), rows)
+        self.graph.lanes = lanes;
+        self.graph.columns = ends.len();
+        self.graph.rows = rows;
     }
 
     pub(super) fn preserve_form(&mut self, fields: &mut Vec<TextField>) {
@@ -222,60 +260,21 @@ impl History {
         Group::new(title, rows)
     }
 
-    fn revision_rows(
+    fn details(
         &self,
         entry: &RevisionInfo,
-        group: bool,
-        rows: &mut Vec<Row>,
         choices: &mut Vec<Choice>,
         fields: &mut Vec<TextField>,
-    ) {
+    ) -> Group {
         let id = entry.revision;
-        let selected = self.selected == Some((id, group));
-        let mut label = if group {
-            let count = if entry.group_size == 1 {
-                text("1 edit").into_owned()
-            } else {
-                text_args("%{count} edits", &[("count", entry.group_size.to_string())])
-            };
-            let name = entry
-                .name
-                .clone()
-                .unwrap_or_else(|| text("Recent changes").into_owned());
-            format!("{name}   ·   {count}   ·   r{id}")
-        } else {
-            format!("r{id}   ·   {}", text(&entry.label))
-        };
-        if let Some(date) = entry.created_at.and_then(crate::editor::format_date) {
-            label.push_str(&format!("   ·   {date}"));
-        }
-        let toggle = group.then(|| {
-            action("Show or hide edits", Op::Expand(id))
-                .selected(self.expanded.contains_key(&id))
-                .selector(format!("group.{id}"))
-        });
-        let selector = if group {
-            format!("tag.{id}")
-        } else {
-            format!("revision.{id}")
-        };
-        rows.push(tree_row(
-            choices,
-            usize::from(!group),
-            Choice::new(
-                label,
-                Command::History(Op::Select {
-                    revision: id,
-                    group,
-                }),
-            )
-            .selected(selected)
-            .selector(selector),
-            toggle,
-        ));
-        if !selected {
-            return;
-        }
+        let mut rows = vec![Row::Setting {
+            title: text(&entry.label).into_owned(),
+            subtitle: entry
+                .created_at
+                .and_then(crate::editor::format_date)
+                .unwrap_or_default(),
+            controls: vec![],
+        }];
         if let Some(body) = entry.description.as_deref().filter(|s| !s.is_empty()) {
             rows.push(Row::detail(
                 fields,
@@ -311,6 +310,11 @@ impl History {
             actions.push(action("Remove tag", Op::Remove(id)));
         }
         rows.push(Row::buttons(choices, actions));
+        let mut title = history::revision_title(id);
+        if let Some(tag) = &entry.name {
+            title.push_str(&format!("   ·   {tag}"));
+        }
+        Group::new(title, rows)
     }
 
     pub(super) fn mount(
@@ -319,32 +323,32 @@ impl History {
         groups: &mut Vec<Group>,
         fields: &mut Vec<TextField>,
     ) {
+        self.graph.rows.clear();
         if let Some(form) = self.form {
             groups.push(self.edit_form(form, fields, choices));
             for (current, draft) in fields.iter_mut().zip(self.draft.drain(..)) {
                 *current = draft;
             }
         } else if self.loaded && !self.groups.revisions.is_empty() {
-            let branch = self.current();
-            let label = branch.map(|b| self.title(b)).unwrap_or_else(|| {
-                text_args(
-                    "Checked out at r%{revision}",
-                    &[(
-                        "revision",
-                        self.viewing.target.fork.unwrap_or_default().to_string(),
-                    )],
-                )
-            });
-            let mut header = vec![Row::buttons(
-                choices,
-                [
-                    action("All branches", Op::Branches).selected(self.picker),
-                    action("Refresh", Op::Refresh),
-                ],
-            )];
-            if !self.picker
-                && let Some(b) = branch
-            {
+            self.build_graph(choices);
+            if let Some(entry) = self.selected.and_then(|id| self.find(id)) {
+                groups.push(self.details(entry, choices, fields));
+            }
+            if let Some(from) = self.compare {
+                groups.push(Group::rows(vec![Row::combo(
+                    history::revision_title(from),
+                    text("Choose another edit to compare"),
+                    action("Cancel", Op::Cancel).push_to(choices),
+                )]));
+            }
+            if let Some(diff) = &self.comparison {
+                groups.push(Group::rows(vec![
+                    Row::detail(fields, text("Changes").into_owned(), diff.clone(), None),
+                    Row::buttons(choices, [action("Close comparison", Op::Cancel)]),
+                ]));
+            }
+
+            if let Some(b) = self.current() {
                 let mut actions = vec![
                     action("Open branch", Op::Open),
                     action("Rename", Op::Rename),
@@ -352,63 +356,16 @@ impl History {
                 if !b.is_default {
                     actions.push(action("Make default", Op::Default));
                 }
-                header.push(Row::buttons(choices, actions));
+                groups.push(Group::new(
+                    self.title(b),
+                    vec![Row::buttons(choices, actions)],
+                ));
             }
-            groups.push(Group::new(label, header));
-            if self.picker {
-                groups.push(self.branch_picker(choices));
-            } else {
-                if let Some(from) = self.compare {
-                    groups.push(Group::rows(vec![Row::combo(
-                        history::revision_title(from),
-                        text("Choose another edit to compare"),
-                        action("Cancel", Op::Cancel).push_to(choices),
-                    )]));
-                }
-                if let Some(diff) = &self.comparison {
-                    groups.push(Group::rows(vec![
-                        Row::detail(fields, text("Changes").into_owned(), diff.clone(), None),
-                        Row::buttons(choices, [action("Close comparison", Op::Cancel)]),
-                    ]));
-                }
-                let active = self.viewing.target.branch_id.to_string();
-                let mut forks = BTreeMap::new();
-                for (i, b) in self.branches.iter().enumerate() {
-                    if let Some(id) = b.fork
-                        && b.id != active
-                    {
-                        forks.entry(id).or_insert_with(Vec::new).push(i);
-                    }
-                }
-                let mut rows = Vec::new();
-                for entry in &self.groups.revisions {
-                    self.revision_rows(entry, true, &mut rows, choices, fields);
-                    if let Some(page) = self.expanded.get(&entry.revision) {
-                        for edit in &page.revisions {
-                            self.revision_rows(edit, false, &mut rows, choices, fields);
-                            if let Some(indices) = forks.get(&edit.revision) {
-                                for &i in indices {
-                                    rows.push(self.branch_row(choices, i, 2, None));
-                                }
-                            }
-                        }
-                        if page.next_before.is_some() {
-                            rows.push(Row::buttons(
-                                choices,
-                                [action("Load older edits", Op::MoreEdits(entry.revision))],
-                            ));
-                        }
-                    }
-                }
-                groups.push(Group::rows(rows));
-                if self.groups.next_before.is_some() {
-                    groups.push(Group::rows(vec![Row::Footer(
-                        action("Load Older Versions", Op::More)
-                            .selector("history.more")
-                            .push_to(choices),
-                    )]));
-                }
+            let mut actions = vec![action("Refresh", Op::Refresh)];
+            if self.groups.next_before.is_some() {
+                actions.push(action("Load Older Versions", Op::More).selector("history.more"));
             }
+            groups.push(Group::rows(vec![Row::buttons(choices, actions)]));
         }
         if let Some(error) = &self.error {
             let mut rows = vec![Row::detail(
@@ -478,27 +435,13 @@ impl App {
         h.error = None;
         let job = match op {
             Op::Refresh => Some(Job::Load),
-            Op::Branches => {
-                h.picker = !h.picker;
-                None
-            }
-            Op::ToggleBranch(i) => {
-                if !h.collapsed.remove(&i) {
-                    h.collapsed.insert(i);
-                }
-                None
-            }
-            Op::Browse(i) => {
-                h.viewing = h.workspace.link().branch(&h.branches[i])?;
-                h.picker = false;
-                h.groups = RevisionList::default();
-                Some(Job::Load)
-            }
             Op::Open | Op::Checkout(_) => {
                 let link = if let Op::Checkout(id) = op {
-                    h.viewing.checkout(id)
+                    h.workspace.link().checkout(id)
                 } else {
-                    h.viewing.clone()
+                    h.workspace
+                        .link()
+                        .branch(h.current().ok_or("Branch unavailable")?)?
                 };
                 self.launch_editor(link.session_path());
                 return Ok(());
@@ -507,7 +450,10 @@ impl App {
                 let workspace = h.workspace.clone();
                 return self.open_revision(event_loop, workspace, id);
             }
-            Op::Default => Some(Job::Branch { name: None }),
+            Op::Default => Some(Job::Branch {
+                id: h.current().ok_or("Branch unavailable")?.id.clone(),
+                name: None,
+            }),
             Op::Rename => {
                 h.form = Some(Form::Rename);
                 None
@@ -517,9 +463,10 @@ impl App {
                 if page
                     .revisions
                     .iter()
-                    .any(|e| h.selected == Some((e.revision, false)))
+                    .any(|e| h.selected == Some(e.revision))
+                    && h.selected.is_some_and(|s| h.find(s).is_none())
                 {
-                    h.selected = Some((id, true));
+                    h.selected = Some(id);
                 }
                 None
             }
@@ -529,16 +476,17 @@ impl App {
                     .expanded
                     .get(&id)
                     .and_then(|p| p.next_before)
-                    .unwrap_or(id + 1);
+                    .unwrap_or(id);
+                let branch = h.branch(group).ok_or("Branch unavailable")?;
                 Some(Job::Edits {
+                    branch: h.workspace.link().branch(branch)?.target,
                     group: id,
                     before,
                     after: group.depth - group.group_size,
                 })
             }
-            Op::Select { revision, group } => {
-                let item = (revision, group);
-                h.selected = (h.selected != Some(item)).then_some(item);
+            Op::Select(id) => {
+                h.selected = Some(id);
                 None
             }
             Op::Tag(id) => {
@@ -568,7 +516,10 @@ impl App {
                 let mut draft = panel.fields.iter().map(|field| field.text().to_owned());
                 let title = draft.next().unwrap_or_default();
                 Some(match h.form.ok_or("History form closed")? {
-                    Form::Rename => Job::Branch { name: Some(title) },
+                    Form::Rename => Job::Branch {
+                        id: h.current().ok_or("Branch unavailable")?.id.clone(),
+                        name: Some(title),
+                    },
                     Form::Tag(revision) => Job::Tag {
                         revision,
                         name: Some(title),
@@ -585,12 +536,7 @@ impl App {
         if let Some(job) = job {
             h.request(job, &self.reactive, self.proxy.clone());
         }
-        if h.form.is_some()
-            || matches!(
-                op,
-                Op::Browse(_) | Op::Cancel | Op::Compare(_) | Op::Branches
-            )
-        {
+        if h.form.is_some() || matches!(op, Op::Select(_) | Op::Cancel | Op::Compare(_)) {
             dialog.scroll.offset = 0.;
         }
         if !matches!(op, Op::Save) {
@@ -614,16 +560,29 @@ impl App {
         };
         h.loaded = true;
         match result {
-            Ok(Update::History(branches, page)) => {
-                h.branches = branches;
+            Ok(Update::History(page)) => {
+                let active = &h.workspace.link().target;
+                let id = active.branch_id.to_string();
+                let head = page
+                    .branches
+                    .iter()
+                    .find(|b| b.id == id)
+                    .map(|b| b.head)
+                    .or(active.fork);
                 h.groups = page;
                 h.expanded.clear();
                 h.form = None;
-                h.selected = None;
-                h.collapsed.clear();
+                h.selected = h.selected.filter(|&s| h.find(s).is_some()).or(head);
             }
             Ok(Update::More(page)) => {
-                h.groups.revisions.extend(page.revisions);
+                // A tagged branch tip or fork may already be visible.
+                let mut known: std::collections::BTreeSet<_> =
+                    h.groups.revisions.iter().map(|e| e.revision).collect();
+                h.groups.revisions.extend(
+                    page.revisions
+                        .into_iter()
+                        .filter(|e| known.insert(e.revision)),
+                );
                 h.groups.next_before = page.next_before;
             }
             Ok(Update::Edits(id, page)) => {

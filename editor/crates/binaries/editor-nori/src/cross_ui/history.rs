@@ -1,7 +1,7 @@
 use shrimply_i18n::text_args;
 use shrimply_project_document::project::ProjectChanges;
 pub use shrimply_project_service::SharedWorkspace;
-use shrimply_project_service::{Branch, ProjectClient, ProjectLink, RevisionList};
+use shrimply_project_service::{ProjectClient, ProjectLink, ProjectTarget, RevisionList};
 
 pub fn revision_title(revision: u64) -> String {
     text_args(
@@ -13,16 +13,13 @@ pub fn revision_title(revision: u64) -> String {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Action {
     Refresh,
-    Branches,
-    Browse(usize),
-    ToggleBranch(usize),
     Open,
     Default,
     Rename,
     More,
     Expand(u64),
     MoreEdits(u64),
-    Select { revision: u64, group: bool },
+    Select(u64),
     Preview(u64),
     Checkout(u64),
     Tag(u64),
@@ -36,11 +33,13 @@ pub enum Job {
     Load,
     More(u64),
     Edits {
+        branch: ProjectTarget,
         group: u64,
         before: u64,
         after: u64,
     },
     Branch {
+        id: String,
         name: Option<String>,
     },
     Tag {
@@ -52,7 +51,7 @@ pub enum Job {
 }
 
 pub enum Update {
-    History(Vec<Branch>, RevisionList),
+    History(RevisionList),
     More(RevisionList),
     Edits(u64, RevisionList),
     Comparison(String),
@@ -63,15 +62,21 @@ pub fn run(link: &ProjectLink, job: Job) -> Result<Update, String> {
     let target = link.target;
     let project = target.project_id;
     let request = || -> Result<_, shrimply_project_service::RequestError> {
-        let page = |grouped, before, after| client.revisions(target, grouped, after, before, 30);
         match job {
             Job::Load => {}
-            Job::More(before) => return page(true, Some(before), None).map(Update::More),
+            Job::More(before) => {
+                return client.history_graph(target, Some(before)).map(Update::More);
+            }
             Job::Edits {
+                branch,
                 group,
                 before,
                 after,
-            } => return page(false, Some(before), Some(after)).map(|p| Update::Edits(group, p)),
+            } => {
+                return client
+                    .revisions(branch, false, Some(after), Some(before), 30)
+                    .map(|p| Update::Edits(group, p));
+            }
             Job::Tag {
                 revision,
                 name,
@@ -86,9 +91,9 @@ pub fn run(link: &ProjectLink, job: Job) -> Result<Update, String> {
                     remove,
                 )?;
             }
-            Job::Branch { name } => {
+            Job::Branch { id, name } => {
                 let make_default = name.is_none();
-                client.update_branch(project, target.branch_id.to_string(), name, make_default)?;
+                client.update_branch(project, id, name, make_default)?;
             }
             Job::Compare(from, to) => {
                 let old = client.revision(project, from)?;
@@ -105,10 +110,7 @@ pub fn run(link: &ProjectLink, job: Job) -> Result<Update, String> {
                 )));
             }
         }
-        Ok(Update::History(
-            client.branches(project)?.branches,
-            page(true, None, None)?,
-        ))
+        client.history_graph(target, None).map(Update::History)
     };
     request().map_err(|e| e.to_string())
 }
