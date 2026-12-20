@@ -506,19 +506,22 @@ mod revision {
         pub fn new(
             title: String,
             task: nori_signals::Task<Result<Project, String>>,
-            editor: &Editor,
+            runtime: &Runtime,
+            preferences: preferences::SharedPreferences,
+            render_prefs: ReadSignal<preferences::PreferencesSnapshot>,
             mount: &nori_ui::Mount,
         ) -> Self {
+            let (rail_visible, guides) = playback_visibility(runtime, &render_prefs);
             Self {
                 controls: crate::view::editor::PlaybackControls::new(
                     mount,
-                    editor.session.preferences.clone(),
-                    editor.guides.clone(),
+                    preferences.clone(),
+                    guides,
                 ),
-                rail_visible: editor.rail_visible.clone(),
+                rail_visible,
                 title,
-                preferences: editor.session.preferences.clone(),
-                render_prefs: editor.render_prefs.clone(),
+                preferences,
+                render_prefs,
                 loading: Some(task),
                 playback: None,
                 error: None,

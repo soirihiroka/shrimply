@@ -479,14 +479,13 @@ impl crate::InspectorController {
 
 pub use shrimply_project_document::project::{MAX_CANVAS_DIMENSION, MIN_CANVAS_DIMENSION};
 
-pub(crate) fn details(project: &Project) -> Vec<crate::InspectorDetail> {
-    let path = project::active_project_path();
+pub(crate) fn details(project: &Project, path: &Path) -> Vec<crate::InspectorDetail> {
     #[cfg(target_arch = "wasm32")]
-    let location = ("Project File", path.to_string_lossy().into_owned());
+    let location = ("Project File", path.display().to_string());
     #[cfg(not(target_arch = "wasm32"))]
-    let location = match SharedWorkspace::open(&path) {
+    let location = match SharedWorkspace::open(path) {
         Ok(Some(workspace)) => ("Host", workspace.link().server.clone()),
-        _ => ("Project File", path.to_string_lossy().into_owned()),
+        _ => ("Project File", path.display().to_string()),
     };
     let tracks = [
         (

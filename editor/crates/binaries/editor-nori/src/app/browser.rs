@@ -408,20 +408,49 @@ impl App {
         Ok(())
     }
 
-    pub(super) fn open_listed(&mut self, entry: &launcher::ProjectEntry) -> Result<(), String> {
+    pub(super) fn open_listed(
+        &mut self,
+        entry: &launcher::ProjectEntry,
+        properties: bool,
+    ) -> Result<(), String> {
         let key = entry
             .path
             .as_ref()
             .ok_or("Missing recent project")?
             .to_string_lossy()
             .into_owned();
-        self.file_task(
-            async move {
-                let handle = open_recent(&key).await.map_err(error)?;
-                prepare(handle).await
-            },
-            Self::open_file,
-        );
+        let handle = async move { open_recent(&key).await.map_err(error) };
+        if properties {
+            self.file_task(
+                async move {
+                    let handle = handle.await?;
+                    access(&handle, "read").await.map_err(error)?;
+                    let name = handle.name();
+                    let ProjectPreparation::Ready(mut prepared) =
+                        project::prepare_project(handle).await?
+                    else {
+                        return Err("Project needs frame-grid repair. Open and save it in the editor first.".into());
+                    };
+                    Ok(launcher::SavedProperties {
+                        categories: shrimply_inspector_core::saved_project_properties(
+                            prepared.document_mut(),
+                            Path::new(&name),
+                        ),
+                    })
+                },
+                |app, saved| {
+                    if matches!(app.screen, Screen::Launcher(_))
+                        && app.ui.dialog.is_none()
+                        && !app.popup_active()
+                    {
+                        app.ui.dialog = Some(Dialog::saved_properties(saved));
+                    }
+                    Ok(())
+                },
+            );
+        } else {
+            self.file_task(async move { prepare(handle.await?).await }, Self::open_file);
+        }
         Ok(())
     }
 

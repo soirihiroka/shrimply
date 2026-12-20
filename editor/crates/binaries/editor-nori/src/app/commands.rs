@@ -315,16 +315,6 @@ impl App {
                     self.command(command, None, event_loop)?;
                 }
             }
-            Action::Project(index) => {
-                if let Screen::Launcher(launcher) = &self.screen
-                    && let Some(entry) = launcher.model.project(index)
-                {
-                    #[cfg(not(target_arch = "wasm32"))]
-                    self.launch_editor(entry.destination()?);
-                    #[cfg(target_arch = "wasm32")]
-                    self.open_listed(&entry.clone())?;
-                }
-            }
             Action::Source(index) => {
                 if let Screen::Launcher(launcher) = &mut self.screen {
                     launcher.select_source(index);
@@ -344,18 +334,34 @@ impl App {
                     self.ui.dialog = Some(Dialog::new("Project Sources", choices));
                 }
             }
-            Action::ProjectOptions(index) => {
+            Action::Project(index) | Action::ProjectOptions(index) => {
                 if let Screen::Launcher(launcher) = &self.screen
                     && let Some(entry) = launcher.model.project(index)
                 {
-                    self.ui.dialog = Some(
-                        Dialog::single(
-                            &entry.name,
-                            "Delete Project…",
-                            Command::DeleteProject(entry.clone()),
+                    // Catalog refreshes can reorder rows while the menu is open.
+                    let entry = Rc::new(entry.clone());
+                    let edit = Command::EditProject(entry.clone());
+                    if action == Action::Project(index) {
+                        return self.command(edit, None, event_loop);
+                    }
+                    let mut state = nori_ui::DropdownState::default();
+                    let mut items = vec![
+                        Choice::new(shrimply_i18n::text("Edit"), edit).selector("edit"),
+                        Choice::new(
+                            shrimply_i18n::text("Properties…"),
+                            Command::ProjectProperties(entry.clone()),
                         )
-                        .message(launcher::project_details(entry)),
+                        .selector("properties"),
+                    ];
+                    state.section_before(items.len());
+                    items.push(
+                        Choice::new(
+                            shrimply_i18n::text("Delete Project…"),
+                            Command::DeleteProject(entry),
+                        )
+                        .selector("delete"),
                     );
+                    self.command_menu(MenuAnchor::Control(action), items, state);
                 }
             }
             Action::Settings => self.show_settings(settings::Page::Category(
@@ -831,6 +837,7 @@ impl App {
                 self.ui.dialog = Some(next);
                 Ok(())
             }
+            #[cfg(not(target_arch = "wasm32"))]
             Command::ShowFolder(path) => {
                 self.show_media_folder(&path);
                 Ok(())
@@ -1439,6 +1446,7 @@ impl App {
             Command::Download(file) => {
                 browser::download_file(&file).map_err(crate::editor::browser::error)?
             }
+            #[cfg(not(target_arch = "wasm32"))]
             Command::ShowFolder(path) => self.show_media_folder(&path),
             Command::ClearSpeechAudio(property) => {
                 self.active_editor()?.inspector.apply_speech_control(
@@ -1584,6 +1592,26 @@ impl App {
             Command::SelectSource(index) => {
                 self.activate_checked(Action::Source(index), event_loop)?
             }
+            Command::EditProject(entry) => {
+                #[cfg(not(target_arch = "wasm32"))]
+                self.launch_editor(entry.destination()?);
+                #[cfg(target_arch = "wasm32")]
+                self.open_listed(&entry, false)?;
+            }
+            Command::ProjectProperties(entry) => {
+                #[cfg(not(target_arch = "wasm32"))]
+                {
+                    let path = entry.destination()?;
+                    self.begin_file_op(
+                        "Loading project…",
+                        nori_signals::run_blocking(move || {
+                            Event::ProjectProperties(launcher::SavedProperties::load(&path))
+                        }),
+                    );
+                }
+                #[cfg(target_arch = "wasm32")]
+                self.open_listed(&entry, true)?;
+            }
             Command::DeleteProject(entry) => {
                 self.ui.dialog = Some(
                     Dialog::single(
@@ -1592,15 +1620,17 @@ impl App {
                         Command::ConfirmDeleteProject(entry.clone()),
                     )
                     .warning()
-                    .message(entry.name),
+                    .message(format!(
+                        "{}\n{}",
+                        entry.name,
+                        launcher::project_details(&entry)
+                    )),
                 );
             }
             Command::ConfirmDeleteProject(entry) => {
+                let entry = Rc::unwrap_or_clone(entry);
                 #[cfg(target_arch = "wasm32")]
-                {
-                    self.delete_project(entry)?;
-                    self.refresh_catalog();
-                }
+                self.delete_project(entry)?;
                 #[cfg(not(target_arch = "wasm32"))]
                 self.begin_file_op(
                     "Deleting project…",

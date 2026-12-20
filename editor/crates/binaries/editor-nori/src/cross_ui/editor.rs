@@ -91,11 +91,11 @@ pub fn connect_audio(
 
 impl EditorSession {
     #[cfg(not(target_arch = "wasm32"))]
-    pub fn project_location(&self) -> (&'static str, Option<super::history::SharedWorkspace>) {
-        match super::history::SharedWorkspace::open(&project::active_project_path()) {
-            Ok(Some(workspace)) => ("Host", self.history_supported.then_some(workspace)),
-            _ => ("Project File", None),
-        }
+    pub fn history_workspace(&self) -> Option<super::history::SharedWorkspace> {
+        super::history::SharedWorkspace::open(&project::active_project_path())
+            .ok()
+            .flatten()
+            .filter(|_| self.history_supported)
     }
 
     pub fn rename_project(&self, name: &str) -> Result<(), String> {

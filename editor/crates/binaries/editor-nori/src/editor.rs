@@ -59,7 +59,6 @@ pub struct Editor {
     pub layers: crate::view::editor::Layers,
     pub panels: layout::Panels,
     pub rail_visible: Memo<bool>,
-    guides: Memo<bool>,
     pub meter: AudioMeter,
     pub scope: scopes::Pane,
     pub scope_tabs: nori_ui::TabBar<scopes::Mode>,
@@ -264,6 +263,16 @@ impl VideoSource<'_> {
     }
 }
 
+fn playback_visibility(
+    runtime: &Runtime,
+    prefs: &ReadSignal<preferences::PreferencesSnapshot>,
+) -> (Memo<bool>, Memo<bool>) {
+    (
+        runtime.derive(prefs, |p| p.preview_controls_visible),
+        runtime.derive(prefs, |p| p.preview_guides_visible),
+    )
+}
+
 impl Editor {
     pub fn new(
         session: EditorSession,
@@ -274,9 +283,8 @@ impl Editor {
     ) -> Self {
         let panel_layout = runtime.derive(&render_prefs, |p| p.editor_layout);
         let view = panel_layout.get();
-        let rail_visible = runtime.derive(&render_prefs, |p| p.preview_controls_visible);
+        let (rail_visible, guides) = playback_visibility(runtime, &render_prefs);
         let tools = runtime.derive(&render_prefs, timeline::ToolState::from_preferences);
-        let guides = runtime.derive(&render_prefs, |p| p.preview_guides_visible);
         let mut timeline = Scene::new(
             session.project.clone(),
             session.player_state.clone(),
@@ -351,9 +359,8 @@ impl Editor {
                 window,
                 session.preferences.clone(),
                 tools,
-                guides.clone(),
+                guides,
             ),
-            guides,
             panels: layout::Panels::new(view),
             session,
             rail_visible,

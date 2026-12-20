@@ -268,6 +268,8 @@ pub enum Event {
     MediaRelinked(u64, Result<Box<shrimply_project_document::Project>, String>),
     #[cfg(not(target_arch = "wasm32"))]
     ProjectDeleted(Result<(), String>),
+    #[cfg(not(target_arch = "wasm32"))]
+    ProjectProperties(Result<launcher::SavedProperties, String>),
     #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
     EditorClosed(Result<launcher::EditorExit, String>),
     #[cfg(not(target_arch = "wasm32"))]
@@ -359,6 +361,7 @@ enum Command {
     Relink(String),
     #[cfg(target_arch = "wasm32")]
     Download(web_sys::File),
+    #[cfg(not(target_arch = "wasm32"))]
     ShowFolder(PathBuf),
     ClearSpeechAudio(Rc<Property>),
     NewSequence,
@@ -371,8 +374,10 @@ enum Command {
     DeleteTracks,
     ChooseExport,
     CancelExport,
-    DeleteProject(crate::cross_ui::launcher::ProjectEntry),
-    ConfirmDeleteProject(crate::cross_ui::launcher::ProjectEntry),
+    EditProject(Rc<launcher::ProjectEntry>),
+    ProjectProperties(Rc<launcher::ProjectEntry>),
+    DeleteProject(Rc<launcher::ProjectEntry>),
+    ConfirmDeleteProject(Rc<launcher::ProjectEntry>),
 }
 
 #[derive(Clone)]
@@ -2697,6 +2702,14 @@ impl ApplicationHandler<Event> for App {
             Event::MediaDownloaded(result) => {
                 self.finish_file_op();
                 self.report_err(result);
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            Event::ProjectProperties(result) => {
+                self.finish_file_op();
+                match result {
+                    Ok(properties) => self.ui.dialog = Some(Dialog::saved_properties(properties)),
+                    Err(error) => self.report(error),
+                }
             }
             #[cfg(not(target_arch = "wasm32"))]
             Event::ProjectDeleted(result) => {

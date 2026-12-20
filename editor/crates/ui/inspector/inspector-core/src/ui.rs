@@ -1037,18 +1037,61 @@ fn project_categories(
     let mut tags = InspectorControl::new(ControlKind::Tags, "/tags", "Tags");
     tags.values.clone_from(&project.tags);
     controls.push(tags);
+    project_pages(
+        project,
+        InspectorListItem::Flat(InspectorSection { controls }),
+        &shrimply_project_document::project::active_project_path(),
+    )
+}
+
+/// Inspect a saved document without installing it as the active editor project.
+pub fn saved_project_properties(
+    project: &Project,
+    path: &std::path::Path,
+) -> Vec<InspectorCategory> {
+    let size = project.canvas_size;
+    let settings = detail_item(&[
+        InspectorDetail {
+            label: "FPS",
+            value: shrimply_project_document::project::frame_rate_choices(project.fps)
+                .into_iter()
+                .find(|(fps, _)| *fps == project.fps)
+                .expect("current frame rate")
+                .1,
+        },
+        InspectorDetail {
+            label: "Resolution",
+            value: format!("{} × {} px", size.width, size.height),
+        },
+        InspectorDetail {
+            label: "Tags",
+            value: if project.tags.is_empty() {
+                shrimply_i18n::text("None").into_owned()
+            } else {
+                project.tags.join(", ")
+            },
+        },
+    ]);
+    project_pages(project, settings, path)
+}
+
+fn project_pages(
+    project: &Project,
+    settings: InspectorListItem,
+    path: &std::path::Path,
+) -> Vec<InspectorCategory> {
     vec![
-        InspectorCategory::flat(
+        InspectorCategory::new(
             crate::project::SETTINGS_PAGE.0,
             crate::project::SETTINGS_PAGE.1,
             CategoryIcon::Project,
-            InspectorSection { controls },
+            vec![settings],
         ),
         InspectorCategory::new(
             crate::project::INFO_PAGE.0,
             crate::project::INFO_PAGE.1,
             CategoryIcon::Info,
-            vec![detail_item(&crate::project::details(project))],
+            vec![detail_item(&crate::project::details(project, path))],
         ),
     ]
 }
