@@ -149,10 +149,7 @@ impl Clip {
 
     /// Download remote sources once so rendering reads whole local files instead of
     /// waiting on blocks that can evict each other from the bounded block cache.
-    pub async fn stage_remote(
-        &mut self,
-        cancelled: impl Fn() -> bool,
-    ) -> Result<Vec<Arc<tempfile::NamedTempFile>>, String> {
+    pub async fn stage_remote(&mut self, cancelled: impl Fn() -> bool) -> Result<(), String> {
         let mut copies = HashMap::new();
         let items = std::iter::once(&mut self.item).chain(
             self.sequence
@@ -172,11 +169,11 @@ impl Clip {
                     Arc::clone(entry.insert(Arc::new(temp)))
                 }
             };
-            let reader = Arc::clone(&temp);
+            // The reader owns the copy, which is deleted when the clip is dropped.
             item.file
-                .bind_reader(length, move || Ok(Box::new(reader.reopen()?)));
+                .bind_reader(length, move || Ok(Box::new(temp.reopen()?)));
         }
-        Ok(copies.into_values().collect())
+        Ok(())
     }
 
     /// Results from local caches or the configured voice server are device-specific.
@@ -213,6 +210,12 @@ impl Clip {
         self.files().map(|item| item.file.snapshot()).collect()
     }
 
+    fn ensure_current(sources: &[shrimply_asset::AssetSnapshot]) -> Result<(), String> {
+        sources
+            .iter()
+            .try_for_each(|source| source.ensure_current())
+    }
+
     fn cache_path(&self, sources: &[shrimply_asset::AssetSnapshot]) -> Option<std::path::PathBuf> {
         self.is_portable().then(|| {
             let mut key = self.key();
@@ -238,7 +241,7 @@ impl Clip {
         else {
             return Ok(None);
         };
-        sources.iter().try_for_each(|s| s.ensure_current())?;
+        Self::ensure_current(&sources)?;
         Ok(Some(peaks))
     }
 
@@ -250,11 +253,6 @@ impl Clip {
         let bins = self.bin_count()?;
         let sources = self.sources()?;
         let cache = self.cache_path(&sources);
-        let check_sources = || {
-            sources
-                .iter()
-                .try_for_each(|source| source.ensure_current())
-        };
         let mut peaks = vec![0; bins];
         let mut start = 0;
         let mut append = |samples: &[f32]| {
@@ -292,7 +290,7 @@ impl Clip {
         if shrimply_dependency_queue::pending() {
             return Err(super::spectrogram::LOADING_ERROR.into());
         }
-        check_sources()?;
+        Self::ensure_current(&sources)?;
         if let Some(path) = cache
             && let Err(error) = crate::write_atomic(&path, &peaks)
         {

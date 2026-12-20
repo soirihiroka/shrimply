@@ -35,7 +35,7 @@ pub(super) async fn load(
     let bins = match clip.cached()? {
         Some(bins) => bins,
         None => {
-            let _copies = clip.stage_remote(|| cancel.is_cancelled()).await?;
+            clip.stage_remote(|| cancel.is_cancelled()).await?;
             let interrupt = cancel.clone();
             tokio::select! {
                 _ = cancel.cancelled() => return Err("Waveform request canceled".into()),
