@@ -63,7 +63,7 @@ pub use audio_generator::{
     DEFAULT_AUDIO_GENERATOR_PULSE_WIDTH,
 };
 pub use changes::{ChangeError, ProjectChanges};
-pub use codec::{decode_shrimp, encode_shrimp, is_project_path, with_project_extension};
+pub use codec::*;
 pub use comment::{ClipMarker, CommentColor, CommentItem, CommentTrack};
 pub use conversion::from_shared_document as decode_shared_document;
 pub use generated::VisualSource as VideoItemContent;

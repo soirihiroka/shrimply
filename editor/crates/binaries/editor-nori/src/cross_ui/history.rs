@@ -1,7 +1,7 @@
 use shrimply_i18n::text_args;
 use shrimply_project_document::project::ProjectChanges;
-pub use shrimply_project_service::SharedWorkspace;
-use shrimply_project_service::{ProjectClient, ProjectLink, ProjectTarget, RevisionList};
+pub use shrimply_project_service::HistoryWorkspace;
+use shrimply_project_service::{ProjectTarget, RevisionList};
 
 pub fn revision_title(revision: u64) -> String {
     text_args(
@@ -57,60 +57,52 @@ pub enum Update {
     Comparison(String),
 }
 
-pub fn run(link: &ProjectLink, job: Job) -> Result<Update, String> {
-    let client = ProjectClient::new(&link.server)?;
-    let target = link.target;
-    let project = target.project_id;
-    let request = || -> Result<_, shrimply_project_service::RequestError> {
-        match job {
-            Job::Load => {}
-            Job::More(before) => {
-                return client.history_graph(target, Some(before)).map(Update::More);
-            }
-            Job::Edits {
-                branch,
-                group,
-                before,
-                after,
-            } => {
-                return client
-                    .revisions(branch, false, Some(after), Some(before), 30)
-                    .map(|p| Update::Edits(group, p));
-            }
-            Job::Tag {
-                revision,
-                name,
-                description,
-            } => {
-                let remove = name.is_none();
-                client.name_revision(
-                    project,
-                    revision,
-                    name.unwrap_or_default(),
-                    Some(description),
-                    remove,
-                )?;
-            }
-            Job::Branch { id, name } => {
-                let make_default = name.is_none();
-                client.update_branch(project, id, name, make_default)?;
-            }
-            Job::Compare(from, to) => {
-                let old = client.revision(project, from)?;
-                let new = client.revision(project, to)?;
-                let changes = ProjectChanges::between(&old.project, &new.project).map_err(|e| {
-                    shrimply_project_service::RequestError::InvalidProject(e.to_string())
-                })?;
-                if changes.is_empty() {
-                    return Ok(Update::Comparison(String::new()));
-                }
-                return Ok(Update::Comparison(format!(
-                    "r{from} → r{to}\n{}",
-                    changes.summary()
-                )));
-            }
+pub fn run(client: &HistoryWorkspace, job: Job) -> Result<Update, String> {
+    match job {
+        Job::Load => {}
+        Job::More(before) => {
+            return client.history_graph(Some(before)).map(Update::More);
         }
-        client.history_graph(target, None).map(Update::History)
-    };
-    request().map_err(|e| e.to_string())
+        Job::Edits {
+            branch,
+            group,
+            before,
+            after,
+        } => {
+            return client
+                .revisions(branch, false, Some(after), Some(before), 30)
+                .map(|p| Update::Edits(group, p));
+        }
+        Job::Tag {
+            revision,
+            name,
+            description,
+        } => {
+            let remove = name.is_none();
+            client.name_revision(
+                revision,
+                name.unwrap_or_default(),
+                Some(description),
+                remove,
+            )?;
+        }
+        Job::Branch { id, name } => {
+            let make_default = name.is_none();
+            client.update_branch(id, name, make_default)?;
+        }
+        Job::Compare(from, to) => {
+            let old = client.revision(from)?;
+            let new = client.revision(to)?;
+            let changes =
+                ProjectChanges::between(&old.project, &new.project).map_err(|e| e.to_string())?;
+            if changes.is_empty() {
+                return Ok(Update::Comparison(String::new()));
+            }
+            return Ok(Update::Comparison(format!(
+                "r{from} → r{to}\n{}",
+                changes.summary()
+            )));
+        }
+    }
+    client.history_graph(None).map(Update::History)
 }

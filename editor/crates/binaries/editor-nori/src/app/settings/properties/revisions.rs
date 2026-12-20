@@ -6,7 +6,7 @@ use shrimply_project_service::{Branch, RevisionInfo, RevisionList};
 use std::collections::BTreeMap;
 
 pub(super) struct History {
-    workspace: history::SharedWorkspace,
+    workspace: history::HistoryWorkspace,
     pub(super) graph: HistoryGraph,
     groups: RevisionList,
     expanded: BTreeMap<u64, RevisionList>,
@@ -32,7 +32,7 @@ fn action(label: &str, op: Op) -> Choice {
 }
 
 impl History {
-    pub(super) fn new(workspace: history::SharedWorkspace) -> Self {
+    pub(super) fn new(workspace: history::HistoryWorkspace) -> Self {
         Self {
             graph: HistoryGraph::default(),
             workspace,
@@ -56,7 +56,7 @@ impl History {
         proxy: winit::event_loop::EventLoopProxy<Event>,
     ) {
         self.error = None;
-        let link = self.workspace.link().clone();
+        let link = self.workspace.clone();
         self.pending = Some(runtime.task(
             move || {
                 let _ = proxy.send_event(Event::Wake);
@@ -86,7 +86,7 @@ impl History {
         if b.is_default {
             title.push_str("  ★");
         }
-        if b.id == self.workspace.link().target.branch_id.to_string() {
+        if b.id == self.workspace.target().branch_id.to_string() {
             title.push_str("  ·  HEAD");
         }
         title
@@ -115,7 +115,7 @@ impl History {
                 fork: b.fork,
             });
         }
-        let active = &self.workspace.link().target;
+        let active = &self.workspace.target();
         let checkout = active
             .fork
             .filter(|_| !indices.contains_key(active.branch_id.to_string().as_str()));
@@ -447,13 +447,13 @@ impl App {
             Op::Refresh => Some(Job::Load),
             Op::Open | Op::Checkout(_) => {
                 let link = if let Op::Checkout(id) = op {
-                    h.workspace.link().checkout(id)
+                    h.workspace.checkout(id)
                 } else {
                     h.workspace
-                        .link()
                         .branch(h.current().ok_or("Branch unavailable")?)?
                 };
-                self.launch_editor(link.session_path());
+                let path = h.workspace.session_path(link);
+                self.launch_editor(path);
                 return Ok(());
             }
             Op::Preview(id) => {
@@ -489,7 +489,7 @@ impl App {
                     .unwrap_or(id);
                 let branch = h.branch(group).ok_or("Branch unavailable")?;
                 Some(Job::Edits {
-                    branch: h.workspace.link().branch(branch)?.target,
+                    branch: h.workspace.branch(branch)?,
                     group: id,
                     before,
                     after: group.depth - group.group_size,
@@ -571,7 +571,7 @@ impl App {
         h.loaded = true;
         match result {
             Ok(Update::History(page)) => {
-                let active = &h.workspace.link().target;
+                let active = &h.workspace.target();
                 let id = active.branch_id.to_string();
                 let head = page
                     .branches

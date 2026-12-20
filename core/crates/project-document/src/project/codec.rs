@@ -6,13 +6,34 @@ const SHRIMP_MAGIC: &[u8; 8] = b"SHRIMP\0\x01";
 const SHRIMP_VERSION: u32 = 7;
 const HEADER_LEN: usize = SHRIMP_MAGIC.len() + size_of::<u32>();
 
+pub const DATABASE_EXTENSION: &str = "shrimplydb";
+
+/// Branch sessions append a ProjectTarget to the physical file path for IPC.
+pub fn database_path(path: &Path) -> Option<&Path> {
+    let raw = path.to_str()?;
+    let file = raw
+        .rsplit_once('#')
+        .filter(|(p, _)| is_database_file(Path::new(p)))
+        .map_or(path, |(p, _)| Path::new(p));
+    is_database_file(file).then_some(file)
+}
+
+pub fn is_database_file(path: &Path) -> bool {
+    path.extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case(DATABASE_EXTENSION))
+}
+
 pub fn is_project_path(path: &Path) -> bool {
+    is_snapshot_path(path) || database_path(path).is_some()
+}
+
+pub fn is_snapshot_path(path: &Path) -> bool {
     path.extension()
         .is_some_and(|extension| extension.eq_ignore_ascii_case("shrimp"))
 }
 
 pub fn with_project_extension(mut path: PathBuf) -> PathBuf {
-    if !is_project_path(&path) {
+    if !is_snapshot_path(&path) {
         path.set_extension("shrimp");
     }
     path

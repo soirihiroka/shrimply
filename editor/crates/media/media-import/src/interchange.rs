@@ -427,6 +427,7 @@ pub fn save_interchange_project(
     destination: &Path,
     mut project: Project,
     cancellation: CancelToken,
+    save: impl FnOnce(&Path, &Project) -> Result<(), String>,
 ) -> Result<(), String> {
     let mut outputs = HashMap::new();
     let sources: BTreeSet<_> = project.assets().into_iter().map(Asset::path).collect();
@@ -449,7 +450,7 @@ pub fn save_interchange_project(
         }
     });
     check_cancellation(&cancellation)?;
-    shrimply_project_document::project::create_project_file(destination, &project)?;
+    save(destination, &project)?;
     for output in outputs.into_values() {
         output.keep();
     }

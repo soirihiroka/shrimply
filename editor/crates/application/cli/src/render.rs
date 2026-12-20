@@ -112,7 +112,7 @@ pub fn execute(
     let invalid = |e: String| format!("invalid arguments: {e}");
     if !project::is_project_path(&project_path) {
         return Err(invalid(
-            "Render requires a .shrimp project. Convert imported timelines in the editor first."
+            "Render requires a .shrimplydb or shared project. Convert imported timelines in the editor first."
                 .into(),
         ));
     }
@@ -337,7 +337,9 @@ fn load(
     force_version: bool,
     if_revision: Option<&str>,
 ) -> Result<(PathBuf, project::Project), String> {
-    let path = if shrimply_project_service::SharedWorkspace::open(project_path)?.is_some() {
+    let path = if project::database_path(project_path).is_some()
+        || shrimply_project_service::SharedWorkspace::open(project_path)?.is_some()
+    {
         project::normalized_project_path(project_path)
     } else {
         project_path
@@ -359,7 +361,7 @@ fn load(
             .canonicalize()
             .or_else(|_| std::path::absolute(dest))
             .map_err(|e| format!("Could not resolve {}: {e}", dest.display()))?;
-        if resolved == path {
+        if resolved == project::database_path(&path).unwrap_or(&path) {
             return Err("Export destination would replace the input project".into());
         }
         shrimply_export_core::ensure_output_is_not_an_asset(&project, dest)?;

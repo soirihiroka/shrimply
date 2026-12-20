@@ -238,7 +238,7 @@ impl Dialog {
         file_path: Option<Box<str>>,
         categories: Vec<InspectorCategory>,
         dirty: bool,
-        #[cfg(not(target_arch = "wasm32"))] workspace: Option<history::SharedWorkspace>,
+        #[cfg(not(target_arch = "wasm32"))] workspace: Option<history::HistoryWorkspace>,
     ) -> Self {
         #[cfg(not(target_arch = "wasm32"))]
         let history = workspace.map(History::new);

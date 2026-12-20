@@ -62,12 +62,17 @@ pub(super) fn prepare_validation_outcome(
     outcome: ProjectValidationOutcome,
     directory: &Path,
 ) -> ProjectValidationOutcome {
-    outcome.map_project(|project| {
-        project.migrate_gaussian_items();
-        project.resolve_media_paths(directory);
-        project.ensure_ids();
-        project.normalize_media_relative_transforms();
-    })
+    outcome.map_project(|project| project.prepare_local(directory))
+}
+
+#[cfg(all(feature = "editor", not(target_arch = "wasm32")))]
+impl Project {
+    pub fn prepare_local(&mut self, directory: &Path) {
+        self.migrate_gaussian_items();
+        self.resolve_media_paths(directory);
+        self.ensure_ids();
+        self.normalize_media_relative_transforms();
+    }
 }
 
 fn repair_tracks_frame_grid<'a, T: TimelineTrack + 'a>(

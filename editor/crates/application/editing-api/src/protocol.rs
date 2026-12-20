@@ -280,7 +280,13 @@ def_structs! { [derive(Clone, Debug, Serialize, Deserialize, JsonSchema), serde(
         /// Case-insensitive substring, matched using the launcher search.
         query: Option<String>,
     }
+    ExportSnapshotRequest {
+        /// A new .shrimp snapshot file. History stays in the database.
+        destination: String,
+    }
     ConnectProjectRequest {
+        /// Fresh .shrimplydb destination when importing a .shrimp snapshot.
+        destination: Option<String>,
         /// Local project path or a shared project target.
         project_path: Option<String>,
         /// Project server URL when joining a shared project.
@@ -423,7 +429,7 @@ def_structs! { [derive(Clone, Debug, Serialize, Deserialize, JsonSchema), serde(
     NameVersionRequest { revision: u64, name: String, description: Option<String> }
     RestoreVersionRequest {
         revision: u64,
-        /// Shared server revision observed before deciding to restore.
+        /// Branch revision observed before deciding to restore.
         expected_head: u64,
         /// Reuse this ID when retrying after an interrupted request.
         operation_id: Option<Uuid>,

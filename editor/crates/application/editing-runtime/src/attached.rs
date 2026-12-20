@@ -147,17 +147,26 @@ pub fn load_snapshot(path: &Path, bridge: Bridge) -> Result<Project, String> {
 pub fn load_saved_snapshot(path: &Path) -> Result<Project, String> {
     match RemoteMedia::open(path)? {
         Some(media) => Ok(Arc::unwrap_or_clone(media.load_version()?.project)),
+        None if project::database_path(path).is_some() => {
+            shrimply_project_service::local::load(path)
+        }
         None => project::load_project_snapshot(path),
     }
 }
 
 pub async fn save_copy(path: &Path, project: &Project) -> Result<(), String> {
     use shrimply_project_service::{blob_digest, file_sync::stage_copy};
+    let source = project::active_project_path();
     let mut project = project.clone();
-    let remote = super::run_blocking("Open project media", || {
-        RemoteMedia::open(&project::active_project_path())
-    })
-    .await?;
+    if project::database_path(&source).is_some() {
+        let path = path.to_owned();
+        return super::run_blocking("Export snapshot", move || {
+            project::save_project_copy(&path, &project)
+        })
+        .await;
+    }
+    let remote =
+        super::run_blocking("Open project media", move || RemoteMedia::open(&source)).await?;
     if let Some(media) = remote {
         project.captured_http_assets.extend(
             media

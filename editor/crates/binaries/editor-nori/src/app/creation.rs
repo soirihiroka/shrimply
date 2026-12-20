@@ -219,7 +219,7 @@ impl App {
                 .path
                 .as_ref()
                 .expect("import source")
-                .with_file_name(format!("{stem}.shrimp"));
+                .with_file_name(format!("{stem}.shrimplydb"));
             self.choose_project_destination(
                 PathAction::ImportProject(Some(request)),
                 "Import Timeline as Shrimply Project",

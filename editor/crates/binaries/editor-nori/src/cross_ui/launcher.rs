@@ -18,7 +18,7 @@ const LOCAL_SOURCE: &str = "local";
 pub struct SavedProperties {
     pub categories: Vec<shrimply_inspector_core::InspectorCategory>,
     #[cfg(not(target_arch = "wasm32"))]
-    pub workspace: Option<shrimply_project_service::SharedWorkspace>,
+    pub workspace: Option<shrimply_project_service::HistoryWorkspace>,
 }
 
 pub struct ProjectFilter<'a> {
@@ -215,7 +215,10 @@ mod native {
     ) -> Result<PathBuf, String> {
         let project = project::creation::NewProject::from_settings(name, canvas_size, fps, tags)?;
         match location {
-            ProjectLocation::Local(path) => project.write(path, true),
+            ProjectLocation::Local(path) => {
+                shrimply_project_service::local::create(&path, &project.into_document())?;
+                Ok(path)
+            }
             ProjectLocation::Remote(server) => {
                 let (workspace, _) = shrimply_project_service::SharedWorkspace::create(
                     &server,
@@ -236,12 +239,17 @@ mod native {
                 let history = client.version().is_ok_and(|v| v.supports_history());
                 return Ok(Self {
                     categories: saved_project_properties(&snapshot.project, path),
-                    workspace: history.then_some(workspace),
+                    workspace: history.then_some(
+                        shrimply_project_service::HistoryWorkspace::Shared(workspace),
+                    ),
                 });
             }
             Ok(Self {
-                categories: saved_project_properties(&project::load_project_snapshot(path)?, path),
-                workspace: None,
+                categories: saved_project_properties(
+                    &shrimply_editing_runtime::attached::load_saved_snapshot(path)?,
+                    path,
+                ),
+                workspace: shrimply_project_service::HistoryWorkspace::open(path)?,
             })
         }
     }
@@ -266,7 +274,7 @@ mod native {
 
     pub fn default_project_filename(name: &str) -> String {
         format!(
-            "{}_{}.shrimp",
+            "{}_{}.shrimplydb",
             project::creation::filename_stem(name),
             local_timestamp()
         )
@@ -293,7 +301,7 @@ mod native {
                 .extension()
                 .is_some_and(|extension| extension.eq_ignore_ascii_case("fcpxmld"));
         if shrimply_project_service::SharedWorkspace::open(path)?.is_some()
-            || path.is_file()
+            || project::database_path(path).unwrap_or(path).is_file()
             || is_fcpxmld
         {
             return Ok(());

@@ -37,11 +37,38 @@ impl ProjectEntry {
         }
         let path = self.path.as_deref().ok_or("Project file is missing")?;
         if !is_project_path(path) {
-            return Err("Only .shrimp project files can be deleted here".into());
+            return Err("Only project files can be deleted here".into());
         }
         acquire_project_lock(path)
             .map_err(|e| format!("Could not acquire the project for deletion: {e:?}"))?;
-        let result = std::fs::remove_file(path).map_err(text);
+        let result = (|| {
+            if shrimply_project_document::project::is_database_file(path) {
+                let prefix = format!(
+                    "{}#",
+                    path.file_name()
+                        .ok_or("Missing project filename")?
+                        .to_string_lossy()
+                );
+                for entry in std::fs::read_dir(path.parent().ok_or("Missing project directory")?)
+                    .map_err(text)?
+                {
+                    let entry = entry.map_err(text)?;
+                    let name = entry.file_name();
+                    if let Some(session) = name
+                        .to_string_lossy()
+                        .strip_suffix(".lock")
+                        .filter(|s| s.starts_with(&prefix))
+                        && shrimply_project_document::project::project_lock_owner(
+                            &path.with_file_name(session),
+                        )?
+                        .is_some()
+                    {
+                        return Err("Close all branches of the project before deleting it".into());
+                    }
+                }
+            }
+            std::fs::remove_file(path).map_err(text)
+        })();
         release_project_lock(path);
         result
     }
@@ -86,7 +113,8 @@ pub fn register_metadata(path: &Path, name: &str, tags: &[String]) -> Result<(),
     {
         return Ok(());
     }
-    shrimply_recent_projects::touch(path, name, tags)
+    let file = shrimply_project_document::project::database_path(path).unwrap_or(path);
+    shrimply_recent_projects::touch(file, name, tags)
 }
 
 #[cfg(not(target_arch = "wasm32"))]

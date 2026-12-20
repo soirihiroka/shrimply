@@ -53,8 +53,42 @@ pub(super) async fn call(
         return Err("revision conflict: project changed; inspect it and retry".into());
     }
     if project_history::handles(&call.name) {
-        if context.remote.is_none() {
-            return Err("Version history requires a shared project".into());
+        if context.remote.is_none() && call.name == "restore_project_version" {
+            let req = decode!(RestoreVersionRequest, call.arguments);
+            let original = content_revision(&context.project.borrow())?;
+            let path = document::active_project_path();
+            let (workspace, mut candidate) = run_blocking("Read local revision", move || {
+                let workspace = shrimply_project_service::HistoryWorkspace::open(&path)?
+                    .ok_or("Missing project history")?;
+                let head = workspace.head()?;
+                if req.expected_head != head {
+                    return Err(format!(
+                        "revision conflict: expected {}, found {head}",
+                        req.expected_head
+                    ));
+                }
+                let candidate = workspace.checkout_revision(req.revision)?;
+                Ok((workspace, candidate))
+            })
+            .await?;
+            let revision = if call.dry_run {
+                req.expected_head
+            } else {
+                candidate.copy_view_state_from(&context.project.borrow());
+                context
+                    .commit(
+                        candidate,
+                        &original,
+                        &format!("Restore r{}", req.revision),
+                        None,
+                        &canceled,
+                    )
+                    .await?;
+                run_blocking("Read restored head", move || workspace.head()).await?
+            };
+            return Ok(
+                json!({"revision":revision,"restored_from":req.revision,"dry_run":call.dry_run}),
+            );
         }
         return project_history::execute(document::active_project_path(), call, canceled).await;
     }

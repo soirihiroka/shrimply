@@ -830,7 +830,10 @@ pub(crate) async fn commit_candidate(
         document::commit_edit_checked(&published.0, label)?;
         return Ok(published);
     }
-    if operation_id.is_some() && !cfg!(target_os = "android") {
+    if operation_id.is_some()
+        && !cfg!(target_os = "android")
+        && document::database_path(&document::active_project_path()).is_none()
+    {
         document::commit_edit_checked(&candidate, label)?;
     } else {
         document::commit_edit_saved(&candidate, label)?;
@@ -992,9 +995,17 @@ fn serve_until(path: &Path, stop: &AtomicBool, ready: impl FnOnce()) -> Result<(
         document::activate_remote_project(path, &project);
         (Some(remote), project)
     } else {
-        let prepared = document::prepare_project(path)
-            .map_err(|error| format!("could not acquire project: {error:?}"))?;
-        (None, document::activate_project(prepared))
+        if document::database_path(path).is_none() {
+            return Err(
+                "Open the .shrimp snapshot and choose a .shrimplydb destination before editing."
+                    .into(),
+            );
+        }
+        document::acquire_project_lock(path)
+            .map_err(|e| format!("Could not acquire local project: {e:?}"))?;
+        let project = shrimply_project_service::local::activate(path)
+            .inspect_err(|_| document::release_project_lock(path))?;
+        (None, project)
     };
     let result = (|| {
         let preferences = preferences::open_with_defaults();

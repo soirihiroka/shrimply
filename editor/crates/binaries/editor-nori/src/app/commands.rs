@@ -1064,7 +1064,7 @@ impl App {
         let title = match action {
             PathAction::New(_) => "Create Project",
             PathAction::Open => "Open project file",
-            PathAction::SaveAs => "Save project copy",
+            PathAction::SaveAs => "Export Project Snapshot",
             PathAction::ImportBin | PathAction::ImportTrack => "Import media file",
             _ => unreachable!("opens through its own dialog"),
         };
@@ -1090,11 +1090,16 @@ impl App {
         title: &str,
         path: &Path,
     ) {
+        let extension = if matches!(action, PathAction::SaveAs) {
+            "shrimp"
+        } else {
+            shrimply_project_document::project::DATABASE_EXTENSION
+        };
         self.choose_file(
             action,
             nori_sys::FileDialog::new()
                 .set_title(title)
-                .add_filter("Shrimply", &["shrimp"]),
+                .add_filter("Shrimply", &[extension]),
             nori_sys::Selection::Save,
             Some(path),
         );
@@ -1169,7 +1174,18 @@ impl App {
         };
         // A native overwrite prompt covers only the exact path it returned.
         let destination = match action {
-            PathAction::New(_) | PathAction::SaveAs | PathAction::ImportProject(_) => {
+            PathAction::New(_) | PathAction::ImportProject(_) => {
+                let destination =
+                    path.with_extension(shrimply_project_document::project::DATABASE_EXTENSION);
+                if destination.try_exists().map_err(|e| e.to_string())? {
+                    return Err(
+                        "Choose a new .shrimplydb file. Existing projects cannot be overwritten."
+                            .into(),
+                    );
+                }
+                destination
+            }
+            PathAction::SaveAs => {
                 shrimply_project_document::project::with_project_extension(path.clone())
             }
             PathAction::ShortcutFile(shortcuts::FileAction::Export) => {

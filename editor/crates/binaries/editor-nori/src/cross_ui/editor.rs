@@ -93,8 +93,8 @@ pub fn connect_audio(
 
 impl EditorSession {
     #[cfg(not(target_arch = "wasm32"))]
-    pub fn history_workspace(&self) -> Option<super::history::SharedWorkspace> {
-        super::history::SharedWorkspace::open(&project::active_project_path())
+    pub fn history_workspace(&self) -> Option<super::history::HistoryWorkspace> {
+        super::history::HistoryWorkspace::open(&project::active_project_path())
             .ok()
             .flatten()
             .filter(|_| self.history_supported)
@@ -444,43 +444,6 @@ impl EditorSession {
             flush,
         }))
     }
-
-    #[cfg(not(target_arch = "wasm32"))]
-    pub fn finish_save_as(
-        &self,
-        path: PathBuf,
-        candidate: Option<Box<Project>>,
-    ) -> Result<(), String> {
-        #[cfg(target_os = "android")]
-        let _ = (path, candidate);
-        #[cfg(not(target_os = "android"))]
-        if let Some(candidate) = candidate {
-            let candidate = *candidate;
-            let editing = attached::Editor::new(
-                &path,
-                self.project.clone(),
-                self.player_state.clone(),
-                self.selection_state.clone(),
-                &[],
-            )?;
-            project::shutdown_history()?;
-            attached::activate(&path, &candidate);
-            let (name, tags) = (candidate.name.clone(), candidate.tags.clone());
-            *self.project.borrow_mut() = candidate;
-            self.editing.replace(Some(editing));
-            player_state::set_collaborators(&self.player_state, Vec::new());
-            register_project_async(path, name, tags);
-            player_state::refresh_project(
-                &self.player_state,
-                player_state::ProjectChange {
-                    inspector: true,
-                    audio_waveforms: true,
-                    ..Default::default()
-                },
-            );
-        }
-        Ok(())
-    }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -585,7 +548,8 @@ mod native {
     ];
 
     pub fn project_extensions() -> Vec<&'static str> {
-        std::iter::once("shrimp")
+        [project::DATABASE_EXTENSION, "shrimp"]
+            .into_iter()
             .chain(IMPORT_EXTENSIONS.iter().map(|&(ext, _)| ext))
             .collect()
     }
@@ -645,6 +609,7 @@ mod native {
     }
 
     enum SaveKind {
+        Snapshot,
         Repair,
         Import(Vec<String>),
     }
@@ -663,6 +628,7 @@ mod native {
 
     enum Pending {
         Load(Result<Option<ProjectValidationOutcome>, OpenError>),
+        Snapshot(Result<ProjectValidationOutcome, String>),
         Import {
             kind: ImportKind,
             result: Result<(ProjectValidationOutcome, Vec<String>), String>,
@@ -811,6 +777,19 @@ mod native {
 
         fn prepare_destination(&mut self, mut request: SaveRequest) -> LoadEvent {
             let event = match &request.save_kind {
+                SaveKind::Snapshot => LoadEvent::ChooseDestination {
+                    title: "Import Snapshot as New Project",
+                    suggested_name: match shrimply_project_service::local::suggest_destination(
+                        &self.path,
+                    ) {
+                        Ok(file) => file,
+                        Err(body) => return self.fail("Could not import snapshot", body),
+                    }
+                    .file_name()
+                    .expect("snapshot filename")
+                    .to_string_lossy()
+                    .into_owned(),
+                },
                 SaveKind::Repair => LoadEvent::ChooseDestination {
                     title: "Save Fixed Project",
                     suggested_name: fixed_project_filename(&self.path),
@@ -850,7 +829,7 @@ mod native {
                 error_heading,
                 save_kind,
             } = request;
-            let destination = project::with_project_extension(destination);
+            let destination = destination.with_extension(project::DATABASE_EXTENSION);
             let cancellation = self.cancellation.clone();
             self.start_worker(move || {
                 let result = match &save_kind {
@@ -858,8 +837,11 @@ mod native {
                         &destination,
                         project,
                         cancellation,
+                        shrimply_project_service::local::create,
                     ),
-                    SaveKind::Repair => project::create_project_file(&destination, &project),
+                    SaveKind::Repair | SaveKind::Snapshot => {
+                        shrimply_project_service::local::create(&destination, &project)
+                    }
                 }
                 .map(|()| destination);
                 Pending::Save {
@@ -916,6 +898,15 @@ mod native {
             };
             Some(match result {
                 Pending::Load(result) => self.finish_native_load(result),
+                Pending::Snapshot(Ok(ProjectValidationOutcome::Valid(project))) => self
+                    .prepare_destination(SaveRequest {
+                        project,
+                        error_heading: "Could not import snapshot",
+                        save_kind: SaveKind::Snapshot,
+                    }),
+                Pending::Snapshot(result) => {
+                    self.finish_native_load(result.map(Some).map_err(OpenError::Failed))
+                }
                 Pending::Import { kind, result } => self.finish_import(kind, result),
                 Pending::Save {
                     result,
@@ -951,29 +942,26 @@ mod native {
         }
 
         fn start_native_load(&mut self, action: Option<MatchVersion>) -> LoadEvent {
-            let path = self.path.clone();
+            let path = match shrimply_project_service::local::session_path(&self.path) {
+                Ok(path) => path,
+                Err(body) => return self.fail("Could not open project", body),
+            };
+            self.path = path.clone();
             let forced = self.forced_versions.clone();
             #[cfg(target_os = "android")]
             let owner = self.owner.clone();
             self.start_worker(move || {
-                let result = match attached::open(
+                if project::is_snapshot_path(&path) && path.is_file() {
+                    return Pending::Snapshot(project::read_project_for_editor(&path));
+                }
+                let result = attached::open(
                     &path,
                     &forced,
                     action,
                     #[cfg(target_os = "android")]
                     &owner,
-                ) {
-                    Ok(project) => Ok(project.map(ProjectValidationOutcome::Valid)),
-                    Err(error @ OpenError::Failed(_)) => {
-                        match project::read_project_for_editor(&path) {
-                            Ok(outcome @ ProjectValidationOutcome::FrameGridRepair(_)) => {
-                                Ok(Some(outcome))
-                            }
-                            _ => Err(error),
-                        }
-                    }
-                    Err(error) => Err(error),
-                };
+                )
+                .map(|project| project.map(ProjectValidationOutcome::Valid));
                 Pending::Load(result)
             });
             LoadEvent::Progress(PROJECT_READING)
@@ -1075,7 +1063,7 @@ mod native {
                         self.state = State::WaitingForWarnings(path);
                         LoadEvent::ImportWarnings(warnings)
                     }
-                    SaveKind::Repair | SaveKind::Import(_) => {
+                    SaveKind::Snapshot | SaveKind::Repair | SaveKind::Import(_) => {
                         self.path = path;
                         self.start_native_load(None)
                     }
@@ -1109,7 +1097,7 @@ mod native {
             .map(|name| name.to_string_lossy())
             .unwrap_or_else(|| "project".into());
         format!(
-            "{stem}_{}-fix.shrimp",
+            "{stem}_{}-fix.shrimplydb",
             crate::cross_ui::launcher::local_timestamp()
         )
     }

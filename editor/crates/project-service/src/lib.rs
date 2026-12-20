@@ -7,9 +7,15 @@ mod client;
 pub mod discovery;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod file_sync;
+#[cfg(not(target_arch = "wasm32"))]
+mod history;
 pub mod live;
 #[cfg(not(target_arch = "wasm32"))]
+pub mod local;
+#[cfg(not(target_arch = "wasm32"))]
 mod workspace;
+#[cfg(not(target_arch = "wasm32"))]
+pub use history::HistoryWorkspace;
 
 pub use shrimply_project_protocol::ProjectTarget;
 

@@ -40,18 +40,11 @@ impl ProjectLink {
         })
     }
 
-    pub fn branch(&self, branch: &crate::Branch) -> Result<Self, String> {
-        let mut link = self.clone();
-        link.target.branch_id = Uuid::parse_str(&branch.id).map_err(text)?;
-        link.target.fork = branch.fork;
-        Ok(link)
-    }
-
     pub fn checkout(&self, revision: u64) -> Self {
-        let mut link = self.clone();
-        link.target.branch_id = Uuid::new_v4();
-        link.target.fork = Some(revision);
-        link
+        Self {
+            server: self.server.clone(),
+            target: crate::history::checkout(self.target, revision),
+        }
     }
 
     pub fn default_branch(&self) -> Result<Self, String> {
@@ -63,12 +56,15 @@ impl ProjectLink {
             }
             Err(error) => return Err(text(error)),
         };
-        self.branch(
-            list.branches
-                .iter()
-                .find(|b| b.is_default)
-                .ok_or("Missing default branch")?,
-        )
+        let branch = list
+            .branches
+            .iter()
+            .find(|b| b.is_default)
+            .ok_or("Missing default branch")?;
+        Ok(Self {
+            server: self.server.clone(),
+            target: crate::history::branch(self.target, branch)?,
+        })
     }
 
     pub fn session_path(&self) -> PathBuf {
@@ -122,7 +118,8 @@ pub fn project_argument(argument: &OsStr) -> Result<PathBuf, String> {
         }
         .session_path());
     }
-    std::path::absolute(argument).map_err(text)
+    let path = std::path::absolute(argument).map_err(text)?;
+    crate::local::session_path(&path)
 }
 
 #[derive(Clone)]

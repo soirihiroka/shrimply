@@ -258,15 +258,7 @@ pub enum Event {
     #[cfg(not(target_arch = "wasm32"))]
     BranchResolved(Result<shrimply_editing_runtime::attached::BranchResolution, String>),
     #[cfg(not(target_arch = "wasm32"))]
-    SaveAsFinished(
-        Result<
-            (
-                PathBuf,
-                Option<Box<shrimply_project_document::project::Project>>,
-            ),
-            String,
-        >,
-    ),
+    SaveAsFinished(Result<(), String>),
     #[cfg(not(target_arch = "wasm32"))]
     MediaDownloaded(Result<(), String>),
     #[cfg(not(target_arch = "wasm32"))]
@@ -1260,7 +1252,8 @@ pub fn run(
             Screen::Loading(Box::new(Loading {
                 loader: ProjectLoader::new(project.clone()),
                 status: String::new(),
-                filename: project
+                filename: shrimply_project_document::project::database_path(project)
+                    .unwrap_or(project)
                     .file_name()
                     .unwrap_or(project.as_os_str())
                     .to_string_lossy()
@@ -1968,27 +1961,10 @@ impl App {
         else {
             return self.run_pending(Self::save_project);
         };
-        self.begin_file_op("Saving project copy…", async move {
+        self.begin_file_op("Exporting project snapshot…", async move {
             let result = async {
                 nori_signals::run_blocking(move || flush.wait()).await?;
-                shrimply_editing_runtime::attached::save_copy(&path, &source).await?;
-                nori_signals::run_blocking(move || {
-                    #[cfg(target_os = "android")]
-                    {
-                        shrimply_project_service::catalog::register(&path, &source)?;
-                        Ok((path, None))
-                    }
-                    #[cfg(not(target_os = "android"))]
-                    {
-                        let mut candidate =
-                            shrimply_editing_runtime::attached::open(&path, &[], None)
-                                .map_err(|error| error.to_string())?
-                                .expect("opening a new copy cannot relaunch the editor");
-                        candidate.copy_view_state_from(&source);
-                        Ok((path, Some(Box::new(candidate))))
-                    }
-                })
-                .await
+                shrimply_editing_runtime::attached::save_copy(&path, &source).await
             }
             .await;
             Event::SaveAsFinished(result)
@@ -2730,12 +2706,7 @@ impl ApplicationHandler<Event> for App {
             #[cfg(not(target_arch = "wasm32"))]
             Event::SaveAsFinished(result) => {
                 self.finish_file_op();
-                let res = result.and_then(|(path, candidate)| {
-                    self.active_editor()?
-                        .session
-                        .finish_save_as(path, candidate)
-                });
-                self.save_result(res);
+                self.save_result(result);
             }
             #[cfg(not(target_arch = "wasm32"))]
             Event::MediaRelinked(revision, result) => {

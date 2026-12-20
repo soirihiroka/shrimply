@@ -87,7 +87,7 @@ impl App {
     pub(super) fn open_revision(
         &mut self,
         event_loop: &ActiveEventLoop,
-        workspace: crate::cross_ui::history::SharedWorkspace,
+        workspace: crate::cross_ui::history::HistoryWorkspace,
         id: u64,
     ) -> Result<(), String> {
         if cfg!(target_os = "android") {

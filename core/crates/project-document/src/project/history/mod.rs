@@ -16,7 +16,7 @@ mod view;
 
 pub use status::{CommitStatus, connect_commit_status, poll as poll_commit_status};
 #[cfg(not(target_arch = "wasm32"))]
-pub use storage::{create_new_project_file, create_project_file};
+pub use storage::{create_new_project_file, create_project_file, project_for_storage};
 
 #[cfg(target_os = "android")]
 pub static DOCUMENT_PUBLISHER: std::sync::OnceLock<fn(&Path) -> Result<(), String>> =

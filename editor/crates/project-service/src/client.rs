@@ -526,60 +526,15 @@ impl ProjectClient {
         rpc!(self, list_branches, project_id(id))
     }
 
-    pub fn update_branch(
-        &self,
-        id: Uuid,
-        branch: String,
-        name: Option<String>,
-        make_default: bool,
-    ) -> Result<(), RequestError> {
-        rpc!(unit self,update_branch,rpc::BranchUpdate{project:id.to_string(),branch,name,make_default})
+    pub(crate) fn update_branch(&self, request: rpc::BranchUpdate) -> Result<(), RequestError> {
+        rpc!(unit self,update_branch,request)
     }
 
-    pub fn revisions(
+    pub(crate) fn list_revisions(
         &self,
-        id: ProjectTarget,
-        grouped: bool,
-        after_depth: Option<u64>,
-        before: Option<u64>,
-        limit: u32,
+        request: rpc::RevisionListRequest,
     ) -> Result<rpc::RevisionList, RequestError> {
-        rpc!(
-            self,
-            list_revisions,
-            rpc::RevisionListRequest {
-                project: id.to_string(),
-                before,
-                grouped,
-                graph: false,
-                after_depth,
-                limit
-            }
-        )
-    }
-
-    pub fn history_graph(
-        &self,
-        target: ProjectTarget,
-        before: Option<u64>,
-    ) -> Result<rpc::RevisionList, RequestError> {
-        let page = rpc!(
-            self,
-            list_revisions,
-            rpc::RevisionListRequest {
-                project: target.to_string(),
-                before,
-                graph: true,
-                limit: 60,
-                ..Default::default()
-            }
-        )?;
-        if before.is_none() && page.branches.is_empty() {
-            return Err(RequestError::InvalidProject(
-                "Update the project server to view the history graph.".into(),
-            ));
-        }
-        Ok(page)
+        rpc!(self, list_revisions, request)
     }
 
     pub fn revision(&self, id: Uuid, revision: u64) -> Result<ProjectVersion, RequestError> {

@@ -1,12 +1,6 @@
-#[cfg(not(target_arch = "wasm32"))]
-use std::path::PathBuf;
-
 use panko_core::Fraction;
 
 use super::{AudioTrack, CanvasSize, CaptionTrack, Project, VisualTrack, normalize_tags};
-
-#[cfg(not(target_arch = "wasm32"))]
-use super::{history, with_project_extension};
 
 pub struct NewProject(Project);
 
@@ -31,28 +25,6 @@ impl NewProject {
 
     pub fn into_document(self) -> Project {
         self.0
-    }
-
-    #[cfg(not(target_arch = "wasm32"))]
-    pub fn write(self, path: PathBuf, replace: bool) -> Result<PathBuf, String> {
-        let path = with_project_extension(path);
-        if let Some(parent) = path
-            .parent()
-            .filter(|parent| !parent.as_os_str().is_empty())
-        {
-            std::fs::create_dir_all(parent).map_err(|error| {
-                format!(
-                    "could not create project directory {}: {error}",
-                    parent.display()
-                )
-            })?;
-        }
-        if replace {
-            history::create_project_file(&path, &self.0)?;
-        } else {
-            history::create_new_project_file(&path, &self.0)?;
-        }
-        Ok(path)
     }
 }
 
