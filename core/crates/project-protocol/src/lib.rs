@@ -1,5 +1,9 @@
 #[cfg(not(target_arch = "wasm32"))]
 pub mod grpc;
+#[cfg(all(feature = "history", not(target_arch = "wasm32")))]
+pub mod history;
+#[cfg(all(feature = "history", not(target_arch = "wasm32")))]
+mod lineage;
 pub mod live;
 pub use live::{
     LivePlaybackClaim, LivePlaybackOwner, LiveRecordingClip, LiveRecordingRequest,

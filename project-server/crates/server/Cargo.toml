@@ -18,7 +18,7 @@ serde-value.workspace = true
 serde_json.workspace = true
 shrimply-media-info.workspace = true
 shrimply-project-document.workspace = true
-shrimply-project-protocol.workspace = true
+shrimply-project-protocol = { workspace = true, features = ["history"] }
 shrimply-project-types.workspace = true
 shrimply-rpc = { workspace = true, features = ["db"] }
 shrimply-resource-pipeline.workspace = true
@@ -37,6 +37,3 @@ nix = { version = "0.32", features = ["fs"] }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem"] }
-
-[lints.rust]
-unexpected_cfgs = { level = "warn", check-cfg = ['cfg(verus_keep_ghost)'] }

@@ -54,26 +54,6 @@ type Outgoing<T> = Pin<Box<dyn Stream<Item = Result<T, Status>> + Send>>;
 type Reply<T> = Result<Response<T>, Status>;
 const UPLOAD_IDLE_TIMEOUT: Duration = Duration::from_secs(30);
 
-impl From<Failure> for Status {
-    fn from(error: Failure) -> Self {
-        match error {
-            Failure::BadRequest(message) => Status::invalid_argument(message),
-            Failure::Conflict(revision) => {
-                let mut status = Status::aborted("project revision conflict");
-                status
-                    .metadata_mut()
-                    .insert(REVISION_METADATA, revision.into());
-                status
-            }
-            Failure::Missing => Status::not_found("project or resource not found"),
-            Failure::Storage(error) => {
-                eprintln!("Project server storage error: {error}");
-                Status::internal("project storage error")
-            }
-        }
-    }
-}
-
 struct Upload {
     project: Uuid,
     digest: String,

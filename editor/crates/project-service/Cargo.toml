@@ -4,7 +4,7 @@ version.workspace = true
 edition = "2024"
 
 [dependencies]
-shrimply-project-protocol.workspace = true
+shrimply-project-protocol = { workspace = true, features = ["history"] }
 shrimply-project-types.workspace = true
 shrimply-project-document.workspace = true
 serde = { workspace = true, features = ["derive", "rc"] }
@@ -26,7 +26,7 @@ shrimply-editing-api.workspace = true
 shrimply-media-info.workspace = true
 shrimply-path-core.workspace = true
 shrimply-preferences-core.workspace = true
-shrimply-rpc.workspace = true
+shrimply-rpc = { workspace = true, features = ["db"] }
 shrimply-recent-projects.workspace = true
 tracing.workspace = true
 shrimply-resource-pipeline.workspace = true

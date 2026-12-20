@@ -4,7 +4,7 @@ on:
   push:
     branches: [dev, main]
     paths: &proof
-      - project-server/crates/server/src/lineage.rs
+      - core/crates/project-protocol/src/lineage.rs
       - .github/workflows/verify-history.yml
   pull_request:
     paths: *proof

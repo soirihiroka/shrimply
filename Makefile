@@ -556,4 +556,4 @@ build release fmt fmt-check lint test clean macos-release windows-package nori-c
 .PHONY: project-server-verify
 VERUS ?= verus
 project-server-verify:
-	$(VERUS) --crate-type=lib --edition=2021 project-server/crates/server/src/lineage.rs
+	$(VERUS) --crate-type=lib --edition=2021 core/crates/project-protocol/src/lineage.rs

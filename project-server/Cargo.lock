@@ -4052,9 +4052,11 @@ name = "shrimply-project-protocol"
 version = "0.2.1"
 dependencies = [
  "serde",
+ "serde-value",
  "shrimply-project-types",
  "shrimply-resource-pipeline",
  "shrimply-rpc",
+ "tonic",
  "uuid",
 ]
 

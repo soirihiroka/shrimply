@@ -55,7 +55,7 @@ changes on one branch through the existing field preconditions in
 ## Verification
 
 The standalone target `make project-server-verify VERUS=/path/to/verus` checks
-the production functions in `crates/server/src/lineage.rs`. It uses the
+the production functions in `core/crates/project-protocol/src/lineage.rs`. It uses the
 [Verus executable specifications](https://verus-lang.github.io/verus/guide/exec_attr.html)
 approach discussed in [Anthropic’s verification study](https://www.anthropic.com/research/formal-verification).
 The normal build needs no Verus installation. The isolated workflow pins the

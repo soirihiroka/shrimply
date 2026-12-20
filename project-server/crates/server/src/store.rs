@@ -1,12 +1,13 @@
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
-    fmt::Display,
     path::Path,
     sync::Arc,
     time::{Duration, Instant},
 };
 
-use crate::lineage::{self, Publication};
+pub(super) use crate::history::{
+    Document, Failure, has_project_column, query_one, query_optional, write_tx,
+};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde::{Deserialize, Serialize};
 use serde_value::Value;
@@ -19,7 +20,7 @@ use shrimply_project_protocol::{
     PublishRequest, SyncResponse, blob_digest, valid_digest,
 };
 use shrimply_rpc::{db, decode, project as rpc};
-use turso::{Connection, Database, IntoParams, Row};
+use turso::{Connection, Database, Row};
 use uuid::Uuid;
 
 use crate::{
@@ -31,8 +32,6 @@ const LEGACY_HEADER: &[u8] = b"SHRIMP\0\x01\x07\0\0\0";
 const PRESENCE_TTL: Duration = Duration::from_secs(5);
 const HTTP_CAPTURE_LEASE_SECONDS: i64 = 90;
 pub(super) const DB_BUSY_TIMEOUT: Duration = db::DEFAULT_BUSY_TIMEOUT;
-
-pub(super) type Document = BTreeMap<String, Value>;
 
 #[derive(Clone, Deserialize, Serialize)]
 pub(super) struct Presence {
@@ -50,65 +49,6 @@ struct PlayingLiveClip {
     clip: LivePlaybackClaim,
     #[serde(skip, default = "Instant::now")]
     started: Instant,
-}
-
-#[derive(Debug)]
-pub(super) enum Failure {
-    BadRequest(String),
-    Conflict(u64),
-    Storage(String),
-    Missing,
-}
-
-impl Failure {
-    pub(super) fn storage(error: impl Display) -> Self {
-        Self::Storage(error.to_string())
-    }
-
-    pub(super) fn bad_request(error: impl Display) -> Self {
-        Self::BadRequest(error.to_string())
-    }
-}
-
-impl From<turso::Error> for Failure {
-    fn from(error: turso::Error) -> Self {
-        Self::storage(error)
-    }
-}
-
-pub(super) async fn write_tx<T>(
-    conn: &mut Connection,
-    f: impl AsyncFnOnce(&Connection) -> Result<T, Failure>,
-) -> Result<T, Failure> {
-    db::write_tx(conn, Failure::from, f).await
-}
-
-pub(super) async fn query_optional(
-    conn: &Connection,
-    sql: &str,
-    params: impl IntoParams,
-) -> Result<Option<Row>, Failure> {
-    Ok(db::query_optional(conn, sql, params).await?)
-}
-
-pub(super) async fn query_one(
-    db: &Connection,
-    sql: &str,
-    params: impl IntoParams,
-) -> Result<Row, Failure> {
-    query_optional(db, sql, params)
-        .await?
-        .ok_or_else(|| Failure::storage(turso::Error::QueryReturnedNoRows))
-}
-
-pub(super) async fn has_project_column(db: &Connection, column: &str) -> Result<bool, Failure> {
-    Ok(query_one(
-        db,
-        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('projects') WHERE name = ?1)",
-        [column],
-    )
-    .await?
-    .get(0)?)
 }
 
 const PATCH_CACHE_BYTES: usize = 1024 * 1024;
@@ -500,27 +440,7 @@ impl Store {
         };
         let key = id.to_string();
         let name = project_name(&document);
-        let created = write_tx(&mut self.connection, async |tx| {
-            let created = tx
-                .execute(
-                    "INSERT INTO projects (id, revision, name, opened_at,default_branch) VALUES (?1, 0, ?2, unixepoch(),?1) ON CONFLICT(id) DO NOTHING",
-                    (key.as_str(), name),
-                )
-                .await?;
-            if created == 0 {
-                return Ok(false);
-            }
-            objects.write(tx, &key).await?;
-            tx.execute(
-                "INSERT INTO project_branches(id, project, head, name) VALUES (?1, ?1, 0, 'Main')",
-                [key.as_str()],
-            ).await?;
-            history::record(tx, &key, &key, history::Record {
-                revision: 0, parent: None, depth: 1, root, label: "Create project",
-            }).await?;
-            Ok(true)
-        })
-        .await?;
+        let created = history::create(&mut self.connection, key, name, root, objects).await?;
         if !created {
             return Err(Failure::Conflict(self.session(id.into()).await?.revision));
         }
@@ -1012,102 +932,23 @@ impl Store {
         } = request.project;
         let name = project_name(&document);
         let next = write_tx(&mut self.connection, async |tx| {
-            let (head, mut branch_name) = history::head(tx, target).await?;
-            let row = query_one(
+            let (revision, branch_name) = history::append(
                 tx,
-                "SELECT p.revision, r.depth FROM projects p
-                 JOIN project_revisions r ON p.id=r.project WHERE p.id=?1 AND r.revision=?2",
-                (key.as_str(), history::sql_revision(head)?),
+                target,
+                history::Edit {
+                    receipt,
+                    base_revision: request.base_revision,
+                    changed,
+                    root,
+                    objects,
+                    label: &request.label,
+                    name,
+                },
             )
             .await?;
-            let revision = match lineage::publication(
-                receipt,
-                head,
-                request.base_revision,
-                row.get(0)?,
-                row.get(1)?,
-                changed,
-            ) {
-                Publication::Conflict => return Err(Failure::Conflict(head)),
-                Publication::Exhausted => {
-                    return Err(Failure::storage("project revision exhausted"));
-                }
-                Publication::Existing(r) if receipt.is_some() => return Ok((r, branch_name)),
-                Publication::Existing(r) => r,
-                Publication::Append {
-                    parent,
-                    revision,
-                    depth,
-                } => {
-                    let next = history::sql_revision(revision)?;
-                    if branch_name.is_none() {
-                        let mut name = format!("Fork of r{parent}");
-                        let mut suffix = 1;
-                        while query_optional(
-                            tx,
-                            "SELECT 1 FROM project_branches WHERE project=?1 AND name=?2",
-                            (key.as_str(), name.as_str()),
-                        )
-                        .await?
-                        .is_some()
-                        {
-                            suffix += 1;
-                            name = format!("Fork of r{parent} ({suffix})");
-                        }
-                        tx.execute(
-                            "INSERT INTO project_branches (id, project, name, head, fork)
-                             VALUES (?1, ?2, ?3, ?4, ?4)",
-                            (
-                                branch.as_str(),
-                                key.as_str(),
-                                name.as_str(),
-                                history::sql_revision(parent)?,
-                            ),
-                        )
-                        .await?;
-                        branch_name = Some(name);
-                    }
-                    if let Some(objects) = objects {
-                        objects.write(tx, &key).await?;
-                    }
-                    history::record(
-                        tx,
-                        &key,
-                        &branch,
-                        history::Record {
-                            revision: next,
-                            parent: Some(history::sql_revision(parent)?),
-                            depth: history::sql_revision(depth)?,
-                            root,
-                            label: &request.label,
-                        },
-                    )
-                    .await?;
-                    if tx
-                        .execute(
-                            "UPDATE project_branches SET head=?1, project_name=?2
-                         WHERE project=?3 AND id=?4 AND head=?5",
-                            (
-                                next,
-                                name,
-                                key.as_str(),
-                                branch.as_str(),
-                                history::sql_revision(parent)?,
-                            ),
-                        )
-                        .await?
-                        != 1
-                    {
-                        return Err(Failure::Conflict(head));
-                    }
-                    tx.execute(
-                        "UPDATE projects SET revision=?1 WHERE id=?2",
-                        (next, key.as_str()),
-                    )
-                    .await?;
-                    revision
-                }
-            };
+            if receipt.is_some() {
+                return Ok((revision, branch_name));
+            }
             tx.execute(
                 "INSERT INTO operation_receipts(project, operation, request, revision, branch)
                  VALUES (?1, ?2, ?3, ?4, ?5)",
@@ -1151,47 +992,9 @@ impl Store {
         branch: Uuid,
         req: rpc::BranchUpdate,
     ) -> Result<(), Failure> {
-        let id = branch;
-        let (project, branch) = (project.to_string(), branch.to_string());
-        write_tx(&mut self.connection, async |tx| {
-            query_optional(
-                tx,
-                "SELECT 1 FROM project_branches WHERE project=?1 AND id=?2",
-                (project.as_str(), branch.as_str()),
-            )
-            .await?
-            .ok_or(Failure::Missing)?;
-            if let Some(name) = req.name.as_ref() {
-                let name =
-                    shrimply_project_protocol::version_name(name).map_err(Failure::bad_request)?;
-                if query_optional(
-                    tx,
-                    "SELECT 1 FROM project_branches WHERE project=?1 AND name=?2 AND id<>?3",
-                    (project.as_str(), name, branch.as_str()),
-                )
-                .await?
-                .is_some()
-                {
-                    return Err(Failure::bad_request("branch name already in use"));
-                }
-                tx.execute(
-                    "UPDATE project_branches SET name=?1 WHERE id=?2",
-                    (name, branch.as_str()),
-                )
-                .await?;
-            }
-            if req.make_default {
-                tx.execute(
-                    "UPDATE projects SET default_branch=?1 WHERE id=?2",
-                    (branch.as_str(), project.as_str()),
-                )
-                .await?;
-            }
-            Ok(())
-        })
-        .await?;
+        history::update_branch(&mut self.connection, project, branch, &req).await?;
         if let Some(name) = req.name
-            && let Some(session) = self.sessions.get_mut(&id)
+            && let Some(session) = self.sessions.get_mut(&branch)
         {
             session.branch_name = Some(name.trim().to_owned());
         }
