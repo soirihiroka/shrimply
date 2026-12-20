@@ -501,9 +501,11 @@ catalog_mods! {
     }
 
     pub mod zoom_blur {
-        pub struct ZoomBlurModifier("Zoom blur") {
+        #[serde(default)]
+        pub struct ZoomBlurModifier("Zoom blur", ["color split", "RGB split", "chromatic aberration"]) {
             vec2 center = panko::Vec2::splat(0.5) => ("Center", R::UNIT_X, false),
             scalar strength = 0.2 => ("Strength", R::SIGNED_UNIT),
+            scalar color_split = 0.0 => ("Color split", R::UNIT),
             int samples = 16.0 => ("Samples", R::int_range(2.0, 128.0, "")),
         }
         center_preview!(ZoomBlurModifier);

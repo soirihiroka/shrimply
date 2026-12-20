@@ -384,6 +384,7 @@ pub fn raster_plan(
                 shrimply_render_core::ZoomBlurParams {
                     center: transition.iris_center,
                     strength,
+                    color_split: 0.0,
                     samples: 16,
                 },
             )));

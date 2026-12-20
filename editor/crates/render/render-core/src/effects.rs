@@ -685,14 +685,14 @@ impl PixelEffect {
                 ),
             ]
         };
-        let sampled_blur = |k, c: panko::Vec2, amt, samples| {
+        let sampled_blur = |k, c: panko::Vec2, amounts: &[f32], samples| {
             one(
                 k,
                 iwh_l(),
                 [(
                     "params",
                     pack(|b| {
-                        b.f32s(&[c.x, c.y, amt]).u32(samples);
+                        b.f32s(&[c.x, c.y]).f32s(amounts).u32(samples);
                     }),
                 )],
             )
@@ -1007,8 +1007,13 @@ impl PixelEffect {
                 iwh_l(),
                 [("radius", vu(radius)), ("angle", vf(angle))],
             ),
-            Self::ZoomBlur(p) => sampled_blur("zoom_blur", p.center, p.strength, p.samples),
-            Self::RadialBlur(p) => sampled_blur("radial_blur", p.center, p.angle, p.samples),
+            Self::ZoomBlur(p) => sampled_blur(
+                "zoom_blur",
+                p.center,
+                &[p.strength, p.color_split],
+                p.samples,
+            ),
+            Self::RadialBlur(p) => sampled_blur("radial_blur", p.center, &[p.angle], p.samples),
             Self::Sharpen { amount, radius } => {
                 let mut passes = blur_pair(Input, Output, Scratch, radius);
                 passes.push(pass(

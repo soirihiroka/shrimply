@@ -348,7 +348,12 @@ kuwahara_vertical(uint3 id : SV_DispatchThreadID, StructuredBuffer<uint> input,
           scale = params.strength * fraction;
     Color c = sample_premultiplied(input, width, height, x + (cx - x) * scale,
                                    y + (cy - y) * scale);
-    sum += float4(c.r, c.g, c.b, c.a);
+    // Split the streak into equal RGB thirds, sharing boundary samples so
+    // each channel keeps the same total weight for any sample count.
+    float red = clamp(float(count) - 3.0f * float(sample), 0.0f, 3.0f);
+    float blue = clamp(float(count) - 3.0f * float(count - 1u - sample), 0.0f, 3.0f);
+    float3 weights = lerp(float3(1.0f), float3(red, 3.0f - red - blue, blue), params.color_split);
+    sum += float4(color_rgb(c) * weights, c.a);
   }
   float alpha = sum.w / float(count), divisor = max(sum.w, 0.00001f);
   output[i] = color_to_rgba(

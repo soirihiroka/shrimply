@@ -187,6 +187,7 @@ pub fn pixel_effect(
         E::ZoomBlur(m) => PixelEffect::ZoomBlur(ZoomBlurParams {
             center: e.v01(&m.center),
             strength: e.sc(&m.strength, -1.0, 1.0),
+            color_split: e.s01(&m.color_split),
             samples: e.u(&m.samples, 1.0, 128.0),
         }),
         E::RadialBlur(m) => PixelEffect::RadialBlur(RadialBlurParams {
