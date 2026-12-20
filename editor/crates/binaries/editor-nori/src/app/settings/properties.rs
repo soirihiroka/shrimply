@@ -331,6 +331,12 @@ impl Dialog {
 
     pub(super) fn property_page(&mut self, key: &'static str) {
         let panel = self.panel.as_mut().expect("properties panel");
+        #[cfg(not(target_arch = "wasm32"))]
+        if panel.category == Page::Properties("history")
+            && let Some(history) = panel.properties.as_mut().and_then(|p| p.history.as_mut())
+        {
+            history.preserve_form(&mut panel.fields);
+        }
         panel.category = Page::Properties(key);
         self.search_query.clear();
         self.search_results.clear();
@@ -362,7 +368,7 @@ impl Dialog {
         if panel.category == Page::Properties("history") {
             props
                 .history
-                .as_ref()
+                .as_mut()
                 .expect("history page")
                 .mount(choices, groups, fields);
             return;

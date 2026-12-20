@@ -95,6 +95,9 @@ pub fn run(link: &ProjectLink, job: Job) -> Result<Update, String> {
                 let changes = ProjectChanges::between(&old.project, &new.project).map_err(|e| {
                     shrimply_project_service::RequestError::InvalidProject(e.to_string())
                 })?;
+                if changes.is_empty() {
+                    return Ok(Update::Comparison(String::new()));
+                }
                 return Ok(Update::Comparison(format!(
                     "r{from} → r{to}\n{}",
                     changes.summary()

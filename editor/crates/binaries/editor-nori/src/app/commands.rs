@@ -1386,19 +1386,30 @@ impl App {
                     .warning().message("Reloading replaces your unsaved work with the current shared branch. This cannot be undone."));
             }
             #[cfg(not(target_arch = "wasm32"))]
-            Command::ReloadBranch => self.active_editor()?.session.reload_branch()?,
-            #[cfg(not(target_arch = "wasm32"))]
-            Command::SaveConflictBranch => {
-                let path = shrimply_project_document::project::active_project_path();
-                let local = self.active_editor()?.session.project.borrow().clone();
-                self.begin_file_op("Saving branch…", async move {
-                    Event::ConflictSaved(
-                        nori_signals::run_blocking(move || {
-                            shrimply_editing_runtime::attached::save_conflicted_branch(&path, local)
-                        })
-                        .await,
-                    )
-                });
+            action @ (Command::ReloadBranch | Command::SaveConflictBranch) => {
+                use shrimply_project_document::project;
+                let editor = self.active_editor()?;
+                let save = matches!(action, Command::SaveConflictBranch);
+                let draft = save.then(|| editor.session.project.borrow().clone());
+                let path = project::active_project_path();
+                let revision = project::history_revision();
+                self.begin_file_op(
+                    if save {
+                        "Saving branch…"
+                    } else {
+                        "Reloading branch…"
+                    },
+                    async move {
+                        Event::BranchResolved(
+                            nori_signals::run_blocking(move || {
+                                shrimply_editing_runtime::attached::resolve_branch(
+                                    &path, revision, draft,
+                                )
+                            })
+                            .await,
+                        )
+                    },
+                );
             }
             Command::Spin(..)
             | Command::CreateProject

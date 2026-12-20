@@ -114,6 +114,7 @@ impl ProjectChanges {
         };
         let mut candidate: Project = serde_json::from_value(candidate)
             .map_err(|error| ChangeError::Invalid(error.to_string()))?;
+        candidate.shared_revision = project.shared_revision.clone();
         candidate.copy_view_state_from(project);
         candidate.inherit_asset_readers(project);
         candidate.index_assets().map_err(ChangeError::Invalid)?;

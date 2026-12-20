@@ -19,7 +19,7 @@ use shrimply_editing_api::{
     },
 };
 use shrimply_project_document::project::{self, Project, ProjectChanges, PublishError};
-use shrimply_project_service::{ServerVersion, SharedWorkspace};
+use shrimply_project_service::{ProjectVersion, ServerVersion, SharedWorkspace};
 use uuid::Uuid;
 
 use super::{
@@ -339,6 +339,10 @@ fn publish(
                 PublishError::Retry(error.to_string())
             }
         })?;
+    // A local editor explicitly attached to an older service gets only the rewrite map.
+    if revision.is_none() && receipt.is_object() {
+        return serde_json::from_value(receipt).map_err(|error| PublishError::Retry(text(error)));
+    }
     let (rewrites, acknowledged): (MediaRewrites, Option<u64>) = serde_json::from_value(receipt)
         .map_err(|error| {
             operation.replay = true;
@@ -350,33 +354,54 @@ fn publish(
     Ok(rewrites)
 }
 
-pub fn save_conflicted_branch(path: &Path, local: Project) -> Result<PathBuf, String> {
-    let source = SharedWorkspace::open(path)?.ok_or("No shared project")?;
-    let base = local
-        .shared_revision
-        .as_ref()
-        .ok_or("Missing shared revision")?
-        .load(Ordering::Acquire);
-    let fork = SharedWorkspace::new(source.link().checkout(base));
-    let client = shrimply_project_service::ProjectClient::new(&fork.link().server)?;
-    let (saved, _) = fork.publish(
-        &client,
-        fork.get(&client)?,
-        local,
-        "Save conflicting edits",
-        Uuid::new_v4(),
-        false,
-        &Default::default(),
-    )?;
-    if saved.revision == base {
-        return Err("No changes to save on a new branch. Reload to continue.".into());
-    }
-    Ok(fork.link().session_path())
+pub struct BranchResolution {
+    pub fork: Option<PathBuf>,
+    version: ProjectVersion,
+    started: Instant,
+    local_revision: u64,
+}
+
+pub fn resolve_branch(
+    path: &Path,
+    local_revision: u64,
+    draft: Option<Project>,
+) -> Result<BranchResolution, String> {
+    let started = Instant::now();
+    let media = RemoteMedia::open(path)?.ok_or("No shared project")?;
+    let version = media.load_version()?;
+    let fork = if let Some(local) = draft {
+        let base = local
+            .shared_revision
+            .as_ref()
+            .ok_or("Missing shared revision")?
+            .load(Ordering::Acquire);
+        let fork = SharedWorkspace::new(media.workspace.link().checkout(base));
+        let (saved, _) = fork.publish(
+            &media.client,
+            fork.get(&media.client)?,
+            local,
+            "Save conflicting edits",
+            Uuid::new_v4(),
+            false,
+            &Default::default(),
+        )?;
+        if saved.revision == base {
+            return Err("No changes to save on a new branch. Reload to continue.".into());
+        }
+        Some(fork.link().session_path())
+    } else {
+        None
+    };
+    Ok(BranchResolution {
+        fork,
+        version,
+        started,
+        local_revision,
+    })
 }
 
 struct PollState {
     version: Option<SessionVersion>,
-    reload_requested: Option<Instant>,
     branch_name: Option<String>,
     next_update: Instant,
     next_inventory: Instant,
@@ -478,7 +503,6 @@ impl Editor {
             accepted_server_version,
             state: RefCell::new(PollState {
                 version: None,
-                reload_requested: None,
                 branch_name: None,
                 next_update: now,
                 next_inventory: now,
@@ -668,16 +692,26 @@ impl Editor {
 
     pub fn branch_conflict(&self) -> Option<String> {
         self.media.as_ref()?;
-        if self.state.borrow().reload_requested.is_some() {
-            return None;
-        }
         project::attached_publication_conflict()
     }
 
-    pub fn reload_branch(&self) {
-        let mut state = self.state.borrow_mut();
-        state.reload_requested = Some(Instant::now());
-        state.version = None;
+    pub fn reload_branch(&self, resolution: BranchResolution) -> Result<(), String> {
+        if resolution.local_revision != project::history_revision()
+            || self.branch_conflict().is_none()
+        {
+            return Err(
+                "The draft changed while resolving the conflict. Your latest edits are still here."
+                    .into(),
+            );
+        }
+        let version = resolution.version;
+        self.adopt_snapshot(
+            resolution.started,
+            Arc::unwrap_or_clone(version.project),
+            Some(version.revision),
+        )?;
+        self.state.borrow_mut().version = None;
+        Ok(())
     }
 
     fn sync_snapshot(&self, started: Instant, state: SessionState) -> Result<(), String> {
@@ -695,54 +729,55 @@ impl Editor {
             })
             .collect();
         player_state::set_collaborators(&self.player, collaborators);
-        if self.media.is_some() && project::attached_publication_conflict().is_some() {
-            let reload = self.state.borrow().reload_requested;
-            let Some(requested) = reload else {
-                // Keep presence live without requesting the same rejected snapshot every poll.
-                self.state.borrow_mut().version = Some(state.version);
-                return Ok(());
-            };
-            if started < requested
-                || state.server_connected != Some(true)
-                || state.project.is_none()
-            {
-                return Err("Waiting for the branch to reconnect".into());
-            }
-        }
-        if let Some(mut candidate) = state.project {
-            if project::has_unpublished_edits() {
-                return Err("local edits are waiting to be published".into());
-            }
-            let project = self.project.borrow();
-            let committed = project::committed_project().ok_or("editor session is closed")?;
-            let revision = content_revision(&project)?;
-            if content_revision(&committed)? != revision {
-                return Err("an interactive edit is in progress".into());
-            }
-            let shared = project.shared_revision.clone();
-            candidate.shared_revision = shared.clone();
-            candidate.copy_view_state_from(&project);
-            drop(project);
-            let candidate_revision = content_revision(&candidate)?;
-            if candidate_revision != revision || project::attached_publication_conflict().is_some()
-            {
-                project::adopt_attached_snapshot(&candidate, started)?;
-                if candidate_revision != revision {
-                    replace_live_project(
-                        &self.project,
-                        &self.player,
-                        &self.selection,
-                        candidate,
-                        None,
-                    );
-                }
-            }
-            if let (Some(shared), Some(value)) = (shared, state.shared_revision) {
-                shared.store(value, Ordering::Release);
-            }
-            self.state.borrow_mut().reload_requested = None;
+        if let Some(candidate) = state.project
+            && self.branch_conflict().is_none()
+        {
+            self.adopt_snapshot(started, candidate, state.shared_revision)?;
         }
         self.state.borrow_mut().version = Some(state.version);
+        Ok(())
+    }
+
+    fn adopt_snapshot(
+        &self,
+        started: Instant,
+        mut candidate: Project,
+        shared_revision: Option<u64>,
+    ) -> Result<(), String> {
+        if project::has_unpublished_edits() {
+            return Err("local edits are waiting to be published".into());
+        }
+        let project = self.project.borrow();
+        let committed = project::committed_project().ok_or("editor session is closed")?;
+        let revision = content_revision(&project)?;
+        if content_revision(&committed)? != revision {
+            return Err("an interactive edit is in progress".into());
+        }
+        let shared = project.shared_revision.clone();
+        if let (Some(current), Some(incoming)) = (&shared, shared_revision)
+            && incoming < current.load(Ordering::Acquire)
+        {
+            return Err("Waiting for the editing service to catch up".into());
+        }
+        candidate.shared_revision = shared.clone();
+        candidate.copy_view_state_from(&project);
+        drop(project);
+        let candidate_revision = content_revision(&candidate)?;
+        if candidate_revision != revision || project::attached_publication_conflict().is_some() {
+            project::adopt_attached_snapshot(&candidate, started)?;
+            if candidate_revision != revision {
+                replace_live_project(
+                    &self.project,
+                    &self.player,
+                    &self.selection,
+                    candidate,
+                    None,
+                );
+            }
+        }
+        if let (Some(shared), Some(value)) = (shared, shared_revision) {
+            shared.store(value, Ordering::Release);
+        }
         Ok(())
     }
 }

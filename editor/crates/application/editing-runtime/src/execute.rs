@@ -232,6 +232,9 @@ pub(super) async fn call(
                     let mut current = context.project.borrow_mut();
                     let changed = if redo { document::redo } else { document::undo }(&mut current);
                     if changed {
+                        if content_revision(&current)? != content_revision(&candidate)? {
+                            document::commit_peer_snapshot(&candidate)?;
+                        }
                         *current = candidate;
                     }
                     changed

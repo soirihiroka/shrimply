@@ -601,7 +601,9 @@ pub(super) async fn list(
         ""
     };
     let sql = format!(
-        "SELECT revision, created_at, label, name, parent, depth, branch, description FROM project_revisions WHERE branch=?1 AND revision<=?2 AND revision<=?3 AND depth>?4 {filter} ORDER BY revision DESC LIMIT ?5"
+        "SELECT revision, created_at, label, name, parent, depth, branch, description FROM project_revisions
+         WHERE branch=?1 AND revision<=?2 AND depth>?3 {filter}
+         ORDER BY revision DESC LIMIT ?4"
     );
     while before >= 0 && revisions.len() <= limit {
         let row = query_optional(db,
@@ -616,8 +618,7 @@ pub(super) async fn list(
                     &sql,
                     (
                         row.get::<String>(0)?,
-                        end,
-                        before,
+                        end.min(before),
                         sql_revision(start)?,
                         (limit + 1 - revisions.len()) as i64,
                     ),
@@ -668,13 +669,18 @@ pub(super) async fn name(
     } else {
         Some(shrimply_project_protocol::version_name(name).map_err(Failure::bad_request)?)
     };
-    if description.is_some_and(|d| d.len() > 16384) {
-        return Err(Failure::bad_request("tag description exceeds 16 KiB"));
-    }
-    let row=query_optional(db,
-        "UPDATE project_revisions SET name=?3, description=CASE WHEN ?3 IS NULL THEN NULL ELSE coalesce(?4,description) END
-         WHERE project=?1 AND revision=?2 RETURNING revision, created_at, label, name, parent, depth, branch, description",
-        (project,sql_revision(revision)?,name,description)).await?.ok_or(Failure::Missing)?;
+    shrimply_project_protocol::validate_tag_description(description)
+        .map_err(Failure::bad_request)?;
+    let row = query_optional(
+        db,
+        "UPDATE project_revisions SET name=?3,
+            description=CASE WHEN ?3 IS NULL THEN NULL ELSE coalesce(?4,description) END
+         WHERE project=?1 AND revision=?2
+         RETURNING revision, created_at, label, name, parent, depth, branch, description",
+        (project, sql_revision(revision)?, name, description),
+    )
+    .await?
+    .ok_or(Failure::Missing)?;
     info(&row)
 }
 

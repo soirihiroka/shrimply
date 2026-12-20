@@ -614,13 +614,17 @@ impl rpc::project_service_server::ProjectService for ProjectRpc {
         }
         let (previous, root) = {
             let mut store = self.0.store.lock().await;
-            if let Some(revision) = store
-                .receipt(project, operation_id, Some(&req.operation_digest))
-                .await?
-            {
-                return Ok(Response::new(rpc::Revision { revision }));
+            match store.publication_base(project, req.base_revision).await {
+                Ok(base) => base,
+                Err(conflict @ Failure::Conflict(_)) => {
+                    let revision = store
+                        .receipt(project, operation_id, Some(&req.operation_digest))
+                        .await?
+                        .ok_or(conflict)?;
+                    return Ok(Response::new(rpc::Revision { revision }));
+                }
+                Err(error) => return Err(error.into()),
             }
-            store.publication_base(project, req.base_revision).await?
         };
         let id = project.project_id.to_string();
         let next = self

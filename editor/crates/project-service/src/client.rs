@@ -385,10 +385,15 @@ impl ProjectClient {
             .projects
             .into_iter()
             .map(|p| {
+                let id = Uuid::parse_str(&p.project).map_err(invalid_project)?;
                 Ok(ProjectSummary {
-                    branch_id: Uuid::parse_str(&p.branch).map_err(invalid_project)?,
+                    branch_id: if p.branch.is_empty() {
+                        id
+                    } else {
+                        Uuid::parse_str(&p.branch).map_err(invalid_project)?
+                    },
                     fork: p.fork,
-                    id: Uuid::parse_str(&p.project).map_err(invalid_project)?,
+                    id,
                     name: p.name,
                     opened_at: p.opened_at,
                 })
@@ -610,7 +615,7 @@ impl ProjectClient {
         &self,
         id: ProjectTarget,
         request: &SyncRequest,
-        base: &Project,
+        base: &Arc<Project>,
     ) -> Result<SyncResponse, RequestError> {
         let reply: shrimply_project_protocol::SyncResponse<Document, crate::Presence> =
             decode_payload(
@@ -632,7 +637,7 @@ impl ProjectClient {
         } else {
             let mut current = ProjectVersion {
                 revision: request.revision,
-                project: Arc::new(base.clone()),
+                project: base.clone(),
             };
             for (revision, bytes) in reply.patches {
                 let changes: ProjectChanges =

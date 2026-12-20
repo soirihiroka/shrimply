@@ -148,8 +148,11 @@ fn run(path: &Path, call: ApiCall, canceled: &CancelToken) -> Result<Value, Stri
             let req = decode!(NameVersionRequest, call.arguments);
             if call.dry_run {
                 let name = shrimply_project_service::version_name(&req.name)?;
+                shrimply_project_protocol::validate_tag_description(req.description.as_deref())?;
                 client.revision(id, req.revision).map_err(text)?;
-                return Ok(json!({"dry_run": true, "revision": req.revision, "name": name}));
+                return Ok(
+                    json!({"dry_run": true, "revision": req.revision, "name": name, "description": req.description}),
+                );
             }
             to_json(
                 &client

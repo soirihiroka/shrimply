@@ -53,7 +53,7 @@ path prefix.
 
 ## Shared projects and version history
 
-Open **Project Properties → History** to see the current branch and its
+Open **Project Settings → History** in the editor or **Properties → History** in the launcher to see the current branch and its
 revisions. **HEAD** marks the open branch. A star marks the default branch.
 
 - **Preview** opens a read-only copy in a separate desktop window.

@@ -33,6 +33,13 @@ impl ProjectLink {
         })
     }
 
+    fn parse(server: &str, target: &str) -> Result<Self, String> {
+        Ok(Self {
+            server: shrimply_preferences_core::normalize_project_server_url(server)?,
+            target: target.parse().map_err(text)?,
+        })
+    }
+
     pub fn branch(&self, branch: &crate::Branch) -> Result<Self, String> {
         let mut link = self.clone();
         link.target.branch_id = Uuid::parse_str(&branch.id).map_err(text)?;
@@ -48,9 +55,14 @@ impl ProjectLink {
     }
 
     pub fn default_branch(&self) -> Result<Self, String> {
-        let list = ProjectClient::new(&self.server)?
-            .branches(self.target.project_id)
-            .map_err(text)?;
+        let list = match ProjectClient::new(&self.server)?.branches(self.target.project_id) {
+            Ok(list) => list,
+            // Let the existing version mismatch dialog offer the server upgrade.
+            Err(RequestError::Rpc(status)) if status.code() == tonic::Code::Unimplemented => {
+                return Ok(self.clone());
+            }
+            Err(error) => return Err(text(error)),
+        };
         self.branch(
             list.branches
                 .iter()
@@ -92,10 +104,7 @@ impl ProjectLink {
             .file_stem()
             .and_then(OsStr::to_str)
             .ok_or("Invalid shared project ID")?;
-        Ok(Some(Self {
-            server: shrimply_preferences_core::normalize_project_server_url(&server)?,
-            target: id.parse().map_err(text)?,
-        }))
+        Self::parse(&server, id).map(Some)
     }
 }
 
@@ -105,10 +114,7 @@ pub fn project_argument(argument: &OsStr) -> Result<PathBuf, String> {
         let (server, id) = url
             .rsplit_once('#')
             .ok_or("Shared projects need a server URL and a project UUID")?;
-        let link = ProjectLink {
-            server: shrimply_preferences_core::normalize_project_server_url(server)?,
-            target: id.parse().map_err(text)?,
-        };
+        let link = ProjectLink::parse(server, id)?;
         return Ok(if id.contains('@') {
             link
         } else {
@@ -457,6 +463,9 @@ impl SharedWorkspace {
             }
         }
         let changes = ProjectChanges::between(&head.project, &after).map_err(text)?;
+        if changes.is_empty() {
+            return Ok((head, rewrites));
+        }
         let patch = serde_json::to_vec(&changes).map_err(text)?;
         let operation_digest = fingerprint::digest(&patch);
         for _ in 0..4 {

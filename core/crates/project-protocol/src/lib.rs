@@ -77,9 +77,16 @@ impl std::str::FromStr for ProjectTarget {
 pub const UPLOAD_CHUNK_BYTES: usize = 4 * 1024 * 1024;
 pub const LEGACY_CHECKPOINT_FIELD: &str = "$shrimp";
 pub const SERVER_PROTOCOL: u32 = 7;
-const HISTORY_PROTOCOL: u32 = 5;
+const HISTORY_PROTOCOL: u32 = 7;
 pub const DEFAULT_HTTP_PORT: u16 = 27486;
 pub const DNS_SD_SERVICE: &str = "_shrimply._tcp.local.";
+
+pub fn validate_tag_description(description: Option<&str>) -> Result<(), &'static str> {
+    if description.is_some_and(|d| d.len() > 16 * 1024) {
+        return Err("tag description exceeds 16 KiB");
+    }
+    Ok(())
+}
 
 pub fn version_name(name: &str) -> Result<&str, &'static str> {
     let name = name.trim();

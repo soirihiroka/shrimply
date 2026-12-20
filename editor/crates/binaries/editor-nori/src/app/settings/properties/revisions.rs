@@ -13,6 +13,7 @@ pub(super) struct History {
     selected: Option<u64>,
     picker: bool,
     form: Option<Form>,
+    draft: Vec<TextField>,
     compare: Option<u64>,
     comparison: Option<String>,
     pending: Option<nori_signals::Task<Result<Update, String>>>,
@@ -57,6 +58,7 @@ impl History {
             selected: None,
             picker: false,
             form: None,
+            draft: Vec::new(),
             compare: None,
             comparison: None,
             pending: None,
@@ -144,6 +146,13 @@ impl History {
         Group::new(text("All branches"), rows)
     }
 
+    pub(super) fn preserve_form(&mut self, fields: &mut Vec<TextField>) {
+        if self.form.is_some() {
+            self.draft = std::mem::take(fields);
+            self.draft.retain(|f| !f.is_read_only());
+        }
+    }
+
     fn edit_form(
         &self,
         form: Form,
@@ -216,10 +225,6 @@ impl History {
         if let Some(date) = entry.created_at.and_then(crate::editor::format_date) {
             subtitle.push_str(&format!("   ·   {date}"));
         }
-        let label = entry
-            .name
-            .clone()
-            .unwrap_or_else(|| text(&entry.label).into_owned());
         if group {
             let open = self.expanded.contains_key(&id);
             let count = text_args("%{count} edits", &[("count", entry.group_size.to_string())]);
@@ -248,7 +253,7 @@ impl History {
             }
         } else {
             rows.push(row(
-                Choice::new(label, Command::History(Op::Select(id)))
+                Choice::new(text(&entry.label), Command::History(Op::Select(id)))
                     .selector(format!("revision.{id}")),
                 subtitle,
                 "view-more-symbolic",
@@ -291,13 +296,16 @@ impl History {
     }
 
     pub(super) fn mount(
-        &self,
+        &mut self,
         choices: &mut Vec<Choice>,
         groups: &mut Vec<Group>,
         fields: &mut Vec<TextField>,
     ) {
         if let Some(form) = self.form {
             groups.push(self.edit_form(form, fields, choices));
+            for (current, draft) in fields.iter_mut().zip(self.draft.drain(..)) {
+                *current = draft;
+            }
         } else if self.loaded && !self.groups.revisions.is_empty() {
             let branch = self.current();
             let label = branch.map(|b| self.title(b)).unwrap_or_else(|| {
@@ -342,20 +350,20 @@ impl History {
                 if let Some(diff) = &self.comparison {
                     groups.push(Group::rows(vec![
                         Row::detail(fields, text("Changes").into_owned(), diff.clone(), None),
-                        Row::Footer(action("Close comparison", Op::Cancel).push_to(choices)),
+                        Row::buttons(choices, [action("Close comparison", Op::Cancel)]),
                     ]));
                 }
+                let active = self.viewing.target.branch_id.to_string();
                 for entry in &self.groups.revisions {
                     let mut rows = Vec::new();
                     self.revision_rows(entry, true, &mut rows, choices, fields);
                     if let Some(page) = self.expanded.get(&entry.revision) {
                         for edit in &page.revisions {
                             self.revision_rows(edit, false, &mut rows, choices, fields);
-                            for (i, b) in self
-                                .branches
-                                .iter()
-                                .enumerate()
-                                .filter(|(_, b)| b.fork == Some(edit.revision))
+                            for (i, b) in
+                                self.branches.iter().enumerate().filter(|(_, b)| {
+                                    b.id != active && b.fork == Some(edit.revision)
+                                })
                             {
                                 rows.push(row(
                                     Choice::new(
@@ -370,9 +378,9 @@ impl History {
                             }
                         }
                         if page.next_before.is_some() {
-                            rows.push(Row::Footer(
-                                action("Load older edits", Op::MoreEdits(entry.revision))
-                                    .push_to(choices),
+                            rows.push(Row::buttons(
+                                choices,
+                                [action("Load older edits", Op::MoreEdits(entry.revision))],
                             ));
                         }
                     }
@@ -395,7 +403,7 @@ impl History {
                 None,
             )];
             if self.form.is_none() {
-                rows.push(Row::Footer(action("Retry", Op::Refresh).push_to(choices)));
+                rows.push(Row::buttons(choices, [action("Retry", Op::Refresh)]));
             }
             groups.push(Group::rows(rows));
         } else if self.pending.is_some() || !self.loaded {
@@ -423,16 +431,12 @@ impl App {
         op: Op,
     ) -> Result<(), String> {
         let dialog = self.ui.dialog.as_mut().ok_or("History closed")?;
-        let mut draft = dialog
-            .panel
-            .as_ref()
-            .into_iter()
-            .flat_map(|p| p.fields.iter())
-            .take(2)
-            .map(|f| f.text().to_owned())
-            .collect::<Vec<_>>()
-            .into_iter();
-        let h = dialog.history().ok_or("History unavailable")?;
+        let panel = dialog.panel.as_mut().ok_or("History unavailable")?;
+        let h = panel
+            .properties
+            .as_mut()
+            .and_then(|p| p.history.as_mut())
+            .ok_or("History unavailable")?;
         if h.pending.is_some() {
             return Ok(());
         }
@@ -510,6 +514,7 @@ impl App {
                 None
             }
             Op::Save => {
+                let mut draft = panel.fields.iter().map(|field| field.text().to_owned());
                 let title = draft.next().unwrap_or_default();
                 Some(match h.form.ok_or("History form closed")? {
                     Form::Rename => Job::Branch { name: Some(title) },
@@ -583,21 +588,11 @@ impl App {
             }
             Err(e) => {
                 h.error = Some(e);
-                if h.form.is_some() {
-                    let fields = std::mem::take(&mut dialog.panel.as_mut().unwrap().fields);
-                    dialog.mount_properties();
-                    for (current, old) in dialog
-                        .panel
-                        .as_mut()
-                        .unwrap()
-                        .fields
-                        .iter_mut()
-                        .zip(fields)
-                        .filter(|(_, f)| !f.is_read_only())
-                    {
-                        *current = old;
-                    }
-                    return true;
+                if let Some(panel) = dialog.panel.as_mut()
+                    && let Some(history) =
+                        panel.properties.as_mut().and_then(|p| p.history.as_mut())
+                {
+                    history.preserve_form(&mut panel.fields);
                 }
             }
         }

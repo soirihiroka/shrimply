@@ -268,6 +268,9 @@ impl PreparedDocument {
     ) -> Result<Self, Failure> {
         let changes: ProjectChanges =
             serde_json::from_slice(patch).map_err(Failure::bad_request)?;
+        if changes.is_empty() {
+            return Err(Failure::bad_request("empty project change set"));
+        }
         let mut candidate = changes
             .apply(&typed_document(previous.1)?)
             .map_err(Failure::bad_request)?;
@@ -600,7 +603,7 @@ impl Store {
         branches.extend(
             self.sessions
                 .values()
-                .filter(|s| s.target.project_id == id)
+                .filter(|s| s.target.project_id == id && s.branch_name.is_none())
                 .map(|s| s.target.branch_id),
         );
         let key = id.to_string();

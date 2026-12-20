@@ -345,13 +345,12 @@ impl EditorSession {
     }
 
     #[cfg(not(target_arch = "wasm32"))]
-    pub fn reload_branch(&self) -> Result<(), String> {
+    pub fn reload_branch(&self, resolution: attached::BranchResolution) -> Result<(), String> {
         self.editing
             .borrow()
             .as_ref()
             .ok_or("Editor closed")?
-            .reload_branch();
-        Ok(())
+            .reload_branch(resolution)
     }
 
     pub fn title(&self) -> EditorTitle {

@@ -255,7 +255,7 @@ pub enum Event {
     #[cfg(not(target_arch = "wasm32"))]
     CloseFlushed(Result<(), String>),
     #[cfg(not(target_arch = "wasm32"))]
-    ConflictSaved(Result<PathBuf, String>),
+    BranchResolved(Result<shrimply_editing_runtime::attached::BranchResolution, String>),
     #[cfg(not(target_arch = "wasm32"))]
     SaveAsFinished(
         Result<
@@ -461,6 +461,10 @@ impl Choice {
     }
 
     pub(crate) fn destructive(&self) -> bool {
+        #[cfg(not(target_arch = "wasm32"))]
+        if matches!(self.action, Command::ReloadBranch) {
+            return true;
+        }
         matches!(
             self.action,
             Command::ConfirmDeleteProject(_)
@@ -1851,7 +1855,7 @@ impl App {
             }
             #[cfg(not(target_arch = "wasm32"))]
             {
-                if self.pending_file_op {
+                if self.pending_file_op || editor.session.branch_conflict().is_some() {
                     return Ok(());
                 }
                 if shrimply_project_document::project::has_unpublished_edits() {
@@ -2702,15 +2706,16 @@ impl ApplicationHandler<Event> for App {
                 }
             }
             #[cfg(not(target_arch = "wasm32"))]
-            Event::ConflictSaved(result) => {
+            Event::BranchResolved(result) => {
                 self.finish_file_op();
-                match result {
-                    Ok(path) => {
-                        let result = self.active_editor().and_then(|e| e.session.reload_branch());
-                        self.report_err(result);
+                let resolved = result.and_then(|mut resolution| {
+                    if let Some(path) = resolution.fork.take() {
                         self.launch_editor(path);
                     }
-                    Err(error) => self.alert("Could not save branch", error),
+                    self.active_editor()?.session.reload_branch(resolution)
+                });
+                if let Err(error) = resolved {
+                    self.alert("Could not resolve conflicting edits", error);
                 }
             }
             #[cfg(not(target_arch = "wasm32"))]

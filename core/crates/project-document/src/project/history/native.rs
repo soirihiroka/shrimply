@@ -789,6 +789,13 @@ impl HistoryWorker {
                     Err(error) => return Err(FlushError::Retry(error)),
                 }
             }
+            if let Some(attachment) = &self.attachment
+                && attachment.remote
+                && let Some(message) = lock(&attachment.conflict).clone()
+            {
+                self.pending_save = false;
+                return Err(FlushError::Conflict(message));
+            }
             if !only_pending || self.pending_save {
                 save_view_state_project(
                     &self.path,
@@ -1013,11 +1020,16 @@ impl HistoryWorker {
                         recovery::discard(&self.recovery_path);
                         Ok(())
                     };
-                    let done = !matches!(result, Err(FlushError::Retry(_)));
-                    let _ = response_tx.send(match result {
-                        Ok(()) | Err(FlushError::Conflict(_)) => Ok(()),
-                        Err(FlushError::Retry(error)) => Err(error),
-                    });
+                    let result = match result {
+                        Err(FlushError::Conflict(_))
+                            if !self.attachment.as_ref().is_some_and(|a| a.remote) =>
+                        {
+                            Ok(())
+                        }
+                        other => other.map_err(FlushError::into_message),
+                    };
+                    let done = result.is_ok();
+                    let _ = response_tx.send(result);
                     if done {
                         break;
                     }
