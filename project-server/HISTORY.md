@@ -77,3 +77,26 @@ Interactive clients preserve conflicting drafts for a user decision.
 Reported payload bytes cover the submitted document or patch and catch-up
 payload, excluding transport headers. The database and WAL size difference
 can be negative after checkpointing and does not measure per-edit allocation.
+
+### Hosted comparison on 2026-12-20
+
+Each cell shows [the original server](https://github.com/soirihiroka/shrimply/actions/runs/50614657705)
+→ [branch history with patch sync](https://github.com/soirihiroka/shrimply/actions/runs/50617223129).
+Both runs used the release container on a hosted runner and local gRPC.
+The runs used separate machines. These short, intentionally contentious bursts
+show payload and retry behavior. They do not predict absolute production latency.
+
+| Document | Clients | Accepted edits/s | p95 edit ms | p99 edit ms | Mean payload bytes/edit | First checkout ms |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 16,789 B | 1 | 332 → 644 | 25.59 → 1.68 | 40.65 → 2.02 | 16,781 → 105 | 0.96 → 0.85 |
+| 16,789 B | 4 | 446 → 578 | 4.89 → 2.80 | 205.38 → 165.95 | 50,554 → 572 | 0.81 → 0.71 |
+| 16,789 B | 8 | 251 → 487 | 10.64 → 3.05 | 687.00 → 392.46 | 98,591 → 1,231 | 0.66 → 0.74 |
+| 264,043 B | 1 | 359 → 362 | 5.49 → 3.09 | 7.79 → 3.40 | 264,035 → 105 | 2.84 → 4.67 |
+| 264,043 B | 4 | 164 → 332 | 23.85 → 4.75 | 630.38 → 270.84 | 838,312 → 441 | 3.04 → 2.98 |
+| 264,043 B | 8 | 140 → 223 | 23.75 → 9.71 | 1,452.31 → 871.22 | 1,544,607 → 1,585 | 2.91 → 2.78 |
+
+The large single-client run showed nearly unchanged throughput and a slower
+first checkout. At four and eight clients, catch-up traffic fell sharply
+and throughput increased. Same-field contention still has a long tail.
+The checkout column measures the first read of revision zero after each
+burst, with caches warm. It excludes rendering and media downloads.
