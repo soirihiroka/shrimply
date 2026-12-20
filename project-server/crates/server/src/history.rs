@@ -474,6 +474,7 @@ pub(super) async fn migrate(db: &mut Connection) -> Result<(), Failure> {
                      CREATE INDEX branch_tags ON project_revisions(branch, revision) WHERE name IS NOT NULL;"
                 ).await?;
         }
+        db.execute("CREATE INDEX IF NOT EXISTS project_tags ON project_revisions(project, revision) WHERE name IS NOT NULL", ()).await?;
         Ok(())
     })
     .await
@@ -576,6 +577,93 @@ pub(super) async fn head(
     }
 }
 
+// Page only tags. Include every branch tip and fork on first load so that
+// collapsed groups and pagination cannot hide the origin of a visible lane.
+async fn graph(
+    db: &Connection,
+    project: &str,
+    head: u64,
+    before: Option<u64>,
+    limit: usize,
+) -> Result<RevisionList, Failure> {
+    let mut page = RevisionList::default();
+    let mut points = std::collections::BTreeSet::new();
+    if before.is_none() {
+        page.branches = branches(db, project).await?.branches;
+        points.insert(head);
+        for branch in &page.branches {
+            points.insert(branch.head);
+            points.extend(branch.fork);
+        }
+    }
+    let mut tags = db
+        .query(
+            "SELECT revision FROM project_revisions WHERE project=?1 AND name IS NOT NULL
+         AND revision<=?2 ORDER BY revision DESC LIMIT ?3",
+            (
+                project,
+                before
+                    .map(sql_revision)
+                    .transpose()?
+                    .map_or(i64::MAX, |n| n - 1),
+                (limit + 1) as i64,
+            ),
+        )
+        .await?;
+    let mut last = None;
+    for i in 0..=limit {
+        let Some(row) = tags.next().await? else { break };
+        if i == limit {
+            page.next_before = last;
+            break;
+        }
+        let id = row.get::<u64>(0)?;
+        points.insert(id);
+        last = Some(id);
+    }
+    drop(tags);
+    let mut point = db.prepare(
+        "SELECT r.revision, r.created_at, r.label, r.name, r.parent, r.depth, r.branch, r.description,
+                b.head, f.depth
+         FROM project_revisions r JOIN project_branches b ON b.id=r.branch
+         LEFT JOIN project_revisions f ON f.project=r.project AND f.revision=b.fork
+         WHERE r.project=?1 AND r.revision=?2"
+    ).await?;
+    let mut previous = db.prepare(
+        "SELECT depth FROM project_revisions WHERE branch=?1 AND name IS NOT NULL AND revision<?2
+         ORDER BY revision DESC LIMIT 1"
+    ).await?;
+    for revision in points.into_iter().rev() {
+        let id = sql_revision(revision)?;
+        let row = point
+            .query((project, id))
+            .await?
+            .next()
+            .await?
+            .ok_or(Failure::Missing)?;
+        let mut entry = info(&row)?;
+        // In the combined graph, inherited edits already appear on their
+        // original lane. Fork markers inside a group do not split that group.
+        entry.group_size = if entry.name.is_some() || row.get::<u64>(8)? == revision {
+            let lower = match previous
+                .query((entry.branch.as_str(), id))
+                .await?
+                .next()
+                .await?
+            {
+                Some(tag) => tag.get(0)?,
+                None => row.get::<Option<u64>>(9)?.unwrap_or_default(),
+            };
+            lineage::group_size(lower, entry.depth)
+                .ok_or_else(|| Failure::storage("invalid graph history group"))?
+        } else {
+            0
+        };
+        page.revisions.push(entry);
+    }
+    Ok(page)
+}
+
 // Follow the branch's indexed runs backwards, jumping to the source branch
 // at each fork. The grouped path only reads tagged rows plus the actual head.
 pub(super) async fn list(
@@ -586,6 +674,9 @@ pub(super) async fn list(
     let project = target.project_id.to_string();
     let (head, _) = head(db, target).await?;
     let limit = req.limit.clamp(1, 100) as usize;
+    if req.graph {
+        return graph(db, &project, head, req.before, limit).await;
+    }
     let upper = lineage::upper_bound(head, req.before, req.grouped);
     let start = req.after_depth.unwrap_or(0);
     let mut end = sql_revision(head)?;
@@ -653,6 +744,7 @@ pub(super) async fn list(
     Ok(RevisionList {
         revisions,
         next_before,
+        ..Default::default()
     })
 }
 

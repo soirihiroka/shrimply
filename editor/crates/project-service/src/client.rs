@@ -551,10 +551,35 @@ impl ProjectClient {
                 project: id.to_string(),
                 before,
                 grouped,
+                graph: false,
                 after_depth,
                 limit
             }
         )
+    }
+
+    pub fn history_graph(
+        &self,
+        target: ProjectTarget,
+        before: Option<u64>,
+    ) -> Result<rpc::RevisionList, RequestError> {
+        let page = rpc!(
+            self,
+            list_revisions,
+            rpc::RevisionListRequest {
+                project: target.to_string(),
+                before,
+                graph: true,
+                limit: 60,
+                ..Default::default()
+            }
+        )?;
+        if before.is_none() && page.branches.is_empty() {
+            return Err(RequestError::InvalidProject(
+                "Update the project server to view the history graph.".into(),
+            ));
+        }
+        Ok(page)
     }
 
     pub fn revision(&self, id: Uuid, revision: u64) -> Result<ProjectVersion, RequestError> {

@@ -125,6 +125,7 @@ message RevisionListRequest {
   uint32 limit = 3;
   bool grouped = 4;
   optional uint64 after_depth = 5;
+  bool graph = 6;
 }
 message RevisionInfo {
   uint64 revision = 1;
@@ -140,6 +141,7 @@ message RevisionInfo {
 message RevisionList {
   repeated RevisionInfo revisions = 1;
   optional uint64 next_before = 2;
+  repeated Branch branches = 3;
 }
 message RevisionName {
   RevisionId version = 1;
