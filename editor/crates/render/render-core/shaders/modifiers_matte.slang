@@ -292,3 +292,122 @@ void origami_transition(uint3 id : SV_DispatchThreadID, StructuredBuffer<uint> i
       clamp(best.z, 0.0f, 1.0f) * float(height - 1u)));
   output[i] = color_to_rgba(color(source.r * best.w, source.g * best.w, source.b * best.w, source.a));
 }
+
+// Two-input passes consume full-size straight RGBA. Interpolate premultiplied
+// values so transparent pixels never leak their hidden RGB into a trail.
+uint blend_frames(uint a, uint b, float weight) {
+  if (weight <= 0.0f) return a;
+  if (weight >= 1.0f) return b;
+  Color mixed = color_lerp(color_premultiply(color_from_rgba(a)),
+                           color_premultiply(color_from_rgba(b)), weight);
+  return color_to_rgba(color_unpremultiply(mixed));
+}
+
+[shader("compute")][numthreads(COMPUTE_GROUP_SIZE, 1, 1)]
+void frame_echo(uint3 id : SV_DispatchThreadID, StructuredBuffer<uint> input,
+                StructuredBuffer<uint> reference, RWStructuredBuffer<uint> output,
+                uniform uint width, uniform uint height, uniform float4 params,
+                uniform BufferIndex output_count) {
+  if (id.x < output_count && id.x < width * height)
+    output[id.x] = blend_frames(input[id.x], reference[id.x], params.x);
+}
+
+[shader("compute")][numthreads(COMPUTE_GROUP_SIZE, 1, 1)]
+void time_displacement(uint3 id : SV_DispatchThreadID, StructuredBuffer<uint> input,
+                       StructuredBuffer<uint> reference, RWStructuredBuffer<uint> output,
+                       uniform uint width, uniform uint height, uniform float4 params,
+                       uniform BufferIndex output_count) {
+  uint i = id.x;
+  if (i >= output_count) return;
+  float2 extent = float2(width - 1u, height - 1u);
+  float2 p = float2(i % width, i / width) - extent * 0.5f;
+  float ramp = 0.5f + dot(p, params.xy) / max(dot(extent, abs(params.xy)), F32_EPSILON);
+  // Visit older frames in order. Only the two bracketing times contribute.
+  output[i] = blend_frames(input[i], reference[i], ramp * params.z - (params.w - 1.0f));
+}
+
+[shader("compute")][numthreads(COMPUTE_GROUP_SIZE, 1, 1)]
+void clip_displacement(uint3 id : SV_DispatchThreadID, StructuredBuffer<uint> input,
+                       StructuredBuffer<uint> reference, RWStructuredBuffer<uint> output,
+                       uniform uint width, uniform uint height, uniform float4 params,
+                       uniform BufferIndex output_count) {
+  uint i = id.x;
+  if (i >= output_count) return;
+  float2 p = float2(i % width, i / width);
+  float2 center = float2(width - 1u, height - 1u) * 0.5f;
+  float2 uv = center + (p - center) / params.y;
+  Color map = sample_premultiplied(reference, width, height, uv.x, uv.y);
+  // Center the signed range on 8-bit gray (128) without losing alpha coverage.
+  float2 value = 255.0f * float2(map.r, map.g) - 128.0f * map.a;
+  float2 delta = min(value, 0.0f) / 128.0f + max(value, 0.0f) / 127.0f;
+  float c = cos(params.z), s = sin(params.z);
+  float2 q = p + float2(c * delta.x - s * delta.y, s * delta.x + c * delta.y) * (params.x * float(width));
+  output[i] = sample_bilinear_rgba(input, width, height, q.x, q.y);
+}
+
+Color neighbor(StructuredBuffer<uint> image, uint width, uint height, int2 p) {
+  return color_from_rgba(image[clamp_index(p.y, height) * width + clamp_index(p.x, width)]);
+}
+
+// WebGPU canvas passes have only the two images. Estimate a local translation
+// on a cross-shaped patch when no precomputed motion field is available.
+Color local_history(StructuredBuffer<uint> input, StructuredBuffer<uint> reference,
+                    uint width, uint height, int2 p) {
+  int2 best = int2(0);
+  float cost = 1e30f;
+  for (int y = -1; y <= 1; ++y) {
+    for (int x = -1; x <= 1; ++x) {
+      int2 offset = int2(x, y);
+      float score = 0.0001f * float(x * x + y * y);
+      for (int j = -2; j <= 2; ++j) {
+        int2 q = p + (abs(j) == 2 ? int2(0, j / 2) : int2(j, 0));
+        float diff = rec709_luma(neighbor(input, width, height, q))
+                   - rec709_luma(neighbor(reference, width, height, q + offset));
+        score += diff * diff;
+      }
+      if (score < cost) {
+        cost = score;
+        best = offset;
+      }
+    }
+  }
+  return neighbor(reference, width, height, p + best);
+}
+
+float range_weight(Color a, Color b, float variance) {
+  float3 diff = color_rgb(a) - color_rgb(b);
+  float alpha = a.a - b.a;
+  return (1.0f - smoothstep(0.0f, variance, dot(diff, diff) / 3.0f + alpha * alpha)) * b.a;
+}
+
+[shader("compute")][numthreads(COMPUTE_GROUP_SIZE, 1, 1)]
+void video_denoise(uint3 id : SV_DispatchThreadID, StructuredBuffer<uint> input,
+                   StructuredBuffer<uint> reference, RWStructuredBuffer<uint> output,
+                   uniform uint width, uniform uint height, uniform float4 params,
+                   uniform BufferIndex output_count) {
+  uint i = id.x;
+  if (i >= output_count) return;
+  int2 p = int2(i % width, i / width);
+  Color base = color_from_rgba(input[i]);
+  float3 rgb = color_rgb(base);
+  float variance = max(params.y * params.y, F32_EPSILON);
+  if (params.z > 0.0f) {
+    Color history = color_from_rgba(reference[i]);
+    if (params.w > 0.0f) history = local_history(input, reference, width, height, p);
+    // Reject cuts, moving edges and changes in coverage after alignment.
+    rgb = lerp(rgb, color_rgb(history), params.x * range_weight(base, history, variance));
+  } else {
+    float3 sum = float3(0.0f);
+    float total = 0.0f;
+    for (int y = -2; y <= 2; ++y) {
+      for (int x = -2; x <= 2; ++x) {
+        Color tap = neighbor(input, width, height, p + int2(x, y));
+        float w = range_weight(base, tap, variance) * gaussian_weight(x, 2u) * gaussian_weight(y, 2u);
+        sum += w * color_rgb(tap);
+        total += w;
+      }
+    }
+    if (total > 0.0f) rgb = lerp(rgb, sum / total, params.x);
+  }
+  output[i] = color_to_rgba(color_from_rgb(rgb, base.a));
+}

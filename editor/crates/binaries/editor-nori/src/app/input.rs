@@ -79,7 +79,7 @@ impl App {
         {
             return;
         }
-        if matches!(&self.ui.gesture, Gesture::Scrub { scrub, .. } if scrub.moved()) {
+        if matches!(&self.ui.gesture, Gesture::Scrub { scrub, .. } if scrub.capture_pointer()) {
             let acquired = self.window_host().lock_pointer(point);
             if let Gesture::Scrub { lock, .. } = &mut self.ui.gesture {
                 *lock = acquired;
@@ -141,7 +141,7 @@ impl App {
 
     pub(super) fn relative_motion(&mut self, delta: Vec2) {
         if self.ui.gesture.is_scrub() {
-            self.scrub_property(delta.x);
+            self.scrub_property(delta);
         } else if let Screen::Editor(editor) = &mut self.screen {
             editor.timeline.relative_motion(delta);
         }
@@ -229,7 +229,7 @@ impl App {
         if self.drag_eq_band(position) || self.drag_color_grading(position) {
             return;
         }
-        if self.scrub_property(position.x) {
+        if self.scrub_property(position) {
             return;
         }
         if let Screen::Editor(editor) = &mut self.screen
@@ -1005,15 +1005,14 @@ impl App {
                                         self.begin_eq_drag(index, band, position);
                                     }
                                 }
-                                Some(Action::Property(index, axis))
+                                Some(action @ (Action::Property(..) | Action::CurvePoint(_)))
                                     if let Screen::Editor(editor) = &mut self.screen =>
                                 {
                                     if let Some(scrub) = property::Scrub::begin(
                                         editor,
                                         self.inspector_tab,
-                                        index,
-                                        axis,
-                                        position.x,
+                                        action,
+                                        position,
                                     ) {
                                         self.ui.gesture = Gesture::Scrub {
                                             scrub: Box::new(scrub),

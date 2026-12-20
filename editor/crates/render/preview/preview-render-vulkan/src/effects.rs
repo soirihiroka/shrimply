@@ -4,11 +4,11 @@ use shrimply_render_core::Nv12LayerParams;
 use shrimply_render_core::effects::{BufferSlot, PixelEffect, PointOp, SpatialState, Value};
 use shrimply_render_core::math::{Mat3, Vec2};
 use shrimply_visual_core::alpha_mask::ResolvedShapeAlphaMask;
-use shrimply_visual_core::raster_modifiers::{ExternalDependency, Operation};
+use shrimply_visual_core::raster_modifiers::Operation;
 
 pub(super) struct LayerResources<'a> {
     pub sources: &'a mut crate::sources::Sources,
-    pub external_masks: &'a [(ExternalDependency, Buffer)],
+    pub external_inputs: &'a crate::compositor::ExternalInputs,
     pub canvas_size: (u32, u32),
     pub sam2_target: Option<&'a shrimply_visual_core::sam2::analysis::AnalysisTarget>,
     pub sam2_proxy: &'a mut Option<Buffer>,
@@ -362,7 +362,7 @@ fn apply_modifiers(
 ) -> Result<(SpatialState, Buffer), String> {
     let LayerResources {
         sources,
-        external_masks,
+        external_inputs,
         canvas_size,
         sam2_target,
         sam2_proxy,
@@ -465,6 +465,7 @@ fn apply_modifiers(
                     (state, out)
                 }
                 op @ (Operation::ColorSpaceTransform(_)
+                | Operation::ColorCurves(_)
                 | Operation::ColorGrading(_)
                 | Operation::Lut(_)) => {
                     let point_op = op.point_op(None).expect("color point op");
@@ -571,17 +572,97 @@ fn apply_modifiers(
                         (state, input)
                     }
                 }
+                Operation::Sampled(samples) => {
+                    let (state, mut current) =
+                        materialize(renderer, input, state, size, submissions)?;
+                    let original = current.clone();
+                    for sample in samples {
+                        let mut reference = if let Some(source) = &sample.source {
+                            let buffer = external_inputs
+                                .get(source)
+                                .ok_or("Missing visual modifier input")?;
+                            if size == canvas_size {
+                                buffer.clone()
+                            } else {
+                                let params = shrimply_visual_core::raster_modifiers::rgba_params(
+                                    canvas_size.0,
+                                    canvas_size.1,
+                                    size.0,
+                                    layer.output_transform,
+                                    1.0,
+                                    shrimply_render_core::LayerBlendMode::Normal,
+                                    state.parameters.sample_method,
+                                );
+                                composite_into(
+                                    renderer,
+                                    &[(params, buffer.clone())],
+                                    size,
+                                    0,
+                                    submissions,
+                                )?
+                            }
+                        } else {
+                            current.clone()
+                        };
+                        if sample.pass.needs_flow() && size.0.min(size.1) > 1 {
+                            let flow = renderer.optical_flow(
+                                original.clone(),
+                                reference.clone(),
+                                size,
+                                submissions,
+                            )?;
+                            reference = dispatch_rgba(
+                                renderer,
+                                size,
+                                "Temporal alignment",
+                                "align_history",
+                                false,
+                                |args, output, _| {
+                                    args.set_buffer("input", &original)?
+                                        .set_buffer("reference", &reference)?
+                                        .set_buffer("forward", &flow.forward)?
+                                        .set_buffer("backward", &flow.backward)?
+                                        .set_val("width", size.0)?
+                                        .set_val("height", size.1)?
+                                        .set_val("grid_width", flow.grid.0)?
+                                        .set_val("grid_height", flow.grid.1)?
+                                        .set_buffer("output", output)?;
+                                    Ok(())
+                                },
+                                submissions,
+                            )?;
+                        }
+                        let kernel = sample.pass.kernel();
+                        current = dispatch_rgba(
+                            renderer,
+                            size,
+                            kernel,
+                            kernel,
+                            false,
+                            |args, output, count| {
+                                args.set_buffer("input", &current)?
+                                    .set_buffer("reference", &reference)?
+                                    .set_buffer("output", output)?
+                                    .set_val("width", size.0)?
+                                    .set_val("height", size.1)?
+                                    .set_val("params", sample.pass.params())?
+                                    .set_val("output_count", count)?;
+                                Ok(())
+                            },
+                            submissions,
+                        )?;
+                    }
+                    (state, current)
+                }
                 Operation::Mask(effect) => {
                     let (w, h) = (
                         state.parameters.source_width,
                         state.parameters.source_height,
                     );
-                    let mask = effect.source.as_ref().and_then(|src| {
-                        external_masks
-                            .iter()
-                            .find(|(dep, _)| dep == src)
-                            .map(|(_, b)| b)
-                    });
+                    let mask = effect
+                        .source
+                        .as_ref()
+                        .and_then(|src| external_inputs.get(src));
                     let out = dispatch_rgba(
                         renderer,
                         (w, h),

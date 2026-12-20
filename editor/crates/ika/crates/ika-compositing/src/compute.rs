@@ -6,6 +6,8 @@ use wgpu::BufferUsages;
 #[derive(Debug, PartialEq, Clone, Copy)]
 pub enum Input {
     Source,
+    /// A separately rendered RGBA layer consumed by this dispatch.
+    Reference,
     Affected,
     Target,
     Scratch,
@@ -39,7 +41,7 @@ struct Cache {
     luts: Vec<(std::sync::Weak<crate::CubeLut>, wgpu::Buffer)>,
     stages: HashMap<&'static str, Stage<wgpu::ComputePipeline>>,
     modules: HashMap<usize, wgpu::ShaderModule>,
-    buffers: [Option<wgpu::Buffer>; 4],
+    buffers: [Option<wgpu::Buffer>; 5],
 }
 
 pub struct Pipeline {
@@ -62,6 +64,7 @@ impl Pipeline {
         filter: &Filter,
         source: &wgpu::TextureView,
         target: &wgpu::TextureView,
+        references: &[wgpu::TextureView],
     ) {
         let [width, height] = filter.size;
         let bytes = u64::from(width) * u64::from(height) * 4;
@@ -85,6 +88,7 @@ impl Pipeline {
             } else {
                 0
             },
+            if references.is_empty() { 0 } else { bytes },
         ]) {
             if len != 0 && slot.as_ref().is_none_or(|b| b.size() < len) {
                 *slot = Some(buffer(
@@ -95,7 +99,7 @@ impl Pipeline {
                 ));
             }
         }
-        let [Some(input), Some(output), scratch, affected] = buffers else {
+        let [Some(input), Some(output), scratch, affected, reference] = buffers else {
             unreachable!()
         };
         self.compositor.pack_rgba(device, encoder, source, input);
@@ -124,7 +128,16 @@ impl Pipeline {
         } else {
             None
         };
+        let mut references = references.iter();
         for step in &filter.passes {
+            if step.inputs.contains(&Input::Reference) {
+                self.compositor.pack_rgba(
+                    device,
+                    encoder,
+                    references.next().expect("missing reference layer"),
+                    reference.as_ref().unwrap(),
+                );
+            }
             let data = (!step.data.is_empty()).then(|| {
                 buffer_init_bytes(device, "Ika effect data", &step.data, BufferUsages::STORAGE)
             });
@@ -140,6 +153,7 @@ impl Pipeline {
             for (i, slot) in step.inputs.iter().enumerate() {
                 let buffer = match slot {
                     Input::Source => &*input,
+                    Input::Reference => reference.as_ref().unwrap(),
                     Input::Target => &*output,
                     Input::Scratch => scratch.as_ref().expect("missing effect scratch"),
                     Input::Affected => affected.as_ref().expect("missing masked layer"),
@@ -163,6 +177,13 @@ impl Pipeline {
 }
 
 impl Filter {
+    pub fn reference_count(&self) -> usize {
+        self.passes
+            .iter()
+            .filter(|step| step.inputs.contains(&Input::Reference))
+            .count()
+    }
+
     fn input_bytes(&self) -> u64 {
         u64::from(self.input_size[0]) * u64::from(self.input_size[1]) * 4
     }

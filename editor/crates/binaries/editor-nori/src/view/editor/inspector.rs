@@ -897,6 +897,7 @@ fn measure_control<'a>(
                 .ceil()
                 .max(BUTTON)
         }
+        ControlKind::ColorCurve => property::CURVE_HEIGHT + 2.0 * CURVE_PADDING,
         ControlKind::ParametricEq => 148.,
         ControlKind::ColorGrading => {
             let default_state = nori_ui::ColorGradingState::default();
@@ -1333,6 +1334,10 @@ fn draw_value(
         }
         return;
     }
+    if control.kind == ControlKind::ColorCurve {
+        draw_color_curve(ui, ctx, i, row, control);
+        return;
+    }
     if control.kind == ControlKind::ParametricEq {
         draw_parametric_eq_curve(ui, ctx, i, row, control);
         return;
@@ -1528,6 +1533,110 @@ fn draw_value(
         _ => {
             ui.label(field, &control.value, 13.0);
         }
+    }
+}
+
+const CURVE_PADDING: f32 = 12.0;
+
+fn draw_color_curve(
+    ui: &mut Ui<'_>,
+    ctx: &List<'_>,
+    index: usize,
+    bounds: Rect,
+    control: &InspectorControl,
+) {
+    use nori_ui::{Role, canvas::Stroke};
+    if bounds.width() <= 2.0 * CURVE_PADDING {
+        return;
+    }
+    let plot = bounds.outset(Vec2::splat(-CURVE_PADDING));
+    let colors = ui.theme.colors;
+    let cyclic = control.components.len() == 6;
+    let segments = if cyclic { 6 } else { 4 };
+    let color = match control.value.as_str() {
+        "red" => Color::RED2,
+        "green" => Color::GREEN2,
+        "blue" => Color::BLUE2,
+        _ => colors.accent_bg,
+    };
+    let hue_colors = [
+        Color::RED2,
+        Color::YELLOW2,
+        Color::GREEN2,
+        Color::from_rgb8(51, 209, 218),
+        Color::BLUE2,
+        Color::from_rgb8(218, 98, 206),
+    ];
+    let mut values = [0.0; 6];
+    let values = &mut values[..control.components.len()];
+    for (node, (value, s)) in values.iter_mut().zip(&control.components).enumerate() {
+        // The graph immediately precedes its numeric controls. Both use the
+        // same scrub transaction, including keyframe creation and undo.
+        *value = match ctx.state.scrubbing {
+            Some((i, live)) if i == index + 1 + node => panko_core::fraction_as_f64(live[0]) as f32,
+            _ => s.parse::<f32>().expect("curve point"),
+        }
+        .clamp(if cyclic { -1.0 } else { 0.0 }, 1.0);
+    }
+    let pos = |x: f32, y: f32| {
+        vec2(
+            plot.left() + x * plot.width(),
+            plot.bottom() - y * plot.height(),
+        )
+    };
+    let project = |x, value| pos(x, if cyclic { 0.5 + 0.5 * value } else { value });
+    ui.painter.rect_filled(bounds, 6., colors.view_bg);
+    ui.painter
+        .rect_stroke(bounds, 6., Stroke::new(1., colors.border));
+    ui.painter.stroke_segments(
+        (0..=segments)
+            .map(|i| {
+                let x = i as f32 / segments as f32;
+                [pos(x, 0.), pos(x, 1.)]
+            })
+            .chain((0..=4).map(|i| {
+                let y = i as f32 / 4.;
+                [pos(0., y), pos(1., y)]
+            })),
+        Stroke::new(1., colors.border.alpha_multiply(0.55)),
+    );
+    ui.painter.stroke_segments(
+        [[project(0., 0.), project(1., if cyclic { 0. } else { 1. })]],
+        Stroke::new(1., colors.border),
+    );
+    let mut previous = project(0., values[0]);
+    let samples = panko_media::color_curve(values, cyclic).expect("finite control points");
+    ui.painter.stroke_segments(
+        samples.enumerate().skip(1).map(|(i, y)| {
+            let next = project(i as f32 / panko_media::CURVE_INTERVALS as f32, y);
+            [std::mem::replace(&mut previous, next), next]
+        }),
+        Stroke::new(2., color),
+    );
+    for (node, value) in values.iter().enumerate() {
+        let center = project(node as f32 / segments as f32, *value);
+        let hit = Rect::from_center_size(center, Vec2::splat(20.));
+        let action = Action::CurvePoint(index + 1 + node);
+        let state = ui.control_state(action, hit, false, false);
+        ui.register_control(
+            action,
+            &shrimply_i18n::text(&control.prefixes[node]),
+            hit,
+            state,
+            Role::Slider,
+        );
+        let radius = if state.hovered || state.pressed {
+            6.0
+        } else {
+            4.5
+        };
+        ui.painter.circle_filled(
+            center,
+            radius,
+            if cyclic { hue_colors[node] } else { color },
+        );
+        ui.painter
+            .circle_stroke(center, radius, Stroke::new(1.5, colors.view_bg));
     }
 }
 

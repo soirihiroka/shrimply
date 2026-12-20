@@ -198,7 +198,7 @@ struct Pass {
     size: [u32; 2],
     draws: Vec<Draw>,
     target: wgpu::TextureView,
-    filter: Option<(LayerEffect, wgpu::TextureView)>,
+    filter: Option<(LayerEffect, wgpu::TextureView, Vec<wgpu::TextureView>)>,
 }
 
 const SCENE_BINDINGS: [u32; 4] = [
@@ -1016,7 +1016,7 @@ impl GpuRenderer {
     }
 
     fn apply_filter(&self, encoder: &mut wgpu::CommandEncoder, pass: &Pass) {
-        if let Some((effect, output)) = &pass.filter {
+        if let Some((effect, output, references)) = &pass.filter {
             match effect {
                 LayerEffect::Pixel(pixel) => self
                     .pixel_pipeline
@@ -1027,7 +1027,14 @@ impl GpuRenderer {
                     .get_or_init(|| {
                         ika_compositing::compute::Pipeline::new(&self.device, self.format)
                     })
-                    .apply(&self.device, encoder, filter, &pass.target, output),
+                    .apply(
+                        &self.device,
+                        encoder,
+                        filter,
+                        &pass.target,
+                        output,
+                        references,
+                    ),
                 _ => unreachable!("expected a resolved layer filter"),
             }
         }
@@ -1640,9 +1647,35 @@ impl GpuRenderer {
                     } else {
                         child_region
                     };
+                    let mut references = Vec::new();
+                    let mut commands = commands;
                     let source_region = if let LayerEffect::Compute(filter) = &effect {
                         filter.validate(&self.device, child_target.size)?;
                         crate::check_dimensions(&self.device, filter.input_size)?;
+                        // save_sampled_layer reserves one leading child per reference.
+                        // Resolve each in isolation, excluding it from the main draw.
+                        let (samples, content) = commands
+                            .split_at_checked(filter.reference_count())
+                            .ok_or("Missing compute reference layers")?;
+                        for sample in samples {
+                            let Command::Layer {
+                                commands: input,
+                                effect: LayerEffect::Normal,
+                                ..
+                            } = sample.draw_command()
+                            else {
+                                return Err("Invalid compute reference layer".into());
+                            };
+                            let (_, view, _) = self.collect_layer(
+                                input,
+                                child_target,
+                                LayerOptions::default(),
+                                frame,
+                                encoder,
+                            )?;
+                            references.push(view);
+                        }
+                        commands = content;
                         Region::full(filter.input_size)
                     } else {
                         child_target
@@ -1674,7 +1707,7 @@ impl GpuRenderer {
                         );
                         view = filtered.view.clone();
                         scratch = Some(filtered);
-                        frame.passes[pass].filter = Some((effect, view.clone()));
+                        frame.passes[pass].filter = Some((effect, view.clone(), references));
                     } else if !effect.is_normal() {
                         let prepared = self.materials.prepare_layer(
                             &self.device,

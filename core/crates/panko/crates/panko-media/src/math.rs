@@ -21,6 +21,52 @@ pub fn rotation_cover(size: Vec2, radians: f32) -> f32 {
     cos.abs() + sin.abs() * size.max_element() / size.min_element()
 }
 
+/// A common interval count divisible by both the four tone and six hue
+/// segments puts every handle exactly on a lookup-table sample.
+pub const CURVE_INTERVALS: usize = 240;
+
+pub fn color_curve(
+    values: &[f32],
+    cyclic: bool,
+) -> Result<impl Iterator<Item = f32> + use<>, String> {
+    let count = values.len();
+    // Pad hue with adjacent knots so the red seam has a continuous derivative.
+    let pad = usize::from(cyclic);
+    let steps = CURVE_INTERVALS / (count - 1 + pad);
+    let points: Vec<_> = (0..count + 3 * pad)
+        .map(|i| [i as f64, f64::from(values[(i + count - pad) % count])])
+        .collect();
+    Ok(
+        panko_interpolation::plot::curve(&points, "monotone", steps)?
+            .into_iter()
+            .skip(pad * steps)
+            .take(CURVE_INTERVALS + 1)
+            .map(|[_, y]| y as f32),
+    )
+}
+
+/// Use the same overscan over the whole shake, so the framing never pumps
+/// as the sampled offset or angle changes.
+pub fn camera_shake(
+    size: Vec2,
+    amplitude: Vec2,
+    rotation: f32,
+    sample: [f32; 3],
+    auto_zoom: bool,
+) -> panko_geometry::ComposedTransform2D {
+    let [x, y, roll] = sample;
+    let offset = amplitude * Vec2::new(x, y);
+    let scale = if auto_zoom {
+        rotation_cover(size, rotation) + 2.0 * amplitude.length() / size.min_element()
+    } else {
+        1.0
+    };
+    panko_geometry::ComposedTransform2D {
+        matrix: Mat3::from_translation(offset)
+            * scale_around_center(Vec2::splat(scale), roll * rotation, size * 0.5),
+    }
+}
+
 /// Project the front face of a card turning around its vertical center line.
 pub fn flip_corners(visible: f32, perspective: f32) -> [Vec2; 4] {
     let (depth, width) = ((1.0 - visible) * std::f32::consts::FRAC_PI_2).sin_cos();

@@ -213,3 +213,26 @@ void float_mip(uint3 id : SV_DispatchThreadID, StructuredBuffer<float4> input,
   output[id.x] = (input[p.y * width + p.x] + input[p.y * width + q.x] +
                   input[q.y * width + p.x] + input[q.y * width + q.x]) * 0.25;
 }
+
+// Reject disocclusions where forward and reverse flow disagree.
+[shader("compute")][numthreads(COMPUTE_GROUP_SIZE, 1, 1)]
+void align_history(uint3 id : SV_DispatchThreadID, StructuredBuffer<uint> input,
+                   StructuredBuffer<uint> reference, StructuredBuffer<float2> forward,
+                   StructuredBuffer<float2> backward, RWStructuredBuffer<uint> output,
+                   uniform uint width, uniform uint height, uniform uint grid_width, uniform uint grid_height) {
+  uint i = id.x;
+  if (i >= width * height) return;
+  float2 extent = float2(width - 1u, height - 1u);
+  float2 p = float2(i % width, i / width);
+  float2 motion = sample_grid_bilinear(forward, grid_width, grid_height, p / extent);
+  float2 q = p + motion;
+  if (any(q < 0.0f) || any(q > extent)) {
+    output[i] = input[i];
+    return;
+  }
+  float2 reverse = sample_grid_bilinear(backward, grid_width, grid_height, q / extent);
+  float2 error = motion + reverse;
+  // Allow a pixel of sub-grid rounding and a small relative flow error.
+  output[i] = dot(error, error) > 1.0f + 0.01f * (dot(motion, motion) + dot(reverse, reverse))
+      ? input[i] : sample_bilinear_rgba(reference, width, height, q.x, q.y);
+}

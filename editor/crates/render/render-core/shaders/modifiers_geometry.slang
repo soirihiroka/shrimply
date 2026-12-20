@@ -9,11 +9,6 @@ uint sample_clamped(StructuredBuffer<uint> input, uint w, uint h, float x, float
   return input[sy * w + sx];
 }
 
-[ForceInline]
-float2 center_px(uint w, uint h, Vec2 c) {
-  return float2(c.x * float(w - 1u), c.y * float(h - 1u));
-}
-
 [shader("compute")][numthreads(COMPUTE_GROUP_SIZE, 1, 1)]
 void bulge_pinch(StructuredBuffer<uint> input, uniform uint w, uniform uint h,
                  RWStructuredBuffer<uint> out, uniform BufferIndex out_len,
@@ -167,11 +162,49 @@ void corner_pin(StructuredBuffer<uint> input, uniform CornerPinParams params,
                                 source.x * extent.x, source.y * extent.y);
 }
 
+// Two independent value-noise channels, interpolated in space and time.
+float2 turbulence_cell(int2 cell, uint seed) {
+  return float2(hash_unit(cell.x, cell.y, seed), hash_unit(cell.x, cell.y, seed + 1u)) * 2.0f - 1.0f;
+}
+
+float2 turbulence_plane(int2 cell, float2 t, uint seed) {
+  return lerp(lerp(turbulence_cell(cell, seed), turbulence_cell(cell + int2(1, 0), seed), t.x),
+              lerp(turbulence_cell(cell + int2(0, 1), seed), turbulence_cell(cell + int2(1, 1), seed), t.x), t.y);
+}
+
+[shader("compute")][numthreads(COMPUTE_GROUP_SIZE, 1, 1)]
+void turbulent_displacement(StructuredBuffer<uint> input, uniform uint w, uniform uint h,
+                            RWStructuredBuffer<uint> out, uniform BufferIndex out_len,
+                            uniform float amount, uniform float scale, uniform uint detail,
+                            uniform float evolution, uniform uint seed, uint3 id : SV_DispatchThreadID) {
+  uint i = linear_index(id);
+  if (i >= out_len) return;
+  float2 p = float2(i % w, i / w);
+  float2 displacement = float2(0.0f);
+  float wavelength = max(scale, 1.0f);
+  float amplitude = amount;
+  float time = evolution;
+  for (uint octave = 0u; octave < detail; ++octave) {
+    float3 q = float3(p / wavelength, time);
+    float3 cell = floor(q);
+    float3 t = smoothstep(float3(0.0f), float3(1.0f), q - cell);
+    uint channel = seed + 2u * (uint(int(cell.z)) * 8u + octave);
+    displacement += amplitude * lerp(turbulence_plane(int2(cell.xy), t.xy, channel),
+                                     turbulence_plane(int2(cell.xy), t.xy, channel + 16u), t.z);
+    if (wavelength < 2.0f) break;
+    wavelength *= 0.5f;
+    amplitude *= 0.5f;
+    time *= 2.0f;
+  }
+  float2 src = p + displacement;
+  out[i] = sample_bilinear_rgba(input, w, h, src.x, src.y);
+}
+
 // Shift horizontal strips and separate red and blue around the displaced sample.
 [shader("compute")][numthreads(COMPUTE_GROUP_SIZE, 1, 1)]
-void transition_glitch(StructuredBuffer<uint> input, uniform uint w, uniform uint h,
-                       RWStructuredBuffer<uint> out, uniform BufferIndex out_len,
-                       uniform float strength, uniform uint seed, uint3 id : SV_DispatchThreadID) {
+void glitch(StructuredBuffer<uint> input, uniform uint w, uniform uint h,
+            RWStructuredBuffer<uint> out, uniform BufferIndex out_len, uniform float strength,
+            uniform float color_split, uniform float blocks, uniform uint seed, uint3 id : SV_DispatchThreadID) {
   uint i = linear_index(id);
   if (i >= out_len) return;
   float x = float(i % w), y = float(i / w);
@@ -179,6 +212,14 @@ void transition_glitch(StructuredBuffer<uint> input, uniform uint w, uniform uin
   float line = hash_unit(int(y * 180.0f / float(h)), 1, seed) * 2.0f - 1.0f;
   float spread = float(w) * strength * 0.02f;
   x += spread * (band * band * band * 8.0f + line);
+  if (blocks > 0.0f) {
+    int2 tile = int2(float2(i % w, i / w) * float2(24.0f, 18.0f) / float2(w, h));
+    if (hash_unit(tile.x, tile.y, seed) < blocks) {
+      x += spread * (hash_unit(tile.x, tile.y, seed + 1u) - 0.5f) * 12.0f;
+      y += spread * (hash_unit(tile.x, tile.y, seed + 2u) - 0.5f) * 4.0f;
+    }
+  }
+  spread *= color_split;
   Color c = color_from_rgba(sample_clamped(input, w, h, x, y));
   c.r = color_from_rgba(sample_clamped(input, w, h, x + spread, y)).r;
   c.b = color_from_rgba(sample_clamped(input, w, h, x - spread, y)).b;

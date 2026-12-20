@@ -63,12 +63,51 @@ or audio stack you want to pre-render:
 | --- | --- |
 | 3D Scene (`.obj`) | Ground, Point Light, Sun, 3D Object, 3D Shape, 3D Text |
 | Vector | Transform, Opacity, Repeat, Shaky path, Path offset (Paint only), HSV, Text mask (Text only) |
-| Raster: transform & bounds | Transform, Crop (percentage or pixels), Corner Pin, Texture bounds, Sampling, Lens distortion |
-| Raster: color & tone | Color correction, Color grading, Channel mixer, Duotone, Invert, Posterize, Threshold, Dithering |
-| Raster: blur, glow & sharpen | Gaussian blur, Directional blur, Radial blur, Zoom blur, Sharpen, Glow, Vignette |
+| Raster: transform & bounds | Transform, Crop (percentage or pixels), Corner Pin, Texture bounds, Sampling, Lens distortion, Camera shake |
+| Raster: color & tone | Color correction, Color grading, Color curves, Color space transform, LUT, Channel mixer, Duotone, Invert, Posterize, Threshold, Dithering |
+| Raster: blur, glow & sharpen | Gaussian blur, Directional blur, Radial blur, Zoom blur, Bokeh blur, Tilt-shift, Sharpen, Glow, Vignette |
+| Raster: lighting | Lens flare, Anamorphic streaks, Starburst, Halation, Light rays, Light leaks, Light sweep |
+| Raster: time & noise reduction | Echo, Time displacement, Video denoise |
 | Raster: keying, mattes & cache | Opacity, Chroma key, Luma key, Mask, Segment Anything 2, Transparent Fill, Alpha outline, Drop shadow, Cache |
-| Raster: stylize & warp | Kuwahara, Mosaic, Halftone, CRT, Noise, Chromatic aberration, Edge detection, Emboss, Erode, Fisheye, Twirl, Bulge, Wave, Mirror, Kaleidoscope, Displacement map |
+| Raster: stylize & warp | Kuwahara, Mosaic, Halftone, CRT, Noise, Chromatic aberration, Edge detection, Emboss, Erode, Fisheye, Twirl, Bulge, Wave, Mirror, Kaleidoscope, Displacement map, Turbulent displacement, Glitch |
 | Audio | Cache, Gain, Pan, Pitch, Denoise (RNNoise / DeepFilterNet), 3-band EQ, Filter, Noise gate, Stereo width, Tremolo, Bitcrusher, Chorus, Compressor, Limiter, Reverb, Close up, Phone mic, Echo, Distortion, [Voice Change](integrations/local-ai.md#speech-and-voice) |
+
+## Lens and color controls
+
+For a speed zoom with colored edges, add **Zoom blur** and raise **Color split**.
+Move **Center** to the point that should stay sharp. To add reflections from a
+light source, position **Lens flare** over it. **Anamorphic streaks** and
+**Starburst** pick up bright areas in the clip. Raise **Threshold** to isolate
+the brightest highlights.
+
+In **Color curves**, choose a channel and drag the points vertically. RGB and
+the individual color channels have five fixed input levels. The three hue
+curves have six points around the color wheel. Each channel keeps its changes
+when you switch to another. Animate individual points or use **Mix** to fade
+the entire correction.
+
+To drive **Displacement map** with another clip, drag **Source** onto that
+clip in the timeline. Red controls horizontal displacement and green controls
+vertical displacement. Mid-gray and transparent areas leave the image in
+place. **Phase** rotates the displacement direction. Clear the source to
+return to the procedural map.
+
+## Effects that use earlier frames
+
+These modifiers sample the clip after the effects above them. At the start
+of a clip they use only the available frames.
+
+- **Echo** blends earlier copies of the clip. Set **Frame spacing** for the
+  distance between copies and **Decay** for how quickly the trail fades.
+- **Time displacement** sweeps through earlier frames across the image.
+  **Angle** controls the direction and **Frames** limits the delay.
+- **Video denoise** aligns up to four earlier frames and smooths nearby pixels
+  within each frame. Lower **Threshold** to preserve more detail. Set
+  **Temporal strength** to zero for spatial filtering alone. The desktop
+  renderer uses optical flow. The browser searches for motion within one pixel.
+
+Each additional frame needs memory. If a stack exceeds the renderer's budget,
+lower **Frames** or **Copies**, or bake the earlier effects with **Cache**.
 
 ## Keyframes, curves, and expressions
 

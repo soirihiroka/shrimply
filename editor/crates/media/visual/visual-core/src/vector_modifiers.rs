@@ -32,6 +32,15 @@ impl<'a, 'b> Eval<'a, 'b> {
     pub(crate) fn s01(&mut self, value: &TimelineValue<f32>) -> f32 {
         self.sc(value, 0.0, 1.0)
     }
+    pub(crate) fn phase(&mut self, speed: &TimelineValue<f32>) -> f32 {
+        use num_traits::ToPrimitive;
+        self.evaluation
+            .expression_time()
+            .seconds
+            .to_f32()
+            .expect("finite clip time")
+            * self.resolve(speed)
+    }
     pub(crate) fn rad(&mut self, value: &TimelineValue<f32>) -> f32 {
         self.resolve(value).to_radians()
     }

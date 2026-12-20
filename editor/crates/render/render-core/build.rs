@@ -46,6 +46,7 @@ fn compile_effects(
         "modifiers",
         "modifiers_blur",
         "modifiers_geometry",
+        "optics",
         "modifiers_matte",
         "spatial",
     ] {

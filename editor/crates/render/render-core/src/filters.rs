@@ -46,6 +46,7 @@ impl Kernel {
                 .map(|b| match b.name {
                     "base" | "input" => Input::Source,
                     "out" | "output" => Input::Target,
+                    "reference" => Input::Reference,
                     "lut_data" => Input::Lut,
                     _ => Input::Data,
                 })
@@ -96,6 +97,53 @@ pub fn pixels(effect: PixelEffect, size: [u32; 2]) -> Filter {
         lut: None,
         lut_bytes: Vec::new(),
         scratch_words: effect.scratch_words_per_pixel(),
+        passes,
+    }
+}
+
+/// Keep the original source for a possible shape mask. Alternate between
+/// scratch and the target so the last pass always lands in the target.
+pub fn sampled(
+    size: [u32; 2],
+    steps: impl ExactSizeIterator<Item = (&'static str, [f32; 4], bool)>,
+) -> Filter {
+    let count = size[0] * size[1];
+    let mut source = Input::Source;
+    let len = steps.len();
+    let mut passes = Vec::with_capacity(len);
+    for (index, (entry, params, external)) in steps.enumerate() {
+        let layout = kernel(entry);
+        let mut step = layout.dispatch([count, 1, 1]);
+        layout.set(&mut step, "width", &size[0].to_ne_bytes());
+        layout.set(&mut step, "height", &size[1].to_ne_bytes());
+        layout.set(&mut step, "output_count", &count.to_ne_bytes());
+        layout.set(
+            &mut step,
+            "params",
+            params.map(f32::to_ne_bytes).as_flattened(),
+        );
+        let target = if (len - index).is_multiple_of(2) {
+            Input::Scratch
+        } else {
+            Input::Target
+        };
+        for slot in &mut step.inputs {
+            *slot = match *slot {
+                Input::Source => source,
+                Input::Reference if !external => source,
+                Input::Target => target,
+                other => other,
+            };
+        }
+        source = target;
+        passes.push(step);
+    }
+    Filter {
+        size,
+        input_size: size,
+        lut: None,
+        lut_bytes: Vec::new(),
+        scratch_words: usize::from(len > 1),
         passes,
     }
 }

@@ -151,6 +151,7 @@ pub enum Action {
     SequenceBack,
     MediaFile(usize),
     Property(usize, usize),
+    CurvePoint(usize),
     EqPlot(usize),
     EqBand(usize, usize),
     ColorGrading(usize, nori_ui::GradingAction),

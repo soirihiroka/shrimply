@@ -121,7 +121,6 @@ impl Scene {
             &mut self.expressions,
         );
         let mut operations = Vec::new();
-        let mut effects = Vec::new();
         let mut is_vector = true;
         let modifier_plan = shrimply_visual_core::raster_modifiers::plan(item)?;
         for modifier_index in modifier_plan.source {
@@ -157,27 +156,20 @@ impl Scene {
                 }
             }
         }
-        for modifier_index in modifier_plan.raster {
-            effects.push(
-                shrimply_visual_core::raster_modifiers::modifier(
-                    shrimply_visual_core::raster_modifiers::ModifierRequest {
-                        project,
-                        address,
-                        item,
-                        position,
-                        scope_positions,
-                        modifier_index,
-                        require_complete_assets,
-                    },
-                    &evaluation,
-                    &mut self.expressions,
-                    self.requested_accuracy.content_accurate(),
-                )?
-                .ok_or(
-                    "Vector source's raster modifier is not yet supported by the GPU compositor",
-                )?,
-            );
-        }
+        let effects = shrimply_visual_core::raster_modifiers::resolve_stack(
+            shrimply_visual_core::raster_modifiers::ChainRequest {
+                project,
+                address,
+                item,
+                position,
+                scope_positions,
+                require_complete_assets,
+            },
+            &modifier_plan.raster,
+            &evaluation,
+            &mut self.expressions,
+            self.requested_accuracy.content_accurate(),
+        )?;
         let masks = shrimply_visual_core::text::take_masks(&mut operations);
         let identity = ComposedTransform2D {
             matrix: panko::Mat3::IDENTITY,

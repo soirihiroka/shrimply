@@ -261,6 +261,7 @@ impl App {
             | Action::Seek(_)
             | Action::Code(_)
             | Action::Graph(_)
+            | Action::CurvePoint(_)
             | Action::EqPlot(_)
             | Action::EqBand(..) => self.ui.controls.focus(Some(action)),
             Action::ColorGrading(index, inner) => {

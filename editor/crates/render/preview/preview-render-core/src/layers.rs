@@ -62,6 +62,7 @@ impl Scene {
         project: &Project,
         item: &VideoItem,
         address: &ItemAddress,
+        lane: usize,
         audio: &FrameAudioAnalysis,
         evaluation: &VisualEvaluation,
         transform: Mat3,
@@ -304,7 +305,7 @@ impl Scene {
             }
             VideoItemContent::LayeredImage(layered) => {
                 let Some(media::Frame::LayeredImage(frame)) =
-                    self.media.frame(address, media::Plane::Content)
+                    self.media.frame(address, media::Plane::Content(lane))
                 else {
                     return Err("Layered image document was not prepared".into());
                 };
@@ -421,7 +422,7 @@ impl Scene {
             }
             _ => {
                 let Some(media::Frame::Image(image)) =
-                    self.media.frame(address, media::Plane::Content)
+                    self.media.frame(address, media::Plane::Content(lane))
                 else {
                     return Err(
                         "This visual source is not yet supported by the GPU compositor".into(),
@@ -483,7 +484,7 @@ impl Scene {
             let (time, sample_time, content_time) =
                 (prepared.time, prepared.sample_time, prepared.content_time);
             let capture_host = prepared.capture_branch
-                == shrimply_visual_core::modifier_input::CaptureBranch::Host;
+                == shrimply_visual_core::raster_modifiers::CaptureBranch::Host;
             let modifier_input = matches!(
                 &self.capture_target,
                 Some(CaptureTarget::ModifierInput { .. })
@@ -552,12 +553,12 @@ impl Scene {
             let mask_screen = prepared
                 .dependencies
                 .iter()
-                .filter_map(|dep| self.unavailable_masks.get(dep))
+                .filter_map(|dep| self.unavailable_inputs.get(dep))
                 .copied()
                 .max();
             if let Some(screen) = self
                 .media
-                .screen(&address, self.strict_sources)?
+                .screen(&address, prepared.lane, self.strict_sources)?
                 .max(mask_screen)
             {
                 self.screens.insert(address.clone(), screen);
@@ -579,11 +580,17 @@ impl Scene {
                             && clip_transition.is_some_and(|t| {
                                 t.definition.kind == VisualClipTransitionKind::Morph
                             }),
-                        svg: match self.media.frame(&address, media::Plane::Content) {
+                        svg: match self
+                            .media
+                            .frame(&address, media::Plane::Content(prepared.lane))
+                        {
                             Some(media::Frame::Svg(svg)) => Some(svg.clone()),
                             _ => None,
                         },
-                        asciinema: match self.media.frame(&address, media::Plane::Content) {
+                        asciinema: match self
+                            .media
+                            .frame(&address, media::Plane::Content(prepared.lane))
+                        {
                             Some(media::Frame::Asciinema(rec)) => Some(Arc::clone(rec)),
                             _ => None,
                         },
@@ -688,6 +695,7 @@ impl Scene {
                     project,
                     item,
                     &address,
+                    prepared.lane,
                     audio,
                     &evaluation,
                     transform.matrix(),
@@ -786,9 +794,11 @@ impl Scene {
                 )?,
             };
             if mask_screen.is_some() {
-                effects.retain(|m| !matches!(&m.operation,
-                    shrimply_visual_core::raster_modifiers::Operation::Mask(mask)
-                    if mask.source.as_ref().is_some_and(|dep| self.unavailable_masks.contains_key(dep))));
+                effects.retain(|m| {
+                    !m.operation
+                        .dependencies()
+                        .any(|dep| self.unavailable_inputs.contains_key(dep))
+                });
             }
             let parameters = rgba_params(
                 resolved.width,
@@ -811,8 +821,9 @@ impl Scene {
                     .video_mask
                     .filter(|_| feedback.is_none())
                     .map(|size| {
-                        let Some(media::Frame::Image(image)) =
-                            self.media.frame(&address, media::Plane::Alpha)
+                        let Some(media::Frame::Image(image)) = self
+                            .media
+                            .frame(&address, media::Plane::Alpha(prepared.lane))
                         else {
                             return Err("Alpha video stream did not produce a raster image".into());
                         };

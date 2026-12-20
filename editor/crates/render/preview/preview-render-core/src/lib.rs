@@ -251,7 +251,7 @@ mod native {
 
     #[derive(Default)]
     struct DependencyTraversal<'a> {
-        stack: Vec<ItemAddress>,
+        stack: Vec<(ItemAddress, Option<uuid::Uuid>)>,
         records: Vec<PreparedDependency<'a>>,
     }
 
@@ -294,7 +294,7 @@ mod native {
             HashMap<uuid::Uuid, Rc<RefCell<shrimply_paint_render::PaintCache>>>,
         pub(crate) media: media::Media,
         pub(crate) screens: MediaScreens,
-        pub(crate) unavailable_masks:
+        pub(crate) unavailable_inputs:
             HashMap<shrimply_visual_core::raster_modifiers::ExternalDependency, MediaScreen>,
         loading_delay: shrimply_components_nori::LoadingDelay,
         pub expressions: TransformExpressionCache,
@@ -753,13 +753,14 @@ mod native {
             self.ebi_active.clear();
             self.ebi_sources = Default::default();
             let mut external_layers = Vec::with_capacity(dependency_records.len());
-            self.unavailable_masks.clear();
+            self.unavailable_inputs.clear();
             // Dependencies are in postorder. Pass failures through the graph instead
-            // of ever sampling a feedback graphic as an alpha or luminance mask.
+            // of ever sampling a feedback graphic as a modifier input.
             for dependency in dependency_records {
                 let layers = self.layers(project, &dependency.audio, dependency.items, None)?;
                 if let Some(screen) = self.screens.values().copied().max() {
-                    self.unavailable_masks.insert(dependency.dependency, screen);
+                    self.unavailable_inputs
+                        .insert(dependency.dependency, screen);
                     self.screens.clear();
                 } else {
                     external_layers.push(ExternalLayers {
@@ -824,22 +825,43 @@ mod native {
             if traversal.records.iter().any(|r| r.dependency == dependency) {
                 return Ok(());
             }
-            if traversal.stack.contains(&dependency.address) {
-                return Err("cyclic mask reference".into());
+            // Re-entering the same clip is valid only at an earlier stack boundary.
+            let boundary = (dependency.address.clone(), dependency.before);
+            if traversal.stack.contains(&boundary) {
+                return Err("Cyclic visual modifier input".into());
             }
-            traversal.stack.push(dependency.address.clone());
+            let size = project.canvas_size;
+            shrimply_visual_core::raster_modifiers::check_input_budget(
+                [size.width, size.height],
+                traversal.records.len() + traversal.stack.len() + 1,
+            )?;
+            traversal.stack.push(boundary);
+            let audio = if dependency.before.is_some()
+                && dependency.address.sequence_path().is_empty()
+            {
+                let sample =
+                    self.audio_sampler
+                        .sample(project, dependency.position(), self.audio_revision);
+                self.sampled_audio.push(sample.clone());
+                sample
+            } else {
+                audio
+            };
             let dependency_items = self.items(
                 project,
                 &project.video_tracks,
                 &audio,
                 &items::Scope {
                     time: root_time,
+                    before: dependency.before,
+                    // Concurrent times of the same source must never share a decode slot.
+                    lane: requests.len() + 1,
                     ..Default::default()
                 },
                 Some(items::Target::Item {
                     address: &dependency.address,
                     scope_positions: Some(&dependency.scope_positions),
-                    modifier_input: None,
+                    modifier_input: dependency.before.map(|_| false),
                 }),
                 requests,
             )?;

@@ -834,9 +834,11 @@ impl Video {
             morphs: &mut self.morphs,
             paint: &mut self.paint,
             expressions: &mut self.expressions,
-            mask_stack: Vec::new(),
+            input_stack: Vec::new(),
+            input_count: 0,
             sequence_path: Vec::new(),
             positions: vec![now],
+            scope_origin: now,
             ancestors: std::mem::take(&mut self.ancestors),
             path: std::mem::take(&mut self.path),
             key: std::mem::take(&mut self.key),
@@ -990,18 +992,24 @@ struct Composition<'a> {
     morphs: &'a mut Morphs,
     paint: &'a mut HashMap<uuid::Uuid, shrimply_visual_core::paint::Cache>,
     expressions: &'a mut shrimply_project_evaluation::TransformExpressionCache,
-    mask_stack: Vec<(usize, uuid::Uuid)>,
+    input_stack: Vec<raster::ExternalDependency>,
+    input_count: usize,
     sequence_path: Vec<uuid::Uuid>,
     positions: Vec<Time>,
+    scope_origin: Time,
     ancestors: Vec<uuid::Uuid>,
     path: String,
     key: String,
 }
 
-fn format_key(key: &mut String, path: &str, id: uuid::Uuid) {
+// Distinct offsets get stable decode cursors across playback and scope replay.
+// Nested effects requesting the same earlier frame share one decoded sample.
+fn append_item_key(key: &mut String, id: uuid::Uuid, offset: Time) {
     use std::fmt::Write;
-    key.clear();
-    write!(key, "{path}{id}").unwrap();
+    write!(key, "{id}").unwrap();
+    if offset != Time::ZERO {
+        write!(key, "@{}", offset.as_nanos_i128()).unwrap();
+    }
 }
 
 impl Composition<'_> {
@@ -1018,17 +1026,46 @@ impl Composition<'_> {
         };
         // Two instances can be at different source times in the same frame.
         let prefix = self.path.len();
-        use std::fmt::Write;
-        write!(&mut self.path, "{}/", item.id).unwrap();
+        let offset = self
+            .scope_origin
+            .signed_sub(self.positions[self.ancestors.len()]);
+        append_item_key(&mut self.path, item.id, offset);
+        self.path.push('/');
+        let origin = std::mem::replace(&mut self.scope_origin, time);
         self.ancestors.push(reference.sequence_id);
         self.sequence_path.push(item.id);
         self.positions.push(time);
-        self.tracks(&sequence.video_tracks, time)?;
+        let result = self.tracks(&sequence.video_tracks, time);
+        self.scope_origin = origin;
         self.positions.pop();
         self.sequence_path.pop();
         self.ancestors.pop();
         self.path.truncate(prefix);
-        Ok(())
+        result
+    }
+
+    fn draw_input(
+        &mut self,
+        tracks: &[project::VisualTrack],
+        source: raster::ExternalDependency,
+    ) -> Result<(), String> {
+        if self
+            .input_stack
+            .iter()
+            .any(|v| v.address == source.address && v.before == source.before)
+        {
+            return Err("Cyclic modifier source".into());
+        }
+        self.input_count += 1;
+        raster::check_input_budget(self.canvas.size(), self.input_count)?;
+        let position = source.position();
+        let depth = self.ancestors.len();
+        let previous = std::mem::replace(&mut self.positions[depth], position);
+        self.input_stack.push(source);
+        let result = self.tracks(tracks, position);
+        self.input_stack.pop();
+        self.positions[depth] = previous;
+        result
     }
 
     fn tracks(&mut self, tracks: &[project::VisualTrack], now: Time) -> Result<(), String> {
@@ -1042,19 +1079,20 @@ impl Composition<'_> {
             size.width as f32,
             size.height as f32,
         ));
-        let mask = self
-            .mask_stack
+        let input = self
+            .input_stack
             .last()
-            .copied()
-            .filter(|(depth, _)| *depth == self.ancestors.len());
+            .filter(|source| source.address.sequence_path() == self.sequence_path)
+            .map(|source| (source.address.item_id(), source.before));
+        let before = input.and_then(|(_, before)| before);
         let items = sequence::active_tracks(
             tracks,
             now,
-            mask.as_ref().map(|(_, id)| std::slice::from_ref(id)),
+            input.as_ref().map(|(id, _)| std::slice::from_ref(id)),
         );
         let mut outgoing = None;
         for (index, active) in items.iter().enumerate() {
-            if self.mask_stack.is_empty()
+            if self.input_stack.is_empty()
                 && self
                     .target
                     .is_some_and(|target| !target.includes(active, self.ancestors.len()))
@@ -1063,22 +1101,27 @@ impl Composition<'_> {
             }
             let morph = sequence::morph_endpoint(&items, index).filter(|endpoint| {
                 self.target.is_none()
-                    && mask.is_none()
+                    && input.is_none()
                     && vector_endpoint(active.item, endpoint.sample_time)
                     && sequence::morph_endpoint(&items, endpoint.peer_index).is_some_and(|peer| {
                         vector_endpoint(items[endpoint.peer_index].item, peer.sample_time)
                     })
             });
             let now = morph.map_or(now, |endpoint| endpoint.sample_time);
-            let held = if morph.is_some() {
-                std::borrow::Cow::Borrowed(active.item)
-            } else {
-                clip_transition::held_item(active.item, now, active.clip_transition.is_some())
+            let held = clip_transition::held_item(
+                active.item,
+                now,
+                morph.is_none() && active.clip_transition.is_some(),
+            );
+            let held = match input {
+                Some((_, Some(before))) => raster::capture_before(held, before)?,
+                Some((_, None)) => raster::capture_item(held, raster::CaptureBranch::Item),
+                None => held,
             };
             let item = held.as_ref();
             let sample_time = item.playback_sample_time(now);
-            let endpoint_audio = morph
-                .map(|_| audio::analysis(project, self.sources, sample_time, self.decoded_audio))
+            let endpoint_audio = (morph.is_some() || before.is_some())
+                .then(|| audio::analysis(project, self.sources, sample_time, self.decoded_audio))
                 .transpose()?;
             let evaluation = VisualEvaluation::for_item_with_audio(
                 project,
@@ -1086,11 +1129,13 @@ impl Composition<'_> {
                 sample_time,
                 endpoint_audio.as_ref().unwrap_or(self.audio),
             );
-            if !shrimply_project_evaluation::resolve_bool(
-                &item.visibility,
-                &evaluation,
-                self.expressions,
-            ) {
+            if input.is_none()
+                && !shrimply_project_evaluation::resolve_bool(
+                    &item.visibility,
+                    &evaluation,
+                    self.expressions,
+                )
+            {
                 continue;
             }
             use project::VideoItemContent;
@@ -1105,7 +1150,7 @@ impl Composition<'_> {
                 }
                 continue;
             }
-            let isolated = self.mask_stack.is_empty() && self.scope_depth == Some(depth);
+            let isolated = self.input_stack.is_empty() && self.scope_depth == Some(depth);
             let exporting = self.mode == video::Mode::Export;
             if exporting {
                 if item.alpha_mask_video.is_some()
@@ -1128,7 +1173,9 @@ impl Composition<'_> {
             } else {
                 resolve(&item.compositing.opacity, &evaluation, self.expressions).clamp(0., 1.)
             };
-            let clip = active.clip_transition.filter(|_| !isolated);
+            let clip = active
+                .clip_transition
+                .filter(|_| !isolated && input.is_none());
             let visual = if isolated {
                 None
             } else {
@@ -1167,6 +1214,7 @@ impl Composition<'_> {
             ));
             // Restore in stack order, including on early return from a missing source.
             let mut layers = Layers { canvas, count: 0 };
+            let mut temporal = false;
             let blend = resolve(&item.compositing.blend_mode, &evaluation, self.expressions);
             let blend_layer = |blend| match blend {
                 project::LayerBlendMode::Normal | project::LayerBlendMode::PassThrough => {
@@ -1368,6 +1416,7 @@ impl Composition<'_> {
                         );
                         continue;
                     }
+                    let mut references = None;
                     let filter = match modifier.operation {
                         Raster::Pixel(effect) if mask.is_none() => {
                             layers.filter(effect, canvas_bounds);
@@ -1387,6 +1436,7 @@ impl Composition<'_> {
                             &d.palette,
                         ),
                         op @ (Raster::ColorSpaceTransform(_)
+                        | Raster::ColorCurves(_)
                         | Raster::ColorGrading(_)
                         | Raster::Lut(_)) => {
                             let point_op = op.point_op(None).expect("color point op");
@@ -1432,6 +1482,22 @@ impl Composition<'_> {
                                 data.to_vec(),
                             )
                         }
+                        Raster::Sampled(samples) => {
+                            temporal |= samples.iter().any(|s| s.source.is_some());
+                            let filter = filters::sampled(
+                                canvas.size(),
+                                samples.iter().map(|sample| {
+                                    let mut params = sample.pass.params();
+                                    if sample.pass.needs_flow() {
+                                        // Use local motion search when no native flow pyramid is available.
+                                        params[3] = 1.;
+                                    }
+                                    (sample.pass.kernel(), params, sample.source.is_some())
+                                }),
+                            );
+                            references = Some(samples);
+                            filter
+                        }
                         Raster::Mask(external) => {
                             layers.count += 1;
                             canvas.save_masked_layer(
@@ -1446,16 +1512,7 @@ impl Composition<'_> {
                                     }
                                     let mut result = Ok(());
                                     if let Some(source) = external.source {
-                                        let id = source.address.item_id();
-                                        if id == item.id
-                                            || self.mask_stack.iter().any(|(_, v)| *v == id)
-                                        {
-                                            result = Err("Cyclic mask source".into());
-                                        } else {
-                                            self.mask_stack.push((depth, id));
-                                            result = self.tracks(tracks, source.position());
-                                            self.mask_stack.pop();
-                                        }
+                                        result = self.draw_input(tracks, source);
                                     }
                                     if clip {
                                         canvas.restore();
@@ -1481,7 +1538,15 @@ impl Composition<'_> {
                     } else {
                         filter
                     };
-                    layers.push(1., LayerEffect::Compute(filter.into()));
+                    if let Some(samples) = references {
+                        let inputs = samples.into_vec().into_iter().filter_map(|s| s.source);
+                        layers.count += 1;
+                        canvas.save_sampled_layer(filter, inputs, |input| {
+                            self.draw_input(tracks, input)
+                        })?;
+                    } else {
+                        layers.push(1., LayerEffect::Compute(filter.into()));
+                    }
                     layers.spatial(before, source, &mut method)?;
                 }
             }
@@ -1523,10 +1588,16 @@ impl Composition<'_> {
             }
             canvas.draw_operations(blur.as_slice(), || {
                 let mut layers = Layers { canvas, count: 0 };
+                self.key.clear();
+                self.key.push_str(&self.path);
+                let offset = self.scope_origin.signed_sub(self.positions[depth]);
+                append_item_key(&mut self.key, item.id, offset);
                 let mut feedback = |screen: MediaScreen| {
-                    let mut key = String::new();
-                    format_key(&mut key, &self.path, item.id);
-                    self.screens.insert(key, screen);
+                    self.screens.insert(self.key.clone(), screen);
+                    if !self.input_stack.is_empty() {
+                        self.late |= matches!(screen, MediaScreen::Loading);
+                        return;
+                    }
                     canvas.save_layer(opacity);
                     canvas.concat(matrix);
                     screen.paint(canvas, shrimply_preview_render_core::item_source_size(item, size));
@@ -1639,7 +1710,6 @@ impl Composition<'_> {
                         return Ok(());
                     }
                     VideoItemContent::Ebi(settings) => {
-                        format_key(&mut self.key, &self.path, item.id);
                         let source = match &mut self.samples {
                             Samples::Replay(decoded) => decoded
                                 .ebi_sources
@@ -1694,7 +1764,6 @@ impl Composition<'_> {
                         layers.count += 1;
                         canvas.save();
                         canvas.concat(matrix);
-                        format_key(&mut self.key, &self.path, item.id);
                         if let Some(view) = self.samples.decoded().backgrounds.get(self.key.as_str())
                         {
                             canvas.image_view(canvas_bounds, view, opacity, sampling);
@@ -1744,7 +1813,6 @@ impl Composition<'_> {
                 };
                 let mut frame = None;
                 if let Some(video) = &source.video {
-                    format_key(&mut self.key, &self.path, item.id);
                     let sample = if let Some(frame) = self.samples.decoded().frames.get(self.key.as_str()) {
                         frame.clone()
                     } else if let Samples::Decode { decoder: slot, decoded, .. } = &mut self.samples {
@@ -1758,7 +1826,7 @@ impl Composition<'_> {
                             Ok(Some(sample)) => Ok(sample),
                             Ok(None) if exporting || decoder.has_sample(&self.key) => Err(MissingSample::Late),
                             Ok(None) => Err(MissingSample::Screen(MediaScreen::Loading)),
-                            Err(error) if !exporting => {
+                            Err(error) if !exporting && self.input_stack.is_empty() && !temporal => {
                                 tracing::warn!(%error, source = %item.file.display(), "Video source unavailable");
                                 Err(MissingSample::Screen(MediaScreen::Offline))
                             }

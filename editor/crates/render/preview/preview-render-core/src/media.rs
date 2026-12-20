@@ -77,6 +77,19 @@ fn decode_equivalent(a: CompositeAccuracy, b: CompositeAccuracy) -> bool {
 }
 
 impl Request {
+    // Distinct upstream stacks can consume the same decoded frame.
+    pub fn shared_content_lane(&self, requests: &[Self]) -> Option<usize> {
+        requests.iter().find_map(|r| {
+            let Plane::Content(lane) = r.id.plane else {
+                return None;
+            };
+            (r.id.address == self.id.address
+                && self.matches_sample(r)
+                && self.source.matches(&r.source))
+            .then_some(lane)
+        })
+    }
+
     fn matches_source(&self, other: &Self) -> bool {
         self.id == other.id && self.source.matches(&other.source)
     }
@@ -115,7 +128,7 @@ impl Request {
                 width: item.source_width,
                 height: item.source_height,
                 svg_color_overrides: item.svg_color_overrides.clone(),
-                vectorize: (plane == Plane::Content)
+                vectorize: matches!(plane, Plane::Content(_))
                     .then(|| shrimply_visual_core::vectorize::Plan::modifier_for_item(item).cloned())
                     .flatten(),
                 native_pixels: item.stabilize_video || item.modifiers.iter().any(|m| {
@@ -132,8 +145,8 @@ impl Request {
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Plane {
-    Content,
-    Alpha,
+    Content(usize),
+    Alpha(usize),
 }
 
 #[derive(Clone, PartialEq, Eq, Hash)]
@@ -600,10 +613,14 @@ impl Media {
     pub fn screen(
         &self,
         address: &ItemAddress,
+        lane: usize,
         strict: bool,
     ) -> Result<Option<crate::MediaScreen>, String> {
         let mut loading = false;
-        for req in self.requested.iter().filter(|r| &r.id.address == address) {
+        for req in self.requested.iter().filter(|r| {
+            &r.id.address == address
+                && matches!(r.id.plane, Plane::Content(n) | Plane::Alpha(n) if n == lane)
+        }) {
             match self.frames.get(&req.id) {
                 Some((_, Frame::Offline(error))) => {
                     return if strict {
@@ -1125,7 +1142,7 @@ fn load(
             let reduced_raw = decode.reduced_raw
                 && source.is_raw_video()
                 && !source.native_pixels
-                && request.id.plane == Plane::Content;
+                && matches!(request.id.plane, Plane::Content(_));
             if entry.decoder.is_none() {
                 entry.decoder = Some(decode::Decoder::new(
                     &entry.snapshot,
@@ -1143,7 +1160,7 @@ fn load(
             )?;
             let (presentation_time, image, decode_progress) = match image {
                 Some((pts, img, progress)) => (Some(pts), img, progress),
-                None if request.id.plane == Plane::Alpha => (
+                None if matches!(request.id.plane, Plane::Alpha(_)) => (
                     None,
                     decode::DecodedImage::Raster(Raster::from_rgba8([1, 1], [0; 4])?),
                     false,
@@ -1262,7 +1279,7 @@ mod playback_tests {
                     track_id: uuid::Uuid::nil(),
                     item_id: uuid::Uuid::from_u128(1),
                 },
-                plane: Plane::Content,
+                plane: Plane::Content(0),
             },
             source: Source {
                 file: Asset::new(path),

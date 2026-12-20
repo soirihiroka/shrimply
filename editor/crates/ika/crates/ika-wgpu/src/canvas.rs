@@ -833,6 +833,14 @@ impl Canvas {
         content
     }
 
+    fn record_reference<T>(&self, effect: LayerEffect, draw: impl FnOnce() -> T) -> T {
+        self.push_scope(Some((1., effect, Some(Region::full(self.size)))));
+        self.recording.borrow_mut().state.clips = empty_clips();
+        let result = draw();
+        self.restore();
+        result
+    }
+
     /// Record the mask first for clients that build a filter stack from
     /// the outside in. Apply it after the content when the layer restores.
     pub fn save_masked_layer<T>(
@@ -842,14 +850,7 @@ impl Canvas {
         draw: impl FnOnce() -> T,
     ) -> T {
         self.save_layer(1.);
-        self.push_scope(Some((
-            1.,
-            LayerEffect::Mask { luminance, invert },
-            Some(Region::full(self.size)),
-        )));
-        self.recording.borrow_mut().state.clips = empty_clips();
-        let result = draw();
-        self.restore();
+        let result = self.record_reference(LayerEffect::Mask { luminance, invert }, draw);
         let mut recording = self.recording.borrow_mut();
         let start = recording
             .scopes
@@ -871,6 +872,27 @@ impl Canvas {
                 .mask = Some(Box::new(mask));
         }
         result
+    }
+
+    /// Record full-size reference layers ahead of the main drawing. The scene
+    /// binds them to the filter's reference-consuming passes in order.
+    pub fn save_sampled_layer<T>(
+        &self,
+        filter: ika_compositing::compute::Filter,
+        inputs: impl Iterator<Item = T>,
+        mut draw: impl FnMut(T) -> Result<(), String>,
+    ) -> Result<(), String> {
+        let expected = filter.reference_count();
+        self.save_layer_with(1., LayerEffect::Compute(filter.into()));
+        let mut count = 0;
+        for input in inputs {
+            self.record_reference(LayerEffect::Normal, || draw(input))?;
+            count += 1;
+        }
+        if count != expected {
+            return Err("Incorrect number of compute reference layers".into());
+        }
+        Ok(())
     }
 
     /// Current local-to-device axis lengths for filters specified in local units.

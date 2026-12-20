@@ -43,6 +43,7 @@ pub enum ControlKind {
     FileLocation,
     InfoLoading,
     Action,
+    ColorCurve,
     ParametricEq,
     ColorGrading,
 }

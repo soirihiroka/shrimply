@@ -1,5 +1,5 @@
 use super::Compositor;
-use crate::compositor::{ExternalMasks, RasterLayer, materialize_morph_endpoint};
+use crate::compositor::{ExternalInputs, RasterLayer, materialize_morph_endpoint};
 use ika_video_render::{OpticalFlow, Submission};
 use shrimply_preview_render_core::RasterMorph;
 
@@ -14,16 +14,16 @@ impl Compositor {
         &mut self,
         morph: &RasterMorph,
         size: (u32, u32),
-        masks: &ExternalMasks,
+        inputs: &ExternalInputs,
         submissions: &mut Vec<Submission>,
     ) -> Result<Vec<RasterLayer>, String> {
         let cached = match self.morphs.map.remove(&morph.key) {
             Some(cached) => cached,
             None => {
                 let source =
-                    materialize_morph_endpoint(self, &morph.outgoing, size, masks, submissions)?;
+                    materialize_morph_endpoint(self, &morph.outgoing, size, inputs, submissions)?;
                 let target =
-                    materialize_morph_endpoint(self, &morph.incoming, size, masks, submissions)?;
+                    materialize_morph_endpoint(self, &morph.incoming, size, inputs, submissions)?;
                 let flow = self.renderer.optical_flow(
                     source.1.clone(),
                     target.1.clone(),

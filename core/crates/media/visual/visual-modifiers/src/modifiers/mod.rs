@@ -42,6 +42,7 @@ macro_rules! step_enum {
 pub mod cache;
 mod catalog;
 pub mod chromatic_aberration;
+pub mod color_curves;
 pub mod color_grading;
 pub mod corner_pin;
 pub mod crop;
@@ -58,12 +59,14 @@ pub mod transparent_fill;
 pub mod vectorize;
 
 pub use catalog::{
-    alpha_outline, bulge_pinch, channel_mixer, chroma_key, color_correction, colorize_duotone,
-    directional_blur, displacement_map, drop_shadow, edge_detection, emboss, erode_dilate,
-    film_grain, fisheye, gaussian_blur, glow_bloom, halftone, hsv, invert, kaleidoscope, kuwahara,
-    lens_distortion, luma_key, mirror, opacity, path_offset, pixelate_mosaic, posterize,
-    radial_blur, rasterize, sampling, scanlines_crt, shaky_path, sharpen, text_mask, threshold,
-    twirl, vignette, wave_ripple, zoom_blur,
+    alpha_outline, anamorphic_streaks, bokeh_blur, bulge_pinch, camera_shake, channel_mixer,
+    chroma_key, color_correction, colorize_duotone, directional_blur, displacement_map,
+    drop_shadow, echo, edge_detection, emboss, erode_dilate, film_grain, fisheye, gaussian_blur,
+    glitch, glow_bloom, halation, halftone, hsv, invert, kaleidoscope, kuwahara, lens_distortion,
+    lens_flare, light_leaks, light_rays, light_sweep, luma_key, mirror, opacity, path_offset,
+    pixelate_mosaic, posterize, radial_blur, rasterize, sampling, scanlines_crt, shaky_path,
+    sharpen, starburst, text_mask, threshold, tilt_shift, time_displacement,
+    turbulent_displacement, twirl, video_denoise, vignette, wave_ripple, zoom_blur,
 };
 
 #[cfg(feature = "preview")]
@@ -227,6 +230,10 @@ define_modifier_enum! {
         CornerPin(corner_pin::CornerPinModifier),
         #[no_catalog]
         Opacity(opacity::OpacityModifier),
+        CameraShake(camera_shake::CameraShakeModifier),
+        ColorCurves(Box<color_curves::ColorCurvesModifier>),
+        Glitch(glitch::GlitchModifier),
+        TurbulentDisplacement(turbulent_displacement::TurbulentDisplacementModifier),
         ChromaKey(chroma_key::ChromaKeyModifier),
         Kuwahara(kuwahara::KuwaharaModifier),
         GaussianBlur(gaussian_blur::GaussianBlurModifier),
@@ -257,12 +264,24 @@ define_modifier_enum! {
         ScanlinesCrt(scanlines_crt::ScanlinesCrtModifier),
         LensDistortion(lens_distortion::LensDistortionModifier),
         DisplacementMap(displacement_map::DisplacementMapModifier),
+        Echo(echo::EchoModifier),
+        TimeDisplacement(time_displacement::TimeDisplacementModifier),
+        VideoDenoise(video_denoise::VideoDenoiseModifier),
         LumaKey(luma_key::LumaKeyModifier),
         Mask(mask::MaskModifier),
         Sam2(sam2::Sam2Modifier),
         TransparentFill(transparent_fill::TransparentFillModifier),
         RadialBlur(radial_blur::RadialBlurModifier),
         ZoomBlur(zoom_blur::ZoomBlurModifier),
+        LensFlare(lens_flare::LensFlareModifier),
+        AnamorphicStreaks(anamorphic_streaks::AnamorphicStreaksModifier),
+        Starburst(starburst::StarburstModifier),
+        Halation(halation::HalationModifier),
+        LightRays(light_rays::LightRaysModifier),
+        LightLeaks(light_leaks::LightLeaksModifier),
+        LightSweep(light_sweep::LightSweepModifier),
+        BokehBlur(bokeh_blur::BokehBlurModifier),
+        TiltShift(tilt_shift::TiltShiftModifier),
         ErodeDilate(erode_dilate::ErodeDilateModifier),
         ColorCorrection(Box<color_correction::ColorCorrectionModifier>),
         ColorGrading(Box<color_grading::ColorGradingModifier>),
@@ -328,6 +347,7 @@ impl_preview_dispatch!(
     inline: [
         TextureBounds, Crop, CornerPin, Fisheye, Twirl, BulgePinch, Kaleidoscope,
         LensDistortion, RadialBlur, ZoomBlur, DirectionalBlur, Emboss, WaveRipple,
+        LensFlare, AnamorphicStreaks, Starburst, LightRays, LightLeaks, LightSweep, BokehBlur, TiltShift,
         Sam2, TransparentFill, ChromaticAberration, PixelateMosaic, Vignette,
         ScanlinesCrt, ErodeDilate, DisplacementMap,
     ],
