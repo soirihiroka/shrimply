@@ -4,17 +4,7 @@ use shrimply_project_document::caption::{
 };
 use std::fmt::Write;
 
-pub fn font_name(font: CaptionFont) -> &'static str {
-    match font {
-        CaptionFont::Roboto => "Roboto",
-        CaptionFont::MonospaceSerif => "Courier New",
-        CaptionFont::Serif => "Times New Roman",
-        CaptionFont::MonospaceSans => "Lucida Console",
-        CaptionFont::Casual => "Comic Sans MS",
-        CaptionFont::Cursive => "Monotype Corsiva",
-        CaptionFont::SmallCapitals => "Arial",
-    }
-}
+pub use shrimply_project_document::caption::font_name;
 
 pub fn document(items: &[&CaptionItem], webvtt: bool) -> Result<String, String> {
     let mut out = String::new();

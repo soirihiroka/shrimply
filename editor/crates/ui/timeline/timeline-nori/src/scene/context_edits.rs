@@ -219,11 +219,52 @@ impl Scene {
         self.commit_context_edit(edited, "paste-timeline-items", Some(selection))
     }
 
+    fn convert_captions(
+        &self,
+        project: &mut Project,
+        whole_tracks: bool,
+    ) -> Vec<project::VideoTrack> {
+        let (font_size, background) = self
+            .preferences
+            .snapshot
+            .with(|p| (p.caption_font_size, p.caption_background_color));
+        let selected: std::collections::HashSet<_> = self.context.selected.iter().collect();
+        let mut tracks = Vec::new();
+        project.caption_tracks.retain_mut(|source| {
+            let address = TrackAddress::Caption {
+                track_id: source.id,
+            };
+            if whole_tracks && !self.context.tracks.contains(&address) {
+                return true;
+            }
+            let is_selected = |id| selected.contains(&address.item(id));
+            let items = source
+                .items
+                .iter()
+                .filter(|cue| whole_tracks || is_selected(cue.id))
+                .map(|cue| cue.text_clip(project.canvas_size, font_size, background))
+                .collect::<Vec<_>>();
+            if items.is_empty() && !whole_tracks {
+                return true;
+            }
+            tracks.push(project::VideoTrack {
+                enabled: source.enabled,
+                items: items.into(),
+                ..Default::default()
+            });
+            if !whole_tracks {
+                source.items.retain(|cue| !is_selected(cue.id));
+            }
+            !whole_tracks
+        });
+        tracks
+    }
+
     pub(super) fn edit_context(&mut self, action: ContextMenuAction) -> Result<(), String> {
         use ContextMenuAction as A;
         let mut edited = self.project.borrow().clone();
         let mut selection = None;
-        let mut selected_track = None;
+        let mut selected_tracks = Vec::new();
         let message = match action {
             A::ReplaceProperties | A::PasteModifiers => {
                 let result = if action == A::PasteModifiers {
@@ -265,6 +306,28 @@ impl Scene {
                 );
                 "group-timeline-items"
             }
+            A::ConvertCaptions | A::ConvertCaptionTrack => {
+                let whole_tracks = action == A::ConvertCaptionTrack;
+                let tracks = self.convert_captions(&mut edited, whole_tracks);
+                if tracks.is_empty() {
+                    return Err("No captions to convert".into());
+                }
+                for track in tracks {
+                    let address = TrackAddress::Video {
+                        sequence_path: Vec::new(),
+                        track_id: track.id,
+                    };
+                    if whole_tracks {
+                        selected_tracks.push(address);
+                    } else {
+                        selection
+                            .get_or_insert_default()
+                            .extend(track.items.iter().map(|clip| address.item(clip.id)));
+                    }
+                    edited.video_tracks.push(track);
+                }
+                "convert-captions-to-text"
+            }
             A::EnableBeatDetection | A::DisableBeatDetection => {
                 let enabled = action == A::EnableBeatDetection;
                 for address in &self.context.selected {
@@ -293,19 +356,22 @@ impl Scene {
                     true,
                     placement,
                 )?;
-                selected_track = edited.root_track_index(kind, id).and_then(|track_index| {
-                    selection_state::track_address(&edited, TrackKey { kind, track_index })
-                });
+                if let Some(track_index) = edited.root_track_index(kind, id) {
+                    selected_tracks.extend(selection_state::track_address(
+                        &edited,
+                        TrackKey { kind, track_index },
+                    ));
+                }
                 edit::CREATE_TRACK_EDIT
             }
             _ => return Err("Action requires a native editor handler".into()),
         };
         self.commit_context_edit(edited, message, selection)?;
-        if let Some(track) = selected_track {
+        if let Some(track) = selected_tracks.first().cloned() {
             selection_state::set_selected_track_addresses(
                 &self.selection,
                 &self.project.borrow(),
-                vec![track.clone()],
+                selected_tracks,
                 Some(track),
             );
         }
