@@ -60,7 +60,7 @@ for attempt in 1 2 3 4 5; do
     if wget -qO /dev/null "$SHRIMPLY_SMOKE_ENDPOINT/v1"; then break; fi
     sleep 1
 done
-/tmp/grpc_smoke --ignored
+/tmp/grpc_smoke --ignored --test-threads=1 --nocapture
 SH
 ARG SHRIMPLY_BUILD_GIT_HASH
 ENV SHRIMPLY_BUILD_GIT_HASH=$SHRIMPLY_BUILD_GIT_HASH

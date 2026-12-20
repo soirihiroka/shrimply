@@ -1022,3 +1022,153 @@ async fn live(alice: &mut Client, a: &str, bob: &mut Client, b: &str, project: &
     );
     bob.close_live(authorized(b, replacement)).await.unwrap();
 }
+
+/// Run sequentially against the same disposable server as the protocol smoke test.
+#[tokio::test]
+#[ignore = "requires the project-server smoke container"]
+async fn publish_bursts() {
+    use std::time::Instant;
+    let channel = channel(&env::var("SHRIMPLY_SMOKE_ENDPOINT").unwrap()).await;
+    let token = sign_in(
+        channel.clone(),
+        &env::var("SHRIMPLY_PROJECT_SERVER_PASSWORD").unwrap(),
+    )
+    .await
+    .unwrap();
+    let mut client = Client::new(channel);
+    for files in [8, 128] {
+        for editors in [1, 4, 8] {
+            let project = Uuid::new_v4().to_string();
+            let mut source = Project::default();
+            for i in 0..files {
+                source
+                    .text_files
+                    .write(
+                        format!("{i}.txt"),
+                        format!("{i}{}", "a".repeat(2048)).into(),
+                        None,
+                    )
+                    .unwrap();
+            }
+            let document = encode(&source).unwrap();
+            let full_bytes = document.len();
+            client
+                .create(authorized(
+                    &token,
+                    rpc::CreateRequest {
+                        project: project.clone(),
+                        document,
+                    },
+                ))
+                .await
+                .unwrap();
+            let storage = client
+                .storage_info(authorized(&token, rpc::Empty {}))
+                .await
+                .unwrap()
+                .into_inner()
+                .database_bytes;
+            let started = Instant::now();
+            let mut results = futures_util::future::join_all((0..editors).map(|editor| {
+                let mut c = client.clone();
+                let project = project.clone();
+                let token = &token;
+                let mut current = source.clone();
+                async move {
+                    let mut revision = 0;
+                    let mut samples = Vec::new();
+                    for step in 0..40 {
+                        let start = Instant::now();
+                        let mut wire = 0;
+                        let mut sync_us = 0;
+                        loop {
+                            let mut next = current.clone();
+                            next.name = format!("edit-{editor}-{step}");
+                            let document = encode(&next).unwrap();
+                            wire += document.len();
+                            let request = rpc::PublishRequest {
+                                project: project.clone(),
+                                operation: Uuid::new_v4().to_string(),
+                                operation_digest: fingerprint::digest(&document),
+                                base_revision: revision,
+                                document,
+                                media: Vec::new(),
+                                label: "Rename".into(),
+                                protocol: shrimply_project_protocol::SERVER_PROTOCOL,
+                            };
+                            match c.publish(authorized(token, request)).await {
+                                Ok(reply) => {
+                                    revision = reply.into_inner().revision;
+                                    current = next;
+                                    break;
+                                }
+                                Err(status) if status.code() == Code::Aborted => {
+                                    let sync = Instant::now();
+                                    let reply = c
+                                        .get(authorized(
+                                            token,
+                                            rpc::ProjectId {
+                                                project: project.clone(),
+                                            },
+                                        ))
+                                        .await
+                                        .unwrap()
+                                        .into_inner();
+                                    revision = reply.revision;
+                                    current = decode(&reply.document).unwrap();
+                                    wire += reply.document.len();
+                                    sync_us += sync.elapsed().as_micros();
+                                }
+                                Err(error) => panic!("{error}"),
+                            }
+                        }
+                        samples.push((start.elapsed().as_micros(), wire, sync_us));
+                    }
+                    samples
+                }
+            }))
+            .await
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>();
+            let elapsed = started.elapsed();
+            results.sort_unstable();
+            let n = results.len();
+            let mut read = Vec::new();
+            for revision in [0, n as u64, 0, n as u64] {
+                let t = Instant::now();
+                client
+                    .get_revision(authorized(
+                        &token,
+                        rpc::RevisionId {
+                            project: project.clone(),
+                            revision,
+                        },
+                    ))
+                    .await
+                    .unwrap();
+                read.push(t.elapsed().as_micros());
+            }
+            let size = client
+                .storage_info(authorized(&token, rpc::Empty {}))
+                .await
+                .unwrap()
+                .into_inner()
+                .database_bytes;
+            println!(
+                "publish-burst editors={editors} document={full_bytes} n={n} edits/s={} p50/95/99_us={}/{}/{} mean_payload={} mean_resync_us={} db_wal_growth={} first_repeat_checkout_us={read:?}",
+                n as u128 * 1_000_000 / elapsed.as_micros().max(1),
+                results[n / 2].0,
+                results[n * 95 / 100].0,
+                results[n * 99 / 100].0,
+                results.iter().map(|s| s.1).sum::<usize>() / n,
+                results.iter().map(|s| s.2).sum::<u128>() / n as u128,
+                size as i128 - storage as i128
+            );
+            client
+                .delete(authorized(&token, rpc::ProjectId { project }))
+                .await
+                .unwrap();
+        }
+    }
+}
