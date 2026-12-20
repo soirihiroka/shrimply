@@ -680,14 +680,15 @@ diff --git a/src/platform_impl/web/event_loop/runner.rs b/src/platform_impl/web/
 +
 +impl WinitState {
 +    /// Report the drag position to the window under it as pointer motion.
-+    fn drag_moved(&mut self, surface: &WlSurface, x: f64, y: f64) -> Option<WindowId> {
++    fn drag_moved(&mut self, surface: &WlSurface, x: f64, y: f64) -> WindowId {
 +        let (surface, (x, y)) = wayland::popup_position(surface, (x, y));
 +        let window_id = wayland::make_wid(surface);
-+        let scale_factor = self.windows.get_mut().get(&window_id)?.lock().unwrap().scale_factor();
-+        let position = LogicalPosition::new(x, y).to_physical(scale_factor);
-+        self.events_sink
-+            .push_window_event(WindowEvent::CursorMoved { device_id: device_id(), position }, window_id);
-+        Some(window_id)
++        if let Some(window) = self.windows.get_mut().get(&window_id) {
++            let position = LogicalPosition::new(x, y).to_physical(window.lock().unwrap().scale_factor());
++            self.events_sink
++                .push_window_event(WindowEvent::CursorMoved { device_id: device_id(), position }, window_id);
++        }
++        window_id
 +    }
 +}
 +
@@ -710,10 +711,9 @@ diff --git a/src/platform_impl/web/event_loop/runner.rs b/src/platform_impl/web/
 +        // Only copy. A move lets the source delete the file the editor imports by path.
 +        offer.set_actions(DndAction::Copy, DndAction::Copy);
 +        let window_id = wayland::make_wid(wayland::popup_position(surface, (x, y)).0);
-+        self.drag_window = Some(window_id);
 +        self.events_sink
 +            .push_window_event(WindowEvent::CursorEntered { device_id: device_id() }, window_id);
-+        self.drag_moved(surface, x, y);
++        self.drag_window = Some(self.drag_moved(surface, x, y));
 +    }
 +
 +    fn leave(&mut self, _: &Connection, _: &QueueHandle<Self>, device: &WlDataDevice) {
