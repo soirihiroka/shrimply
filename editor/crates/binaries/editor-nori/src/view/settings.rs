@@ -336,7 +336,12 @@ pub(crate) fn draw(
                 dialog.slide = slide;
                 dialog.navigation = page;
                 match page {
-                    nori_ui::NavigationPage::Sidebar => dialog.scroll.detach(),
+                    nori_ui::NavigationPage::Sidebar => {
+                        dialog.scroll.detach();
+                        if let Some(graph) = dialog.panel.as_mut().and_then(Panel::history_graph) {
+                            graph.scroll.detach();
+                        }
+                    }
                     nori_ui::NavigationPage::Detail => {
                         dialog.search_scroll.detach();
                         // Unmount persistent search when the sidebar leaves the tree.
@@ -438,6 +443,12 @@ fn draw_sidebar(
     compact: bool,
 ) {
     let panel = dialog.panel.as_ref().expect("settings modal");
+    // The detail pane already registered its controls in split mode.
+    let first = if compact {
+        0
+    } else {
+        ui.controls.targets().iter().count()
+    };
     let search_label = panel.search_label();
     let placeholder = match panel.category {
         Page::Shortcuts(_) => search_label,
@@ -587,7 +598,7 @@ fn draw_sidebar(
         view.viewport().height(),
     );
     if ui.is_interactive() {
-        header_focus(&mut dialog.focus_order, ui, 0);
+        header_focus(&mut dialog.focus_order, ui, first);
     }
     view.show(ui, search_scroll, extent, |ui, _, search_offset| {
         let cells = nori_ui::VirtualList::cells_at(

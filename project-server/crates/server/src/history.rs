@@ -610,18 +610,15 @@ async fn graph(
             ),
         )
         .await?;
-    let mut last = None;
-    for i in 0..=limit {
-        let Some(row) = tags.next().await? else { break };
-        if i == limit {
-            page.next_before = last;
-            break;
-        }
-        let id = row.get::<u64>(0)?;
-        points.insert(id);
-        last = Some(id);
+    let mut ids = Vec::new();
+    while let Some(row) = tags.next().await? {
+        ids.push(row.get::<u64>(0)?);
     }
-    drop(tags);
+    if ids.len() > limit {
+        ids.pop();
+        page.next_before = ids.last().copied();
+    }
+    points.extend(ids);
     let mut point = db.prepare(
         "SELECT r.revision, r.created_at, r.label, r.name, r.parent, r.depth, r.branch, r.description,
                 b.head, f.depth
@@ -630,30 +627,22 @@ async fn graph(
          WHERE r.project=?1 AND r.revision=?2"
     ).await?;
     let mut previous = db.prepare(
-        "SELECT depth FROM project_revisions WHERE branch=?1 AND name IS NOT NULL AND revision<?2
-         ORDER BY revision DESC LIMIT 1"
+        "SELECT (SELECT depth FROM project_revisions WHERE branch=?1 AND name IS NOT NULL AND revision<?2
+         ORDER BY revision DESC LIMIT 1)"
     ).await?;
     for revision in points.into_iter().rev() {
         let id = sql_revision(revision)?;
-        let row = point
-            .query((project, id))
-            .await?
-            .next()
-            .await?
-            .ok_or(Failure::Missing)?;
+        let row = point.query_row((project, id)).await?;
         let mut entry = info(&row)?;
         // In the combined graph, inherited edits already appear on their
         // original lane. Fork markers inside a group do not split that group.
         entry.group_size = if entry.name.is_some() || row.get::<u64>(8)? == revision {
-            let lower = match previous
-                .query((entry.branch.as_str(), id))
+            let lower = previous
+                .query_row((entry.branch.as_str(), id))
                 .await?
-                .next()
-                .await?
-            {
-                Some(tag) => tag.get(0)?,
-                None => row.get::<Option<u64>>(9)?.unwrap_or_default(),
-            };
+                .get::<Option<u64>>(0)?
+                .or(row.get::<Option<u64>>(9)?)
+                .unwrap_or_default();
             lineage::group_size(lower, entry.depth)
                 .ok_or_else(|| Failure::storage("invalid graph history group"))?
         } else {
@@ -693,8 +682,8 @@ pub(super) async fn list(
     };
     let sql = format!(
         "SELECT revision, created_at, label, name, parent, depth, branch, description FROM project_revisions
-         WHERE branch=?1 AND revision<=?2 AND depth>?3 {filter}
-         ORDER BY revision DESC LIMIT ?4"
+         WHERE branch=?1 AND revision<=?2 {filter}
+         ORDER BY revision DESC LIMIT ?3"
     );
     while before >= 0 && revisions.len() <= limit {
         let row = query_optional(db,
@@ -710,13 +699,16 @@ pub(super) async fn list(
                     (
                         row.get::<String>(0)?,
                         end.min(before),
-                        sql_revision(start)?,
                         (limit + 1 - revisions.len()) as i64,
                     ),
                 )
                 .await?;
             while let Some(r) = rows.next().await? {
-                revisions.push(info(&r)?);
+                // Limit the indexed scan before filtering by depth. Otherwise a
+                // short group can scan an entire branch looking for more rows.
+                if r.get::<u64>(5)? > start {
+                    revisions.push(info(&r)?);
+                }
             }
         }
         let Some(fork) = row.get::<Option<i64>>(1)? else {

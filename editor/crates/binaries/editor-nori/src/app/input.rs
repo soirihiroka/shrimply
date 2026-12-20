@@ -24,9 +24,21 @@ impl Dialog {
             || matches!(action, Action::Choice(i) if self.panel.as_ref().is_some_and(|p| i < p.pages.len()))
     }
 
-    fn scroll_target(&mut self, sidebar: bool) -> &mut nori_ui::VirtualList {
+    fn scroll_target(
+        &mut self,
+        sidebar: bool,
+        action: Option<Action>,
+    ) -> &mut nori_ui::VirtualList {
         if sidebar {
             &mut self.search_scroll
+        } else if let Some(Action::Choice(i)) = action
+            && let Some(graph) = self.panel.as_mut().and_then(settings::Panel::history_graph)
+            && graph
+                .rows
+                .iter()
+                .any(|row| row.choice == i || row.toggle == Some(i))
+        {
+            &mut graph.scroll
         } else {
             &mut self.scroll
         }
@@ -43,17 +55,7 @@ impl Dialog {
         let Some(range) = target.range.clone() else {
             return;
         };
-        if let Action::Choice(i) = target.action
-            && let Some(graph) = self.panel.as_mut().and_then(settings::Panel::history_graph)
-            && graph
-                .rows
-                .iter()
-                .any(|row| row.choice == i || row.toggle == Some(i))
-        {
-            graph.scroll.reveal(range);
-            return;
-        }
-        self.scroll_target(self.sidebar_action(target.action))
+        self.scroll_target(self.sidebar_action(target.action), next)
             .reveal(range);
     }
 }
@@ -2367,7 +2369,7 @@ impl App {
                         .controls
                         .focused()
                         .is_some_and(|a| a == Action::Entry || dialog.sidebar_action(a)));
-            let scroll = dialog.scroll_target(sidebar);
+            let scroll = dialog.scroll_target(sidebar, self.ui.controls.focused());
             if let Some(bounds) = scroll.bounds() {
                 let direction = if key == Key::PageDown { 1. } else { -1. };
                 scroll.scroll(

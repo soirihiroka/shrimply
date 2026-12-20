@@ -115,6 +115,10 @@ impl History {
                 fork: b.fork,
             });
         }
+        let active = &self.workspace.link().target;
+        let checkout = active
+            .fork
+            .filter(|_| !indices.contains_key(active.branch_id.to_string().as_str()));
         let mut entries = BTreeMap::new();
         let mut more = BTreeMap::new();
         for (&group, page) in &self.expanded {
@@ -137,7 +141,13 @@ impl History {
                 continue;
             };
             let b = &self.groups.branches[lane];
-            let branch = (id == b.head).then(|| self.title(b));
+            let mut branch = (id == b.head).then(|| self.title(b));
+            if checkout == Some(id) {
+                branch = Some(match branch {
+                    Some(label) => format!("HEAD  ·  {label}"),
+                    None => "HEAD".to_owned(),
+                });
+            }
             let open = self.expanded.contains_key(&id);
             let toggle = (entry.group_size > 1).then(|| {
                 action("Show or hide edits", Op::Expand(id))
