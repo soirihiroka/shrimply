@@ -397,10 +397,19 @@ pub(crate) fn adapt_visual_modifiers(
         .iter()
         .enumerate()
         .filter_map(|(index, modifier)| {
-            let effect = modifier.effect.adapted_for(lifecycle.state())?;
-            lifecycle
-                .apply(index, modifier.enabled, &effect)
-                .expect("adapted modifier satisfies its lifecycle contract");
+            let effect = if modifier.alpha_mask.is_some() && modifier.effect.shared().is_some() {
+                modifier
+                    .contract()
+                    .accepts(lifecycle.state())
+                    .then(|| modifier.effect.clone())?
+            } else {
+                modifier.effect.adapted_for(lifecycle.state())?
+            };
+            if modifier.enabled {
+                lifecycle
+                    .apply(index, modifier.contract())
+                    .expect("adapted modifier satisfies its lifecycle contract");
+            }
             let mut modifier = modifier.clone();
             modifier.effect = effect;
             if !matches!(modifier.effect, ModifierEffect::Raster(_)) {

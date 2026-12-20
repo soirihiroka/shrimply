@@ -85,10 +85,11 @@ impl Scene {
             }))
         };
         if let Some(vector) = vector {
+            let grid = vector.frame.render_size;
             return out(
                 Source::Generated(Box::new(vector.frame)),
-                render_canvas.width,
-                render_canvas.height,
+                grid.width,
+                grid.height,
             );
         }
         match &item.content {
@@ -176,10 +177,11 @@ impl Scene {
                         },
                     );
                 }
-                let operations = (!capture_host && transform != Mat3::IDENTITY)
-                    .then(|| Operation::Transform(transform).into())
-                    .into_iter()
-                    .collect();
+                let mut operations = shrimply_visual_core::modifiers::plan(item)?
+                    .vector_operations(item, evaluation, &mut self.expressions)?;
+                if !capture_host && transform != Mat3::IDENTITY {
+                    operations.insert(0, Operation::Transform(transform).into());
+                }
                 let generated = shrimply_visual_core::generated::GeneratedFrame {
                     visual: shrimply_visual_core::generated::Source::Ebi(
                         shrimply_visual_core::ebi::RecordedVisual::new(frame),
@@ -598,30 +600,40 @@ impl Scene {
                     })
                 })
                 .transpose()?;
+            let sampling = vector.as_ref().and_then(|v| v.sampling);
             let render_canvas = vector
                 .as_ref()
+                .filter(|_| sampling.is_none())
                 .map_or(project.canvas_size, |v| v.frame.render_size);
             let sample_method = shrimply_visual_core::generated::sampling(
-                shrimply_visual_core::raster_modifiers::source_sampling(
-                    item,
-                    &evaluation,
-                    &mut self.expressions,
-                ),
+                sampling.unwrap_or_else(|| {
+                    resolve(&item.sample_method, &evaluation, &mut self.expressions)
+                }),
                 self.requested_accuracy.content_accurate(),
             );
-            let mut raster_transform = if capture_host
-                || vector.is_some()
-                || matches!(
-                    item.content,
-                    VideoItemContent::Background(_)
-                        | VideoItemContent::Ebi(_)
-                        | VideoItemContent::Gaussian(_)
-                        | VideoItemContent::Obj(_)
-                ) {
-                Mat3::IDENTITY
-            } else {
-                transform.matrix()
-            };
+            // Resolve the sample grid back into project coordinates before
+            // later modifiers, so a Transform retains its authored pivot.
+            let mut raster_transform =
+                if let Some(v) = vector.as_ref().filter(|_| sampling.is_some()) {
+                    let grid = v.frame.render_size;
+                    shrimply_visual_core::modifiers::math::sample_transform(
+                        [render_canvas.width, render_canvas.height],
+                        [grid.width, grid.height],
+                    )
+                } else if capture_host
+                    || vector.is_some()
+                    || matches!(
+                        item.content,
+                        VideoItemContent::Background(_)
+                            | VideoItemContent::Ebi(_)
+                            | VideoItemContent::Gaussian(_)
+                            | VideoItemContent::Obj(_)
+                    )
+                {
+                    Mat3::IDENTITY
+                } else {
+                    transform.matrix()
+                };
             let mut opacity = resolve(
                 &item.compositing.opacity,
                 &evaluation,

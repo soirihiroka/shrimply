@@ -11,7 +11,7 @@ use ika::{
     gpu::canvas::Canvas,
 };
 use shrimply_project_document::project::{
-    AsciinemaItem, CanvasSize, FontFamily, Time, VideoItem, VideoItemContent,
+    AsciinemaItem, FontFamily, Time, VideoItem, VideoItemContent,
 };
 use shrimply_project_evaluation::{
     TransformExpressionCache, VisualEvaluation, resolve, resolve_bool,
@@ -127,8 +127,14 @@ impl PreparedAsciinema {
             key,
         })
     }
+}
 
-    pub fn draw_on(&self, canvas: &Canvas, operations: &[VectorOperation]) -> Result<(), String> {
+impl GeneratedVisual for PreparedAsciinema {
+    fn cache_key(&self) -> Option<CanvasContentKey> {
+        Some(CanvasContentKey::Asciinema(self.key.clone()))
+    }
+
+    fn draw_on(&self, canvas: &Canvas, operations: &[VectorOperation]) -> Result<(), String> {
         generated::draw_ika_operations(canvas, operations, &mut || {
             ika::asciinema::draw(
                 canvas,
@@ -139,26 +145,5 @@ impl PreparedAsciinema {
                 1.0,
             )
         })
-    }
-}
-
-impl GeneratedVisual for PreparedAsciinema {
-    fn supports_local_raster(&self) -> bool {
-        true
-    }
-
-    fn cache_key(&self) -> Option<CanvasContentKey> {
-        Some(CanvasContentKey::Asciinema(self.key.clone()))
-    }
-
-    fn record(
-        &self,
-        render_size: CanvasSize,
-        canvas_size: CanvasSize,
-        operations: &[VectorOperation],
-    ) -> Result<Canvas, String> {
-        let canvas = generated::ika_canvas(render_size, canvas_size);
-        self.draw_on(&canvas, operations)?;
-        Ok(canvas)
     }
 }

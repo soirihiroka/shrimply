@@ -14,6 +14,7 @@ pub struct Renderer {
     pub device: wgpu::Device,
     pub queue: wgpu::Queue,
     renderer: GpuRenderer,
+    pub canvas: ika::gpu::canvas::Canvas,
     compositor: shrimply_render_core::webgpu::Compositor,
     main: Target,
     effected: Target,
@@ -59,7 +60,9 @@ impl Target {
                 size,
                 RGBA,
                 1,
-                wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_SRC,
+                wgpu::TextureUsages::RENDER_ATTACHMENT
+                    | wgpu::TextureUsages::TEXTURE_BINDING
+                    | wgpu::TextureUsages::COPY_SRC,
             )
             .create_view(&Default::default());
             let bytes = size[0] as usize * size[1] as usize * size_of::<u32>();
@@ -72,6 +75,7 @@ impl Target {
 impl Renderer {
     pub fn new(device: wgpu::Device, queue: wgpu::Queue) -> Self {
         Self {
+            canvas: ika::gpu::canvas::Canvas::new([1, 1]),
             renderer: GpuRenderer::new(device.clone(), queue.clone(), RGBA),
             compositor: shrimply_render_core::webgpu::Compositor::new(&device, RGBA),
             device,
@@ -103,49 +107,19 @@ impl Renderer {
         operations: &[VectorOperation],
         inputs: Vec<(u64, wgpu::TextureView)>,
     ) -> Result<wgpu::TextureView, String> {
-        let recording = &visual.recording;
-        let size = [recording.width, recording.height];
-        let mut premultiplied = self.main.view(&self.device, size);
-        if inputs.is_empty() {
-            self.renderer.render(recording, &premultiplied)?;
-        } else {
-            self.renderer
-                .render_with_inputs(recording, &premultiplied, inputs)?;
-        }
-        if !operations.is_empty()
-            || size != generated::size(render_size)
-            || render_size != canvas_size
-        {
-            let straight = self.straight.view(&self.device, size);
-            self.convert(&premultiplied, &straight)?;
-            let canvas = generated::ika_canvas(render_size, canvas_size);
-            let [width, height] = size.map(|side| side as f32);
-            let bounds = ika::draw::rect([0., 0., width, height]);
-            generated::draw_ika_operations(&canvas, operations, &mut || {
-                canvas.image_view(bounds, &straight, 1., scene::ImageSampling::Nearest);
-                Ok(())
-            })?;
-            premultiplied = self
-                .effected
-                .view(&self.device, generated::size(render_size));
-            self.renderer.render_canvas(&canvas, &premultiplied)?;
-        }
-        Ok(premultiplied)
-    }
-
-    pub fn record_canvas_region(
-        &mut self,
-        canvas: &ika::gpu::canvas::Canvas,
-        region: ika::gpu::scene::Region,
-    ) -> Result<wgpu::TextureView, String> {
-        let pixels = self.main.view(&self.device, region.size);
-        if region == ika::gpu::scene::Region::full(canvas.size()) {
-            self.renderer.render_canvas(canvas, &pixels)?;
-        } else {
-            self.renderer
-                .render_canvas_region(canvas, &pixels, region)?;
-        }
-        Ok(pixels)
+        let mut encoder = self.device.create_command_encoder(&Default::default());
+        let (view, _) = self.encode_premultiplied(
+            &mut encoder,
+            visual,
+            render_size,
+            canvas_size,
+            operations,
+            inputs,
+        )?;
+        self.queue
+            .submit([encoder.finish()])
+            .ok_or("submit Ebi frame")?;
+        Ok(view)
     }
 
     pub fn encode_premultiplied(
@@ -176,10 +150,12 @@ impl Renderer {
             let straight = self.straight.view(&self.device, size);
             self.compositor
                 .straight_alpha(&self.device, encoder, &premultiplied, &straight);
-            let canvas = generated::ika_canvas(render_size, canvas_size);
+            self.canvas.reset(generated::size(render_size));
+            let canvas = &self.canvas;
+            generated::scale_canvas(canvas, canvas_size);
             let [width, height] = size.map(|side| side as f32);
             let bounds = ika::draw::rect([0., 0., width, height]);
-            generated::draw_ika_operations(&canvas, operations, &mut || {
+            generated::draw_ika_operations(canvas, operations, &mut || {
                 canvas.image_view(bounds, &straight, 1., scene::ImageSampling::Nearest);
                 Ok(())
             })?;
@@ -187,7 +163,7 @@ impl Renderer {
                 .effected
                 .view(&self.device, generated::size(render_size));
             self.renderer
-                .encode_canvas_into(encoder, &canvas, &premultiplied)?;
+                .encode_canvas_into(encoder, canvas, &premultiplied)?;
         }
         Ok((premultiplied, opaque))
     }
@@ -195,13 +171,12 @@ impl Renderer {
     pub fn encode_canvas_region(
         &mut self,
         encoder: &mut wgpu::CommandEncoder,
-        canvas: &ika::gpu::canvas::Canvas,
         region: ika::gpu::scene::Region,
     ) -> Result<wgpu::TextureView, String> {
+        let canvas = &self.canvas;
         let pixels = self.main.view(&self.device, region.size);
         if region == ika::gpu::scene::Region::full(canvas.size()) {
-            self.renderer
-                .encode_canvas_into(encoder, canvas, &pixels)?;
+            self.renderer.encode_canvas_into(encoder, canvas, &pixels)?;
         } else {
             self.renderer
                 .encode_canvas_region_into(encoder, canvas, &pixels, region)?;

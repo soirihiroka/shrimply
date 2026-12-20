@@ -40,6 +40,9 @@ pub(super) fn effect_body(
     runtime: InspectorRuntime,
 ) -> Option<InspectorSection> {
     let cfg = || SectionBuilder::new(format!("/modifiers/{index}/effect/effect/config"), runtime);
+    if let Some(shrimply_visual_modifiers::SharedEffect::Transform(t)) = effect.shared() {
+        return Some(transform_section(t, index, runtime));
+    }
     let params = effect.params();
     if !params.is_empty() {
         let mut b = cfg();
@@ -54,7 +57,6 @@ pub(super) fn effect_body(
 
     Some(match effect {
         ModifierEffect::Vector(effect) => match &**effect {
-            VectorModifierEffect::Transform(v) => transform_section(v, index, runtime),
             VectorModifierEffect::Repeat(v) => {
                 let mut b = cfg();
                 fields!(b, v;
@@ -217,7 +219,6 @@ pub(super) fn effect_body(
             RasterModifierEffect::Mask(v) => {
                 mask::presentation(project, address, v, index, modifier_id, runtime)
             }
-            RasterModifierEffect::Transform(v) => transform_section(v, index, runtime),
             RasterModifierEffect::Sampling(v) => {
                 let mut b = cfg();
                 b.step("method", "Method", &v.method, "edit-raster-sampling", false);

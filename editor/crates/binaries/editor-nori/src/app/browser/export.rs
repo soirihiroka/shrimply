@@ -1,6 +1,6 @@
 use super::*;
 use crate::editor::browser::AudioMix;
-use ika::gpu::{canvas::Canvas, scene::SurfacePresenter, wgpu};
+use ika::gpu::{scene::SurfacePresenter, wgpu};
 use panko_core::Time;
 use serde_json::json;
 use shrimply_export_core::{
@@ -465,7 +465,9 @@ impl App {
         state.playback_speed = project::default_playback_speed();
         if let Some((element, surface)) = &mut export.video {
             let gpu = self.gpu.as_mut().unwrap();
-            let canvas = Canvas::new([element.width(), element.height()]);
+            let canvas = export
+                .render
+                .take_canvas([element.width(), element.height()]);
             let bounds = Rect::from_xywh(0., 0., element.width() as f32, element.height() as f32);
             export.render.draw(
                 &mut editor.media.sources.borrow_mut(),
@@ -476,6 +478,7 @@ impl App {
                 crate::editor::browser::Pass::Export(decoded),
             )?;
             if export.render.pending() {
+                export.render.recycle_canvas(canvas);
                 return Ok(false);
             }
             if decoded.is_none()
@@ -498,7 +501,9 @@ impl App {
                     },
                 );
             }
-            if !surface.present_with(&mut gpu.renderer, &canvas, clear, || {})? {
+            let presented = surface.present_with(&mut gpu.renderer, &canvas, clear, || {})?;
+            export.render.recycle_canvas(canvas);
+            if !presented {
                 return Ok(false);
             }
         }

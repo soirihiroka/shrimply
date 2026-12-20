@@ -1,6 +1,9 @@
 //! Parameter evaluation shared by the native and browser GPU adapters.
 use crate::color_effects as ce;
+use crate::generated::VectorOperation;
+
 use crate::vector_modifiers::Eval;
+use shrimply_project_document::project::{CanvasSize, VideoItem};
 use shrimply_project_evaluation::{TransformExpressionCache, VisualEvaluation};
 use shrimply_render_core::{
     ChromaKeyParams, ColorizeDuotoneParams, DropShadowParams, EdgeDetectionParams, HalftoneParams,
@@ -8,6 +11,8 @@ use shrimply_render_core::{
     ZoomBlurParams,
     effects::{CornerPin, PixelEffect},
 };
+use shrimply_visual_modifiers::rasterize::RasterizeModifier;
+use shrimply_visual_modifiers::{ModifierEffect, SharedEffect, VisualKind};
 use shrimply_visual_modifiers::{
     RasterModifierEffect as E, corner_pin::CornerPinModifier, erode_dilate::ErodeDilateOperation,
     gaussian_blur::GaussianBlurChannels, kuwahara::KuwaharaVersion,
@@ -317,4 +322,139 @@ pub(crate) fn pin_quad(corners: [panko::Vec2; 4], perspective: f32) -> Result<Pi
         corners,
         perspective,
     }))
+}
+
+/// One ordered stack for native and browser rendering. Only the first explicit
+/// rasterization of a native vector changes the source's drawing resolution.
+#[derive(Default)]
+pub struct Plan<'a> {
+    paths: Vec<usize>,
+    pub pixels: Vec<usize>,
+    pub rasterize: Option<&'a RasterizeModifier>,
+}
+
+pub fn plan(item: &VideoItem) -> Result<Plan<'_>, String> {
+    use shrimply_project_document::project::VideoItemContent;
+    let mut plan = Plan::default();
+    item.visit_modifier_stages(&item.modifiers, |index, before, after| {
+        let effect = &item.modifiers[index].effect;
+        match effect {
+            ModifierEffect::Vectorize(_) | ModifierEffect::Scene3d(_) => {}
+            // Native paths can be drawn directly into the requested grid.
+            // Browser layers and Ebi are already drawn to an existing target.
+            ModifierEffect::Rasterize(r)
+                if before == VisualKind::Vector
+                    && !cfg!(target_arch = "wasm32")
+                    && !matches!(item.content, VideoItemContent::Ebi(_)) =>
+            {
+                plan.rasterize = Some(r)
+            }
+            _ if after == VisualKind::Vector => plan.paths.push(index),
+            _ => plan.pixels.push(index),
+        }
+    })?;
+    Ok(plan)
+}
+
+impl Plan<'_> {
+    pub fn vector_operations(
+        &self,
+        item: &VideoItem,
+        evaluation: &VisualEvaluation,
+        expressions: &mut TransformExpressionCache,
+    ) -> Result<Vec<VectorOperation>, String> {
+        let mut operations = Vec::with_capacity(self.paths.len() + 1);
+        for &index in &self.paths {
+            let modifier = &item.modifiers[index];
+            if modifier.alpha_mask.as_ref().is_some_and(|m| m.enabled) {
+                return Err("A path modifier cannot use a pixel mask".into());
+            }
+            if let Some(effect) = modifier.effect.shared() {
+                use ika::gpu::canvas::Operation;
+                operations.push(
+                    match Eval::new(evaluation, expressions).shared(effect) {
+                        Resolved::Transform(t) => Operation::Transform(t.matrix),
+                        Resolved::Opacity(a) => Operation::Opacity(a),
+                    }
+                    .into(),
+                );
+            } else if let ModifierEffect::Vector(effect) = &modifier.effect {
+                operations.extend(crate::vector_modifiers::operation(
+                    effect,
+                    evaluation,
+                    expressions,
+                ));
+            }
+        }
+        Ok(operations)
+    }
+}
+
+pub fn sample_grid(
+    effect: &RasterizeModifier,
+    native: CanvasSize,
+    evaluation: &VisualEvaluation,
+    expressions: &mut TransformExpressionCache,
+) -> CanvasSize {
+    let s = shrimply_project_evaluation::resolve(effect.size(), evaluation, expressions);
+    let [width, height] = math::sample_grid(s, [native.width, native.height]);
+    CanvasSize { width, height }
+}
+
+pub(crate) enum Resolved {
+    Transform(panko_geometry::ComposedTransform2D),
+    Opacity(f32),
+}
+
+impl Eval<'_, '_> {
+    pub(crate) fn shared(&mut self, effect: SharedEffect<'_>) -> Resolved {
+        match effect {
+            SharedEffect::Transform(m) => Resolved::Transform(
+                shrimply_project_evaluation::resolve_transform(
+                    &m.transform,
+                    self.evaluation,
+                    self.expressions,
+                )
+                .composed(),
+            ),
+            SharedEffect::Opacity(m) => Resolved::Opacity(self.s01(&m.opacity)),
+        }
+    }
+}
+
+pub mod math {
+    use shrimply_project_document::project::MAX_CANVAS_DIMENSION;
+    pub fn pixel_aspect(size: [u32; 2], samples: panko::Vec2, scale: panko::Vec2) -> Option<f32> {
+        let grid = sample_grid(samples, size);
+        let pitch = scale.abs() * sample_transform(size, grid).transform_vector2(panko::Vec2::ONE);
+        let ratio = pitch.x / pitch.y;
+        (ratio.is_finite() && ratio > 0.).then_some(ratio)
+    }
+
+    pub fn aspect_scale(
+        mut scale: panko::Vec2,
+        current: f32,
+        ratio: f32,
+    ) -> Result<panko::Vec2, String> {
+        scale.x *= ratio / current;
+        if !scale.is_finite() || scale.x == 0. || ratio <= 0. {
+            return Err("Pixel aspect ratio must be finite and positive".into());
+        }
+        Ok(scale)
+    }
+
+    pub fn sample_transform(input: [u32; 2], output: [u32; 2]) -> panko::Mat3 {
+        let size = |s: [u32; 2]| panko::Vec2::from_array(s.map(|v| v as f32));
+        panko::Mat3::from_scale(size(input) / size(output))
+    }
+
+    pub fn sample_grid(s: panko::Vec2, native: [u32; 2]) -> [u32; 2] {
+        std::array::from_fn(|axis| {
+            if s[axis] > 0. {
+                s[axis].round().clamp(1., MAX_CANVAS_DIMENSION as f32) as u32
+            } else {
+                native[axis]
+            }
+        })
+    }
 }

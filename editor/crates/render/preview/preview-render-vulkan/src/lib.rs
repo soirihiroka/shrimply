@@ -268,6 +268,10 @@ impl Compositor {
             && shrimply_preview_render_core::math::can_use_layer_buffer(&plan, background);
         let mut submissions = Vec::new();
         self.begin_frame();
+        for external in &mut plan.external_layers {
+            shrimply_preview_render_core::Layer::share_canvases(&mut external.layers, size, false);
+        }
+        shrimply_preview_render_core::Layer::share_canvases(&mut plan.layers, size, scaled_preview);
         let viewport_canvases: Option<Vec<bool>> = scaled_preview.then(|| {
             plan.layers
                 .iter_mut()

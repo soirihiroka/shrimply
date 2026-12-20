@@ -1072,14 +1072,25 @@ fn generate_wgpu_structs(
         .get("fields")
         .and_then(Value::as_array)
         .expect("reflected WGSL struct has no fields array");
+    // A reflected array may exceed Rust's 32-element limit for derived Default.
+    let mut defaults = Vec::new();
+    let mut large_array = false;
     let mut struct_str = format!(
-        "    #[repr(C, align({align}))]\n    #[derive(Clone, Copy, Debug, Default, PartialEq)]\n    pub struct {name} {{\n"
+        "    #[repr(C, align({align}))]\n    #[derive(Clone, Copy, Debug, PartialEq)]\n    pub struct {name} {{\n"
     );
     let mut end = 0usize;
     let mut padding = 0usize;
     let mut assertions = String::new();
     let mut ctor_args = Vec::new();
     let mut ctor_inits = Vec::new();
+    let mut add_padding =
+        |layout: &mut String, ctor: &mut Vec<String>, defaults: &mut Vec<String>, pad: usize| {
+            layout.push_str(&format!("        _padding_{padding}: [u8; {pad}],\n"));
+            let init = format!("_padding_{padding}: [0; {pad}]");
+            defaults.push(init.clone());
+            ctor.push(init);
+            padding += 1;
+        };
     for field in fields {
         let field_name = rust_identifier(required_string(field, "name"));
         let binding = required(field, "binding");
@@ -1087,10 +1098,13 @@ fn generate_wgpu_structs(
         let field_size = required_usize(binding, "size");
         assert!(offset >= end, "overlapping reflected fields in {name}");
         if offset > end {
-            let pad = offset - end;
-            struct_str.push_str(&format!("        _padding_{padding}: [u8; {pad}],\n"));
-            ctor_inits.push(format!("_padding_{padding}: [0; {pad}]"));
-            padding += 1;
+            add_padding(
+                &mut struct_str,
+                &mut ctor_inits,
+                &mut defaults,
+                offset - end,
+            );
+            large_array |= offset - end > 32;
         }
         let rust_type = abi
             .enum_fields
@@ -1104,6 +1118,15 @@ fn generate_wgpu_structs(
         assertions.push_str(&format!(
             "        assert!(::std::mem::offset_of!({name}, {field_name}) == {offset});\n"
         ));
+        let ty = required(field, "type");
+        if required_string(ty, "kind") == "array" && required_usize(ty, "elementCount") > 32 {
+            large_array = true;
+            defaults.push(format!(
+                "{field_name}: ::std::array::from_fn(|_| Default::default())"
+            ));
+        } else {
+            defaults.push(format!("{field_name}: Default::default()"));
+        }
         ctor_args.push(format!("{field_name}: {rust_type}"));
         ctor_inits.push(field_name.to_owned());
         end = offset + field_size;
@@ -1114,11 +1137,23 @@ fn generate_wgpu_structs(
         "reflected size of {name} is smaller than its fields"
     );
     if aligned_size > end {
-        let pad = aligned_size - end;
-        struct_str.push_str(&format!("        _padding_{padding}: [u8; {pad}],\n"));
-        ctor_inits.push(format!("_padding_{padding}: [0; {pad}]"));
+        add_padding(
+            &mut struct_str,
+            &mut ctor_inits,
+            &mut defaults,
+            aligned_size - end,
+        );
+        large_array |= aligned_size - end > 32;
     }
     struct_str.push_str("    }\n");
+    if large_array {
+        struct_str.push_str(&format!(
+            "    impl Default for {name} {{ fn default() -> Self {{ Self {{ {} }} }} }}\n",
+            defaults.join(", ")
+        ));
+    } else {
+        struct_str.insert_str(0, "    #[derive(Default)]\n");
+    }
     struct_str.push_str(&format!("    impl {name} {{\n"));
     if ctor_args.len() <= 16 {
         struct_str.push_str(&format!(

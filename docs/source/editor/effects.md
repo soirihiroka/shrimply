@@ -14,8 +14,23 @@ the text.
 
 The available modifiers depend on the clip and the effects already applied.
 **Vectorize** turns an image into paths for vector effects and
-[transitions](transitions.md#visual-intros-and-outros). **Rasterize** turns
-content such as shapes or 3D scenes into pixels for effects like blur.
+[transitions](transitions.md#visual-intros-and-outros). You can add **Gaussian
+blur**, **Invert**, and other pixel effects directly to text and shapes. The
+source stays editable. Place path effects such as **Shaky Path** before the
+first pixel effect. Moving **Transform** before or after a blur changes whether
+you scale the clean drawing or the blurred result.
+
+Use **Rasterize** when you want to choose the sampling grid. It also works on
+images and video. Set the two **Size** values independently. For example, on
+a 1920 × 1080 canvas, a 320 × 270 grid with **Nearest** upsampling gives each
+sample a 6 × 4 rectangle. Use **Pixelate** for direct block-size controls.
+
+**Pixel aspect ratio** shows the width of one sample divided by its height
+at this point in the stack. Changing it edits the horizontal scale of the
+next **Transform**, adding a centered Transform if needed. Editing that scale
+or the sample grid updates the ratio. No separate stretch value is saved.
+For a sheared, masked, or expression-driven transform, edit the transform
+directly.
 
 To reuse an effect, choose **Copy** on its card, then **Paste Modifiers** on
 the target clip. **Replace Properties** (<kbd>Ctrl+Shift+V</kbd> / <kbd>⌘⇧V</kbd>)

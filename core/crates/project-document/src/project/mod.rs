@@ -479,6 +479,16 @@ pub struct VisualModifier {
     pub effect: ModifierEffect,
 }
 
+impl VisualModifier {
+    pub fn contract(&self) -> shrimply_visual_modifiers::ModifierContract {
+        if self.effect.shared().is_some() && self.alpha_mask.as_ref().is_some_and(|m| m.enabled) {
+            shrimply_visual_modifiers::ModifierContract::RASTER
+        } else {
+            self.effect.contract()
+        }
+    }
+}
+
 timeline_struct! {
     #[serde(default)]
     pub struct VisualCompositing {
@@ -1196,6 +1206,18 @@ impl VideoItem {
         &self,
         modifiers: &[VisualModifier],
     ) -> Result<shrimply_visual_modifiers::ModifierState, String> {
+        self.visit_modifier_stages(modifiers, |_, _, _| {})
+    }
+
+    pub fn visit_modifier_stages(
+        &self,
+        modifiers: &[VisualModifier],
+        mut visit: impl FnMut(
+            usize,
+            shrimply_visual_modifiers::VisualKind,
+            shrimply_visual_modifiers::VisualKind,
+        ),
+    ) -> Result<shrimply_visual_modifiers::ModifierState, String> {
         if matches!(self.content, VideoItemContent::Ebi(_))
             && modifiers.iter().any(|m| {
                 m.enabled
@@ -1216,14 +1238,18 @@ impl VideoItem {
             VideoItemContent::Obj(_) => MS::Obj,
             _ => MS::Other,
         };
-        shrimply_visual_modifiers::chain_output(
-            shrimply_visual_modifiers::ModifierState {
-                source,
-                kind: self.source_visual_kind(),
-                pristine: true,
-            },
-            modifiers.iter().map(|m| (m.enabled, &m.effect)),
-        )
+        use shrimply_visual_modifiers::{ModifierLifecycle, ModifierState};
+        let mut lifecycle = ModifierLifecycle::new(ModifierState {
+            source,
+            kind: self.source_visual_kind(),
+            pristine: true,
+        });
+        for (index, modifier) in modifiers.iter().enumerate().filter(|(_, m)| m.enabled) {
+            let before = lifecycle.state().kind;
+            lifecycle.apply(index, modifier.contract())?;
+            visit(index, before, lifecycle.state().kind);
+        }
+        Ok(lifecycle.state())
     }
 
     pub fn rendered_canvas_size(&self, native: CanvasSize) -> CanvasSize {

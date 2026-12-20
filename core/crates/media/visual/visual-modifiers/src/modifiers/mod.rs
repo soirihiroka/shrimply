@@ -152,17 +152,20 @@ impl ModifierContract {
         source: Some(ModifierSource::Text),
         ..Self::VECTOR
     };
-    pub const RASTER: Self = Self {
+    pub const SHARED: Self = Self {
+        vector: true,
         raster: true,
         ..Self::EMPTY
     };
+    pub const RASTER: Self = Self {
+        output: ModifierOutput::Raster,
+        ..Self::SHARED
+    };
     pub const RASTERIZE: Self = Self {
         scene_3d: true,
-        vector: true,
         manim: true,
         background: true,
-        output: ModifierOutput::Raster,
-        ..Self::EMPTY
+        ..Self::RASTER
     };
     pub const VECTORIZE: Self = Self {
         raster: true,
@@ -354,7 +357,43 @@ impl_preview_dispatch!(
     provider_only: [Mask],
 );
 
+/// Both historical storage tags describe the same editable operation.
+pub enum SharedEffect<'a> {
+    Transform(&'a transform::TransformModifier),
+    Opacity(&'a opacity::OpacityModifier),
+}
+
 impl ModifierEffect {
+    pub fn shared(&self) -> Option<SharedEffect<'_>> {
+        match self {
+            Self::Vector(v) => match &**v {
+                VectorModifierEffect::Transform(t) => Some(SharedEffect::Transform(t)),
+                VectorModifierEffect::Opacity(o) => Some(SharedEffect::Opacity(o)),
+                _ => None,
+            },
+            Self::Raster(r) => match &**r {
+                RasterModifierEffect::Transform(t) => Some(SharedEffect::Transform(t)),
+                RasterModifierEffect::Opacity(o) => Some(SharedEffect::Opacity(o)),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    pub fn transform_mut(&mut self) -> Option<&mut transform::TransformModifier> {
+        match self {
+            Self::Vector(v) => match &mut **v {
+                VectorModifierEffect::Transform(t) => Some(t),
+                _ => None,
+            },
+            Self::Raster(r) => match &mut **r {
+                RasterModifierEffect::Transform(t) => Some(t),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
     pub fn scene_3d(effect: scene_3d::Scene3dModifierEffect) -> Self {
         Self::Scene3d(Box::new(effect))
     }
@@ -390,40 +429,39 @@ impl ModifierEffect {
             Self::Scene3d(_) => ModifierContract::SCENE_3D,
             Self::Vectorize(_) => ModifierContract::VECTORIZE,
             Self::Vector(effect) => match &**effect {
+                VectorModifierEffect::Transform(_) | VectorModifierEffect::Opacity(_) => {
+                    ModifierContract::SHARED
+                }
                 VectorModifierEffect::PathOffset(_) => ModifierContract::PAINT,
                 VectorModifierEffect::TextMask(_) => ModifierContract::TEXT,
                 _ => ModifierContract::VECTOR,
             },
             Self::Rasterize(_) => ModifierContract::RASTERIZE,
+            Self::Raster(_) if self.shared().is_some() => ModifierContract::SHARED,
             Self::Raster(_) => ModifierContract::RASTER,
         }
     }
 
     pub fn adapted_for(&self, input: ModifierState) -> Option<Self> {
-        if self.contract().accepts(input) {
-            return Some(self.clone());
+        if !self.contract().accepts(input) {
+            return None;
         }
-        match (self, input.kind) {
-            (Self::Vector(e), VisualKind::Raster) => match &**e {
-                VectorModifierEffect::Transform(v) => {
-                    Some(Self::raster(RasterModifierEffect::Transform(v.clone())))
-                }
-                VectorModifierEffect::Opacity(v) => {
-                    Some(Self::raster(RasterModifierEffect::Opacity(v.clone())))
-                }
-                _ => None,
-            },
-            (Self::Raster(e), VisualKind::Vector) => match &**e {
-                RasterModifierEffect::Transform(v) => {
-                    Some(Self::vector(VectorModifierEffect::Transform(v.clone())))
-                }
-                RasterModifierEffect::Opacity(v) => {
-                    Some(Self::vector(VectorModifierEffect::Opacity(v.clone())))
-                }
-                _ => None,
-            },
-            _ => None,
-        }
+        // Keep saved modifier tags compatible with existing projects.
+        Some(match (self.shared(), input.kind) {
+            (Some(SharedEffect::Transform(t)), VisualKind::Raster) => {
+                Self::raster(RasterModifierEffect::Transform(Box::new(t.clone())))
+            }
+            (Some(SharedEffect::Opacity(o)), VisualKind::Raster) => {
+                Self::raster(RasterModifierEffect::Opacity(o.clone()))
+            }
+            (Some(SharedEffect::Transform(t)), VisualKind::Vector) => {
+                Self::vector(VectorModifierEffect::Transform(Box::new(t.clone())))
+            }
+            (Some(SharedEffect::Opacity(o)), VisualKind::Vector) => {
+                Self::vector(VectorModifierEffect::Opacity(o.clone()))
+            }
+            _ => self.clone(),
+        })
     }
 
     #[cfg(feature = "preview")]
@@ -466,16 +504,7 @@ impl ModifierLifecycle {
         self.state
     }
 
-    pub fn apply(
-        &mut self,
-        index: usize,
-        enabled: bool,
-        effect: &ModifierEffect,
-    ) -> Result<(), String> {
-        if !enabled {
-            return Ok(());
-        }
-        let contract = effect.contract();
+    pub fn apply(&mut self, index: usize, contract: ModifierContract) -> Result<(), String> {
         if !contract.accepts(self.state) {
             if contract.requires_pristine {
                 return Err(format!(
@@ -487,9 +516,7 @@ impl ModifierLifecycle {
                 Some(ModifierSource::Paint) => "Paint",
                 Some(ModifierSource::Text) => "text",
                 Some(ModifierSource::Obj) => "OBJ scene",
-                _ if contract.scene_3d && contract.vector && contract.manim => {
-                    "scene 3D, vector, or Manim"
-                }
+                _ if contract.vector && contract.raster => "vector or raster",
                 _ if contract.scene_3d => "scene 3D",
                 _ if contract.vector => "vector",
                 _ if contract.manim => "Manim",
@@ -504,15 +531,4 @@ impl ModifierLifecycle {
         self.state = contract.output(self.state);
         Ok(())
     }
-}
-
-pub fn chain_output<'a>(
-    initial: ModifierState,
-    modifiers: impl IntoIterator<Item = (bool, &'a ModifierEffect)>,
-) -> Result<ModifierState, String> {
-    let mut lifecycle = ModifierLifecycle::new(initial);
-    for (index, (enabled, effect)) in modifiers.into_iter().enumerate() {
-        lifecycle.apply(index, enabled, effect)?;
-    }
-    Ok(lifecycle.state())
 }

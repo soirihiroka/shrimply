@@ -61,12 +61,6 @@ pub struct RasterKey {
 }
 
 impl GeneratedVisual for PreparedShape {
-    fn supports_local_raster(&self) -> bool {
-        let s = &self.shape;
-        s.shadow_color.a == 0
-            || !generated::has_shadow(s.shadow_offset, s.shadow_width, s.shadow_blur)
-    }
-
     fn cache_key(&self) -> Option<CanvasContentKey> {
         if self.transition.is_some() {
             return None;
@@ -99,19 +93,6 @@ impl GeneratedVisual for PreparedShape {
         }))
     }
 
-    fn record(
-        &self,
-        render_size: CanvasSize,
-        canvas_size: CanvasSize,
-        operations: &[VectorOperation],
-    ) -> Result<Canvas, String> {
-        let canvas = generated::ika_canvas(render_size, canvas_size);
-        generated::VectorDrawing::draw_on(self, &canvas, operations)?;
-        Ok(canvas)
-    }
-}
-
-impl generated::VectorDrawing for PreparedShape {
     fn draw_on(&self, canvas: &Canvas, operations: &[VectorOperation]) -> Result<(), String> {
         let mut work = effects::SHAKY_WORK_BUDGET;
         let base_path = geometry::path(&self.shape);

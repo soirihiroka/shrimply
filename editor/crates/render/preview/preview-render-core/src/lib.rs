@@ -170,6 +170,7 @@ mod native {
     pub enum Source {
         Generated(Box<shrimply_visual_core::generated::GeneratedFrame>),
         Group(Vec<Layer>),
+        CanvasStack(Vec<Layer>),
         Image(Raster),
         LivePreview(Arc<LivePreviewFrame>),
         Video(Arc<shrimply_visual_frame::VideoFrame>),

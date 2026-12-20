@@ -134,19 +134,6 @@ impl PreparedVectorMorph {
 }
 
 impl GeneratedVisual for MorphFrame {
-    fn record(
-        &self,
-        render_size: CanvasSize,
-        canvas_size: CanvasSize,
-        operations: &[VectorOperation],
-    ) -> Result<IkaCanvas, String> {
-        let canvas = generated::ika_canvas(render_size, canvas_size);
-        generated::VectorDrawing::draw_on(self, &canvas, operations)?;
-        Ok(canvas)
-    }
-}
-
-impl generated::VectorDrawing for MorphFrame {
     fn draw_on(&self, canvas: &IkaCanvas, operations: &[VectorOperation]) -> Result<(), String> {
         generated::draw_ika_operations(canvas, operations, &mut || {
             let matched: Vec<_> = self

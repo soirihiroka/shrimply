@@ -429,10 +429,32 @@ fn apply_modifiers(
             .alpha_mask
             .as_ref()
             .map(|mask| (mask, input.clone(), state));
-        if !modifier.operation.apply_spatial(&mut state) {
+        if !modifier.apply_spatial(&mut state) {
             (state, input) = match &modifier.operation {
                 Operation::Pixel(effect) => {
                     apply_pixels(renderer, input, state, &[*effect], size, submissions)?
+                }
+                Operation::Opacity(opacity) => {
+                    let (mut source, baked) = state.materialization(size);
+                    source.opacity *= opacity;
+                    (
+                        baked,
+                        composite_into(renderer, &[(source, input)], size, 0, submissions)?,
+                    )
+                }
+                Operation::Resample(grid, method) => {
+                    let (state, mut pixels) =
+                        materialize(renderer, input, state, size, submissions)?;
+                    let passes = shrimply_visual_core::raster_modifiers::resample_passes(
+                        [size.0, size.1],
+                        *grid,
+                        *method,
+                    );
+                    for (params, output) in passes.into_iter().zip([(grid[0], grid[1]), size]) {
+                        pixels =
+                            composite_into(renderer, &[(params, pixels)], output, 0, submissions)?;
+                    }
+                    (state, pixels)
                 }
                 Operation::Dithering(effect) => {
                     let (state, input) = materialize(renderer, input, state, size, submissions)?;

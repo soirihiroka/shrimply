@@ -2,9 +2,7 @@
 use crate::generated::{TextMaskOperation, VectorOperation};
 use ika::gpu::canvas::Operation;
 use panko::Vec2;
-use shrimply_project_evaluation::{
-    TransformExpressionCache, VisualEvaluation, resolve, resolve_transform,
-};
+use shrimply_project_evaluation::{TransformExpressionCache, VisualEvaluation, resolve};
 use shrimply_property_model::timeline_value::{TimelineValue, TimelineValueType};
 use shrimply_visual_modifiers::VectorModifierEffect;
 
@@ -52,18 +50,16 @@ impl<'a, 'b> Eval<'a, 'b> {
     }
 }
 
-pub fn operation(
+pub(crate) fn operation(
     effect: &VectorModifierEffect,
     evaluation: &VisualEvaluation,
     expressions: &mut TransformExpressionCache,
 ) -> Option<VectorOperation> {
     let mut e = Eval::new(evaluation, expressions);
     Some(match effect {
-        VectorModifierEffect::Transform(m) => Operation::Transform(
-            resolve_transform(&m.transform, e.evaluation, e.expressions).matrix(),
-        )
-        .into(),
-        VectorModifierEffect::Opacity(m) => Operation::Opacity(e.s01(&m.opacity)).into(),
+        VectorModifierEffect::Transform(_) | VectorModifierEffect::Opacity(_) => {
+            unreachable!("shared operation")
+        }
         VectorModifierEffect::Repeat(m) => {
             let step = e.resolve(&m.step);
             let copies_x = e.resolve(&m.copies_x).round().max(1.0) as u32;

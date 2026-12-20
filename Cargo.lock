@@ -9213,6 +9213,7 @@ dependencies = [
 name = "shrimply-preview-render-vulkan"
 version = "0.1.0"
 dependencies = [
+ "ika",
  "ika-video-render",
  "panko-core",
  "panko-geometry",

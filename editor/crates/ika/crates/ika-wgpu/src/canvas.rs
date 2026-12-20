@@ -690,6 +690,18 @@ impl Canvas {
         }
     }
 
+    /// Start a new recording without reallocating the item and scope lists.
+    pub fn reset(&mut self, size: [u32; 2]) {
+        self.size = size;
+        let recording = self.recording.get_mut();
+        recording.items.clear();
+        recording.scopes.clear();
+        recording.state = DrawingState::default();
+        recording.error = None;
+        recording.work = self.work_limit;
+        recording.mask_pixels = 0;
+    }
+
     pub fn size(&self) -> [u32; 2] {
         self.size
     }

@@ -1,9 +1,9 @@
-use shrimply_project_document::project::{ItemAddress, Time, VideoItem, VisualModifier};
+use shrimply_project_document::project::{
+    CanvasSize, ItemAddress, Time, VideoItem, VisualModifier,
+};
 use shrimply_property_model::modifier_model::ModifierModel;
 use shrimply_property_model::timeline_value::TimelineValue;
-use shrimply_visual_modifiers::{
-    ModifierEffect, RasterModifierEffect, VectorModifierEffect, VisualKind,
-};
+use shrimply_visual_modifiers::{ModifierEffect, RasterModifierEffect, SharedEffect, VisualKind};
 
 use crate::{
     AnalysisControlPresentation, ControlKind, InspectorControl, InspectorControlAction,
@@ -63,6 +63,24 @@ pub(crate) fn visual_modifier_items(
             let mut section =
                 present::effect_body(project, address, item, &modifier.effect, index, id, runtime)
                     .unwrap_or_default();
+            if let Some(aspect) = pixel_aspect(item, project.canvas_size, index, runtime) {
+                section.add(
+                    InspectorControl::new(
+                        ControlKind::Number,
+                        format!("/modifiers/{index}/pixel_aspect"),
+                        "Pixel aspect ratio",
+                    )
+                    .value(aspect.ratio.to_string())
+                    .number(crate::present::num(
+                        0.0001,
+                        crate::present::DEF_MAX,
+                        0.01,
+                        5,
+                        "",
+                    ))
+                    .live_commit("edit-pixel-aspect"),
+                );
+            }
             for control in &mut section.controls {
                 control.target_id.get_or_insert(id);
             }
@@ -392,21 +410,10 @@ fn configured_effect(
     } else {
         canvas_size * 0.5
     };
-    match &mut effect {
-        ModifierEffect::Vector(e) => {
-            if let VectorModifierEffect::Transform(t) = &mut **e {
-                **t = shrimply_visual_modifiers::transform::TransformModifier::centered_at(center);
-            }
-        }
-        ModifierEffect::Rasterize(r) => {
-            *r = shrimply_visual_modifiers::rasterize::RasterizeModifier::new(canvas_size);
-        }
-        ModifierEffect::Raster(e) => {
-            if let RasterModifierEffect::Transform(t) = &mut **e {
-                **t = shrimply_visual_modifiers::transform::TransformModifier::centered_at(center);
-            }
-        }
-        ModifierEffect::Scene3d(_) | ModifierEffect::Vectorize(_) => {}
+    if let Some(t) = effect.transform_mut() {
+        *t = shrimply_visual_modifiers::transform::TransformModifier::centered_at(center);
+    } else if let ModifierEffect::Rasterize(r) = &mut effect {
+        *r = shrimply_visual_modifiers::rasterize::RasterizeModifier::new(canvas_size);
     }
     effect
 }
@@ -455,4 +462,96 @@ fn modifier_chain_is_valid(item: &VideoItem, modifiers: &[VisualModifier]) -> bo
         .as_ref()
         .is_some_and(|mask| mask.enabled)
         || state.kind == VisualKind::Raster
+}
+
+// The ratio is an inspector view of the sample grid and its following
+// transform. No aspect value or hidden stretch is persisted in the project.
+struct PixelAspect {
+    ratio: f32,
+    scale: panko::Vec2,
+    transform: Option<usize>,
+}
+
+fn pixel_aspect(
+    item: &VideoItem,
+    canvas: CanvasSize,
+    index: usize,
+    runtime: InspectorRuntime,
+) -> Option<PixelAspect> {
+    use shrimply_visual_core::modifiers::math;
+    let ModifierEffect::Rasterize(raster) =
+        &item.modifiers.get(index).filter(|m| m.enabled)?.effect
+    else {
+        return None;
+    };
+    let time = crate::present::eval_time(runtime);
+    if raster.size().active_expression().is_some() {
+        return None;
+    }
+    let next = item.modifiers.get(index + 1).filter(|m| m.enabled);
+    let transform = match next.and_then(|m| m.effect.shared()) {
+        Some(SharedEffect::Transform(t)) => Some(t),
+        _ => None,
+    };
+    let scale = if let Some(t) = transform {
+        let t = &t.transform;
+        if t.scale.active_expression().is_some()
+            || t.shear.active_expression().is_some()
+            || t.shear.value_at(time) != panko::Vec2::ZERO
+            || next?.alpha_mask.as_ref().is_some_and(|m| m.enabled)
+        {
+            return None;
+        }
+        t.scale.value_at(time)
+    } else {
+        panko::Vec2::ONE
+    };
+    let ratio = math::pixel_aspect(
+        [canvas.width, canvas.height],
+        raster.size().value_at(time),
+        scale,
+    )?;
+    Some(PixelAspect {
+        ratio,
+        scale,
+        transform: transform.map(|_| index + 1),
+    })
+}
+
+pub(super) fn set_pixel_aspect(
+    item: &mut VideoItem,
+    canvas: CanvasSize,
+    index: usize,
+    runtime: InspectorRuntime,
+    text: &str,
+) -> Result<bool, String> {
+    use shrimply_visual_modifiers::transform::TransformModifier;
+    let aspect = pixel_aspect(item, canvas, index, runtime)
+        .ok_or("Pixel aspect is unavailable for this transform")?;
+    let ratio = text
+        .parse::<f32>()
+        .map_err(|_| "Invalid pixel aspect ratio")?;
+    let scale =
+        shrimply_visual_core::modifiers::math::aspect_scale(aspect.scale, aspect.ratio, ratio)?;
+    if scale == aspect.scale {
+        return Ok(false);
+    }
+    let Some(transform) = aspect.transform else {
+        let mut transform = TransformModifier::centered_at(
+            panko::vec2(canvas.width as f32, canvas.height as f32) * 0.5,
+        );
+        transform.transform.scale.set_const(scale);
+        item.modifiers.insert(
+            index + 1,
+            VisualModifier::new(ModifierEffect::raster(RasterModifierEffect::Transform(
+                Box::new(transform),
+            ))),
+        );
+        return Ok(true);
+    };
+    let t = item.modifiers[transform]
+        .effect
+        .transform_mut()
+        .expect("resolved transform");
+    crate::transform::edit_vec_curve(&mut t.transform.scale, runtime, scale, PartialEq::eq)
 }

@@ -32,21 +32,18 @@ impl PreparedSvg {
         generated::CanvasContentKey::Svg(self.revision, generated::size(root_size))
     }
 
-    pub fn record(
+    pub fn draw_on(
         &self,
-        render_size: CanvasSize,
-        canvas_size: CanvasSize,
+        canvas: &Canvas,
         root_size: CanvasSize,
         transition: Option<GeneratedTransition>,
         operations: &[VectorOperation],
-    ) -> Result<Canvas, String> {
-        let canvas = generated::ika_canvas(render_size, canvas_size);
+    ) -> Result<(), String> {
         let root = bounds(root_size);
         let shaky = effects::shaky_paths(operations);
-        generated::draw_ika_operations(&canvas, operations, &mut || {
-            self.draw(&canvas, root, transition, &shaky)
-        })?;
-        Ok(canvas)
+        generated::draw_ika_operations(canvas, operations, &mut || {
+            self.draw(canvas, root, transition, &shaky)
+        })
     }
 
     pub fn morph_scene(
@@ -151,8 +148,7 @@ impl PreparedSvg {
         let mut result = Ok(());
         canvas.mask(paint, || {
             for (index, g) in paths.iter().enumerate() {
-                if let Err(e) =
-                    draw_transition_mask(canvas, g, make_effect(index), root, &mut work)
+                if let Err(e) = draw_transition_mask(canvas, g, make_effect(index), root, &mut work)
                 {
                     result = Err(e);
                     break;

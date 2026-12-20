@@ -29,7 +29,7 @@ fn needs_background(layer: &Layer) -> bool {
 fn visit_layer<'a>(compositor: &Compositor, layer: &'a Layer, visit: &mut impl FnMut(&'a Layer)) {
     visit(layer);
     match &layer.source {
-        Source::Group(children) => children
+        Source::Group(children) | Source::CanvasStack(children) => children
             .iter()
             .for_each(|c| visit_layer(compositor, c, visit)),
         Source::RasterMorph(m) if !compositor.morphs.map.contains_key(&m.key) => {
@@ -362,7 +362,11 @@ fn render_layer(
     let mut generated_region = None;
     let mut generated_opaque = false;
     let buffer = match &layer.source {
-        Source::Image(image) => compositor.sources.image(&compositor.renderer, image)?,
+        Source::Image(_) | Source::Video(_) | Source::Background(_) => {
+            compositor
+                .sources
+                .raster(&mut compositor.renderer, &layer.source, submissions)?
+        }
         Source::LivePreview(frame) => match &frame.pixels {
             LivePreviewPixels::Rgba(rgba) => {
                 compositor
@@ -373,25 +377,28 @@ fn render_layer(
                 return Err("Unsupported native live preview frame on this platform".into());
             }
         },
-        Source::Video(video) => compositor.sources.video(&mut compositor.renderer, video)?,
-        Source::Generated(frame) => {
-            let extent = layer
-                .canvas_extent(viewport_canvas.unwrap_or(true) && frame.canvas_bounds_supported());
+        Source::Generated(_) | Source::CanvasStack(_) => {
+            use crate::ebi::Drawing;
+            let drawing = match &layer.source {
+                Source::Generated(frame) => Drawing::Frame(frame),
+                Source::CanvasStack(children) => Drawing::Stack {
+                    children,
+                    size: layer.render_size,
+                    sources: &mut compositor.sources,
+                },
+                _ => unreachable!(),
+            };
+            let extent = layer.canvas_extent(viewport_canvas.unwrap_or(true) && drawing.bounded());
             let (buffer, region, opaque) = crate::ebi::render_generated(
                 &mut compositor.renderer,
                 &mut compositor.ebi_gpu,
-                frame,
+                drawing,
                 extent,
                 submissions,
             )?;
             generated_opaque = opaque;
             generated_region = (extent != CanvasExtent::Full).then_some(region);
             buffer
-        }
-        Source::Background(uniforms) => {
-            compositor
-                .sources
-                .background(&mut compositor.renderer, uniforms, submissions)?
         }
         Source::Group(children) => {
             let children = render_layers(
@@ -414,7 +421,7 @@ fn render_layer(
                 let (buf, region, _) = crate::ebi::render_generated(
                     renderer,
                     &mut compositor.ebi_gpu,
-                    frame,
+                    crate::ebi::Drawing::Frame(frame),
                     CanvasExtent::Full,
                     subs,
                 )?;

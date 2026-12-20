@@ -213,6 +213,19 @@ impl InspectorController {
                     ..Default::default()
                 });
             };
+        if let Some((index, "pixel_aspect")) =
+            crate::visual_modifiers::split_modifier_path(path, "")
+        {
+            let runtime = crate::model::target_runtime(&project, &self.player_state, target);
+            let canvas = project.canvas_size;
+            let item = project
+                .video_item_mut(address)
+                .ok_or("video item is no longer available")?;
+            if crate::visual_modifiers::set_pixel_aspect(item, canvas, index, runtime, text)? {
+                finish(project, true);
+            }
+            return Ok(());
+        }
         let direct = {
             let item = project
                 .video_item_mut(address)

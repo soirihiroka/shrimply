@@ -10,7 +10,7 @@ use shrimply_project_document::project::{
 use shrimply_property_model::timeline_value::{TimelineBase, TimelineValue};
 use shrimply_timeline_edit::edit;
 use shrimply_visual_modifiers::{
-    ModifierEffect, RasterModifierEffect, VisualKind,
+    ModifierEffect, RasterModifierEffect,
     crop::{CropEdges as ModelCropEdges, CropModifier},
 };
 use uuid::Uuid;
@@ -964,13 +964,11 @@ fn set_crop(item: &mut VideoItem, crop: CropEdges) -> Result<(), String> {
         *existing = crop;
         return Ok(());
     }
-    if item.modifier_output_state()?.kind != VisualKind::Raster {
-        return Err("crop requires a raster clip or an existing Rasterize modifier".into());
+    let effect = ModifierEffect::raster(RasterModifierEffect::Crop(crop));
+    if !effect.contract().accepts(item.modifier_output_state()?) {
+        return Err("Crop needs a vector or raster input".into());
     }
-    item.modifiers
-        .push(VisualModifier::new(ModifierEffect::raster(
-            RasterModifierEffect::Crop(crop),
-        )));
+    item.modifiers.push(VisualModifier::new(effect));
     Ok(())
 }
 

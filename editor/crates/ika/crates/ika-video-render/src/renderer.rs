@@ -42,7 +42,7 @@ include!(concat!(env!("OUT_DIR"), "/kernels.rs"));
 const INITIAL_UNIFORM_ARENA_BYTES: u64 = 64 * 1024;
 pub(crate) const MAX_CACHED_BIND_BUFFERS: usize = 8;
 const BIND_GROUP_CACHE_LIMIT: usize = 256;
-const UNPACK_POOL_SLOTS: usize = 3;
+pub const UNPACK_POOL_SLOTS: usize = 3;
 const UNPACK_POOL_MAX_KEYS: usize = 6;
 const UNPACK_BG_CACHE_LIMIT: usize = 32;
 
