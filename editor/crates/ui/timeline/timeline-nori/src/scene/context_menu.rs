@@ -146,19 +146,30 @@ impl Scene {
             return None;
         }
         let project = self.project.borrow();
-        if let Some(hit) = items::hit_item_at(&project, view, x, y)
-            && let Some(address) = selection_state::item_address(&project, hit)
+        let content_y = y + view.scroll_y;
+        let row = if let Some(layout) = &self.track_layout
+            && self.revision == player_state::snapshot(&self.player).revision
         {
-            return Some(TimelineContextTarget::Item { address });
-        }
-        if x < view.timeline_x()
-            && let Some(row) = crate::math::track_row_at_y(y + view.scroll_y)
-                .and_then(|r| crate::rows::rows(&project).into_iter().nth(r))
-        {
-            return Some(TimelineContextTarget::Track {
-                address: row.address,
-                key: row.key,
-            });
+            match layout.entries.get(crate::math::track_row_at_y(content_y)?) {
+                Some(crate::rows::LayoutRow::Real(row)) => Some(row.clone()),
+                Some(crate::rows::LayoutRow::Virtual(_)) => return None,
+                None => None,
+            }
+        } else {
+            crate::rows::TrackRow::at_y(&project, content_y)
+        };
+        if let Some(row) = row {
+            if x < view.timeline_x() {
+                return Some(TimelineContextTarget::Track {
+                    address: row.address,
+                    key: row.key,
+                });
+            }
+            if let Some(hit) = items::hit_on_track(&project, view, x, row.key)
+                && let Some(address) = selection_state::item_address(&project, hit)
+            {
+                return Some(TimelineContextTarget::Item { address });
+            }
         }
         Some(TimelineContextTarget::Gap)
     }

@@ -25,11 +25,7 @@ pub struct Destination {
 pub fn destination(project: &Project, placement: Placement) -> Destination {
     let track = match placement.target {
         NewItemTarget::Automatic => None,
-        NewItemTarget::AtY(y) => {
-            crate::rows::track_at_y(project, y).and_then(|(kind, track_index, _)| {
-                selection_state::track_address(project, crate::TrackKey { kind, track_index })
-            })
-        }
+        NewItemTarget::AtY(y) => crate::rows::TrackRow::at_y(project, y),
     };
     Destination {
         #[cfg(not(target_arch = "wasm32"))]
@@ -42,7 +38,7 @@ pub fn destination(project: &Project, placement: Placement) -> Destination {
 
 #[derive(Clone)]
 enum Target {
-    Timeline(Option<project::TrackAddress>),
+    Timeline(Option<crate::rows::TrackRow>),
     Tracks(Vec<project::TrackAddress>),
 }
 
@@ -72,11 +68,11 @@ fn apply_ready<T>(
         #[cfg(target_arch = "wasm32")]
         let next_result = if !info.caption_cues.is_empty()
             && let Target::Timeline(Some(track)) = &target
-            && track.kind() == project::ItemKind::Caption
+            && track.key.kind == TrackKind::Caption
         {
             apply_pending(
                 &mut candidate,
-                &Target::Tracks(vec![track.clone()]),
+                &Target::Tracks(vec![track.address.clone()]),
                 start,
                 collision,
                 &info,
@@ -132,12 +128,13 @@ fn caption_import_end(project: &Project, imported: &import::ImportResult, start:
 
 fn timeline_target(
     project: &Project,
-    track: Option<&project::TrackAddress>,
+    track: Option<&crate::rows::TrackRow>,
 ) -> Result<NewItemTarget, String> {
     let Some(track) = track else {
         return Ok(NewItemTarget::Automatic);
     };
-    let row = crate::items::row_for_address(project, track)
+    let row = track
+        .current_row(project)
         .ok_or("drop destination track was removed while inspecting media")?;
     Ok(NewItemTarget::AtY(crate::math::row_y(row)))
 }
@@ -887,8 +884,8 @@ mod desktop {
         };
         let target = target
             .as_ref()
-            .filter(|track| track.kind() == project::ItemKind::Caption)
-            .cloned();
+            .filter(|track| track.key.kind == TrackKind::Caption)
+            .map(|track| track.address.clone());
         let collision = match collision {
             DragCollisionMode::Overwrite if target.is_some() => CollisionBehavior::Overwrite,
             DragCollisionMode::Block => CollisionBehavior::Reject,

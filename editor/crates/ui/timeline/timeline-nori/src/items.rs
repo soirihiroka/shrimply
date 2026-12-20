@@ -9,8 +9,7 @@ use crate::project::{
 };
 use crate::rows::{DragTrackRow, drag_track_row, kind_order};
 pub use crate::rows::{
-    TrackRow, color as track_color, row_for_address, row_for_track, rows as track_rows,
-    target_track_at_y, track_at_y, track_count,
+    TrackRow, color as track_color, row_for_track, target_track_at_y, track_at_y, track_count,
 };
 use crate::timeline_search::{self, TimeSlice};
 use shrimply_timeline_edit::TrackKey;
@@ -186,18 +185,10 @@ pub fn track_gap_at(
     time: Time,
 ) -> Option<shrimply_timeline_edit::TrackGap> {
     fn in_items<T: TimeSlice>(items: &[T], time: Time) -> Option<(Time, Time)> {
-        let mut gap_start = Time::ZERO;
-        for item in items {
-            if item.start() > time {
-                return (gap_start < item.start() && time >= gap_start)
-                    .then_some((gap_start, item.start()));
-            }
-            if item.end() > time {
-                return None;
-            }
-            gap_start = gap_start.max(item.end());
-        }
-        None
+        let next = items.partition_point(|item| item.end() <= time);
+        let end = items.get(next)?.start();
+        let start = items[..next].last().map_or(Time::ZERO, TimeSlice::end);
+        (start <= time && time < end).then_some((start, end))
     }
 
     let (start, end) = dispatch_track_kind!(track.kind, |T| {

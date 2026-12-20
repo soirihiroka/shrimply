@@ -263,11 +263,7 @@ pub fn update(
             beats: cache.beats.clone(),
         }];
         let mut nearest_sources = Vec::<Box<dyn Fn(Time) -> Option<Time>>>::new();
-        for row in crate::rows::rows(project) {
-            let track = row.address;
-            let Some(items) = project.track(&track) else {
-                continue;
-            };
+        for (track, items) in crate::rows::root_tracks(project) {
             for item in items.items() {
                 if cache.ignored.contains(&item.id()) {
                     continue;

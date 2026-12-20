@@ -1,17 +1,17 @@
 use super::*;
 use crate::ITEM_RESIZE_HANDLE_WIDTH;
 use crate::math::{time_to_x, track_row_at_y};
-use crate::project::{TrackRef, TransitionSide};
+use crate::project::TransitionSide;
 use crate::timeline_operation::SequenceTimeline;
 use nori::input::Cursor;
 
 pub const TRANSITION_TOP_STRIP_HEIGHT: f64 = 12.0;
 pub const TRANSITION_HANDLE_RADIUS: f64 = 7.0;
 
-struct HitTarget {
+struct HitTarget<'a> {
+    key: ItemKey,
+    item: ItemRef<'a>,
     address: ItemAddress,
-    start: Time,
-    end: Time,
     row: usize,
 }
 
@@ -19,7 +19,7 @@ fn in_track_area(view: TimelineViewState, x: f64, y: f64) -> bool {
     x >= view.timeline_x() && y >= RULER_HEIGHT
 }
 
-fn transition_local_y(view: TimelineViewState, y: f64, target: &HitTarget) -> Option<f64> {
+fn transition_local_y(view: TimelineViewState, y: f64, target: &HitTarget<'_>) -> Option<f64> {
     if matches!(target.address.kind(), ItemKind::Caption | ItemKind::Comment) {
         return None;
     }
@@ -43,18 +43,22 @@ pub(crate) fn projected_resize_edge(
     }
 }
 
-fn hit_target_at(project: &Project, view: TimelineViewState, x: f64, y: f64) -> Option<HitTarget> {
+fn hit_target_at(
+    project: &Project,
+    view: TimelineViewState,
+    x: f64,
+    y: f64,
+) -> Option<HitTarget<'_>> {
     if !in_track_area(view, x, y) {
         return None;
     }
     let row = track_row_at_y(y + view.scroll_y)?;
-    let item_key = hit_item_at(project, view, x, y)?;
-    let address = crate::selection_state::item_address(project, item_key)?;
-    let (start, end) = item_times(project, item_key)?;
+    let key = hit_item_at(project, view, x, y)?;
+    let (address, item) = crate::selection_state::root_item(project, key)?;
     Some(HitTarget {
+        key,
         address,
-        start,
-        end,
+        item,
         row,
     })
 }
@@ -77,7 +81,7 @@ pub(crate) fn timeline_cursor(
                 | ClipTransitionHitAction::EndHandle => return Cursor::Crosshair,
             }
         }
-        if hit_transition_for_target(project, view, x, y, &target)
+        if hit_transition_for_target(view, x, y, &target)
             .is_some_and(|hit| hit.action != TransitionHitAction::Body)
         {
             return Cursor::Crosshair;
@@ -121,15 +125,29 @@ pub fn hit_item_at(project: &Project, view: TimelineViewState, x: f64, y: f64) -
         return None;
     }
     let (kind, track_index, _) = track_at_y(project, y + view.scroll_y)?;
+    hit_on_track(project, view, x, TrackKey { kind, track_index })
+}
+
+pub(crate) fn hit_on_track(
+    project: &Project,
+    view: TimelineViewState,
+    x: f64,
+    track: TrackKey,
+) -> Option<ItemKey> {
+    let TrackKey { kind, track_index } = track;
     let time = Time::from_seconds_f64(x_to_time(x, view));
     dispatch_track_kind!(kind, |T| {
-        timeline_search::overlapping(T::tracks(project).get(track_index)?.items(), time, time)
-            .next()
-            .map(|(item_index, _)| ItemKey {
-                kind,
-                track_index,
-                item_index,
-            })
+        timeline_search::overlapping_disjoint(
+            T::tracks(project).get(track_index)?.items(),
+            time,
+            time,
+        )
+        .next()
+        .map(|(item_index, _)| ItemKey {
+            kind,
+            track_index,
+            item_index,
+        })
     })
 }
 
@@ -170,7 +188,7 @@ pub fn hit_resize_handle_at(
     let origin = view.timeline_x();
     let mut hit: Option<(ItemKey, ItemEdge, f64, f64)> = None;
     dispatch_track_kind!(kind, |T| {
-        for (item_index, item) in timeline_search::overlapping(
+        for (item_index, item) in timeline_search::overlapping_disjoint(
             T::tracks(project).get(track_index)?.items(),
             min_time,
             max_time,
@@ -222,31 +240,31 @@ pub fn hit_transition_at(
     x: f64,
     y: f64,
 ) -> Option<TransitionHit> {
-    hit_transition_for_target(project, view, x, y, &hit_target_at(project, view, x, y)?)
+    hit_transition_for_target(view, x, y, &hit_target_at(project, view, x, y)?)
 }
 
 fn hit_transition_for_target(
-    project: &Project,
     view: TimelineViewState,
     x: f64,
     y: f64,
-    target: &HitTarget,
+    target: &HitTarget<'_>,
 ) -> Option<TransitionHit> {
     let local_y = transition_local_y(view, y, target)?;
     let origin = view.timeline_x();
-    let start_x = time_to_x(target.start.as_secs_f64(), origin, view);
-    let end_x = time_to_x(target.end.as_secs_f64(), origin, view);
-    let (intro, outro) = transition_durations(project, &target.address)?;
+    let (start, end) = target.item.times();
+    let start_x = time_to_x(start.as_secs_f64(), origin, view);
+    let end_x = time_to_x(end.as_secs_f64(), origin, view);
+    let (intro, outro) = SequenceTimeline::item_transition_durations(target.item)?;
     let sides = [
         (
             TransitionSide::Intro,
             start_x,
-            intro.map(|d| time_to_x(target.start.saturating_add(d).as_secs_f64(), origin, view)),
+            intro.map(|d| time_to_x(start.saturating_add(d).as_secs_f64(), origin, view)),
         ),
         (
             TransitionSide::Outro,
             end_x,
-            outro.map(|d| time_to_x(target.end.saturating_sub(d).as_secs_f64(), origin, view)),
+            outro.map(|d| time_to_x(end.saturating_sub(d).as_secs_f64(), origin, view)),
         ),
     ];
     let top_strip = local_y <= TRANSITION_TOP_STRIP_HEIGHT;
@@ -306,31 +324,27 @@ fn hit_clip_transition_for_target(
     view: TimelineViewState,
     x: f64,
     y: f64,
-    target: &HitTarget,
+    target: &HitTarget<'_>,
 ) -> Option<ClipTransitionHit> {
     let top_strip = transition_local_y(view, y, target)? <= TRANSITION_TOP_STRIP_HEIGHT;
     let track = target.address.track();
     let origin = view.timeline_x();
-    let pairs = adjacent_clip_pairs(project.track(&track)?, target.address.item_id())?;
+    let pairs = adjacent_clip_pairs(project, target.key)?;
     for (outgoing, incoming) in pairs.into_iter().flatten() {
         if outgoing.end != incoming.start {
             continue;
         }
         let outgoing_address = track.item(outgoing.id);
         let incoming_address = track.item(incoming.id);
-        let context = SequenceTimeline::for_item(project, &outgoing_address)?;
-        let (_, timeline_cut) = context.timeline_item_times(project, &outgoing_address)?;
-        let cut_x = time_to_x(timeline_cut.as_secs_f64(), origin, view);
+        let cut_x = time_to_x(outgoing.end.as_secs_f64(), origin, view);
         let duration = outgoing
             .to_next
             .filter(|(t, _)| *t == incoming.id)
             .map(|(_, d)| d);
         if let Some(duration) = duration {
             let half = crate::math::clip_transition_half_duration(duration);
-            let start =
-                project.sequence_time_to_timeline(&track, outgoing.end.saturating_sub(half))?;
-            let end =
-                project.sequence_time_to_timeline(&track, incoming.start.saturating_add(half))?;
+            let start = outgoing.end.saturating_sub(half);
+            let end = incoming.start.saturating_add(half);
             let start_x = time_to_x(start.as_secs_f64(), origin, view);
             let end_x = time_to_x(end.as_secs_f64(), origin, view);
             let action = if top_strip && (x - start_x).abs() <= TRANSITION_HANDLE_RADIUS {
@@ -382,16 +396,16 @@ struct ClipItemInfo {
     to_next: Option<(Uuid, Time)>,
 }
 
-/// Zero-allocation lookup of the at most two adjacent pairs surrounding `item_id`.
 fn adjacent_clip_pairs(
-    track: TrackRef<'_>,
-    item_id: Uuid,
+    project: &Project,
+    key: ItemKey,
 ) -> Option<[Option<(ClipItemInfo, ClipItemInfo)>; 2]> {
     macro_rules! pair_at {
         ($items:expr) => {{
-            let idx = $items.iter().position(|item| item.id == item_id)?;
+            let idx = key.item_index;
+            let items = &$items;
             let info = |i: usize| {
-                $items.get(i).map(|item| ClipItemInfo {
+                items.get(i).map(|item| ClipItemInfo {
                     id: item.id,
                     start: item.start,
                     end: item.end,
@@ -409,10 +423,10 @@ fn adjacent_clip_pairs(
             Some([prev, next])
         }};
     }
-    match track {
-        TrackRef::Video(track) => pair_at!(track.items),
-        TrackRef::Audio(track) => pair_at!(track.items),
-        TrackRef::Comment(_) | TrackRef::Caption(_) => None,
+    match key.kind {
+        TrackKind::Video => pair_at!(project.video_tracks[key.track_index].items),
+        TrackKind::Audio => pair_at!(project.audio_tracks[key.track_index].items),
+        TrackKind::Comment | TrackKind::Caption => None,
     }
 }
 

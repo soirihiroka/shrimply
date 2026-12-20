@@ -12,14 +12,10 @@ pub fn selected_item_addresses(
         selection.start.max(selection.end),
     );
     let mut selected = Vec::new();
-    for (row, track) in track_rows(project).into_iter().enumerate() {
-        let track = track.address;
-        if !context.contains_track(project, &track) || !selection_intersects_row(selection, row) {
+    for (row, (track, track_ref)) in crate::rows::root_tracks(project).enumerate() {
+        if !selection_intersects_row(selection, row) || !context.contains_track(project, &track) {
             continue;
         }
-        let Some(track_ref) = project.track(&track) else {
-            continue;
-        };
         for item in track_ref.items() {
             let address = track.item(item.id());
             if let Some((item_start, item_end)) = context.timeline_item_times(project, &address)
