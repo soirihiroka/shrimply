@@ -55,6 +55,9 @@ path prefix.
 
 Open **Project Settings → History** in the editor or **Properties → History** in the launcher to see the current branch and its
 revisions. **HEAD** marks the open branch. A star marks the default branch.
+Use the arrows to expand or collapse groups and branches. Select a group
+to see its description and actions for its latest revision, or select an
+individual edit to work with that revision.
 
 - **Preview** opens a read-only copy in a separate desktop window.
 - **Check out** opens an editable copy of any revision. The first change you

@@ -27,8 +27,10 @@ const GROUP_SPACING: f32 = 24.0;
 const GROUP_TITLE_GAP: f32 = 6.0;
 const ICON_TARGET: f32 = 30.0;
 
-fn panel_group(theme: Theme, form: bool) -> nori_ui::RowGroup {
-    if form {
+fn panel_group(theme: Theme, form: bool, rows: &[SettingRow]) -> nori_ui::RowGroup {
+    if matches!(rows.first(), Some(SettingRow::Tree { .. })) {
+        nori_ui::RowGroup::spaced(0.)
+    } else if form {
         nori_ui::RowGroup::spaced(12.)
     } else {
         nori_ui::RowGroup::new(&theme)
@@ -53,14 +55,9 @@ fn row_height(theme: Theme, row: &SettingRow, form: bool) -> f32 {
         SettingRow::Footer(_) if form => 44.,
         SettingRow::Footer(_) => theme.sheet_style().control_height,
         SettingRow::Add(_) => 40.,
-        SettingRow::Action { .. } if theme.style == Style::Adwaita => 54.,
-        SettingRow::Item { .. } | SettingRow::Action { .. }
-            if theme.style != Style::MaterialExpressive =>
-        {
-            base
-        }
+        SettingRow::Tree { .. } => nori_ui::tree_view::ROW_HEIGHT,
+        SettingRow::Item { .. } if theme.style != Style::MaterialExpressive => base,
         SettingRow::Item { subtitle, .. }
-        | SettingRow::Action { subtitle, .. }
         | SettingRow::Spin { subtitle, .. }
         | SettingRow::Setting { subtitle, .. }
             if !form =>
@@ -96,11 +93,6 @@ fn measure_row(
                 .subtitle(subtitle)
                 .row_height(slots.label.width())
         }
-        SettingRow::Action {
-            choice, subtitle, ..
-        } => Label::new(&choices[*choice].label)
-            .subtitle(subtitle)
-            .row_height(action_slots(slot)[0].width()),
         SettingRow::Spin {
             title, subtitle, ..
         } => nori_ui::SpinRow::<Action>::preferred_height(&theme, title, subtitle, width),
@@ -126,14 +118,6 @@ fn measure_row(
         _ => minimum,
     };
     minimum.max(natural)
-}
-
-fn action_slots(slot: Rect) -> [Rect; 2] {
-    row(
-        row_content(slot),
-        8.,
-        [Item::stretch(slot.size()), Item::square(Icon::SIZE)],
-    )
 }
 
 #[derive(Default)]
@@ -201,7 +185,6 @@ fn modal_size(
     if export || form {
         // AdwPreferencesPage propagates natural height. The modal constrains
         // that request to the space available inside the window margins.
-        let group = panel_group(theme, form);
         let groups = &panel.groups[..panel.groups.len() - usize::from(footer_action)];
         let rows = groups
             .iter()
@@ -216,7 +199,7 @@ fn modal_size(
                     .and_then(|layout| layout.groups.get(index))
                     .map_or_else(
                         || {
-                            group
+                            panel_group(theme, form, &g.rows)
                                 .layout(&g.rows, |row| row_height(theme, row, form))
                                 .last()
                                 .map_or(0., |(_, range)| range.end)
@@ -722,7 +705,6 @@ fn measure_page(
     ctx: PageCtx<'_>,
     body: &mut [Group],
     fields: &[TextField],
-    row_group: &nori_ui::RowGroup,
     viewport: Rect,
 ) -> Vec<Vec<Range<f32>>> {
     let base = field_height(ctx.control_height, ctx.form);
@@ -798,7 +780,7 @@ fn measure_page(
     let width = viewport.width();
     body.iter()
         .map(|group| {
-            row_group
+            panel_group(ui.theme, ctx.form, &group.rows)
                 .layout(&group.rows, |entry| {
                     measure_row(ui, ctx.choices, entry, ctx.appearance, width, ctx.form)
                 })
@@ -870,9 +852,13 @@ fn push_row_focus(
             }
             push(Action::Field(*field), full, true);
         }
-        SettingRow::Action { choice, .. }
-        | SettingRow::Footer(choice)
-        | SettingRow::Add(choice) => add(*choice),
+        SettingRow::Tree { choice, toggle, .. } => {
+            if let Some(i) = toggle {
+                add(*i);
+            }
+            add(*choice);
+        }
+        SettingRow::Footer(choice) | SettingRow::Add(choice) => add(*choice),
         SettingRow::Item {
             selection, menu, ..
         } => {
@@ -973,7 +959,6 @@ fn draw_sheet_page(
     let view = view.scrollbar_insets(top, bottom);
     let viewport = view.content;
     let heading = FontId::body().semibold();
-    let row_group = panel_group(theme, form);
     let text = nori_ui::canvas::TextEnvironment::current();
     let count = panel.groups.len() - usize::from(footer_action);
     let remeasure = panel.layout.as_ref().is_none_or(|layout| {
@@ -995,7 +980,7 @@ fn draw_sheet_page(
         if form || panel.category == Page::Export {
             ui.controls.redraw_at(web_time::Instant::now());
         }
-        let groups = measure_page(ui, ctx, body, fields, &row_group, viewport);
+        let groups = measure_page(ui, ctx, body, fields, viewport);
         panel.layout = Some(PageLayout {
             width: viewport.width(),
             text,
@@ -1135,7 +1120,7 @@ fn draw_sheet_page(
                     }
                     _ => {}
                 }
-                row_group.show_layout(
+                panel_group(theme, form, &group.rows).show_layout(
                     ui,
                     card,
                     group.rows.iter().zip(ranges.iter().cloned()),
@@ -1345,31 +1330,24 @@ fn draw_row(
                 area,
             );
         }
-        SettingRow::Action {
+        SettingRow::Tree {
             choice,
-            subtitle,
-            icon,
-            tooltip,
+            depth,
+            toggle,
         } => {
-            let title = &choices[*choice].label;
-            let name = format!("{title}, {subtitle}");
-            let tooltip = shrimply_i18n::text(tooltip);
-            ui.draw(
-                Button::new(&name, Action::Choice(*choice))
-                    .style(ButtonStyle::TEXT)
-                    .tooltip(&tooltip)
-                    .radius(Radius::Fixed(0.))
-                    .child(|ui: &mut Ui<'_>, bounds: Rect| {
-                        let [body, suffix] = action_slots(bounds);
-                        Label::new(title).subtitle(subtitle).paint_row(
-                            &ui.painter,
-                            body,
-                            ui.foreground(),
-                        );
-                        ui.draw(Icon::new(icon), suffix);
-                    }),
-                slot,
-            );
+            let item = &choices[*choice];
+            let mut row = nori_ui::TreeRow::new(&item.label, *depth)
+                .selected(item.selected)
+                .select(Action::Choice(*choice));
+            if let Some(i) = toggle {
+                row = row
+                    .expanded(Some(choices[*i].selected))
+                    .toggle(Action::Choice(*i));
+            }
+            nori_ui::TreeView::new()
+                .guides(true)
+                .slot(slot)
+                .draw(ui, row);
         }
         SettingRow::Loading(title) => {
             let [label, indicator] = row(

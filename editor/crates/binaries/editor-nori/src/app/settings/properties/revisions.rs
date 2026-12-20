@@ -2,7 +2,7 @@ use super::*;
 use crate::cross_ui::history::{Action as Op, Job, Update};
 use shrimply_i18n::{text, text_args};
 use shrimply_project_service::{Branch, ProjectLink, RevisionInfo, RevisionList};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 pub(super) struct History {
     workspace: history::SharedWorkspace,
@@ -10,7 +10,8 @@ pub(super) struct History {
     branches: Vec<Branch>,
     groups: RevisionList,
     expanded: BTreeMap<u64, RevisionList>,
-    selected: Option<u64>,
+    selected: Option<(u64, bool)>,
+    collapsed: BTreeSet<usize>,
     picker: bool,
     form: Option<Form>,
     draft: Vec<TextField>,
@@ -32,18 +33,16 @@ fn action(label: &str, op: Op) -> Choice {
     Choice::new(text(label), Command::History(op))
 }
 
-fn row(
-    choice: Choice,
-    subtitle: String,
-    icon: &'static str,
-    tooltip: &'static str,
+fn tree_row(
     choices: &mut Vec<Choice>,
+    depth: usize,
+    choice: Choice,
+    toggle: Option<Choice>,
 ) -> Row {
-    Row::Action {
+    Row::Tree {
+        depth,
+        toggle: toggle.map(|c| c.push_to(choices)),
         choice: choice.push_to(choices),
-        subtitle,
-        icon,
-        tooltip,
     }
 }
 
@@ -56,6 +55,7 @@ impl History {
             groups: RevisionList::default(),
             expanded: BTreeMap::new(),
             selected: None,
+            collapsed: BTreeSet::new(),
             picker: false,
             form: None,
             draft: Vec::new(),
@@ -107,41 +107,53 @@ impl History {
         title
     }
 
-    fn branch_picker(&self, choices: &mut Vec<Choice>) -> Group {
-        let mut rows = Vec::new();
-        let mut stack: Vec<_> = self
-            .branches
-            .iter()
-            .enumerate()
-            .filter(|(_, b)| b.parent_branch.is_none())
-            .map(|(i, b)| (i, b, 0usize))
-            .collect();
-        while let Some((i, b, depth)) = stack.pop() {
-            let mut title = self.title(b);
-            let mut subtitle = history::revision_title(b.head);
-            if let Some(fork) = b.fork {
-                title = format!(
-                    "{}└─ {title}",
-                    "    ".repeat(depth.saturating_sub(1).min(8))
-                );
-                subtitle.push_str(&format!("   ·   ↳ r{fork}"));
-            }
-            rows.push(row(
-                Choice::new(title, Command::History(Op::Browse(i)))
-                    .selector(format!("branch.{}", b.id)),
-                subtitle,
-                "go-next-symbolic",
-                "Browse branch",
-                choices,
+    fn branch_row(
+        &self,
+        choices: &mut Vec<Choice>,
+        i: usize,
+        depth: usize,
+        toggle: Option<Choice>,
+    ) -> Row {
+        let b = &self.branches[i];
+        let mut label = format!("{}   ·   r{}", self.title(b), b.head);
+        if let Some(fork) = b.fork
+            && !b.name.starts_with(&format!("Fork of r{fork}"))
+        {
+            label.push_str(&format!(
+                "   ·   {}",
+                text_args("Fork of r%{revision}", &[("revision", fork.to_string())])
             ));
-            stack.extend(
-                self.branches
-                    .iter()
-                    .enumerate()
-                    .rev()
-                    .filter(|(_, child)| child.parent_branch.as_ref() == Some(&b.id))
-                    .map(|(i, b)| (i, b, depth + 1)),
-            );
+        }
+        tree_row(
+            choices,
+            depth,
+            Choice::new(label, Command::History(Op::Browse(i)))
+                .selected(b.id == self.viewing.target.branch_id.to_string())
+                .selector(format!("branch.{}", b.id)),
+            toggle,
+        )
+    }
+
+    fn branch_picker(&self, choices: &mut Vec<Choice>) -> Group {
+        let mut children = BTreeMap::new();
+        let mut stack = Vec::new();
+        for (i, branch) in self.branches.iter().enumerate().rev() {
+            if let Some(parent) = &branch.parent_branch {
+                children.entry(parent).or_insert_with(Vec::new).push(i);
+            } else {
+                stack.push((i, 0));
+            }
+        }
+        let mut rows = Vec::new();
+        while let Some((i, depth)) = stack.pop() {
+            let toggle = children.get(&self.branches[i].id).map(|forks| {
+                let open = !self.collapsed.contains(&i);
+                if open {
+                    stack.extend(forks.iter().map(|&child| (child, depth + 1)));
+                }
+                action("Show or hide branches", Op::ToggleBranch(i)).selected(open)
+            });
+            rows.push(self.branch_row(choices, i, depth, toggle));
         }
         Group::new(text("All branches"), rows)
     }
@@ -221,48 +233,58 @@ impl History {
         fields: &mut Vec<TextField>,
     ) {
         let id = entry.revision;
-        let mut subtitle = history::revision_title(id);
-        if let Some(date) = entry.created_at.and_then(crate::editor::format_date) {
-            subtitle.push_str(&format!("   ·   {date}"));
-        }
-        if group {
-            let open = self.expanded.contains_key(&id);
-            let count = text_args("%{count} edits", &[("count", entry.group_size.to_string())]);
+        let selected = self.selected == Some((id, group));
+        let mut label = if group {
+            let count = if entry.group_size == 1 {
+                text("1 edit").into_owned()
+            } else {
+                text_args("%{count} edits", &[("count", entry.group_size.to_string())])
+            };
             let name = entry
                 .name
                 .clone()
                 .unwrap_or_else(|| text("Recent changes").into_owned());
-            rows.push(row(
-                Choice::new(name, Command::History(Op::Expand(id))).selector(format!("group.{id}")),
-                format!("{count}   ·   {subtitle}"),
-                if open {
-                    "go-down-symbolic"
-                } else {
-                    "go-next-symbolic"
-                },
-                "Show or hide edits",
-                choices,
-            ));
-            if let Some(body) = entry.description.as_deref().filter(|s| !s.is_empty()) {
-                rows.push(Row::detail(
-                    fields,
-                    text("Description").into_owned(),
-                    body.to_owned(),
-                    None,
-                ));
-            }
+            format!("{name}   ·   {count}   ·   r{id}")
         } else {
-            rows.push(row(
-                Choice::new(text(&entry.label), Command::History(Op::Select(id)))
-                    .selector(format!("revision.{id}")),
-                subtitle,
-                "view-more-symbolic",
-                "Revision actions",
-                choices,
+            format!("r{id}   ·   {}", text(&entry.label))
+        };
+        if let Some(date) = entry.created_at.and_then(crate::editor::format_date) {
+            label.push_str(&format!("   ·   {date}"));
+        }
+        let toggle = group.then(|| {
+            action("Show or hide edits", Op::Expand(id))
+                .selected(self.expanded.contains_key(&id))
+                .selector(format!("group.{id}"))
+        });
+        let selector = if group {
+            format!("tag.{id}")
+        } else {
+            format!("revision.{id}")
+        };
+        rows.push(tree_row(
+            choices,
+            usize::from(!group),
+            Choice::new(
+                label,
+                Command::History(Op::Select {
+                    revision: id,
+                    group,
+                }),
+            )
+            .selected(selected)
+            .selector(selector),
+            toggle,
+        ));
+        if !selected {
+            return;
+        }
+        if let Some(body) = entry.description.as_deref().filter(|s| !s.is_empty()) {
+            rows.push(Row::detail(
+                fields,
+                text("Description").into_owned(),
+                body.to_owned(),
+                None,
             ));
-            if self.selected != Some(id) {
-                return;
-            }
         }
         rows.push(Row::buttons(
             choices,
@@ -279,20 +301,18 @@ impl History {
                 ),
             ],
         ));
-        if !group {
-            let mut actions = vec![action(
-                if self.compare.is_some() {
-                    "Compare here"
-                } else {
-                    "Compare from here"
-                },
-                Op::Compare(id),
-            )];
-            if entry.name.is_some() {
-                actions.push(action("Remove tag", Op::Remove(id)));
-            }
-            rows.push(Row::buttons(choices, actions));
+        let mut actions = vec![action(
+            if self.compare.is_some() {
+                "Compare here"
+            } else {
+                "Compare from here"
+            },
+            Op::Compare(id),
+        )];
+        if entry.name.is_some() {
+            actions.push(action("Remove tag", Op::Remove(id)));
         }
+        rows.push(Row::buttons(choices, actions));
     }
 
     pub(super) fn mount(
@@ -354,27 +374,24 @@ impl History {
                     ]));
                 }
                 let active = self.viewing.target.branch_id.to_string();
+                let mut forks = BTreeMap::new();
+                for (i, b) in self.branches.iter().enumerate() {
+                    if let Some(id) = b.fork
+                        && b.id != active
+                    {
+                        forks.entry(id).or_insert_with(Vec::new).push(i);
+                    }
+                }
+                let mut rows = Vec::new();
                 for entry in &self.groups.revisions {
-                    let mut rows = Vec::new();
                     self.revision_rows(entry, true, &mut rows, choices, fields);
                     if let Some(page) = self.expanded.get(&entry.revision) {
                         for edit in &page.revisions {
                             self.revision_rows(edit, false, &mut rows, choices, fields);
-                            for (i, b) in
-                                self.branches.iter().enumerate().filter(|(_, b)| {
-                                    b.id != active && b.fork == Some(edit.revision)
-                                })
-                            {
-                                rows.push(row(
-                                    Choice::new(
-                                        format!("↳ {}", self.title(b)),
-                                        Command::History(Op::Browse(i)),
-                                    ),
-                                    history::revision_title(b.head),
-                                    "go-next-symbolic",
-                                    "Browse branch",
-                                    choices,
-                                ));
+                            if let Some(indices) = forks.get(&edit.revision) {
+                                for &i in indices {
+                                    rows.push(self.branch_row(choices, i, 2, None));
+                                }
                             }
                         }
                         if page.next_before.is_some() {
@@ -384,8 +401,8 @@ impl History {
                             ));
                         }
                     }
-                    groups.push(Group::rows(rows));
                 }
+                groups.push(Group::rows(rows));
                 if self.groups.next_before.is_some() {
                     groups.push(Group::rows(vec![Row::Footer(
                         action("Load Older Versions", Op::More)
@@ -447,6 +464,12 @@ impl App {
                 h.picker = !h.picker;
                 None
             }
+            Op::ToggleBranch(i) => {
+                if !h.collapsed.remove(&i) {
+                    h.collapsed.insert(i);
+                }
+                None
+            }
             Op::Browse(i) => {
                 h.viewing = h.workspace.link().branch(&h.branches[i])?;
                 h.picker = false;
@@ -472,7 +495,17 @@ impl App {
                 None
             }
             Op::More => h.groups.next_before.map(Job::More),
-            Op::Expand(id) if h.expanded.remove(&id).is_some() => None,
+            Op::Expand(id) if h.expanded.contains_key(&id) => {
+                let page = h.expanded.remove(&id).unwrap();
+                if page
+                    .revisions
+                    .iter()
+                    .any(|e| h.selected == Some((e.revision, false)))
+                {
+                    h.selected = Some((id, true));
+                }
+                None
+            }
             Op::Expand(id) | Op::MoreEdits(id) => {
                 let group = h.find(id).ok_or("History group unavailable")?;
                 let before = h
@@ -486,8 +519,9 @@ impl App {
                     after: group.depth - group.group_size,
                 })
             }
-            Op::Select(id) => {
-                h.selected = (h.selected != Some(id)).then_some(id);
+            Op::Select { revision, group } => {
+                let item = (revision, group);
+                h.selected = (h.selected != Some(item)).then_some(item);
                 None
             }
             Op::Tag(id) => {
@@ -569,6 +603,7 @@ impl App {
                 h.expanded.clear();
                 h.form = None;
                 h.selected = None;
+                h.collapsed.clear();
             }
             Ok(Update::More(page)) => {
                 h.groups.revisions.extend(page.revisions);

@@ -150,11 +150,10 @@ pub enum Row {
         layout: nori_ui::PropertyLayout,
     },
     Artwork(ika::gpu::canvas::Bitmap),
-    Action {
+    Tree {
         choice: usize,
-        subtitle: String,
-        icon: &'static str,
-        tooltip: &'static str,
+        depth: usize,
+        toggle: Option<usize>,
     },
     Footer(usize),
     Add(usize),
