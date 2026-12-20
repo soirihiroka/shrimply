@@ -92,10 +92,15 @@ if (playhead && lane) {
 }
 
 const openStage = document.querySelector<HTMLButtonElement>(".bento-open-stage");
-openStage?.addEventListener("click", () => {
-  if (reducedMotion.matches) return;
-  openStage.querySelector(".bento-open-disc")?.animate(
-    { transform: ["rotate(0turn)", "rotate(1turn)"] },
-    { duration: 850, easing: "cubic-bezier(.45, 0, .15, 1)", composite: "add" },
-  );
-});
+if (openStage) {
+  const updateMotion = () => { openStage.disabled = reducedMotion.matches; };
+  updateMotion();
+  reducedMotion.addEventListener("change", updateMotion);
+  openStage.addEventListener("click", () => {
+    if (reducedMotion.matches) return;
+    openStage.querySelector(".bento-open-disc")?.animate(
+      { transform: ["rotate(0turn)", "rotate(1turn)"] },
+      { duration: 850, easing: "cubic-bezier(.45, 0, .15, 1)", composite: "add" },
+    );
+  });
+}

@@ -405,7 +405,7 @@ function Landing({ locale, flatpak, homebrew, powershell, obtainium }: Installat
       icon: openIcon,
       title: t.landing.openTitle,
       body: t.landing.openBody,
-      visual: template`<button type="button" class="bento-open-stage" dir="ltr" aria-label="${attr(t.landing.openTitle)}">${fossVennArt}</button>`,
+      visual: template`<button type="button" disabled class="bento-open-stage" dir="ltr" aria-label="${attr(t.landing.openTitle)}">${fossVennArt}</button>`,
       links: [
         { href: repository, label: "GitHub" },
         { href: docs("licenses.html"), label: t.landing.licenses },
