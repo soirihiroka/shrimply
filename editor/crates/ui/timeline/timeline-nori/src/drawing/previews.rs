@@ -7,8 +7,10 @@ use nori::animation::{Instant as AnimationInstant, Timing, Transition, ease_out_
 use shrimply_i18n::{text, text_args};
 use std::time::Duration;
 
-fn draw_ghost(draw: &TimelineDraw<'_>, (x, width): (f64, f64), y: f64, status: DragPreviewStatus) {
-    let color = drag_status_color(&draw.theme, true, status);
+fn draw_ghost(draw: &TimelineDraw<'_>, placement: &MovePlacement, y: f64) {
+    let ((start, end), _) = placement.destination;
+    let (x, width) = item_rect(start, end, draw.timeline_x, draw.view);
+    let color = drag_status_color(&draw.theme, true, placement.status);
     draw_framed_rect(
         draw.painter,
         rect(x - 1., y, width + 2., TRACK_HEIGHT - 1.),
@@ -23,7 +25,6 @@ pub(super) fn draw_import_preview(
     drag: &scene::ImportDrag,
     motion: &mut MovePreview,
 ) {
-    motion.update_pointer(Some(drag.point));
     let placements = drag
         .clips
         .iter()
@@ -56,7 +57,18 @@ pub(super) fn draw_import_preview(
                 valid: true,
             }
         });
-    motion.draw(draw, None, placements);
+    if let Some(point) = drag.point {
+        motion.update_pointer(Some(point));
+        motion.draw(draw, None, placements);
+    } else {
+        for placement in placements {
+            draw_ghost(
+                draw,
+                &placement,
+                row_screen_y(placement.destination.1, draw.view),
+            );
+        }
+    }
 }
 
 enum MoveItem {
@@ -156,20 +168,13 @@ impl MovePreview {
                 self.ghosts.remove(&placement.index);
                 continue;
             }
-            let ((start, end), row) = placement.destination;
-            // The ghost always spans the exact frames that release will commit.
-            let target = row_y(row);
+            let target = row_y(placement.destination.1);
             let top = self
                 .ghosts
                 .entry(placement.index)
                 .or_insert_with(|| Transition::new(target));
             top.advance(now, target, SNAP_TIMING);
-            draw_ghost(
-                draw,
-                item_rect(start, end, draw.timeline_x, view),
-                top.value() - draw.view.scroll_y,
-                placement.status,
-            );
+            draw_ghost(draw, placement, top.value() - view.scroll_y);
         }
 
         let pointer = self

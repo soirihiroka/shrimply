@@ -158,7 +158,7 @@ pub(super) struct FileDrag {
     pending: Option<PendingFiles>,
     files: Option<OfferedFiles>,
     #[cfg(target_os = "linux")]
-    pub seat: Option<u32>,
+    seat: Option<u32>,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -245,8 +245,19 @@ impl App {
     }
 
     pub(super) fn poll_file_hover(&mut self) -> bool {
-        if !self.ui.file_drag.dropped.is_empty() {
-            let point = self.ui.file_drag.point.or(self.ui.pointer.position);
+        let drag = &self.ui.file_drag;
+        if !drag.dropped.is_empty() {
+            // Winit delivers each path separately. Only transfer inspections for
+            // the same files in the same order as the final drop.
+            if drag
+                .files
+                .as_ref()
+                .is_some_and(|files| files.paths != drag.dropped)
+                && let Screen::Editor(editor) = &mut self.screen
+            {
+                editor.timeline.clear_drop_preview();
+            }
+            let point = drag.point.or(self.ui.pointer.position);
             let result = self.take_file_drop(point).and_then(|transfer| {
                 transfer.map_or(Ok(()), |(drag, apply)| apply(self, drag.dropped))
             });
@@ -324,7 +335,11 @@ impl App {
         if !self.ui.no_overlay() {
             return Ok(None);
         }
-        match &self.screen {
+        let track_point = point
+            .zip(self.layout().and_then(|layout| layout.tracks))
+            .filter(|(point, tracks)| tracks.contains(*point))
+            .map(|(point, tracks)| point - tracks.min);
+        match &mut self.screen {
             Screen::Launcher(_) => Ok(Some(Box::new(|app, paths| {
                 if matches!(app.screen, Screen::Launcher(_)) && app.ui.no_overlay() {
                     app.launch_editor(paths.into_iter().next().expect("nonempty drop"));
@@ -332,14 +347,8 @@ impl App {
                 Ok(())
             }))),
             Screen::Editor(editor) => {
-                let destination = point
-                    .zip(self.layout().and_then(|layout| layout.tracks))
-                    .filter(|(point, tracks)| tracks.contains(*point))
-                    .map(|(point, tracks)| {
-                        editor
-                            .timeline
-                            .external_files_destination(point - tracks.min)
-                    })
+                let destination = track_point
+                    .map(|point| editor.timeline.external_files_destination(point))
                     .transpose()?;
                 let project = Rc::downgrade(&editor.session.project);
                 let path = timeline::project::active_project_path();

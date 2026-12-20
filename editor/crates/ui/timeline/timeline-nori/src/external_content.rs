@@ -228,13 +228,13 @@ impl crate::scene::Scene {
         self.enqueue_files(paths, Vec::new(), destination)
     }
 
-    pub fn external_files_destination(&self, point: Vec2) -> Result<Destination, String> {
+    pub fn external_files_destination(&mut self, point: Vec2) -> Result<Destination, String> {
         let placement = self
             .external_drop_placement(point)
             .ok_or("files cannot be inserted at this timeline position")?;
         let mut destination = crate::import_queue::destination(&self.project.borrow(), placement);
         // Keep active requests alive until the import queue can join them after path validation.
-        destination.preview_inspections = self.pending_file_inspections();
+        destination.preview = self.external.file_hover.take();
         Ok(destination)
     }
 
@@ -254,21 +254,6 @@ impl crate::scene::Scene {
 
     pub fn confirm_import_remux(&mut self, batch: BatchId, accepted: bool) -> Result<(), String> {
         self.external.imports.confirm_remux(batch, accepted)
-    }
-
-    /// Finish accepted file drops even while the timeline surface is detached.
-    pub fn poll_external_content(&mut self) -> bool {
-        let mut changed = self.poll_file_preview();
-        while let Some(completion) = {
-            let mut project = self.project.borrow_mut();
-            self.external.imports.poll(&mut project, self.wake.as_ref())
-        } {
-            match crate::import::finish_track_import(&self.player, &self.selection, completion) {
-                Ok(()) => changed = true,
-                Err(error) => self.pending_errors.push_back(error),
-            }
-        }
-        changed
     }
 
     pub fn drop_bin_files(&mut self, files: BinFiles, point: Vec2) -> Result<(), String> {

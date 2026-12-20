@@ -3,8 +3,10 @@ use crate::import_queue::Placement;
 #[cfg(target_arch = "wasm32")]
 use shrimply_editing_api::bin_drag::BinFiles;
 
+#[derive(Default)]
 pub(crate) struct ImportDrag {
-    pub point: Vec2,
+    // Released files stay at their snapped destination until the batch finishes.
+    pub point: Option<Vec2>,
     pub clips: Vec<(import::ImportPreview, drawing::decoration::Icon)>,
     pub virtual_tracks: Vec<(TrackKind, usize)>,
 }
@@ -25,6 +27,39 @@ impl PreviewSpec {
             video_streams: info.video_streams,
             audio_streams: info.audio_streams,
         }
+    }
+}
+
+impl ImportDrag {
+    pub(super) fn append(
+        &mut self,
+        project: &Project,
+        placement: Placement,
+        specs: impl IntoIterator<Item = PreviewSpec>,
+    ) -> bool {
+        let mut start = placement.start;
+        for spec in specs {
+            if spec.video_streams == 0 && spec.audio_streams == 0 {
+                return false;
+            }
+            let preview = import::preview(
+                project,
+                spec.duration,
+                spec.video_streams,
+                spec.audio_streams,
+                start,
+                placement.target,
+                placement.collision,
+            );
+            for &track in &preview.virtual_tracks {
+                if !self.virtual_tracks.contains(&track) {
+                    self.virtual_tracks.push(track);
+                }
+            }
+            start = preview.end;
+            self.clips.push((preview, spec.icon));
+        }
+        true
     }
 }
 
@@ -101,37 +136,16 @@ impl Scene {
         placement: Placement,
         specs: impl IntoIterator<Item = PreviewSpec>,
     ) -> bool {
-        let mut start = placement.start;
-        let mut clips = Vec::new();
-        let mut virtual_tracks = Vec::new();
-        for spec in specs {
-            if spec.video_streams == 0 && spec.audio_streams == 0 {
-                self.hide_drop_preview();
-                return false;
-            }
-            let preview = import::preview(
-                &self.project.borrow(),
-                spec.duration,
-                spec.video_streams,
-                spec.audio_streams,
-                start,
-                placement.target,
-                placement.collision,
-            );
-            for &track in &preview.virtual_tracks {
-                if !virtual_tracks.contains(&track) {
-                    virtual_tracks.push(track);
-                }
-            }
-            start = preview.end;
-            clips.push((preview, spec.icon));
+        let mut drag = ImportDrag {
+            point: Some(point),
+            ..Default::default()
+        };
+        if !drag.append(&self.project.borrow(), placement, specs) {
+            self.hide_drop_preview();
+            return false;
         }
         self.media_refresh.redraw.set(true);
-        self.import_preview = Some(ImportDrag {
-            point,
-            clips,
-            virtual_tracks,
-        });
+        self.import_preview = Some(drag);
         true
     }
 

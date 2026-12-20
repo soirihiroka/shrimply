@@ -37,6 +37,7 @@ pub type VideoStream = Option<(u64, bool, wgpu::TextureView)>;
 pub struct Gpu {
     instance: wgpu::Instance,
     surface_adapter: wgpu::Adapter,
+    present_mode: wgpu::PresentMode,
     #[cfg(not(target_arch = "wasm32"))]
     popup: Option<Popup>,
     pub(super) presenter: Option<SurfacePresenter>,
@@ -55,7 +56,18 @@ pub struct Gpu {
 impl Gpu {
     #[cfg(not(target_arch = "wasm32"))]
     pub fn new(window: Arc<Window>) -> Result<Self, String> {
+        use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+        // Wayland FIFO can stall the next drawable on an idle compositor.
+        // Prefer the latest frame when supported. Winit still paces redraws.
+        let present_mode = if window
+            .window_handle()
+            .is_ok_and(|handle| matches!(handle.as_raw(), RawWindowHandle::Wayland(_)))
+        {
+            wgpu::PresentMode::Mailbox
+        } else {
+            wgpu::PresentMode::Fifo
+        };
         let surface = instance
             .create_surface(window)
             .map_err(|error| error.to_string())?;
@@ -82,7 +94,7 @@ impl Gpu {
                 &cache_dir.join("wgpu-pipelines"),
             );
         }
-        Self::with_surface(surface, &instance, &adapter, device, queue)
+        Self::with_surface(surface, &instance, &adapter, device, queue, present_mode)
     }
 
     #[cfg(target_arch = "wasm32")]
@@ -136,7 +148,14 @@ impl Gpu {
             }
         });
         let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
-        let gpu = Self::with_surface(surface, &instance, &adapter, device, queue)?;
+        let gpu = Self::with_surface(
+            surface,
+            &instance,
+            &adapter,
+            device,
+            queue,
+            wgpu::PresentMode::Fifo,
+        )?;
         if let Some(error) = validation.pop().await {
             return Err(error.to_string());
         }
@@ -149,6 +168,7 @@ impl Gpu {
         adapter: &wgpu::Adapter,
         device: wgpu::Device,
         queue: wgpu::Queue,
+        present_mode: wgpu::PresentMode,
     ) -> Result<Self, String> {
         let alpha_mode = if cfg!(target_os = "android") {
             None
@@ -172,7 +192,7 @@ impl Gpu {
             surface,
             adapter,
             &formats,
-            wgpu::PresentMode::Fifo,
+            present_mode,
             alpha_mode,
         )?
         .with_low_latency();
@@ -184,6 +204,7 @@ impl Gpu {
         Ok(Self {
             instance: instance.clone(),
             surface_adapter: adapter.clone(),
+            present_mode,
             #[cfg(not(target_arch = "wasm32"))]
             popup: None,
             renderer: GpuRenderer::new(device, queue, presenter.format()),
@@ -388,7 +409,7 @@ impl Gpu {
     ) -> Result<SurfacePresenter, String> {
         self.create_presenter(
             window,
-            wgpu::PresentMode::Fifo,
+            self.present_mode,
             self.transparent_surface
                 .then_some(wgpu::CompositeAlphaMode::PreMultiplied),
         )

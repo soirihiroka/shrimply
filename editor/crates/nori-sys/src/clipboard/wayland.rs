@@ -277,6 +277,17 @@ fn run(
 struct OfferState {
     offer: wl_data_offer::WlDataOffer,
     mimes: Vec<String>,
+    copy: bool,
+}
+
+impl OfferState {
+    fn new(offer: wl_data_offer::WlDataOffer) -> Self {
+        Self {
+            copy: offer.version() < 3,
+            offer,
+            mimes: Vec::new(),
+        }
+    }
 }
 
 fn receive_pipe(offer: &wl_data_offer::WlDataOffer, mime: &str) -> Result<OwnedFd, String> {
@@ -702,23 +713,14 @@ impl Dispatch<wl_data_device::WlDataDevice, u32> for State {
     ) {
         match event {
             wl_data_device::Event::DataOffer { id } => {
-                state.pending_offers.insert(
-                    id.id(),
-                    OfferState {
-                        offer: id,
-                        mimes: Vec::new(),
-                    },
-                );
+                state.pending_offers.insert(id.id(), OfferState::new(id));
             }
             wl_data_device::Event::Selection { id } => {
                 let pending = id.map(|offer| {
                     state
                         .pending_offers
                         .remove(&offer.id())
-                        .unwrap_or(OfferState {
-                            offer,
-                            mimes: Vec::new(),
-                        })
+                        .unwrap_or_else(|| OfferState::new(offer))
                 });
                 if let Some(seat) = state.seats.get_mut(&seat_name) {
                     if let Some(old) = seat.selection.take() {
@@ -742,19 +744,18 @@ impl Dispatch<wl_data_device::WlDataDevice, u32> for State {
                 y,
             } => {
                 let Some(offer) = id else { return };
-                let files = state
+                let pending = state
                     .pending_offers
                     .remove(&offer.id())
-                    .is_some_and(|pending| pending.mimes.iter().any(|mime| mime == URI_LIST));
-                let Some(seat) = state.seats.get_mut(&seat_name).filter(|_| files) else {
+                    .filter(|pending| pending.mimes.iter().any(|mime| mime == URI_LIST));
+                let Some((seat, pending)) = state.seats.get_mut(&seat_name).zip(pending) else {
                     offer.accept(serial, None);
                     offer.destroy();
                     return;
                 };
                 offer.accept(serial, Some(URI_LIST.to_owned()));
                 // Import references the original path. Never let the source delete it.
-                let legacy = offer.version() < 3;
-                if !legacy {
+                if offer.version() >= 3 {
                     use wl_data_device_manager::DndAction;
                     offer.set_actions(DndAction::Copy, DndAction::Copy);
                 }
@@ -762,7 +763,7 @@ impl Dispatch<wl_data_device::WlDataDevice, u32> for State {
                     offer,
                     surface: surface.id(),
                     position: [x as f32, y as f32],
-                    copy: legacy,
+                    copy: pending.copy,
                     cancel: None,
                 };
                 let reader = drag.reader();
@@ -810,14 +811,19 @@ impl Dispatch<wl_data_offer::WlDataOffer, ()> for State {
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
-        if let wl_data_offer::Event::Action { dnd_action } = event
-            && let Some(drag) = state
+        if let wl_data_offer::Event::Action { dnd_action } = event {
+            // A compositor can announce the selected action before data_device.enter.
+            let copy = dnd_action == WEnum::Value(wl_data_device_manager::DndAction::Copy);
+            if let Some(pending) = state.pending_offers.get_mut(&offer.id()) {
+                pending.copy = copy;
+            } else if let Some(drag) = state
                 .seats
                 .values_mut()
                 .filter_map(|s| s.dnd_offer.as_mut())
                 .find(|drag| drag.offer == *offer)
-        {
-            drag.copy = dnd_action == WEnum::Value(wl_data_device_manager::DndAction::Copy);
+            {
+                drag.copy = copy;
+            }
         }
         if let wl_data_offer::Event::Offer { mime_type } = event {
             if let Some(pending) = state.pending_offers.get_mut(&offer.id()) {

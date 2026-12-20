@@ -1742,15 +1742,7 @@ impl App {
         }
         let recording_time = frame_start.elapsed().saturating_sub(acquire_time);
         let native = self.window_host().surface_handle();
-        let notify = || {
-            // During a Wayland drag a compositor may defer frame callbacks until
-            // the next motion. Let metadata and snap animations repaint while held.
-            #[cfg(target_os = "linux")]
-            if self.ui.file_drag.seat.is_some() {
-                return;
-            }
-            native.pre_present_notify();
-        };
+        let notify = || native.pre_present_notify();
         let presented = if let Some(presenter) = &mut self.ui.presenter {
             presenter.present_with(&mut gpu.renderer, &canvas, clear, notify)
         } else {
