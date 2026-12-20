@@ -214,11 +214,12 @@ void float_mip(uint3 id : SV_DispatchThreadID, StructuredBuffer<float4> input,
                   input[q.y * width + p.x] + input[q.y * width + q.x]) * 0.25;
 }
 
-// Reject disocclusions where forward and reverse flow disagree.
+// Flat regions have no reliable motion vector. Fall back to the same pixel
+// in the earlier frame and let video_denoise reject color or alpha changes.
 [shader("compute")][numthreads(COMPUTE_GROUP_SIZE, 1, 1)]
-void align_history(uint3 id : SV_DispatchThreadID, StructuredBuffer<uint> input,
-                   StructuredBuffer<uint> reference, StructuredBuffer<float2> forward,
-                   StructuredBuffer<float2> backward, RWStructuredBuffer<uint> output,
+void align_history(uint3 id : SV_DispatchThreadID, StructuredBuffer<uint> reference,
+                   StructuredBuffer<float2> forward, StructuredBuffer<float2> backward,
+                   RWStructuredBuffer<uint> output,
                    uniform uint width, uniform uint height, uniform uint grid_width, uniform uint grid_height) {
   uint i = id.x;
   if (i >= width * height) return;
@@ -227,12 +228,12 @@ void align_history(uint3 id : SV_DispatchThreadID, StructuredBuffer<uint> input,
   float2 motion = sample_grid_bilinear(forward, grid_width, grid_height, p / extent);
   float2 q = p + motion;
   if (any(q < 0.0f) || any(q > extent)) {
-    output[i] = input[i];
+    output[i] = reference[i];
     return;
   }
   float2 reverse = sample_grid_bilinear(backward, grid_width, grid_height, q / extent);
   float2 error = motion + reverse;
   // Allow a pixel of sub-grid rounding and a small relative flow error.
   output[i] = dot(error, error) > 1.0f + 0.01f * (dot(motion, motion) + dot(reverse, reverse))
-      ? input[i] : sample_bilinear_rgba(reference, width, height, q.x, q.y);
+      ? reference[i] : sample_bilinear_rgba(reference, width, height, q.x, q.y);
 }

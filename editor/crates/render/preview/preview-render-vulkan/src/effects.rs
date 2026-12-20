@@ -618,8 +618,7 @@ fn apply_modifiers(
                                 "align_history",
                                 false,
                                 |args, output, _| {
-                                    args.set_buffer("input", &original)?
-                                        .set_buffer("reference", &reference)?
+                                    args.set_buffer("reference", &reference)?
                                         .set_buffer("forward", &flow.forward)?
                                         .set_buffer("backward", &flow.backward)?
                                         .set_val("width", size.0)?
