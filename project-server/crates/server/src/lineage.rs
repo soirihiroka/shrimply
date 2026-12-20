@@ -3,6 +3,7 @@
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
 
+#[cfg_attr(verus_keep_ghost, verus_verify)]
 pub enum Publication {
     Existing(u64),
     Conflict,
