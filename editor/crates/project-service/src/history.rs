@@ -77,11 +77,7 @@ impl HistoryWorkspace {
     pub fn checkout_revision(&self, revision: u64) -> Result<Project, String> {
         match self {
             Self::Shared(ws) => ws.checkout_revision(revision),
-            Self::Local(..) => {
-                let mut project = Arc::unwrap_or_clone(self.revision(revision)?.project);
-                project.bind_project_files();
-                Ok(project)
-            }
+            Self::Local(..) => Ok(Arc::unwrap_or_clone(self.revision(revision)?.project)),
         }
     }
     pub fn revision(&self, revision: u64) -> Result<ProjectVersion, String> {
@@ -94,17 +90,6 @@ impl HistoryWorkspace {
                 local::version(&conn, path, *target, revision).await
             }),
         }
-    }
-
-    pub fn head(&self) -> Result<u64, String> {
-        let target = self.target();
-        self.branches()?
-            .branches
-            .into_iter()
-            .find(|b| b.id == target.branch_id.to_string())
-            .map(|b| b.head)
-            .or(target.fork)
-            .ok_or_else(|| "Missing branch head".into())
     }
 
     pub fn branches(&self) -> Result<BranchList, String> {
@@ -140,10 +125,22 @@ impl HistoryWorkspace {
                 .update_branch(req)
                 .map_err(text),
             Self::Local(path, _) => db::run(async {
+                #[cfg(target_os = "android")]
+                let _lock = local::publication_lock()?;
                 let mut conn = local::connect(path).await?;
                 history::update_branch(&mut conn, id, req.branch.parse().map_err(text)?, &req)
                     .await
-                    .map_err(text)
+                    .map_err(text)?;
+                local::publish(&conn, path).await?;
+                Ok(())
+            })
+            .inspect(|()| {
+                if make_default
+                    && let Err(error) =
+                        local::load(path).and_then(|v| crate::catalog::register(path, &v.project))
+                {
+                    tracing::warn!(%error,"Could not refresh default branch metadata");
+                }
             }),
         }
     }
@@ -161,8 +158,10 @@ impl HistoryWorkspace {
                 .name_revision(id, revision, name, description, remove)
                 .map_err(text),
             Self::Local(path, _) => db::run(async {
+                #[cfg(target_os = "android")]
+                let _lock = local::publication_lock()?;
                 let conn = local::connect(path).await?;
-                history::name(
+                let info = history::name(
                     &conn,
                     &id.to_string(),
                     revision,
@@ -171,7 +170,9 @@ impl HistoryWorkspace {
                     remove,
                 )
                 .await
-                .map_err(text)
+                .map_err(text)?;
+                local::publish(&conn, path).await?;
+                Ok(info)
             }),
         }
     }

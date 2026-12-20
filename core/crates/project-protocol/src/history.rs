@@ -960,7 +960,6 @@ pub async fn append(
         Publication::Exhausted => {
             return Err(Failure::storage("project revision exhausted"));
         }
-        Publication::Existing(r) if receipt.is_some() => return Ok((r, branch_name)),
         Publication::Existing(r) => r,
         Publication::Append {
             parent,

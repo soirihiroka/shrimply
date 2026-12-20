@@ -431,7 +431,7 @@ def_structs! { [derive(Clone, Debug, Serialize, Deserialize, JsonSchema), serde(
         revision: u64,
         /// Branch revision observed before deciding to restore.
         expected_head: u64,
-        /// Reuse this ID when retrying after an interrupted request.
+        /// Shared projects only. Reuse this ID when retrying after an interrupted request.
         operation_id: Option<Uuid>,
     }
     CaptionCueInput {

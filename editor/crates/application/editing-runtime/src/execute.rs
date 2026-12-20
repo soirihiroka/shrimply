@@ -52,23 +52,46 @@ pub(super) async fn call(
     }) {
         return Err("revision conflict: project changed; inspect it and retry".into());
     }
+    if call.name == "export_snapshot" {
+        let req = decode!(ExportSnapshotRequest, call.arguments);
+        let destination = PathBuf::from(req.destination);
+        if !destination.is_absolute()
+            || !document::is_snapshot_path(&destination)
+            || destination.try_exists().map_err(text)?
+        {
+            return Err("Choose a new .shrimp snapshot file".into());
+        }
+        if !call.dry_run {
+            let snapshot = context.project.borrow().clone();
+            attached::save_copy(&destination, &snapshot, document::create_new_project_file).await?;
+        }
+        return Ok(json!({"destination":destination,"dry_run":call.dry_run}));
+    }
     if project_history::handles(&call.name) {
         if context.remote.is_none() && call.name == "restore_project_version" {
             let req = decode!(RestoreVersionRequest, call.arguments);
+            if req.operation_id.is_some() {
+                return Err("--operation-id is only supported by the project server".into());
+            }
             let original = content_revision(&context.project.borrow())?;
             let path = document::active_project_path();
-            let (workspace, mut candidate) = run_blocking("Read local revision", move || {
-                let workspace = shrimply_project_service::HistoryWorkspace::open(&path)?
-                    .ok_or("Missing project history")?;
-                let head = workspace.head()?;
-                if req.expected_head != head {
-                    return Err(format!(
-                        "revision conflict: expected {}, found {head}",
-                        req.expected_head
-                    ));
-                }
-                let candidate = workspace.checkout_revision(req.revision)?;
-                Ok((workspace, candidate))
+            let head = context
+                .project
+                .borrow()
+                .shared_revision
+                .clone()
+                .ok_or("Missing local revision")?;
+            let current = head.load(Ordering::Acquire);
+            if req.expected_head != current {
+                return Err(format!(
+                    "revision conflict: expected {}, found {current}",
+                    req.expected_head
+                ));
+            }
+            let mut candidate = run_blocking("Read local revision", move || {
+                shrimply_project_service::HistoryWorkspace::open(&path)?
+                    .ok_or("Missing project history")?
+                    .checkout_revision(req.revision)
             })
             .await?;
             let revision = if call.dry_run {
@@ -84,7 +107,7 @@ pub(super) async fn call(
                         &canceled,
                     )
                     .await?;
-                run_blocking("Read restored head", move || workspace.head()).await?
+                head.load(Ordering::Acquire)
             };
             return Ok(
                 json!({"revision":revision,"restored_from":req.revision,"dry_run":call.dry_run}),
@@ -236,7 +259,22 @@ pub(super) async fn call(
             to_json(&shrimply_editing_api::query::frame_time(frame, fps)?)
         }
         "project_save" | "project_close" => {
+            if call.name == "project_close"
+                && context.remote.is_none()
+                && !context.peers.borrow_mut().active().is_empty()
+            {
+                return Err(
+                    "Close all editor windows on this branch before stopping its session.".into(),
+                );
+            }
             document::save()?;
+            if context.remote.is_none() {
+                let path = active_project_path();
+                run_blocking("Flush local project", move || {
+                    shrimply_project_service::local::flush(&path)
+                })
+                .await?;
+            }
             Ok(if call.name == "project_close" {
                 json!({"saved":true,"closing":true})
             } else {

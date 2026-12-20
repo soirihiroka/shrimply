@@ -279,6 +279,8 @@ fn start_session(
 
     let (actor_peers, presence_project, presence_remote) =
         (peers.clone(), project.clone(), remote.clone());
+    let local_head = project.borrow().shared_revision.clone();
+    let presence_head = local_head.clone();
     let presence_task = context.spawn_local(async move {
         let epoch = Uuid::new_v4();
         while let Ok(work) = presence_receiver.recv().await {
@@ -315,7 +317,10 @@ fn start_session(
                     revision: document::history_revision(),
                 };
                 to_json(&SessionState {
-                    shared_revision: remote.as_ref().map(|r| r.revision),
+                    shared_revision: remote
+                        .as_ref()
+                        .map(|r| r.revision)
+                        .or_else(|| presence_head.as_ref().map(|r| r.load(Ordering::Acquire))),
                     branch_name: remote.as_ref().and_then(|r| r.branch_name.clone()),
                     version,
                     project: (known_version != Some(version))
@@ -403,6 +408,10 @@ fn start_session(
                     )?;
                     if let Some(remote) = &remote_actor {
                         remote.borrow().annotate(&mut value);
+                    } else if let Some(head) = &local_head
+                        && let Some(obj) = value.as_object_mut()
+                    {
+                        obj.insert("local_revision".into(), json!(head.load(Ordering::Acquire)));
                     }
                     Ok(value)
                 })
@@ -778,7 +787,17 @@ async fn apply_attached_changes(
         return Err("project edit was canceled".into());
     }
     let original = content_revision(&before)?;
-    let receipt = |rewrites| to_json(&(rewrites, remote.map(|r| r.borrow().revision)));
+    let receipt = |rewrites| {
+        to_json(&(
+            rewrites,
+            remote.map(|r| r.borrow().revision).or_else(|| {
+                before
+                    .shared_revision
+                    .as_ref()
+                    .map(|head| head.load(Ordering::Acquire))
+            }),
+        ))
+    };
     if original == content_revision(&candidate)? {
         return receipt(shrimply_editing_api::protocol::MediaRewrites::new());
     }
@@ -830,14 +849,8 @@ pub(crate) async fn commit_candidate(
         document::commit_edit_checked(&published.0, label)?;
         return Ok(published);
     }
-    if operation_id.is_some()
-        && !cfg!(target_os = "android")
-        && document::database_path(&document::active_project_path()).is_none()
-    {
-        document::commit_edit_checked(&candidate, label)?;
-    } else {
-        document::commit_edit_saved(&candidate, label)?;
-    }
+    candidate.shared_revision = before.shared_revision;
+    document::commit_edit_saved(&candidate, label)?;
     Ok((candidate, MediaRewrites::new()))
 }
 
@@ -1040,7 +1053,8 @@ fn serve_until(path: &Path, stop: &AtomicBool, ready: impl FnOnce()) -> Result<(
             });
         Ok(())
     })();
-    let saved = document::shutdown_history();
+    let saved =
+        document::shutdown_history().and_then(|()| shrimply_project_service::local::flush(path));
     document::release_project_lock(path);
     result.and(saved)
 }

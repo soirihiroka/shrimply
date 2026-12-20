@@ -318,12 +318,7 @@ fn execute(path: &str, leaf: &ArgMatches, root: &ArgMatches) -> Result<Value, St
             } else {
                 let path = project_target(explicit_project.or(req.project_path.as_deref()))?
                     .ok_or(PROJECT_REQUIRED)?;
-                if !project::is_database_file(&path) || SharedWorkspace::open(&path)?.is_some() {
-                    return Err("new local projects require a new .shrimplydb path".into());
-                }
-                if path.try_exists().map_err(err_str)? {
-                    return Err("project already exists; creation never overwrites a file".into());
-                }
+                local::check_destination(&path)?;
                 if dry_run {
                     return Ok(
                         json!({"success":true,"project":path,"dry_run":true,"planned":{"create":doc}}),
@@ -363,11 +358,7 @@ fn execute(path: &str, leaf: &ArgMatches, root: &ArgMatches) -> Result<Value, St
                     Some(dest) => std::path::absolute(dest).map_err(err_str)?,
                     None => local::suggest_destination(&path)?,
                 };
-                if !project::is_database_file(&destination)
-                    || destination.try_exists().map_err(err_str)?
-                {
-                    return Err("Choose a new .shrimplydb destination".into());
-                }
+                local::check_destination(&destination)?;
                 if dry_run {
                     return Ok(
                         json!({"success":true,"project":destination,"dry_run":true,"planned":{"import":path}}),
@@ -414,27 +405,7 @@ fn execute(path: &str, leaf: &ArgMatches, root: &ArgMatches) -> Result<Value, St
         "export_snapshot" => {
             let req: ExportSnapshotRequest = validated(def, args)?;
             let destination = std::path::absolute(req.destination).map_err(err_str)?;
-            if !project::is_snapshot_path(&destination)
-                || destination.try_exists().map_err(err_str)?
-            {
-                return Err("Choose a new .shrimp snapshot file".into());
-            }
-            let snapshot = if dry_run {
-                attached::load_saved_snapshot(&path)?
-            } else {
-                attached::load_snapshot(&path, open_bridge(&path, force_version)?)?
-            };
-            if if_revision
-                .is_some_and(|expected| preview::revision(&snapshot).as_ref() != Ok(&expected))
-            {
-                return Err("revision conflict: project changed".into());
-            }
-            if !dry_run {
-                project::create_new_project_file(&destination, &snapshot)?;
-            }
-            return Ok(
-                json!({"success":true,"project":path,"dry_run":dry_run,"result":{"destination":destination}}),
-            );
+            args = json!({"destination":destination});
         }
         "render_project" => {
             return render::execute(

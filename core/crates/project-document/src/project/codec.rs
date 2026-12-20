@@ -24,7 +24,7 @@ pub fn is_database_file(path: &Path) -> bool {
 }
 
 pub fn is_project_path(path: &Path) -> bool {
-    is_snapshot_path(path) || database_path(path).is_some()
+    is_snapshot_path(path) || (!cfg!(target_arch = "wasm32") && database_path(path).is_some())
 }
 
 pub fn is_snapshot_path(path: &Path) -> bool {

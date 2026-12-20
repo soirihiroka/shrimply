@@ -41,34 +41,14 @@ impl ProjectEntry {
         }
         acquire_project_lock(path)
             .map_err(|e| format!("Could not acquire the project for deletion: {e:?}"))?;
-        let result = (|| {
+        let result = std::fs::remove_file(path).map_err(text).and_then(|()| {
             if shrimply_project_document::project::is_database_file(path) {
-                let prefix = format!(
-                    "{}#",
-                    path.file_name()
-                        .ok_or("Missing project filename")?
-                        .to_string_lossy()
-                );
-                for entry in std::fs::read_dir(path.parent().ok_or("Missing project directory")?)
-                    .map_err(text)?
-                {
-                    let entry = entry.map_err(text)?;
-                    let name = entry.file_name();
-                    if let Some(session) = name
-                        .to_string_lossy()
-                        .strip_suffix(".lock")
-                        .filter(|s| s.starts_with(&prefix))
-                        && shrimply_project_document::project::project_lock_owner(
-                            &path.with_file_name(session),
-                        )?
-                        .is_some()
-                    {
-                        return Err("Close all branches of the project before deleting it".into());
-                    }
+                for sidecar in crate::local::sidecars(path) {
+                    crate::remove_if_exists(&sidecar).map_err(text)?;
                 }
             }
-            std::fs::remove_file(path).map_err(text)
-        })();
+            Ok(())
+        });
         release_project_lock(path);
         result
     }
@@ -114,6 +94,9 @@ pub fn register_metadata(path: &Path, name: &str, tags: &[String]) -> Result<(),
         return Ok(());
     }
     let file = shrimply_project_document::project::database_path(path).unwrap_or(path);
+    if file != path && crate::local::session_path(file)? != path {
+        return Ok(());
+    }
     shrimply_recent_projects::touch(file, name, tags)
 }
 

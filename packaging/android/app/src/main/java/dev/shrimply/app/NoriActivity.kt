@@ -390,7 +390,7 @@ open class NoriActivity : NativeActivity() {
     private fun saveDocument(uri: Uri, ext: String?): String {
         val name = displayName(uri)
         require(ext == null || name.endsWith(".$ext", true)) { "Choose a file ending in .$ext" }
-        val persistent = ext == null || ext == "shrimp"
+        val persistent = ext == null || ext == "shrimplydb"
         if (persistent) {
             contentResolver.takePersistableUriPermission(uri,
                 Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
@@ -472,7 +472,8 @@ open class NoriActivity : NativeActivity() {
     private fun importDocument(uri: Uri): String {
         ProjectDocumentsProvider.sourceFile(this, uri)?.let { return it.path }
         val name = displayName(uri)
-        if (name.endsWith(".shrimp", true)) {
+        val database = name.endsWith(".shrimplydb", true)
+        if (database) {
             val link = File(noBackupFilesDir, documentId(uri))
             if (link.isFile) {
                 val record = JSONObject(link.readText())
@@ -483,12 +484,18 @@ open class NoriActivity : NativeActivity() {
                 }
             }
         }
-        val target = File(java.nio.file.Files.createTempDirectory(projects.toPath(), "import-").toFile(), name)
+        val target = if (database) saveDocument(uri, "shrimplydb")
+            else File(java.nio.file.Files.createTempDirectory(projects.toPath(), "import-").toFile(), name)
         try {
             requireNotNull(contentResolver.openInputStream(uri)).use { input ->
                 target.outputStream().use { output -> input.copyTo(output) }
             }
+            if (database) {
+                val link = requireNotNull(binding(target))
+                link.writeText(JSONObject(link.readText()).put("digest", digest(target.inputStream())).toString())
+            }
         } catch (e: Exception) {
+            binding(target)?.delete()
             target.delete()
             target.parentFile?.delete()
             throw e

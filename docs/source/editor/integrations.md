@@ -20,7 +20,7 @@ for approval before inspecting or rendering an untrusted path:
 - **Trust N folders** approves everything under those folders, including newly created files.
 
 Approvals are stored in **Settings → Trust** (Trusted Sources), not inside
-`.shrimp` project files; moving a file out of a trusted path prompts again.
+`.shrimplydb` project files; moving a file out of a trusted path prompts again.
 Trust applies to anything that file imports or runs. It is not a sandbox, so
 only approve files you control or trust.
 

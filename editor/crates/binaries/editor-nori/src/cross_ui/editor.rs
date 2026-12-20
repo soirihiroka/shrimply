@@ -829,7 +829,6 @@ mod native {
                 error_heading,
                 save_kind,
             } = request;
-            let destination = destination.with_extension(project::DATABASE_EXTENSION);
             let cancellation = self.cancellation.clone();
             self.start_worker(move || {
                 let result = match &save_kind {

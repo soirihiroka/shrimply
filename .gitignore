@@ -24,6 +24,8 @@ __pycache__/
 /shared.md
 *.automerge
 *.shrimp
+*.shrimplydb
+*.shrimplydb-*
 *.ptx
 *.ll
 *.o

@@ -8,7 +8,7 @@ pub const LABEL: &str = "Project options";
 pub const ICON: &str = "open-menu-symbolic";
 
 macro_rules! actions {
-    ($($action:ident, $id:literal, $label:literal;)+) => {
+    ($($action:ident, $id:literal, $label:expr;)+) => {
         #[derive(Clone, Copy, Debug, Eq, PartialEq)]
         pub enum Action { $($action,)+ }
 
@@ -37,7 +37,7 @@ actions! {
     NewVideoTrack, "new-video-track", "Video Track";
     NewAudioTrack, "new-audio-track", "Audio Track";
     Save, "save", "Save";
-    SaveAs, "save-as", "Save As…";
+    SaveAs, "save-as", if cfg!(target_arch="wasm32") { "Save As…" } else { "Export Project Snapshot…" };
     Import, "import", "Import";
     MissingMedia, "missing-media", "Find Missing Media…";
     Undo, "undo", "Undo";

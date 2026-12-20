@@ -7,6 +7,22 @@ right, and the Timeline along the bottom.
 ![Shrimply workspace with the Timeline menu to the left of the time ruler and the Audio Monitor on the right](../img/editor-workspace-scopes.svg)
 
 
+On desktop, choose a new `.shrimplydb` file for each project. This database
+holds the timeline, project files, media references, edits, branches and tags.
+Keep the original media. Close all sessions before copying the database so
+pending writes in its journal have reached the project file.
+
+Open **Project Settings → History** to see the [branch graph](../servers/project-server.md#shared-projects-and-version-history).
+**Check out** starts at any revision. The first edit creates a branch.
+**Make default** changes which branch opens next time. Tag any revision to
+group the edits since the previous tag. Inserting an earlier tag splits the
+group automatically.
+
+**Export Project Snapshot** saves the current revision as a compatible
+`.shrimp` file without history. You stay on the open branch. Opening a
+`.shrimp` file asks where to create a fresh database and leaves the original
+snapshot alone.
+
 ## Header controls
 
 - Toggle the left Inspector (<kbd>Ctrl+1</kbd> / <kbd>⌘1</kbd>), the bottom

@@ -485,7 +485,13 @@ pub(crate) fn details(project: &Project, path: &Path) -> Vec<crate::InspectorDet
     #[cfg(not(target_arch = "wasm32"))]
     let location = match SharedWorkspace::open(path) {
         Ok(Some(workspace)) => ("Host", workspace.link().server.clone()),
-        _ => ("Project File", path.display().to_string()),
+        _ => (
+            "Project File",
+            project::database_path(path)
+                .unwrap_or(path)
+                .display()
+                .to_string(),
+        ),
     };
     let tracks = [
         (

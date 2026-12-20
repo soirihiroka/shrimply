@@ -19,7 +19,7 @@ use shrimply_editing_api::{
     },
 };
 use shrimply_project_document::project::{self, Project, ProjectChanges, PublishError};
-use shrimply_project_service::{ProjectVersion, ServerVersion, SharedWorkspace};
+use shrimply_project_service::{ProjectVersion, ServerVersion, SharedWorkspace, local};
 use uuid::Uuid;
 
 use super::{
@@ -131,12 +131,12 @@ pub fn load_snapshot(path: &Path, bridge: Bridge) -> Result<Project, String> {
         .map_err(text)?;
     let revision = response
         .pointer("/shared_project/revision")
+        .or_else(|| response.get("local_revision"))
         .and_then(|v| v.as_u64());
     let mut snapshot = decode!(LiveSnapshot, response);
+    snapshot.project.shared_revision = revision.map(|r| Arc::new(AtomicU64::new(r)));
     if let Some(media) = RemoteMedia::open(path)? {
-        snapshot.project.shared_revision = Some(Arc::new(AtomicU64::new(
-            revision.ok_or("Missing shared revision")?,
-        )));
+        revision.ok_or("Missing shared revision")?;
         media.bind(&mut snapshot.project)?;
     }
     snapshot.project.bind_project_files();
@@ -148,22 +148,23 @@ pub fn load_saved_snapshot(path: &Path) -> Result<Project, String> {
     match RemoteMedia::open(path)? {
         Some(media) => Ok(Arc::unwrap_or_clone(media.load_version()?.project)),
         None if project::database_path(path).is_some() => {
-            shrimply_project_service::local::load(path)
+            Ok(Arc::unwrap_or_clone(local::load(path)?.project))
         }
         None => project::load_project_snapshot(path),
     }
 }
 
-pub async fn save_copy(path: &Path, project: &Project) -> Result<(), String> {
+pub async fn save_copy(
+    path: &Path,
+    project: &Project,
+    save: fn(&Path, &Project) -> Result<(), String>,
+) -> Result<(), String> {
     use shrimply_project_service::{blob_digest, file_sync::stage_copy};
     let source = project::active_project_path();
     let mut project = project.clone();
     if project::database_path(&source).is_some() {
         let path = path.to_owned();
-        return super::run_blocking("Export snapshot", move || {
-            project::save_project_copy(&path, &project)
-        })
-        .await;
+        return super::run_blocking("Export snapshot", move || save(&path, &project)).await;
     }
     let remote =
         super::run_blocking("Open project media", move || RemoteMedia::open(&source)).await?;
@@ -204,10 +205,7 @@ pub async fn save_copy(path: &Path, project: &Project) -> Result<(), String> {
     })
     .await?;
     let Some(stage) = stage else {
-        return super::run_blocking("Save project copy", move || {
-            project::save_project_copy(&path, &project)
-        })
-        .await;
+        return super::run_blocking("Save project copy", move || save(&path, &project)).await;
     };
     let media = path.with_extension("media");
     let mut sources = BTreeMap::<PathBuf, PathBuf>::new();
@@ -251,7 +249,7 @@ pub async fn save_copy(path: &Path, project: &Project) -> Result<(), String> {
         });
         project.project_http_assets = None;
         fs::rename(stage.path(), &media).map_err(text)?;
-        if let Err(error) = project::save_project_copy(&path, &project) {
+        if let Err(error) = save(&path, &project) {
             if let Err(cleanup) = fs::remove_dir_all(&media) {
                 tracing::warn!(path = %media.display(), %cleanup, "Could not clean up the failed managed copy");
             }
@@ -348,6 +346,9 @@ fn publish(
                 PublishError::Retry(error.to_string())
             }
         })?;
+    // Retry the provider copy even when the service replayed a receipt.
+    #[cfg(target_os = "android")]
+    local::flush(target).map_err(PublishError::Retry)?;
     // A local editor explicitly attached to an older service gets only the rewrite map.
     if revision.is_none() && receipt.is_object() {
         return serde_json::from_value(receipt).map_err(|error| PublishError::Retry(text(error)));
@@ -376,28 +377,33 @@ pub fn resolve_branch(
     draft: Option<Project>,
 ) -> Result<BranchResolution, String> {
     let started = Instant::now();
-    let media = RemoteMedia::open(path)?.ok_or("No shared project")?;
-    let version = media.load_version()?;
-    let fork = if let Some(local) = draft {
-        let base = local
+    let media = RemoteMedia::open(path)?;
+    let version = match &media {
+        Some(media) => media.load_version()?,
+        None => local::load(path)?,
+    };
+    let fork = if let Some(draft) = draft {
+        let base = draft
             .shared_revision
             .as_ref()
-            .ok_or("Missing shared revision")?
+            .ok_or("Missing branch revision")?
             .load(Ordering::Acquire);
-        let fork = SharedWorkspace::new(media.workspace.link().checkout(base));
-        let (saved, _) = fork.publish(
-            &media.client,
-            fork.get(&media.client)?,
-            local,
-            "Save conflicting edits",
-            Uuid::new_v4(),
-            false,
-            &Default::default(),
-        )?;
-        if saved.revision == base {
-            return Err("No changes to save on a new branch. Reload to continue.".into());
-        }
-        Some(fork.link().session_path())
+        let path = if let Some(media) = media {
+            let fork = SharedWorkspace::new(media.workspace.link().checkout(base));
+            let (saved, _) = fork.publish(
+                &media.client,
+                fork.get(&media.client)?,
+                draft,
+                "Save conflicting edits",
+                Uuid::new_v4(),
+                false,
+                &Default::default(),
+            )?;
+            (saved.revision != base).then(|| fork.link().session_path())
+        } else {
+            local::save_fork(path, base, &draft)?
+        };
+        Some(path.ok_or("No changes to save on a new branch. Reload to continue.")?)
     } else {
         None
     };
@@ -460,6 +466,8 @@ impl Editor {
         let target = target.to_path_buf();
         let worker_media = media.clone();
         let mut next_performance = Instant::now();
+        let mut next_label = next_performance;
+        let mut local_label = None;
         let worker = WorkerChannel::spawn(move |mut update: SessionUpdates| {
             let started = Instant::now();
             let file_sync_rev = worker_media.as_ref().and_then(|media| {
@@ -487,6 +495,13 @@ impl Editor {
                         && let Some(project) = &mut state.project
                     {
                         media.bind(project)?;
+                    }
+                    if worker_media.is_none() {
+                        if started >= next_label || state.project.is_some() {
+                            local_label = local::branch_label(&target)?;
+                            next_label = started + INVENTORY_INTERVAL;
+                        }
+                        state.branch_name = local_label.clone();
                     }
                     Ok(state)
                 });
@@ -665,9 +680,7 @@ impl Editor {
             )
         });
         match self.worker.send.try_send(SessionUpdates {
-            version: version.filter(|_| {
-                self.media.is_some() || project::attached_publication_conflict().is_none()
-            }),
+            version,
             presence,
             performance: None,
             device_inventory,
@@ -691,16 +704,18 @@ impl Editor {
     }
 
     pub fn branch_label(&self) -> Option<String> {
-        let target = self.media.as_ref()?.workspace.link().target;
-        self.state
-            .borrow()
-            .branch_name
-            .clone()
-            .or_else(|| target.fork.map(|r| format!("r{r} · New branch on edit")))
+        self.state.borrow().branch_name.clone().or_else(|| {
+            self.media
+                .as_ref()?
+                .workspace
+                .link()
+                .target
+                .fork
+                .map(|r| format!("r{r} · New branch on edit"))
+        })
     }
 
     pub fn branch_conflict(&self) -> Option<String> {
-        self.media.as_ref()?;
         project::attached_publication_conflict()
     }
 

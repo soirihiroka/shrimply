@@ -1175,15 +1175,11 @@ impl App {
         // A native overwrite prompt covers only the exact path it returned.
         let destination = match action {
             PathAction::New(_) | PathAction::ImportProject(_) => {
-                let destination =
-                    path.with_extension(shrimply_project_document::project::DATABASE_EXTENSION);
-                if destination.try_exists().map_err(|e| e.to_string())? {
-                    return Err(
-                        "Choose a new .shrimplydb file. Existing projects cannot be overwritten."
-                            .into(),
-                    );
-                }
-                destination
+                return self.path_action(
+                    action,
+                    path.with_extension(shrimply_project_document::project::DATABASE_EXTENSION),
+                    event_loop,
+                );
             }
             PathAction::SaveAs => {
                 shrimply_project_document::project::with_project_extension(path.clone())
@@ -1257,11 +1253,7 @@ impl App {
                 } else {
                     "open"
                 };
-                self.pending_launcher = Some(target);
-                self.close(event_loop)?;
-                if !self.pending_file_op {
-                    self.pending_launcher = None;
-                }
+                self.return_to_launcher(target.to_string(), event_loop)?;
             }
             #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
             Project::NewProject | Project::OpenProject => launcher::launch_project_dialog(action)?,

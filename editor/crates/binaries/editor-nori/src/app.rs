@@ -1116,7 +1116,7 @@ pub struct App {
     pending_file_op: bool,
     deferred_alerts: std::collections::VecDeque<Dialog>,
     #[cfg(target_os = "android")]
-    pending_launcher: Option<&'static str>,
+    pending_launcher: Option<String>,
 }
 
 pub fn run(
@@ -1874,6 +1874,30 @@ impl App {
         Ok(())
     }
 
+    #[cfg(target_os = "android")]
+    fn return_to_launcher(
+        &mut self,
+        target: String,
+        event_loop: &ActiveEventLoop,
+    ) -> Result<(), String> {
+        self.pending_launcher = Some(target);
+        let result = self.close(event_loop);
+        if !self.pending_file_op {
+            self.pending_launcher = None;
+        }
+        result
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn open_branch(&mut self, path: PathBuf, _event_loop: &ActiveEventLoop) -> Result<(), String> {
+        #[cfg(target_os = "android")]
+        if matches!(self.screen, Screen::Editor(_)) {
+            return self.return_to_launcher(path.to_string_lossy().into_owned(), _event_loop);
+        }
+        self.launch_editor(path);
+        Ok(())
+    }
+
     #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn finish_close(&mut self, event_loop: &ActiveEventLoop, save: bool) {
         #[cfg(target_os = "android")]
@@ -1886,7 +1910,7 @@ impl App {
         }
         #[cfg(target_os = "android")]
         if let Some(target) = launcher
-            && let Err(error) = nori_sys::android::call("launcher", target)
+            && let Err(error) = nori_sys::android::call("launcher", &target)
         {
             // The session is already shut down. Exit after acknowledging the error.
             self.exit_status = 1;
@@ -1964,7 +1988,12 @@ impl App {
         self.begin_file_op("Exporting project snapshot…", async move {
             let result = async {
                 nori_signals::run_blocking(move || flush.wait()).await?;
-                shrimply_editing_runtime::attached::save_copy(&path, &source).await
+                shrimply_editing_runtime::attached::save_copy(
+                    &path,
+                    &source,
+                    shrimply_project_document::project::save_project_copy,
+                )
+                .await
             }
             .await;
             Event::SaveAsFinished(result)
@@ -2686,10 +2715,12 @@ impl ApplicationHandler<Event> for App {
             Event::BranchResolved(result) => {
                 self.finish_file_op();
                 let resolved = result.and_then(|mut resolution| {
-                    if let Some(path) = resolution.fork.take() {
-                        self.launch_editor(path);
+                    let fork = resolution.fork.take();
+                    self.active_editor()?.session.reload_branch(resolution)?;
+                    if let Some(path) = fork {
+                        self.open_branch(path, event_loop)?;
                     }
-                    self.active_editor()?.session.reload_branch(resolution)
+                    Ok::<_, String>(())
                 });
                 if let Err(error) = resolved {
                     self.alert("Could not resolve conflicting edits", error);
@@ -3064,6 +3095,9 @@ impl App {
                         {
                             Some("new") => self.activate(Action::NewProject, event_loop),
                             Some("open") => self.activate(Action::OpenProject, event_loop),
+                            Some(path) if std::path::Path::new(path).is_absolute() => {
+                                self.launch_editor(path.into())
+                            }
                             _ => {}
                         }
                     }

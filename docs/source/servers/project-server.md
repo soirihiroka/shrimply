@@ -53,6 +53,7 @@ path prefix.
 
 ## Shared projects and version history
 
+Desktop databases and shared projects use the same history graph.
 Open **Project Settings → History** in the editor or **Properties → History**
 in the launcher. The graph shows all branches, newest revision first. Each
 dot is a revision. Follow a colored line down to see where a branch started.
@@ -65,7 +66,7 @@ branch where they were made.
 
 - **Preview** opens a read-only copy in a separate desktop window.
 - **Check out** opens an editable copy of any revision. The first change you
-  publish creates a shared branch at that revision. Closing without editing
+  save creates a branch at that revision. Closing without editing
   leaves no new branch.
 - Select a revision to open its branch, rename it or **Make default**.
   Changing the default affects
@@ -87,7 +88,7 @@ before replacing your draft with the shared version. Active editing requires
 a server connection. Each revision has at most one parent. There is no
 cross-branch merge.
 
-- Use **Save As** to export a standalone `.shrimp` file and
+- Use **Export Project Snapshot** to export a standalone `.shrimp` file and
   its adjacent `.media` folder (move both together).
 - [Blender](../editor/integrations/blender.md) and
   [Manim](../editor/integrations/manim.md) scenes are supported in local desktop

@@ -180,7 +180,7 @@ impl App {
             NativeMenuItem::Separator,
             action("Save", Command(Shortcut::SAVE), editing),
             action(
-                "Export Project Snapshot…",
+                ProjectAction::SaveAs.label(),
                 Command(Shortcut::SAVE_AS),
                 editing,
             ),

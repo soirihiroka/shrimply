@@ -52,6 +52,23 @@ changes on one branch through the existing field preconditions in
   A bare CLI project URL resolves the current default. Internal Main sessions
   retain the old path so existing file sync and recovery data remain usable.
 
+## Local databases
+
+A native `.shrimplydb` file holds one project in Turso. The desktop editing
+service and project server both use `core/crates/project-protocol/src/history.rs`
+for object storage, revision allocation, branch updates and graph queries.
+`projects` holds the project ID, format, revision counter and default branch.
+`project_branches` holds heads and fork points. `project_revisions` stores
+parent links, edit labels, timestamps, tags and root digests.
+`project_objects` stores content-addressed MessagePack pages. Local media
+paths resolve from the database directory. The original media stays external.
+
+The local service pins each session to a branch, serializes its edits and
+compares the previous head inside the write transaction. The CLI suffix after
+`#` identifies that session. All branches use the same physical database.
+The legacy `.shrimp` header and MessagePack codec remain the snapshot format.
+An import creates revision zero in a fresh database.
+
 ## Verification
 
 The standalone target `make project-server-verify VERUS=/path/to/verus` checks

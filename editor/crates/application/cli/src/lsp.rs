@@ -68,16 +68,14 @@ fn runtime(explicit_project: Option<&Path>, source: &Path) -> Result<Value, Stri
     let source = source.canonicalize().map_err(err_str)?;
     let mut projects = std::collections::BTreeSet::new();
     if let Some(path) = explicit_project {
-        projects.insert(path.to_path_buf());
+        projects.insert(shrimply_project_service::local::session_path(path)?);
     } else {
-        for dir in source.ancestors().skip(1) {
-            for entry in std::fs::read_dir(dir).map_err(err_str)? {
-                let path = entry.map_err(err_str)?.path();
-                if project::is_project_path(&path)
-                    && project::project_lock_owner(&path).ok().flatten().is_some()
-                {
-                    projects.insert(project::normalized_project_path(&path));
-                }
+        for session in shrimply_editing_api::bridge::active_sessions()? {
+            let path = session.project_path;
+            if project::database_path(&path).is_some()
+                && path.parent().is_some_and(|dir| source.starts_with(dir))
+            {
+                projects.insert(path);
             }
         }
     }

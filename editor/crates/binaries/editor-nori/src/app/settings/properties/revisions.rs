@@ -453,8 +453,7 @@ impl App {
                         .branch(h.current().ok_or("Branch unavailable")?)?
                 };
                 let path = h.workspace.session_path(link);
-                self.launch_editor(path);
-                return Ok(());
+                return self.open_branch(path, event_loop);
             }
             Op::Preview(id) => {
                 let workspace = h.workspace.clone();

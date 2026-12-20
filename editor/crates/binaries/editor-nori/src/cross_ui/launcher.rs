@@ -263,7 +263,18 @@ mod native {
                 return Err("Close the project before deleting it".into());
             }
             #[cfg(not(target_os = "android"))]
-            shrimply_editing_runtime::attached::stop_local_service(path)?;
+            if project::is_database_file(path) {
+                let file = project::normalized_project_path(path);
+                for session in shrimply_editing_api::bridge::active_sessions()? {
+                    if project::database_path(&session.project_path) == Some(file.as_path()) {
+                        shrimply_editing_runtime::attached::stop_local_service(
+                            &session.project_path,
+                        )?;
+                    }
+                }
+            } else {
+                shrimply_editing_runtime::attached::stop_local_service(path)?;
+            }
         }
         project.delete()
     }
