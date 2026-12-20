@@ -459,7 +459,7 @@
 --- a/src/platform_impl/linux/x11/event_processor.rs
 +++ b/src/platform_impl/linux/x11/event_processor.rs
 @@ -472,22 +472,5 @@
-
+ 
          if xev.message_type == atoms[XdndPosition] as c_ulong {
 -            // This event occurs every time the mouse moves while a file's being dragged
 -            // over our window. We emit HoveredFile in response; while the macOS backend
@@ -479,11 +479,11 @@
 -            // let shift = mem::size_of::<libc::c_short>() * 8;
 -            // let x = packed_coordinates >> shift;
 -            // let y = packed_coordinates & !(x << shift);
-
+ 
              // By our own state flow, `version` should never be `None` at this point.
 @@ -513,6 +496,17 @@
              }
-
+ 
 -            self.dnd.source_window = Some(source_window);
 -            if self.dnd.result.is_none() {
 +            // XDND packs the two signed root coordinates into one 32-bit word.
@@ -502,7 +502,7 @@
                  let time = if version >= 1 {
                      xev.data.get_long(3) as xproto::Timestamp
 @@ -540,29 +534,10 @@
-
+ 
          if xev.message_type == atoms[XdndDrop] as c_ulong {
 -            let (source_window, state) = if let Some(source_window) = self.dnd.source_window {
 -                if let Some(Ok(ref path_list)) = self.dnd.result {
@@ -539,7 +539,7 @@
          }
 @@ -575,4 +550,31 @@
      }
-
+ 
 +    fn finish_file_drop<T: 'static, F>(&mut self, window: xproto::Window, source: xproto::Window, mut callback: F)
 +    where
 +        F: FnMut(&RootAEL, Event<T>),
@@ -571,13 +571,13 @@
      where
 @@ -588,22 +590,25 @@
          wt.xconn.set_timestamp(xev.time as xproto::Timestamp);
-
+ 
 -        if xev.property != atoms[XdndSelection] as c_ulong {
 +        let Some(source) = self.dnd.source_window else { return };
 +        if xev.selection != atoms[XdndSelection] as c_ulong || self.dnd.result.is_some() {
              return;
          }
-
+ 
 -        // This is where we receive data from drag and drop
 -        self.dnd.result = None;
 -        if let Ok(mut data) = unsafe { self.dnd.read_data(window) } {
@@ -612,7 +612,7 @@
      }
 @@ -1077,8 +1082,7 @@
              },
-
+ 
 -            // Suppress emulated scroll wheel clicks, since we handle the real motion events for
 -            // those. In practice, even clicky scroll wheels appear to be reported by
 -            // evdev (and XInput2 in turn) as axis motion, so we don't otherwise
@@ -698,7 +698,7 @@ diff --git a/src/platform_impl/web/event_loop/runner.rs b/src/platform_impl/web/
 +++ b/src/event.rs
 @@ -180,4 +180,7 @@
      DroppedFile(PathBuf),
-
+ 
 +    /// Physical position of a file drag relative to the window's client area.
 +    FileDragMoved(PhysicalPosition<f64>),
 +
@@ -785,7 +785,7 @@ diff --git a/src/platform_impl/web/event_loop/runner.rs b/src/platform_impl/web/
 -        Ok(Dnd { xconn, version: None, type_list: None, source_window: None, result: None })
 +        Ok(Dnd { xconn, version: None, type_list: None, source_window: None, dropped: false, result: None })
      }
-
+ 
 @@ -59,4 +60,5 @@
          self.type_list = None;
          self.source_window = None;
@@ -814,7 +814,7 @@ diff --git a/src/platform_impl/web/event_loop/runner.rs b/src/platform_impl/web/
 +        fn dragging_entered(&self, sender: &NSObject) -> NSDragOperation {
              trace_scope!("draggingEntered:");
 +            self.ivars().hovering_files.set(false);
-
+ 
              use std::path::PathBuf;
 @@ -376,5 +378,5 @@
              let filenames = match pb.propertyListForType(unsafe { NSFilenamesPboardType }) {
@@ -825,7 +825,7 @@ diff --git a/src/platform_impl/web/event_loop/runner.rs b/src/platform_impl/web/
              let filenames: Retained<NSArray<NSString>> = unsafe { Retained::cast(filenames) };
 @@ -385,5 +387,14 @@
              });
-
+ 
 -            true
 +            self.ivars().hovering_files.set(true);
 +            self.drag_position(sender)
@@ -838,13 +838,13 @@ diff --git a/src/platform_impl/web/event_loop/runner.rs b/src/platform_impl/web/
 +            }
 +            self.drag_position(sender)
          }
-
+ 
 @@ -399,4 +410,6 @@
          fn perform_drag_operation(&self, sender: &NSObject) -> bool {
              trace_scope!("performDragOperation:");
 +            self.ivars().hovering_files.set(false);
 +            self.drag_position(sender);
-
+ 
              use std::path::PathBuf;
 @@ -405,5 +418,8 @@
              let filenames = match pb.propertyListForType(unsafe { NSFilenamesPboardType }) {
@@ -880,7 +880,7 @@ diff --git a/src/platform_impl/web/event_loop/runner.rs b/src/platform_impl/web/
 +        self.queue_event(WindowEvent::FileDragMoved(position));
 +        NSDragOperation::Copy
      }
-
+ 
 --- a/src/platform_impl/windows/drop_handler.rs
 +++ b/src/platform_impl/windows/drop_handler.rs
 @@ -8,6 +8,6 @@
@@ -890,7 +890,7 @@ diff --git a/src/platform_impl/web/event_loop/runner.rs b/src/platform_impl/web/
 -use windows_sys::Win32::UI::Shell::{DragFinish, DragQueryFileW, HDROP};
 +use windows_sys::Win32::System::Ole::{CF_HDROP, DROPEFFECT_COPY, DROPEFFECT_NONE, ReleaseStgMedium};
 +use windows_sys::Win32::UI::Shell::{DragQueryFileW, HDROP};
-
+ 
  use tracing::debug;
 @@ -81,18 +81,21 @@
          pDataObj: *const IDataObject,
@@ -973,18 +973,18 @@ diff --git a/src/platform_impl/web/event_loop/runner.rs b/src/platform_impl/web/
 +            });
 +        }
 +        unsafe { *pdwEffect = if copied { DROPEFFECT_COPY } else { DROPEFFECT_NONE } };
-
+ 
          S_OK
 @@ -159,5 +171,5 @@
      }
-
+ 
 -    unsafe fn iterate_filenames<F>(data_obj: *const IDataObject, callback: F) -> Option<HDROP>
 +    unsafe fn iterate_filenames<F>(data_obj: *const IDataObject, callback: F) -> bool
      where
          F: Fn(PathBuf),
 @@ -198,13 +210,14 @@
              }
-
+ 
 -            Some(hdrop)
 +            unsafe { ReleaseStgMedium(&mut medium) };
 +            item_count != 0
@@ -1001,7 +1001,7 @@ diff --git a/src/platform_impl/web/event_loop/runner.rs b/src/platform_impl/web/
          }
      }
 @@ -212,4 +225,18 @@
-
+ 
  impl FileDropHandlerData {
 +    fn drag_position(&self, pt: POINTL) {
 +        use windows_sys::Win32::Foundation::POINT;

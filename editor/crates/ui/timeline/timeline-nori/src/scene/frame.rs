@@ -13,6 +13,8 @@ pub(super) fn draw(scene: &mut Scene, painter: &Painter, theme: &nori_ui::Resolv
         .is_none_or(|layout| layout.virtual_tracks.as_ref() != virtual_tracks)
     {
         scene.track_layout = Some(TrackLayout::build(&scene.project.borrow(), virtual_tracks));
+        // Row numbers from the previous layout can now refer to different tracks.
+        scene.drags.move_preview.ghosts.clear();
     }
     let viewport = scene.track_viewport();
     if viewport.timeline_width <= 0.0 {

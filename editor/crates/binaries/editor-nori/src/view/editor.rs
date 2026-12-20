@@ -194,6 +194,7 @@ pub(super) fn draw(editor: &mut Editor, ui: &mut Ui<'_>, layout: &Layout, mut ct
                     );
                 }
             }
+            ui.controls.animating |= timeline.tracks_animating();
             if let Some(at) = timeline.next_redraw() {
                 ui.controls.redraw_at(at);
             }

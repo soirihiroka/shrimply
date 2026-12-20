@@ -437,7 +437,7 @@ impl Scene {
         }
     }
 
-    pub(super) fn tracks_animating(&self) -> bool {
+    pub fn tracks_animating(&self) -> bool {
         #[cfg(not(target_arch = "wasm32"))]
         // The editor wakes on process completion, including detached timelines.
         if self.wake.is_none() && !self.external.imports.is_empty() {

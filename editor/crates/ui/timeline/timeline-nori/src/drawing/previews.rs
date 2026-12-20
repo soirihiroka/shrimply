@@ -77,7 +77,7 @@ impl MoveItem {
 
 #[derive(Default)]
 pub(crate) struct MovePreview {
-    ghosts: HashMap<usize, Transition>,
+    pub(crate) ghosts: HashMap<usize, Transition>,
     pointer: Option<Vec2>,
     placements: Vec<MovePlacement>,
     import_audio: Option<Box<AudioItem>>,
