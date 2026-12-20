@@ -1,9 +1,11 @@
 use std::{collections::BTreeMap, future::Future, pin::Pin};
 
+use crate::lineage;
 use serde::{Deserialize, Serialize};
 use serde_value::Value;
+use shrimply_project_protocol::ProjectTarget;
 use shrimply_resource_pipeline::fingerprint::digest_bytes;
-use shrimply_rpc::project::{RevisionInfo, RevisionList};
+use shrimply_rpc::project::{Branch, BranchList, RevisionInfo, RevisionList, RevisionListRequest};
 use turso::{Connection, Row};
 
 use crate::store::{
@@ -351,23 +353,72 @@ pub(super) async fn migrate(db: &mut Connection) -> Result<(), Failure> {
             db.execute("ALTER TABLE projects DROP COLUMN document", ())
                 .await?;
         }
+        if !has_project_column(db, "default_branch").await? {
+            db.execute_batch(
+                "ALTER TABLE projects ADD COLUMN default_branch TEXT;
+                 ALTER TABLE project_revisions ADD COLUMN parent INTEGER;
+                 ALTER TABLE project_revisions ADD COLUMN depth INTEGER;
+                 ALTER TABLE project_revisions ADD COLUMN branch TEXT;
+                 ALTER TABLE project_revisions ADD COLUMN description TEXT;
+                 CREATE TABLE project_branches (
+                     id TEXT PRIMARY KEY,
+                     project TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+                     name TEXT NOT NULL,
+                     head INTEGER NOT NULL,
+                     fork INTEGER,
+                     project_name TEXT,
+                     UNIQUE(project, name)
+                 );
+                 INSERT INTO project_branches(id, project, name, head)
+                     SELECT id, id, 'Main', revision FROM projects;
+                 UPDATE projects SET default_branch = id;"
+            ).await?;
+            // Old imports may begin at a nonzero revision. Link only real snapshots.
+            let mut rows = db.query("SELECT project, revision FROM project_revisions ORDER BY project, revision", ()).await?;
+            let mut lineage = Vec::new();
+            while let Some(row) = rows.next().await? {
+                lineage.push((row.get::<String>(0)?, row.get::<i64>(1)?));
+            }
+            drop(rows);
+            let mut update = db.prepare("UPDATE project_revisions SET parent=?3, depth=?4, branch=project WHERE project=?1 AND revision=?2").await?;
+            let mut depth = 0_i64;
+            let mut prior: Option<(&str,i64)> = None;
+            for (project,rev) in &lineage {
+                let parent = prior.filter(|(id,_)| *id == project.as_str()).map(|(_,n)| n);
+                depth = if parent.is_some() { depth + 1 } else { 1 };
+                update.execute((project.as_str(), *rev, parent, depth)).await?;
+                prior = Some((project.as_str(),*rev));
+            }
+            drop(update);
+            db.execute_batch(
+                "CREATE INDEX branch_history ON project_revisions(branch, revision);
+                 CREATE INDEX branch_tags ON project_revisions(branch, revision) WHERE name IS NOT NULL;"
+            ).await?;
+        }
         Ok(())
     })
     .await
 }
 
+pub(super) struct Record<'a> {
+    pub revision: i64,
+    pub parent: Option<i64>,
+    pub depth: i64,
+    pub root: Digest,
+    pub label: &'a str,
+}
+
 pub(super) async fn record(
     db: &Connection,
     project: &str,
-    revision: i64,
-    root: Digest,
-    label: &str,
+    branch: &str,
+    entry: Record<'_>,
 ) -> Result<(), Failure> {
     db.execute(
-        "INSERT INTO project_revisions (project, revision, root, created_at, label) VALUES (?1, ?2, ?3, unixepoch(), ?4)",
-        (project, revision, &root[..], label),
-    )
-    .await?;
+        "INSERT INTO project_revisions (project, branch, revision, parent, depth, root, created_at, label)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, unixepoch(), ?7)",
+        (project, branch, entry.revision, entry.parent, entry.depth, &entry.root[..], entry.label),
+    ).await?;
     Ok(())
 }
 
@@ -397,33 +448,129 @@ pub(super) async fn load(
     Ok((document, root))
 }
 
-pub(super) async fn list(
-    db: &Connection,
-    project: &str,
-    before: Option<u64>,
-    limit: u32,
-) -> Result<RevisionList, Failure> {
-    let limit = limit.clamp(1, 100);
-    let max_rev = before
-        .map(sql_revision)
-        .transpose()?
-        .map_or(i64::MAX, |b| b - 1);
+pub(super) async fn branches(db: &Connection, project: &str) -> Result<BranchList, Failure> {
     let mut rows = db
         .query(
-            "SELECT revision, created_at, label, name FROM project_revisions WHERE project = ?1 AND revision <= ?2 ORDER BY revision DESC LIMIT ?3",
-            (project, max_rev, limit + 1),
+            "SELECT b.id, b.name, b.head, b.fork, r.branch, b.id=p.default_branch
+         FROM project_branches b JOIN projects p ON p.id=b.project
+         LEFT JOIN project_revisions r ON r.project=b.project AND r.revision=b.fork
+         WHERE b.project=?1 ORDER BY b.fork, b.name",
+            [project],
         )
         .await?;
-    let mut revisions = Vec::new();
+    let mut branches = Vec::new();
     while let Some(row) = rows.next().await? {
+        branches.push(Branch {
+            id: row.get(0)?,
+            name: row.get(1)?,
+            head: row.get(2)?,
+            fork: row.get(3)?,
+            parent_branch: row.get(4)?,
+            is_default: row.get(5)?,
+        });
+    }
+    if branches.is_empty() {
+        return Err(Failure::Missing);
+    }
+    Ok(BranchList { branches })
+}
+
+pub(super) async fn head(db: &Connection, target: ProjectTarget) -> Result<(u64, bool), Failure> {
+    let row = query_optional(
+        db,
+        "SELECT project, head, fork FROM project_branches WHERE id=?1",
+        [target.branch_id.to_string()],
+    )
+    .await?;
+    match row {
+        Some(row)
+            if row.get::<String>(0)? == target.project_id.to_string()
+                && row.get::<Option<u64>>(2)? == target.fork =>
+        {
+            Ok((row.get(1)?, true))
+        }
+        Some(_) => Err(Failure::bad_request("branch belongs to another checkout")),
+        None => Ok((target.fork.ok_or(Failure::Missing)?, false)),
+    }
+}
+
+// Follow the branch's indexed runs backwards, jumping to the source branch
+// at each fork. The grouped path only reads tagged rows plus the actual head.
+pub(super) async fn list(
+    db: &Connection,
+    target: ProjectTarget,
+    req: &RevisionListRequest,
+) -> Result<RevisionList, Failure> {
+    let project = target.project_id.to_string();
+    let (head, _) = head(db, target).await?;
+    let limit = req.limit.clamp(1, 100) as usize;
+    let cutoff = req
+        .before
+        .map(sql_revision)
+        .transpose()?
+        .unwrap_or(i64::MAX);
+    let start = req.after_depth.unwrap_or(0);
+    let mut end = sql_revision(head)?;
+    let mut revisions = Vec::new();
+    if req.grouped && req.before.is_none() {
+        let row = query_optional(db, "SELECT revision, created_at, label, name, parent, depth, branch, description FROM project_revisions WHERE project=?1 AND revision=?2", (project.as_str(),end)).await?.ok_or(Failure::Missing)?;
         revisions.push(info(&row)?);
     }
-    let next_before = (revisions.len() > limit as usize)
-        .then(|| {
-            revisions.pop();
-            revisions.last().map(|e| e.revision)
-        })
-        .flatten();
+    let before = if req.grouped { cutoff.min(end) } else { cutoff };
+    let filter = if req.grouped {
+        "AND name IS NOT NULL"
+    } else {
+        ""
+    };
+    let sql = format!(
+        "SELECT revision, created_at, label, name, parent, depth, branch, description FROM project_revisions WHERE branch=?1 AND revision<=?2 AND revision<?3 AND depth>?4 {filter} ORDER BY revision DESC LIMIT ?5"
+    );
+    while revisions.len() <= limit {
+        let row = query_optional(db,
+            "SELECT r.branch, b.fork, r.depth FROM project_revisions r JOIN project_branches b ON b.id=r.branch WHERE r.project=?1 AND r.revision=?2",
+            (project.as_str(),end)).await?.ok_or(Failure::Missing)?;
+        if !lineage::contains(start, head.saturating_add(1), row.get(2)?) {
+            break;
+        }
+        if before > 0 {
+            let mut rows = db
+                .query(
+                    &sql,
+                    (
+                        row.get::<String>(0)?,
+                        end,
+                        before,
+                        sql_revision(start)?,
+                        (limit + 1 - revisions.len()) as i64,
+                    ),
+                )
+                .await?;
+            while let Some(r) = rows.next().await? {
+                revisions.push(info(&r)?);
+            }
+        }
+        let Some(fork) = row.get::<Option<i64>>(1)? else {
+            break;
+        };
+        if fork >= end {
+            return Err(Failure::storage("invalid branch ancestry"));
+        }
+        end = fork;
+    }
+    if req.grouped {
+        let mut lower = start;
+        for entry in revisions.iter_mut().rev() {
+            entry.group_size = lineage::group_size(lower, entry.depth)
+                .ok_or_else(|| Failure::storage("invalid history group"))?;
+            lower = entry.depth;
+        }
+    }
+    let next_before = if revisions.len() > limit {
+        revisions.pop();
+        revisions.last().map(|r| r.revision)
+    } else {
+        None
+    };
     Ok(RevisionList {
         revisions,
         next_before,
@@ -435,15 +582,21 @@ pub(super) async fn name(
     project: &str,
     revision: u64,
     name: &str,
+    description: Option<&str>,
+    remove: bool,
 ) -> Result<RevisionInfo, Failure> {
-    let name = shrimply_project_protocol::version_name(name).map_err(Failure::bad_request)?;
-    let row = query_optional(
-        db,
-        "UPDATE project_revisions SET name = ?3 WHERE project = ?1 AND revision = ?2 RETURNING revision, created_at, label, name",
-        (project, sql_revision(revision)?, name),
-    )
-    .await?
-    .ok_or(Failure::Missing)?;
+    let name = if remove {
+        None
+    } else {
+        Some(shrimply_project_protocol::version_name(name).map_err(Failure::bad_request)?)
+    };
+    if description.is_some_and(|d| d.len() > 16384) {
+        return Err(Failure::bad_request("tag description exceeds 16 KiB"));
+    }
+    let row=query_optional(db,
+        "UPDATE project_revisions SET name=?3, description=CASE WHEN ?3 IS NULL THEN NULL ELSE coalesce(?4,description) END
+         WHERE project=?1 AND revision=?2 RETURNING revision, created_at, label, name, parent, depth, branch, description",
+        (project,sql_revision(revision)?,name,description)).await?.ok_or(Failure::Missing)?;
     info(&row)
 }
 
@@ -453,6 +606,11 @@ fn info(row: &Row) -> Result<RevisionInfo, Failure> {
         created_at: row.get(1)?,
         label: row.get(2)?,
         name: row.get(3)?,
+        parent: row.get(4)?,
+        depth: row.get(5)?,
+        branch: row.get(6)?,
+        description: row.get(7)?,
+        group_size: 1,
     })
 }
 
@@ -515,10 +673,7 @@ mod tests {
         .unwrap();
         migrate(&mut db).await.unwrap();
         migrate(&mut db).await.unwrap();
-        assert_eq!(
-            list(&db, "test", None, 1).await.unwrap().revisions[0].revision,
-            19
-        );
+        assert_eq!(branches(&db, "test").await.unwrap().branches[0].head, 19);
         let (migrated, prior_root) = load(&db, "test", 19).await.unwrap();
         assert_eq!(migrated, document);
         let before = object_bytes(&db).await;
@@ -535,7 +690,20 @@ mod tests {
         let (root, next) = Objects::pack(&document, Some(previous)).await.unwrap();
         assert_eq!(Objects::pack(&document, None).await.unwrap().0, root);
         next.write(&db, "test").await.unwrap();
-        record(&db, "test", 20, root, "Edit source").await.unwrap();
+        record(
+            &db,
+            "test",
+            "test",
+            Record {
+                revision: 20,
+                parent: Some(19),
+                depth: 2,
+                root,
+                label: "Edit source",
+            },
+        )
+        .await
+        .unwrap();
         assert_eq!(load(&db, "test", 19).await.unwrap().0, migrated);
         assert_eq!(load(&db, "test", 20).await.unwrap().0, document);
         let Value::F64(zero) = load(&db, "test", 20).await.unwrap().0["zero"] else {
@@ -568,9 +736,20 @@ mod tests {
         assert_eq!(Objects::pack(&document, None).await.unwrap().0, root);
         let before = object_bytes(&db).await;
         objects.write(&db, "test").await.unwrap();
-        record(&db, "test", 21, root, "Edit timeline")
-            .await
-            .unwrap();
+        record(
+            &db,
+            "test",
+            "test",
+            Record {
+                revision: 21,
+                parent: Some(20),
+                depth: 3,
+                root,
+                label: "Edit timeline",
+            },
+        )
+        .await
+        .unwrap();
         assert_eq!(load(&db, "test", 21).await.unwrap().0, document);
         assert!(object_bytes(&db).await - before < before / 10);
         db.execute("DELETE FROM projects WHERE id = 'test'", ())

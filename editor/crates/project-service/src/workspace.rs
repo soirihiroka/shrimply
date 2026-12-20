@@ -29,14 +29,44 @@ impl ProjectLink {
     pub fn new(server: &str, project_id: Uuid) -> Result<Self, String> {
         Ok(Self {
             server: shrimply_preferences_core::normalize_project_server_url(server)?,
-            project_id,
+            target: project_id.into(),
         })
+    }
+
+    pub fn branch(&self, branch: &crate::Branch) -> Result<Self, String> {
+        let mut link = self.clone();
+        link.target.branch_id = Uuid::parse_str(&branch.id).map_err(text)?;
+        link.target.fork = branch.fork;
+        Ok(link)
+    }
+
+    pub fn checkout(&self, revision: u64) -> Self {
+        let mut link = self.clone();
+        link.target.branch_id = Uuid::new_v4();
+        link.target.fork = Some(revision);
+        link
+    }
+
+    pub fn default_branch(&self) -> Result<Self, String> {
+        let list = ProjectClient::new(&self.server)?
+            .branches(self.target.project_id)
+            .map_err(text)?;
+        self.branch(
+            list.branches
+                .iter()
+                .find(|b| b.is_default)
+                .ok_or("Missing default branch")?,
+        )
     }
 
     pub fn session_path(&self) -> PathBuf {
         shrimply_path_core::remote_sessions_directory()
             .join(URL_SAFE_NO_PAD.encode(&self.server))
-            .join(format!("{}.shrimp", self.project_id))
+            .join(if self.target.fork.is_some() {
+                format!("{}.shrimp", self.target)
+            } else {
+                format!("{}.shrimp", self.target.project_id)
+            })
     }
 
     fn from_session_path(path: &Path) -> Result<Option<Self>, String> {
@@ -62,10 +92,10 @@ impl ProjectLink {
             .file_stem()
             .and_then(OsStr::to_str)
             .ok_or("Invalid shared project ID")?;
-        Ok(Some(Self::new(
-            &server,
-            Uuid::parse_str(id).map_err(text)?,
-        )?))
+        Ok(Some(Self {
+            server: shrimply_preferences_core::normalize_project_server_url(&server)?,
+            target: id.parse().map_err(text)?,
+        }))
     }
 }
 
@@ -75,7 +105,16 @@ pub fn project_argument(argument: &OsStr) -> Result<PathBuf, String> {
         let (server, id) = url
             .rsplit_once('#')
             .ok_or("Shared projects need a server URL and a project UUID")?;
-        return Ok(ProjectLink::new(server, Uuid::parse_str(id).map_err(text)?)?.session_path());
+        let link = ProjectLink {
+            server: shrimply_preferences_core::normalize_project_server_url(server)?,
+            target: id.parse().map_err(text)?,
+        };
+        return Ok(if id.contains('@') {
+            link
+        } else {
+            link.default_branch()?
+        }
+        .session_path());
     }
     std::path::absolute(argument).map_err(text)
 }
@@ -88,7 +127,7 @@ pub struct SharedWorkspace {
 }
 
 impl SharedWorkspace {
-    fn new(link: ProjectLink) -> Self {
+    pub fn new(link: ProjectLink) -> Self {
         Self {
             link,
             media: Default::default(),
@@ -114,7 +153,9 @@ impl SharedWorkspace {
                 version.protocol
             ));
         }
-        let initial = client.create(link.project_id, initial).map_err(text)?;
+        let initial = client
+            .create(link.target.project_id, initial)
+            .map_err(text)?;
         Ok((Self::new(link), initial))
     }
 
@@ -123,7 +164,7 @@ impl SharedWorkspace {
     }
 
     pub fn get(&self, client: &ProjectClient) -> Result<ProjectVersion, String> {
-        client.get(self.link.project_id).map_err(text)
+        client.get(self.link.target).map_err(text)
     }
 
     pub fn media_cache(&self) -> Result<MediaCache, String> {
@@ -137,7 +178,7 @@ impl SharedWorkspace {
         cache: &MediaCache,
     ) -> Result<(), String> {
         self.bind_document_media(project, client, cache)?;
-        let project_id = self.link.project_id;
+        let project_id = self.link.target.project_id;
         let (http, client, cache) = (self.http.clone(), client.clone(), cache.clone());
         project.project_http_assets =
             Some(ProjectHttpAssets::new(self.link.argument(), move |url| {
@@ -161,7 +202,7 @@ impl SharedWorkspace {
         let cache = self.media_cache()?;
         let mut project = Arc::unwrap_or_clone(
             client
-                .revision(self.link.project_id, revision)
+                .revision(self.link.target.project_id, revision)
                 .map_err(text)?
                 .project,
         );
@@ -187,7 +228,7 @@ impl SharedWorkspace {
         client: &ProjectClient,
         cache: &MediaCache,
     ) -> Result<(), String> {
-        let id = self.link.project_id;
+        let id = self.link.target.project_id;
         let mut missing = BTreeSet::new();
         {
             let media = self.media.lock().expect("shared media indexes poisoned");
@@ -241,15 +282,16 @@ impl SharedWorkspace {
         cache: &MediaCache,
     ) -> Result<BTreeMap<String, Asset>, RequestError> {
         client
-            .http_assets(self.link.project_id)
+            .http_assets(self.link.target.project_id)
             .await?
             .into_iter()
             .map(|entry| {
                 let blob = entry.blob.ok_or_else(|| {
                     RequestError::InvalidProject("HTTP asset is missing its blob".into())
                 })?;
-                let asset = http_asset(client, self.link.project_id, &entry.url, blob, cache)
-                    .map_err(RequestError::InvalidProject)?;
+                let asset =
+                    http_asset(client, self.link.target.project_id, &entry.url, blob, cache)
+                        .map_err(RequestError::InvalidProject)?;
                 Ok((entry.url, asset))
             })
             .collect()
@@ -263,7 +305,7 @@ impl SharedWorkspace {
         operation: Uuid,
         dry_run: bool,
     ) -> Result<u64, String> {
-        let id = self.link.project_id;
+        let id = self.link.target.project_id;
         if dry_run {
             let head = self.get(client)?;
             if head.revision != expected_head {
@@ -276,7 +318,7 @@ impl SharedWorkspace {
             return Ok(head.revision);
         }
         client
-            .restore_revision(id, revision, expected_head, operation)
+            .restore_revision(self.link.target, revision, expected_head, operation)
             .map_err(text)
     }
 
@@ -329,7 +371,7 @@ impl SharedWorkspace {
         canceled: &AtomicBool,
         rebase: bool,
     ) -> Result<(ProjectVersion, MediaRewrites), String> {
-        let id = self.link.project_id;
+        let id = self.link.target.project_id;
         let import_sources = std::mem::take(&mut after.asset_import_sources);
         let register_sources = |before: &Project, after: &Project| {
             if import_sources.is_empty() {
@@ -364,7 +406,9 @@ impl SharedWorkspace {
             }
             Ok::<_, String>(version)
         };
-        if replay && let Some(receipt) = client.receipt(id, operation).map_err(text)? {
+        if replay
+            && let Some(receipt) = client.receipt(self.link.target, operation).map_err(text)?
+        {
             return Ok((
                 recover(&head.project, receipt.revision)?,
                 MediaRewrites::new(),
@@ -413,7 +457,8 @@ impl SharedWorkspace {
             }
         }
         let changes = ProjectChanges::between(&head.project, &after).map_err(text)?;
-        let operation_digest = fingerprint::digest(&serde_json::to_vec(&changes).map_err(text)?);
+        let patch = serde_json::to_vec(&changes).map_err(text)?;
+        let operation_digest = fingerprint::digest(&patch);
         for _ in 0..4 {
             check_canceled(canceled)?;
             let candidate = changes
@@ -427,7 +472,7 @@ impl SharedWorkspace {
                 media: Vec::new(),
                 label: label.into(),
             };
-            match client.publish(id, &request) {
+            match client.publish(self.link.target, &request, &patch) {
                 Ok(receipt) => {
                     register_sources(&head.project, &candidate);
                     return Ok((
@@ -447,7 +492,7 @@ impl SharedWorkspace {
                     head = self.get(client)?;
                 }
                 Err(error) => {
-                    if let Ok(Some(receipt)) = client.receipt(id, operation) {
+                    if let Ok(Some(receipt)) = client.receipt(self.link.target, operation) {
                         return Ok((recover(&head.project, receipt.revision)?, rewrites));
                     }
                     return Err(text(error));

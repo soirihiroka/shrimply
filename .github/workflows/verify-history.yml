@@ -1,0 +1,31 @@
+name: Verify project history
+on:
+  workflow_dispatch:
+  push:
+    branches: [dev, main]
+    paths: &proof
+      - project-server/crates/server/src/lineage.rs
+      - .github/workflows/verify-history.yml
+  pull_request:
+    paths: *proof
+permissions:
+  contents: read
+jobs:
+  verus:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Check production history transitions with Verus
+        env:
+          RELEASE: 0.2026.12.13.c2ee748
+          SHA256: 89abcab3d7c28414c3f6b8a438e67a5d1f45d4432e67a6f565130be60d76e865
+        run: |
+          curl -fsSL --retry 3 "https://github.com/verus-lang/verus/releases/download/release/$RELEASE/verus-$RELEASE-x86-linux.zip" -o "$RUNNER_TEMP/verus.zip"
+          echo "$SHA256  $RUNNER_TEMP/verus.zip" | sha256sum --check
+          unzip -q "$RUNNER_TEMP/verus.zip" -d "$RUNNER_TEMP"
+          rustup toolchain install 1.100.1 --profile minimal
+          make project-server-verify VERUS="$RUNNER_TEMP/verus-x86-linux/verus" | tee "$RUNNER_TEMP/proof.log"
+          grep -E '([4-9]|[1-9][0-9]+) verified, 0 errors' "$RUNNER_TEMP/proof.log"

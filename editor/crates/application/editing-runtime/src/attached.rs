@@ -420,7 +420,7 @@ impl Editor {
         });
         if let Some(media) = &media {
             shrimply_project_service::live::set_connection(
-                media.workspace.link().project_id,
+                media.workspace.link().target.branch_id,
                 media.client.clone(),
             );
         }

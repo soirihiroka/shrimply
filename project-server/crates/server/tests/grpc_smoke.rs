@@ -400,6 +400,7 @@ async fn exercise() {
     let publish = |operation, revision, document, media| {
         let document = encode_json(&document);
         rpc::PublishRequest {
+            changes: Vec::new(),
             project: project.clone(),
             operation,
             operation_digest: fingerprint::digest(&document),
@@ -565,6 +566,7 @@ async fn exercise() {
                 project: project.clone(),
                 before: None,
                 limit: 2,
+                ..Default::default()
             },
         ))
         .await
@@ -589,6 +591,7 @@ async fn exercise() {
             rpc::RevisionName {
                 version: Some(history.clone()),
                 name: "First shared edit".into(),
+                ..Default::default()
             },
         ))
         .await
@@ -806,6 +809,155 @@ async fn exercise() {
         Code::NotFound,
     );
 
+    let branch = Uuid::new_v4().to_string();
+    let checkout = format!("{project}@{branch}~2");
+    let open = || {
+        authorized(
+            &b,
+            rpc::ProjectId {
+                project: checkout.clone(),
+            },
+        )
+    };
+    assert_eq!(bob.get(open()).await.unwrap().into_inner().revision, 2);
+    assert_eq!(
+        alice
+            .list_branches(authorized(&a, project_id.clone()))
+            .await
+            .unwrap()
+            .into_inner()
+            .branches
+            .len(),
+        1
+    );
+    let fork = rpc::PublishRequest {
+        project: checkout.clone(),
+        ..publish(
+            Uuid::new_v4().to_string(),
+            2,
+            json!({"name":"Alternative"}),
+            vec![],
+        )
+    };
+    for _ in 0..2 {
+        assert_eq!(
+            bob.publish(authorized(&b, fork.clone()))
+                .await
+                .unwrap()
+                .into_inner()
+                .revision,
+            6
+        );
+    }
+    assert_eq!(
+        alice
+            .get(authorized(&a, project_id.clone()))
+            .await
+            .unwrap()
+            .into_inner()
+            .revision,
+        5
+    );
+    let groups = || {
+        authorized(
+            &a,
+            rpc::RevisionListRequest {
+                project: checkout.clone(),
+                grouped: true,
+                limit: 10,
+                ..Default::default()
+            },
+        )
+    };
+    for (remove, expected) in [
+        (false, vec![(6, 1), (2, 1), (1, 2)]),
+        (true, vec![(6, 2), (1, 2)]),
+    ] {
+        alice
+            .name_revision(authorized(
+                &a,
+                rpc::RevisionName {
+                    version: Some(rpc::RevisionId {
+                        project: project.clone(),
+                        revision: 2,
+                    }),
+                    name: "Retrospective".into(),
+                    description: Some("Earlier work".into()),
+                    remove,
+                },
+            ))
+            .await
+            .unwrap();
+        let page = bob.list_revisions(groups()).await.unwrap().into_inner();
+        assert_eq!(page.revisions[0].parent, Some(2));
+        assert_eq!(
+            page.revisions
+                .iter()
+                .map(|e| (e.revision, e.group_size))
+                .collect::<Vec<_>>(),
+            expected
+        );
+    }
+    bob.update_branch(authorized(
+        &b,
+        rpc::BranchUpdate {
+            project: project.clone(),
+            branch: branch.clone(),
+            name: Some("Edit B".into()),
+            make_default: true,
+        },
+    ))
+    .await
+    .unwrap();
+    let list = alice
+        .list_branches(authorized(&a, project_id.clone()))
+        .await
+        .unwrap()
+        .into_inner();
+    assert!(
+        list.branches
+            .iter()
+            .any(|e| e.id == branch && e.is_default && e.name == "Edit B")
+    );
+    let sync_branch = |revision| {
+        authorized(
+            &b,
+            rpc::ProjectValue {
+                project: checkout.clone(),
+                msgpack: encode_json(&json!({"revision":revision,"incremental":true})),
+            },
+        )
+    };
+    let result = bob.sync(sync_branch(6)).await.unwrap().into_inner();
+    let seen: SyncResponse<Value, Value> = decode(&result.msgpack).unwrap();
+    assert!(seen.participants.is_empty() && seen.version.is_none());
+    let before: Project = decode(&bob.get(open()).await.unwrap().into_inner().document).unwrap();
+    let mut after = before.clone();
+    after.name = "Draft B".into();
+    let changes = serde_json::to_vec(
+        &shrimply_project_document::project::ProjectChanges::between(&before, &after).unwrap(),
+    )
+    .unwrap();
+    let edit = rpc::PublishRequest {
+        document: vec![],
+        changes: changes.clone(),
+        base_revision: 6,
+        operation: Uuid::new_v4().to_string(),
+        operation_digest: fingerprint::digest(&changes),
+        ..fork
+    };
+    assert_eq!(
+        bob.publish(authorized(&b, edit))
+            .await
+            .unwrap()
+            .into_inner()
+            .revision,
+        7
+    );
+    let result = bob.sync(sync_branch(6)).await.unwrap().into_inner();
+    let seen: SyncResponse<Value, Value> = decode(&result.msgpack).unwrap();
+    assert_eq!(seen.patches, vec![(7, std::sync::Arc::new(changes))]);
+    assert!(seen.version.is_none());
     alice
         .delete(authorized(&a, project_id.clone()))
         .await
@@ -1084,14 +1236,21 @@ async fn publish_bursts() {
                         loop {
                             let mut next = current.clone();
                             next.name = format!("edit-{editor}-{step}");
-                            let document = encode(&next).unwrap();
-                            wire += document.len();
+                            let changes = serde_json::to_vec(
+                                &shrimply_project_document::project::ProjectChanges::between(
+                                    &current, &next,
+                                )
+                                .unwrap(),
+                            )
+                            .unwrap();
+                            wire += changes.len();
                             let request = rpc::PublishRequest {
+                                document: Vec::new(),
                                 project: project.clone(),
                                 operation: Uuid::new_v4().to_string(),
-                                operation_digest: fingerprint::digest(&document),
+                                operation_digest: fingerprint::digest(&changes),
                                 base_revision: revision,
-                                document,
+                                changes,
                                 media: Vec::new(),
                                 label: "Rename".into(),
                                 protocol: shrimply_project_protocol::SERVER_PROTOCOL,

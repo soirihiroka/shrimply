@@ -50,7 +50,7 @@ impl RemoteMedia {
     }
 
     pub(crate) fn waveform_source(&self) -> (ProjectClient, Uuid) {
-        (self.client.clone(), self.workspace.link().project_id)
+        (self.client.clone(), self.workspace.link().target.project_id)
     }
 }
 
@@ -87,6 +87,7 @@ struct SyncWorker {
 }
 
 struct SyncRequest {
+    base: Project,
     revision: u64,
     presence: Vec<Presence>,
     recording_requests: Vec<LiveRecordingRequest>,
@@ -94,7 +95,8 @@ struct SyncRequest {
 
 impl SyncWorker {
     fn start(media: RemoteMedia) -> Self {
-        let project_id = media.workspace.link().project_id;
+        let target = media.workspace.link().target;
+        let project_id = target.branch_id;
         let (inventory, inventory_updates) = mpsc::sync_channel::<(Instant, MeshHostDevices)>(1);
         let inventory_client = media.client.clone();
         thread::spawn(move || {
@@ -131,12 +133,14 @@ impl SyncWorker {
             let mut result = media
                 .client
                 .sync(
-                    project_id,
+                    target,
                     &ServerSyncRequest {
+                        incremental: true,
                         revision: req.revision,
                         presence: None,
                         participants: req.presence,
                     },
+                    &req.base,
                 )
                 .map_err(text)
                 .and_then(|mut update| {
@@ -321,7 +325,7 @@ impl Session {
             obj.insert(
                 "shared_project".into(),
                 json!({
-                    "id": link.project_id,
+                    "id": link.target.project_id, "branch":link.target.branch_id,"fork":link.target.fork,
                     "server": link.server,
                     "revision": self.revision,
                     "participants": self.participants,
@@ -392,7 +396,7 @@ impl Session {
                 && let Some(message) = &error
             {
                 tracing::warn!(
-                    project = %self.media.workspace.link().project_id,
+                    project = %self.media.workspace.link().target.project_id,
                     error = %message,
                     "Shared project synchronization failed"
                 );
@@ -412,6 +416,7 @@ impl Session {
             ));
         }
         match self.worker.channel.send.try_send(SyncRequest {
+            base: self.project.borrow().clone(),
             revision: self.revision,
             presence: local,
             recording_requests: std::mem::take(&mut self.recording_requests),

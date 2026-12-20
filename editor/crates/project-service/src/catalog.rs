@@ -32,7 +32,7 @@ impl ProjectEntry {
     pub fn delete(&self) -> Result<(), String> {
         if let Some(link) = &self.remote {
             return ProjectClient::new(&link.server)?
-                .delete(link.project_id)
+                .delete(link.target.project_id)
                 .map_err(text);
         }
         let path = self.path.as_deref().ok_or("Project file is missing")?;
@@ -189,7 +189,7 @@ mod desktop {
                                         path: None,
                                         remote: Some(ProjectLink {
                                             server: source.url.clone(),
-                                            project_id: entry.id,
+                                            target: crate::ProjectTarget{project_id:entry.id,branch_id:entry.branch_id,fork:entry.fork},
                                         }),
                                         opened_at: entry.opened_at,
                                     })

@@ -552,3 +552,8 @@ prepare-winit:
 	@$(PYTHON) packaging/winit.py winit wgpu
 
 build release fmt fmt-check lint test clean macos-release windows-package nori-check nori-build nori-release ebi-check android-check android-dependency-check: | prepare-winit
+
+.PHONY: project-server-verify
+VERUS ?= verus
+project-server-verify:
+	$(VERUS) --crate-type=lib --edition=2021 project-server/crates/server/src/lineage.rs

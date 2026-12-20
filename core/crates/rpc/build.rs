@@ -15,7 +15,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         ".shrimply.project.v4.LiveFrame.data",
         ".shrimply.project.v4.LiveFrame.alpha_zlib",
     ]);
-    for message in ["RevisionInfo", "RevisionList"] {
+    for message in ["RevisionInfo", "RevisionList", "Branch", "BranchList"] {
         config.type_attribute(
             format!(".shrimply.project.v4.{message}"),
             "#[derive(serde::Serialize)]",

@@ -2,8 +2,8 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
 use shrimply_editing_api::protocol::{
-    ApiCall, DiffVersionsRequest, ListVersionsRequest, NameVersionRequest, RestoreVersionRequest,
-    ShowVersionRequest,
+    ApiCall, DiffVersionsRequest, HistoryBranchRequest, ListVersionsRequest, NameVersionRequest,
+    RenameBranchRequest, RestoreVersionRequest, ShowVersionRequest,
 };
 use shrimply_project_document::project::{ProjectChanges, validate_text_path};
 use shrimply_project_service::{ProjectClient, SharedWorkspace};
@@ -16,6 +16,12 @@ pub(super) fn handles(name: &str) -> bool {
     matches!(
         name,
         "list_project_versions"
+            | "list_project_branches"
+            | "checkout_project_version"
+            | "rename_project_branch"
+            | "default_project_branch"
+            | "untag_project_version"
+            | "tag_project_version"
             | "show_project_version"
             | "diff_project_versions"
             | "name_project_version"
@@ -36,7 +42,7 @@ fn run(path: &Path, call: ApiCall, canceled: &CancelToken) -> Result<Value, Stri
         SharedWorkspace::open(path)?.ok_or("Version history requires a shared project")?;
     let link = workspace.link();
     let client = ProjectClient::new(&link.server)?;
-    let id = link.project_id;
+    let id = link.target.project_id;
     if canceled.is_cancelled() {
         return Err("Version history request was canceled".into());
     }
@@ -45,7 +51,74 @@ fn run(path: &Path, call: ApiCall, canceled: &CancelToken) -> Result<Value, Stri
             let req = decode!(ListVersionsRequest, call.arguments);
             to_json(
                 &client
-                    .revisions(id, req.before, req.limit.unwrap_or(50))
+                    .revisions(
+                        link.target,
+                        req.grouped,
+                        None,
+                        req.before,
+                        req.limit.unwrap_or(50),
+                    )
+                    .map_err(text)?,
+            )
+        }
+        "list_project_branches" => {
+            let branches = client
+                .branches(id)
+                .map_err(text)?
+                .branches
+                .into_iter()
+                .map(|b| {
+                    let target = link.branch(&b)?.argument();
+                    Ok(json!({"branch":b,"target":target}))
+                })
+                .collect::<Result<Vec<_>, String>>()?;
+            Ok(json!({"branches":branches,"current":link.target.branch_id}))
+        }
+        "checkout_project_version" => {
+            let req = decode!(ShowVersionRequest, call.arguments);
+            client.revision(id, req.revision).map_err(text)?;
+            Ok(json!({"revision":req.revision,"target":link.checkout(req.revision).argument()}))
+        }
+        "rename_project_branch" | "default_project_branch" => {
+            let (branch, name) = if call.name == "rename_project_branch" {
+                let req = decode!(RenameBranchRequest, call.arguments);
+                (
+                    req.branch,
+                    Some(shrimply_project_service::version_name(&req.name)?.to_owned()),
+                )
+            } else {
+                (decode!(HistoryBranchRequest, call.arguments).branch, None)
+            };
+            let branch = branch.to_string();
+            if call.dry_run {
+                let branches = client.branches(id).map_err(text)?.branches;
+                if !branches.iter().any(|b| b.id == branch) {
+                    return Err("Branch not found".into());
+                }
+                if branches
+                    .iter()
+                    .any(|b| b.id != branch && name.as_ref() == Some(&b.name))
+                {
+                    return Err("Branch name already in use".into());
+                }
+            } else {
+                client
+                    .update_branch(id, branch.clone(), name.clone(), name.is_none())
+                    .map_err(text)?;
+            }
+            Ok(
+                json!({"branch":branch,"name":name,"make_default":name.is_none(),"dry_run":call.dry_run}),
+            )
+        }
+        "untag_project_version" => {
+            let req = decode!(ShowVersionRequest, call.arguments);
+            if call.dry_run {
+                client.revision(id, req.revision).map_err(text)?;
+                return Ok(json!({"revision":req.revision,"dry_run":true}));
+            }
+            to_json(
+                &client
+                    .name_revision(id, req.revision, String::new(), None, true)
                     .map_err(text)?,
             )
         }
@@ -71,7 +144,7 @@ fn run(path: &Path, call: ApiCall, canceled: &CancelToken) -> Result<Value, Stri
                 )
             }
         }
-        "name_project_version" => {
+        "tag_project_version" | "name_project_version" => {
             let req = decode!(NameVersionRequest, call.arguments);
             if call.dry_run {
                 let name = shrimply_project_service::version_name(&req.name)?;
@@ -80,7 +153,7 @@ fn run(path: &Path, call: ApiCall, canceled: &CancelToken) -> Result<Value, Stri
             }
             to_json(
                 &client
-                    .name_revision(id, req.revision, req.name)
+                    .name_revision(id, req.revision, req.name, req.description, false)
                     .map_err(text)?,
             )
         }

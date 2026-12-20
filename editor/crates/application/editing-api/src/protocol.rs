@@ -407,14 +407,18 @@ def_structs! { [derive(Clone, Debug, Serialize, Deserialize, JsonSchema), serde(
     ListVersionsRequest {
         /// Return only revisions older than this cursor.
         before: Option<u64>, limit: Option<u32>,
+        /// Collapse edits between successive tags.
+        #[serde(default)] grouped: bool,
     }
+    HistoryBranchRequest { branch: Uuid }
+    RenameBranchRequest { branch: Uuid, name: String }
     ShowVersionRequest { revision: u64 }
     DiffVersionsRequest {
         from: u64, to: u64,
         /// Compare the contents of just this project text file when supplied.
         path: Option<String>,
     }
-    NameVersionRequest { revision: u64, name: String }
+    NameVersionRequest { revision: u64, name: String, description: Option<String> }
     RestoreVersionRequest {
         revision: u64,
         /// Shared server revision observed before deciding to restore.

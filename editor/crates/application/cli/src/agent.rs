@@ -313,7 +313,7 @@ fn execute(path: &str, leaf: &ArgMatches, root: &ArgMatches) -> Result<Value, St
                 let link = ws.link();
                 (
                     std::sync::Arc::unwrap_or_clone(ver.project),
-                    json!({"kind":"remote","server":link.server,"id":link.project_id,"target":link.argument()}),
+                    json!({"kind":"remote","server":link.server,"id":link.target.project_id,"target":link.argument()}),
                 )
             } else {
                 let path = project_target(explicit_project.or(req.project_path.as_deref()))?
@@ -344,6 +344,7 @@ fn execute(path: &str, leaf: &ArgMatches, root: &ArgMatches) -> Result<Value, St
             let path = match (req.server, req.remote_project_id) {
                 (Some(server), Some(id)) => {
                     ProjectLink::new(&server, id.parse::<uuid::Uuid>().map_err(err_str)?)?
+                        .default_branch()?
                         .session_path()
                 }
                 (None, None) => project_target(explicit_project.or(req.project_path.as_deref()))?

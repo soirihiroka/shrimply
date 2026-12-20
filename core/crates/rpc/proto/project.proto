@@ -15,6 +15,8 @@ service ProjectService {
   rpc Delete(ProjectId) returns (Empty);
   rpc Publish(PublishRequest) returns (Revision);
   rpc OperationReceipt(Operation) returns (Revision);
+  rpc ListBranches(ProjectId) returns (BranchList);
+  rpc UpdateBranch(BranchUpdate) returns (Empty);
   rpc ListRevisions(RevisionListRequest) returns (RevisionList);
   rpc GetRevision(RevisionId) returns (Document);
   rpc NameRevision(RevisionName) returns (RevisionInfo);
@@ -74,6 +76,8 @@ message ProjectSummary {
   string project = 1;
   string name = 2;
   optional int64 opened_at = 3;
+  string branch = 4;
+  optional uint64 fork = 5;
 }
 message CreateRequest {
   string project = 1;
@@ -92,21 +96,46 @@ message PublishRequest {
   repeated string media = 6;
   string label = 7;
   uint32 protocol = 8;
+  // Exactly one of document or changes is supplied.
+  bytes changes = 9;
 }
 message RevisionId {
   string project = 1;
   uint64 revision = 2;
 }
+message Branch {
+  string id = 1;
+  string name = 2;
+  uint64 head = 3;
+  optional uint64 fork = 4;
+  optional string parent_branch = 5;
+  bool is_default = 6;
+}
+message BranchList { repeated Branch branches = 1; }
+message BranchUpdate {
+  string project = 1;
+  string branch = 2;
+  optional string name = 3;
+  bool make_default = 4;
+}
+// Session requests use project@branch~fork. A bare UUID identifies Main.
 message RevisionListRequest {
   string project = 1;
   optional uint64 before = 2;
   uint32 limit = 3;
+  bool grouped = 4;
+  optional uint64 after_depth = 5;
 }
 message RevisionInfo {
   uint64 revision = 1;
   optional int64 created_at = 2;
   string label = 3;
   optional string name = 4;
+  optional uint64 parent = 5;
+  uint64 depth = 6;
+  string branch = 7;
+  optional string description = 8;
+  uint64 group_size = 9;
 }
 message RevisionList {
   repeated RevisionInfo revisions = 1;
@@ -115,6 +144,8 @@ message RevisionList {
 message RevisionName {
   RevisionId version = 1;
   string name = 2;
+  optional string description = 3;
+  bool remove = 4;
 }
 message RevisionRestore {
   RevisionId version = 1;

@@ -13,12 +13,15 @@ use std::{
     time::Duration,
 };
 
+use crate::ProjectTarget;
 use base64::{Engine, engine::general_purpose::STANDARD};
 use futures_util::{StreamExt, stream};
 use reqwest::{Client, Url, header};
 use serde::{Serialize, de::DeserializeOwned};
 use serde_value::Value;
-use shrimply_project_document::project::{Project, decode_shared_document, decode_shrimp};
+use shrimply_project_document::project::{
+    Project, ProjectChanges, decode_shared_document, decode_shrimp,
+};
 use shrimply_project_protocol::{
     DEFAULT_HTTP_PORT, LEGACY_CHECKPOINT_FIELD, LiveControlState, LiveFrame,
     LiveRecordingSessionState, LiveSessionSummary, MediaBlob, MeshHostDevices, ProjectSummary,
@@ -383,6 +386,8 @@ impl ProjectClient {
             .into_iter()
             .map(|p| {
                 Ok(ProjectSummary {
+                    branch_id: Uuid::parse_str(&p.branch).map_err(invalid_project)?,
+                    fork: p.fork,
                     id: Uuid::parse_str(&p.project).map_err(invalid_project)?,
                     name: p.name,
                     opened_at: p.opened_at,
@@ -447,8 +452,14 @@ impl ProjectClient {
         Err("The project server did not return with the expected build.".into())
     }
 
-    pub fn get(&self, id: Uuid) -> Result<ProjectVersion, RequestError> {
-        decode_document(rpc!(self, get, project_id(id))?)
+    pub fn get(&self, id: ProjectTarget) -> Result<ProjectVersion, RequestError> {
+        decode_document(rpc!(
+            self,
+            get,
+            rpc::ProjectId {
+                project: id.to_string()
+            }
+        )?)
     }
 
     pub fn waveform(&self, id: Uuid, key: &str) -> Result<Option<Vec<u8>>, RequestError> {
@@ -474,9 +485,21 @@ impl ProjectClient {
 
     pub(crate) fn publish(
         &self,
-        id: Uuid,
+        id: ProjectTarget,
         request: &PublishRequest<&Project>,
+        patch: &[u8],
     ) -> Result<ProjectVersionReceipt, RequestError> {
+        // Small deltas avoid an otherwise full serialization on every gesture.
+        let (document, changes) = if patch.len() <= 4096 {
+            (Vec::new(), patch.to_vec())
+        } else {
+            let document = encode_payload(request.project)?;
+            if document.len() <= patch.len() {
+                (document, Vec::new())
+            } else {
+                (Vec::new(), patch.to_vec())
+            }
+        };
         rpc!(
             self,
             publish,
@@ -485,7 +508,8 @@ impl ProjectClient {
                 operation: request.operation_id.to_string(),
                 operation_digest: request.operation_digest.clone(),
                 base_revision: request.base_revision,
-                document: encode_payload(request.project)?,
+                document,
+                changes,
                 media: request.media.clone(),
                 label: request.label.clone(),
                 protocol: crate::SERVER_PROTOCOL,
@@ -493,9 +517,25 @@ impl ProjectClient {
         )
     }
 
-    pub fn revisions(
+    pub fn branches(&self, id: Uuid) -> Result<rpc::BranchList, RequestError> {
+        rpc!(self, list_branches, project_id(id))
+    }
+
+    pub fn update_branch(
         &self,
         id: Uuid,
+        branch: String,
+        name: Option<String>,
+        make_default: bool,
+    ) -> Result<(), RequestError> {
+        rpc!(unit self,update_branch,rpc::BranchUpdate{project:id.to_string(),branch,name,make_default})
+    }
+
+    pub fn revisions(
+        &self,
+        id: ProjectTarget,
+        grouped: bool,
+        after_depth: Option<u64>,
         before: Option<u64>,
         limit: u32,
     ) -> Result<rpc::RevisionList, RequestError> {
@@ -505,6 +545,8 @@ impl ProjectClient {
             rpc::RevisionListRequest {
                 project: id.to_string(),
                 before,
+                grouped,
+                after_depth,
                 limit
             }
         )
@@ -519,20 +561,24 @@ impl ProjectClient {
         id: Uuid,
         revision: u64,
         name: String,
+        description: Option<String>,
+        remove: bool,
     ) -> Result<rpc::RevisionInfo, RequestError> {
         rpc!(
             self,
             name_revision,
             rpc::RevisionName {
                 version: Some(revision_id(id, revision)),
-                name
+                name,
+                description,
+                remove
             }
         )
     }
 
     pub(crate) fn restore_revision(
         &self,
-        id: Uuid,
+        id: ProjectTarget,
         revision: u64,
         expected_head: u64,
         operation: Uuid,
@@ -541,7 +587,10 @@ impl ProjectClient {
             self,
             restore_revision,
             rpc::RevisionRestore {
-                version: Some(revision_id(id, revision)),
+                version: Some(rpc::RevisionId {
+                    project: id.to_string(),
+                    revision
+                }),
                 expected_head,
                 operation: operation.to_string(),
             }
@@ -551,20 +600,57 @@ impl ProjectClient {
 
     pub(crate) fn receipt(
         &self,
-        id: Uuid,
+        id: ProjectTarget,
         operation: Uuid,
     ) -> Result<Option<ProjectVersionReceipt>, RequestError> {
         rpc!(opt self, false, operation_receipt, rpc::Operation { project: id.to_string(), operation: operation.to_string() })
     }
 
-    pub fn sync(&self, id: Uuid, request: &SyncRequest) -> Result<SyncResponse, RequestError> {
+    pub fn sync(
+        &self,
+        id: ProjectTarget,
+        request: &SyncRequest,
+        base: &Project,
+    ) -> Result<SyncResponse, RequestError> {
         let reply: shrimply_project_protocol::SyncResponse<Document, crate::Presence> =
-            decode_payload(&rpc!(self, sync, project_value(id, request)?)?.msgpack)?;
-        Ok(SyncResponse {
-            version: reply
+            decode_payload(
+                &rpc!(
+                    self,
+                    sync,
+                    rpc::ProjectValue {
+                        project: id.to_string(),
+                        msgpack: encode_payload(request)?
+                    }
+                )?
+                .msgpack,
+            )?;
+        let version = if reply.patches.is_empty() {
+            reply
                 .version
                 .map(|v| decode_project(v.revision, Arc::unwrap_or_clone(v.project)))
-                .transpose()?,
+                .transpose()?
+        } else {
+            let mut current = ProjectVersion {
+                revision: request.revision,
+                project: Arc::new(base.clone()),
+            };
+            for (revision, bytes) in reply.patches {
+                let changes: ProjectChanges =
+                    serde_json::from_slice(&bytes).map_err(invalid_project)?;
+                let Ok(next) = changes.apply(&current.project) else {
+                    current = self.get(id)?;
+                    break;
+                };
+                current = ProjectVersion {
+                    revision,
+                    project: Arc::new(next),
+                };
+            }
+            Some(current)
+        };
+        Ok(SyncResponse {
+            version,
+            patches: Vec::new(),
             participants: reply.participants,
             server_version: reply.server_version,
             mesh_devices: reply.mesh_devices,

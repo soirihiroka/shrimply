@@ -27,7 +27,7 @@ pub fn page(
 ) -> Result<Page, String> {
     let link = workspace.link();
     let page = ProjectClient::new(&link.server)?
-        .revisions(link.project_id, before, 30)
+        .revisions(link.target, false, None, before, 30)
         .map_err(|error| error.to_string())?;
     let revisions = page
         .revisions
