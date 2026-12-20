@@ -74,6 +74,6 @@ pub use target::InspectorTarget;
 pub use ui::{
     CategoryIcon, HeaderCommand, InspectorCategory, InspectorDocument, InspectorItem,
     InspectorListItem, MediaBinSelection, control, media_bin_matches, property_navigation,
-    property_section,
+    property_section, saved_project_properties,
 };
 pub use video::VideoReset;

@@ -102,11 +102,12 @@ impl App {
             },
             move || workspace.checkout_revision(id),
         );
-        let editor = self.active_editor()?;
         let revision = crate::editor::inspect::RevisionWindow::new(
             title,
             task,
-            editor,
+            &self.reactive,
+            self.preferences.clone(),
+            self.prefs.clone(),
             child.controls.mount().expect("mounted revision"),
         );
         self.show_child(child, Some(Screen::Revision(Box::new(revision))));

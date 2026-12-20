@@ -15,6 +15,12 @@ pub use crash_dump::{EDITOR_STOPPED_HEADING, EditorExit, EditorProcess, SHOW_DUM
 
 const LOCAL_SOURCE: &str = "local";
 
+pub struct SavedProperties {
+    pub categories: Vec<shrimply_inspector_core::InspectorCategory>,
+    #[cfg(not(target_arch = "wasm32"))]
+    pub workspace: Option<shrimply_project_service::SharedWorkspace>,
+}
+
 pub struct ProjectFilter<'a> {
     pub url: &'a str,
     pub name: Cow<'a, str>,
@@ -135,10 +141,11 @@ pub fn project_subtitle(project: &ProjectEntry) -> String {
 pub fn project_details(project: &ProjectEntry) -> String {
     let mut details = match &project.remote {
         Some(link) => link.server.clone(),
-        None => project
-            .path
-            .as_ref()
-            .map_or_else(String::new, |path| path.display().to_string()),
+        None => project.path.as_deref().map_or_else(String::new, |path| {
+            #[cfg(target_arch = "wasm32")]
+            let path = path.file_name().map(std::path::Path::new).unwrap_or(path);
+            path.display().to_string()
+        }),
     };
     #[cfg(not(target_arch = "wasm32"))]
     if let Some(access) = project_access_label(project) {
@@ -157,9 +164,7 @@ mod native {
     use panko_core::Fraction;
     use shrimply_project_document::project;
     use shrimply_project_types::CanvasSize;
-    #[cfg(not(target_os = "android"))]
-    use std::path::Path;
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
     #[cfg(not(target_os = "android"))]
     use std::process::Command;
 
@@ -218,6 +223,26 @@ mod native {
                 )?;
                 Ok(workspace.link().session_path())
             }
+        }
+    }
+
+    impl SavedProperties {
+        pub fn load(path: &Path) -> Result<Self, String> {
+            use shrimply_inspector_core::saved_project_properties;
+            use shrimply_project_service::{ProjectClient, SharedWorkspace};
+            if let Some(workspace) = SharedWorkspace::open(path)? {
+                let client = ProjectClient::new(&workspace.link().server)?;
+                let snapshot = workspace.get(&client)?;
+                let history = client.version().is_ok_and(|v| v.supports_history());
+                return Ok(Self {
+                    categories: saved_project_properties(&snapshot.project, path),
+                    workspace: history.then_some(workspace),
+                });
+            }
+            Ok(Self {
+                categories: saved_project_properties(&project::load_project_snapshot(path)?, path),
+                workspace: None,
+            })
         }
     }
 

@@ -30,9 +30,9 @@ pub(crate) struct Properties {
     target: InspectorTarget,
     file_path: Option<Box<str>>,
     #[cfg(not(target_arch = "wasm32"))]
-    project: Rc<std::cell::RefCell<shrimply_project_document::project::Project>>,
+    project: Option<Rc<std::cell::RefCell<shrimply_project_document::project::Project>>>,
     #[cfg(target_arch = "wasm32")]
-    sources: crate::editor::browser::Sources,
+    sources: Option<crate::editor::browser::Sources>,
     #[cfg(target_arch = "wasm32")]
     history: Option<std::convert::Infallible>,
     #[cfg(not(target_arch = "wasm32"))]
@@ -180,32 +180,57 @@ impl Dialog {
     pub(crate) fn file_properties(editor: &Editor, path: Box<str>) -> Result<Self, String> {
         let categories = editor.inspector.media_file_properties(&path)?;
         Ok(Self::property_panel(
-            editor,
+            Some(editor),
             InspectorTarget::MediaBin,
             Some(path),
             categories,
             false,
+            #[cfg(not(target_arch = "wasm32"))]
+            None,
         ))
     }
 
     pub(crate) fn inspector_properties(editor: &Editor, target: InspectorTarget) -> Self {
         let (categories, dirty) = Properties::snapshot(editor, &target);
-        Self::property_panel(editor, target, None, categories, dirty)
+        #[cfg(not(target_arch = "wasm32"))]
+        let workspace = if target == InspectorTarget::Project {
+            editor.session.history_workspace()
+        } else {
+            None
+        };
+        Self::property_panel(
+            Some(editor),
+            target,
+            None,
+            categories,
+            dirty,
+            #[cfg(not(target_arch = "wasm32"))]
+            workspace,
+        )
+    }
+
+    pub(in crate::app) fn saved_properties(saved: launcher::SavedProperties) -> Self {
+        Self::property_panel(
+            None,
+            InspectorTarget::Project,
+            None,
+            saved.categories,
+            false,
+            #[cfg(not(target_arch = "wasm32"))]
+            saved.workspace,
+        )
     }
 
     fn property_panel(
-        editor: &Editor,
+        editor: Option<&Editor>,
         target: InspectorTarget,
         file_path: Option<Box<str>>,
         categories: Vec<InspectorCategory>,
         dirty: bool,
+        #[cfg(not(target_arch = "wasm32"))] workspace: Option<history::SharedWorkspace>,
     ) -> Self {
         #[cfg(not(target_arch = "wasm32"))]
-        let history = if target == InspectorTarget::Project {
-            editor.session.project_location().1.map(History::new)
-        } else {
-            None
-        };
+        let history = workspace.map(History::new);
         #[cfg(target_arch = "wasm32")]
         let history = None;
         let navigation = Properties::navigation(&categories, &target, history.is_some());
@@ -226,15 +251,15 @@ impl Dialog {
                 })
                 .collect(),
             properties: Some(Box::new(Properties {
-                revision: Properties::revision(editor),
+                revision: editor.map(Properties::revision).unwrap_or_default(),
                 locked: false,
                 dirty,
                 target,
                 file_path,
                 #[cfg(not(target_arch = "wasm32"))]
-                project: editor.session.project.clone(),
+                project: editor.map(|editor| editor.session.project.clone()),
                 #[cfg(target_arch = "wasm32")]
-                sources: editor.media.sources.clone(),
+                sources: editor.map(|editor| editor.media.sources.clone()),
                 categories,
                 history,
                 navigation,
@@ -390,21 +415,23 @@ impl Dialog {
                     )
                 }
                 ControlKind::ReadOnly => Row::detail(fields, title, control.value.clone(), None),
+                #[cfg(target_arch = "wasm32")]
                 ControlKind::FileLocation => {
-                    #[cfg(target_arch = "wasm32")]
-                    if matches!(props.target, InspectorTarget::Item(_)) {
-                        rows.push(Row::detail(fields, title, control.value.clone(), None));
-                        if let Some(download) =
-                            Choice::download(&props.sources, std::path::Path::new(&control.value))
-                        {
-                            rows.push(Row::buttons(choices, [download]));
-                        }
-                        continue;
+                    rows.push(Row::detail(fields, title, control.value.clone(), None));
+                    if let Some(sources) = &props.sources
+                        && matches!(props.target, InspectorTarget::Item(_))
+                        && let Some(download) =
+                            Choice::download(sources, std::path::Path::new(&control.value))
+                    {
+                        rows.push(Row::buttons(choices, [download]));
                     }
-                    #[cfg(not(target_arch = "wasm32"))]
+                    continue;
+                }
+                #[cfg(not(target_arch = "wasm32"))]
+                ControlKind::FileLocation => {
                     if let InspectorTarget::Item(address) = &props.target
-                        && let Some(sync) =
-                            MediaFileSync::for_item(&props.project.borrow(), address)
+                        && let Some(project) = &props.project
+                        && let Some(sync) = MediaFileSync::for_item(&project.borrow(), address)
                     {
                         match sync {
                             Ok(sync) => {

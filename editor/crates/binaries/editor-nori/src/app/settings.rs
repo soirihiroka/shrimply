@@ -965,8 +965,9 @@ impl App {
             .as_ref()
             .and_then(Dialog::properties)
             .is_some_and(properties::Properties::is_project)
+            && let Screen::Editor(editor) = &self.screen
         {
-            self.active_editor()?.inspector.discard_project_settings();
+            editor.inspector.discard_project_settings();
             return Ok(false);
         }
         let Some(dialog) = &self.ui.dialog else {
