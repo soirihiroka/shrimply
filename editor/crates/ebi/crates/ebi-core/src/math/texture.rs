@@ -381,7 +381,6 @@ mod tests {
         let Value::Texture(original) = Op::Texture.execute(&args).unwrap() else {
             panic!("Texture")
         };
-        let before = cache_stats().rasterizations;
         let Value::Texture(result) = Op::Texture
             .evaluate(&args, |cost| {
                 assert_eq!(cost.work, 0);
@@ -396,7 +395,8 @@ mod tests {
         else {
             panic!("Texture")
         };
+        // A new rasterization would publish a new Arc into the cleared cache. The global
+        // rasterization counter cannot prove this while sibling tests rasterize in parallel.
         assert!(Arc::ptr_eq(&original, &result));
-        assert_eq!(cache_stats().rasterizations, before);
     }
 }
