@@ -299,10 +299,9 @@ fn receive_pipe(offer: &wl_data_offer::WlDataOffer, mime: &str) -> Result<OwnedF
 /// The seat owns the offer until release. A successful drop transfers ownership
 /// to the reader, so a subsequent leave or new drag cannot cancel the transfer.
 pub struct FileDrop {
-    offer: wl_data_offer::WlDataOffer,
+    data: OfferState,
     surface: ObjectId,
     position: [f32; 2],
-    copy: bool,
     // Closing the writer wakes a stalled URI read immediately on leave.
     cancel: Option<OwnedFd>,
 }
@@ -359,21 +358,21 @@ impl FileDrop {
     fn open_reader(&mut self) -> Result<(OwnedFd, OwnedFd), String> {
         let (cancel, writer) = pipe_with(PipeFlags::CLOEXEC).map_err(|e| e.to_string())?;
         self.cancel = Some(writer);
-        let fd = receive_pipe(&self.offer, URI_LIST)?;
+        let fd = receive_pipe(&self.data.offer, URI_LIST)?;
         client()?.wake();
         Ok((fd, cancel))
     }
 
     pub fn finish(self) {
-        if self.offer.version() >= 3 {
-            self.offer.finish();
+        if self.data.offer.version() >= 3 {
+            self.data.offer.finish();
         }
     }
 }
 
 impl Drop for FileDrop {
     fn drop(&mut self) {
-        self.offer.destroy();
+        self.data.offer.destroy();
         if let Ok(client) = client() {
             client.wake();
         }
@@ -760,10 +759,9 @@ impl Dispatch<wl_data_device::WlDataDevice, u32> for State {
                     offer.set_actions(DndAction::Copy, DndAction::Copy);
                 }
                 let mut drag = FileDrop {
-                    offer,
+                    data: pending,
                     surface: surface.id(),
                     position: [x as f32, y as f32],
-                    copy: pending.copy,
                     cancel: None,
                 };
                 let reader = drag.reader();
@@ -787,7 +785,7 @@ impl Dispatch<wl_data_device::WlDataDevice, u32> for State {
                     .and_then(|s| s.dnd_offer.take())
                 {
                     let mut update = drag.event(seat_name, DragPhase::Leave);
-                    if matches!(event, wl_data_device::Event::Drop) && drag.copy {
+                    if matches!(event, wl_data_device::Event::Drop) && drag.data.copy {
                         update.phase = DragPhase::Drop(drag);
                     }
                     (state.on_drag)(update);
@@ -811,31 +809,25 @@ impl Dispatch<wl_data_offer::WlDataOffer, ()> for State {
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
-        if let wl_data_offer::Event::Action { dnd_action } = event {
-            // A compositor can announce the selected action before data_device.enter.
-            let copy = dnd_action == WEnum::Value(wl_data_device_manager::DndAction::Copy);
-            if let Some(pending) = state.pending_offers.get_mut(&offer.id()) {
-                pending.copy = copy;
-            } else if let Some(drag) = state
+        // MIME types and the negotiated action can arrive before or after enter.
+        let data = state.pending_offers.get_mut(&offer.id()).or_else(|| {
+            state
                 .seats
                 .values_mut()
-                .filter_map(|s| s.dnd_offer.as_mut())
-                .find(|drag| drag.offer == *offer)
-            {
-                drag.copy = copy;
+                .flat_map(|seat| {
+                    seat.selection
+                        .iter_mut()
+                        .chain(seat.dnd_offer.iter_mut().map(|drag| &mut drag.data))
+                })
+                .find(|data| data.offer == *offer)
+        });
+        let Some(data) = data else { return };
+        match event {
+            wl_data_offer::Event::Action { dnd_action } => {
+                data.copy = dnd_action == WEnum::Value(wl_data_device_manager::DndAction::Copy);
             }
-        }
-        if let wl_data_offer::Event::Offer { mime_type } = event {
-            if let Some(pending) = state.pending_offers.get_mut(&offer.id()) {
-                pending.mimes.push(mime_type);
-            } else if let Some(active) = state
-                .seats
-                .values_mut()
-                .filter_map(|seat| seat.selection.as_mut())
-                .find(|active| active.offer == *offer)
-            {
-                active.mimes.push(mime_type);
-            }
+            wl_data_offer::Event::Offer { mime_type } => data.mimes.push(mime_type),
+            _ => {}
         }
     }
 }
