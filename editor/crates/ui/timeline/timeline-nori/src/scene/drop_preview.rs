@@ -1,8 +1,8 @@
 use super::*;
+use crate::external_content::OfferedFiles;
 use crate::import_queue::{Inspection, Placement, ProjectFileInspection};
 use placement::PreviewSpec;
 use shrimply_editing_api::bin_drag::BinFiles;
-use std::path::PathBuf;
 
 pub(super) struct DropPreview {
     files: BinFiles,
@@ -23,6 +23,12 @@ fn requires_drop(kind: import::FileKind) -> bool {
 }
 
 impl PreviewSpec {
+    fn estimates(kinds: &[import::FileKind], duration: Time) -> impl Iterator<Item = Self> {
+        kinds
+            .iter()
+            .filter_map(move |&kind| Self::estimate(kind, duration))
+    }
+
     fn estimate(kind: import::FileKind, duration: Time) -> Option<Self> {
         use import::{FileKind, VisualMediaKind};
         let (video_streams, audio_streams) = match kind {
@@ -46,55 +52,58 @@ impl PreviewSpec {
     }
 }
 
-pub(crate) struct FileHover {
-    specs: Vec<PreviewSpec>,
-    pending: Vec<(usize, Inspection)>,
+/// Each file keeps its own estimate until its inspection completes. The
+/// entire batch moves from the hover to the queue on release.
+pub(crate) struct FilePreview {
+    spec: PreviewSpec,
+    pub(crate) inspection: Option<Inspection>,
 }
 
-impl FileHover {
-    pub(crate) fn estimate(kinds: &[import::FileKind], duration: Time) -> Self {
-        Self {
-            specs: kinds
-                .iter()
-                .filter_map(|&kind| PreviewSpec::estimate(kind, duration))
-                .collect(),
-            pending: Vec::new(),
-        }
+impl FilePreview {
+    pub(crate) fn estimates(kinds: &[import::FileKind], duration: Time) -> Box<[Self]> {
+        PreviewSpec::estimates(kinds, duration)
+            .map(|spec| Self {
+                spec,
+                inspection: None,
+            })
+            .collect()
     }
 
-    pub(crate) fn follow_inspections(&mut self, inspections: &[Option<Inspection>]) {
-        self.pending.clear();
-        self.pending.extend(
-            inspections
-                .iter()
-                .enumerate()
-                .filter_map(|(i, job)| Some((i, job.clone()?))),
-        );
-    }
-
-    pub(crate) fn poll(&mut self) -> bool {
-        let count = self.pending.len();
-        self.pending.retain(|(index, job)| {
-            let Some(result) = job.result() else {
-                return true;
-            };
-            if let Ok(info) = result {
-                self.specs[*index] = PreviewSpec::from_info(&info);
+    pub(crate) fn poll(files: &mut [Self]) -> bool {
+        let mut changed = false;
+        for file in files {
+            if let Some(job) = &file.inspection
+                && let Some(result) = job.result()
+            {
+                file.inspection = None;
+                if let Ok(info) = result {
+                    file.spec = PreviewSpec::from_info(&info);
+                    changed = true;
+                }
             }
-            false
-        });
-        self.pending.len() != count
+        }
+        changed
     }
+}
 
-    pub(crate) fn append_to(&self, drag: &mut ImportDrag, project: &Project, placement: Placement) {
-        drag.append(project, placement, self.specs.iter().copied());
+impl ImportDrag {
+    pub(crate) fn append_files(
+        &mut self,
+        project: &Project,
+        placement: Placement,
+        files: &[FilePreview],
+    ) {
+        self.append(project, placement, files.iter().map(|file| file.spec));
     }
 }
 
 impl Scene {
     /// Finish accepted file drops even while the timeline surface is detached.
     pub fn poll_external_content(&mut self) -> bool {
-        let mut changed = self.poll_file_preview();
+        let mut changed = FilePreview::poll(&mut self.external.file_hover);
+        if changed && let Some(point) = self.import_preview.as_ref().and_then(|drag| drag.point) {
+            self.update_external_file_preview(None, point);
+        }
         while let Some(completion) = {
             let mut project = self.project.borrow_mut();
             self.external.imports.poll(&mut project, self.wake.as_ref())
@@ -113,57 +122,31 @@ impl Scene {
         changed
     }
 
-    pub fn update_external_file_preview(
-        &mut self,
-        paths: &[PathBuf],
-        kinds: &[import::FileKind],
-        point: Vec2,
-    ) {
+    pub fn update_external_file_preview(&mut self, files: Option<&OfferedFiles>, point: Vec2) {
         let Some(placement) = self.external_drop_placement(point) else {
             self.hide_drop_preview();
             return;
         };
-        if self.external.file_hover.is_none() {
+        if self.external.file_hover.is_empty() {
+            let Some(files) = files else { return };
+            let Ok(kinds) = &files.kinds else { return };
             let duration = self.default_visual_duration();
             let canvas = self.project.borrow().canvas_size;
-            let mut hover = FileHover::estimate(kinds, duration);
-            if hover.specs.len() != paths.len() {
-                self.hide_drop_preview();
-                return;
-            }
-            for (index, (path, &kind)) in paths.iter().zip(kinds).enumerate() {
-                // Hover must never prompt for trust, execute project code or stage files.
+            let mut previews = FilePreview::estimates(kinds, duration);
+            // Never prompt for trust, execute project code or stage files on hover.
+            for ((path, &kind), preview) in files.paths().iter().zip(kinds).zip(&mut previews) {
                 if !requires_drop(kind)
                     && kind != import::FileKind::Visual(import::VisualMediaKind::Ebi)
                 {
-                    hover.pending.push((
-                        index,
-                        import::request_inspection(path.clone(), canvas, duration),
-                    ));
+                    preview.inspection =
+                        Some(import::request_inspection(path.clone(), canvas, duration));
                 }
             }
-            self.external.file_hover = Some(hover);
+            self.external.file_hover = previews;
         }
-        let hover = self.external.file_hover.as_ref().unwrap();
-        self.set_import_preview(point, placement, hover.specs.clone());
-    }
-
-    fn poll_file_preview(&mut self) -> bool {
-        let Some(hover) = &mut self.external.file_hover else {
-            return false;
-        };
-        if !hover.poll() {
-            return false;
-        }
-        if let Some(point) = self.import_preview.as_ref().and_then(|drag| drag.point) {
-            let specs = hover.specs.clone();
-            if let Some(placement) = self.external_drop_placement(point) {
-                self.set_import_preview(point, placement, specs);
-            } else {
-                self.hide_drop_preview();
-            }
-        }
-        true
+        let files = std::mem::take(&mut self.external.file_hover);
+        self.set_import_preview(point, placement, files.iter().map(|file| file.spec));
+        self.external.file_hover = files;
     }
 
     pub fn update_project_file_preview(&mut self, files: &BinFiles, point: Vec2) -> bool {
@@ -271,7 +254,10 @@ impl Scene {
                 .iter()
                 .map(|file| PreviewSpec::from_info(&file.info))
                 .collect(),
-            _ => FileHover::estimate(&drop.kinds, self.default_visual_duration()).specs,
+            _ => {
+                let duration = self.default_visual_duration();
+                PreviewSpec::estimates(&drop.kinds, duration).collect()
+            }
         };
         self.set_import_preview(point, placement, specs)
     }

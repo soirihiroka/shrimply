@@ -29,17 +29,20 @@ pub(crate) fn import_range(project: &Project, start: Time, duration: Time) -> (T
 
 pub fn preview(
     project: &Project,
+    placement: crate::import_queue::Placement,
     duration: Time,
     video_streams: usize,
     audio_streams: usize,
-    start: Time,
-    target: items::NewItemTarget,
-    collision_mode: items::DragCollisionMode,
 ) -> ImportPreview {
+    let crate::import_queue::Placement {
+        start,
+        target,
+        collision,
+    } = placement;
     let (start, end) = import_range(project, start, duration);
     let collision_mode = match target {
         items::NewItemTarget::Automatic => items::DragCollisionMode::NewTrack,
-        items::NewItemTarget::AtY(_) => collision_mode,
+        items::NewItemTarget::AtY(_) => collision,
     };
     let group = |kind, stream_count| items::NewItemGroup {
         kind,

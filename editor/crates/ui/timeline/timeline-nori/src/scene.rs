@@ -21,7 +21,7 @@ pub use context_menu::TimelineContextTarget;
 #[cfg(not(target_arch = "wasm32"))]
 mod drop_preview;
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) use drop_preview::FileHover;
+pub(crate) use drop_preview::FilePreview;
 mod frame;
 mod input;
 mod keyboard;
@@ -122,7 +122,7 @@ pub struct Requests {
 #[derive(Default)]
 pub(crate) struct ExternalContentState {
     drop_preview: Option<drop_preview::DropPreview>,
-    pub(crate) file_hover: Option<FileHover>,
+    pub(crate) file_hover: Box<[FilePreview]>,
     pub(crate) imports: crate::import_queue::ImportQueue,
 }
 

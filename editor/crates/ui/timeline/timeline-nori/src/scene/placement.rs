@@ -34,29 +34,26 @@ impl ImportDrag {
     pub(super) fn append(
         &mut self,
         project: &Project,
-        placement: Placement,
+        mut placement: Placement,
         specs: impl IntoIterator<Item = PreviewSpec>,
     ) -> bool {
-        let mut start = placement.start;
         for spec in specs {
             if spec.video_streams == 0 && spec.audio_streams == 0 {
                 return false;
             }
             let preview = import::preview(
                 project,
+                placement,
                 spec.duration,
                 spec.video_streams,
                 spec.audio_streams,
-                start,
-                placement.target,
-                placement.collision,
             );
             for &track in &preview.virtual_tracks {
                 if !self.virtual_tracks.contains(&track) {
                     self.virtual_tracks.push(track);
                 }
             }
-            start = preview.end;
+            placement.start = preview.end;
             self.clips.push((preview, spec.icon));
         }
         true
@@ -118,7 +115,7 @@ impl Scene {
         #[cfg(not(target_arch = "wasm32"))]
         {
             self.external.drop_preview = None;
-            self.external.file_hover = None;
+            self.external.file_hover = Box::default();
         }
         self.hide_drop_preview();
     }

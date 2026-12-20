@@ -16,7 +16,7 @@ pub struct Placement {
 /// Stable track address and exact snapped time captured when an external drop occurs.
 pub struct Destination {
     #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) preview: Option<crate::scene::FileHover>,
+    pub(crate) preview: Box<[crate::scene::FilePreview]>,
     target: Target,
     start: Time,
     collision: DragCollisionMode,
@@ -29,7 +29,7 @@ pub fn destination(project: &Project, placement: Placement) -> Destination {
     };
     Destination {
         #[cfg(not(target_arch = "wasm32"))]
-        preview: None,
+        preview: Box::default(),
         target: Target::Timeline(track),
         start: placement.start,
         collision: placement.collision,
@@ -126,17 +126,25 @@ fn caption_import_end(project: &Project, imported: &import::ImportResult, start:
         .unwrap_or(start)
 }
 
-fn timeline_target(
+fn timeline_placement(
     project: &Project,
     track: Option<&crate::rows::TrackRow>,
-) -> Result<NewItemTarget, String> {
-    let Some(track) = track else {
-        return Ok(NewItemTarget::Automatic);
+    start: Time,
+    collision: DragCollisionMode,
+) -> Result<Placement, String> {
+    let target = if let Some(track) = track {
+        let row = track
+            .current_row(project)
+            .ok_or("drop destination track was removed while inspecting media")?;
+        NewItemTarget::AtY(crate::math::row_y(row))
+    } else {
+        NewItemTarget::Automatic
     };
-    let row = track
-        .current_row(project)
-        .ok_or("drop destination track was removed while inspecting media")?;
-    Ok(NewItemTarget::AtY(crate::math::row_y(row)))
+    Ok(Placement {
+        start,
+        target,
+        collision,
+    })
 }
 
 fn apply_pending(
@@ -155,15 +163,13 @@ fn apply_pending(
             if !info.caption_cues.is_empty() {
                 return Err("Use a caption track's import button to import VTT files".into());
             }
-            let target = timeline_target(project, track.as_ref())?;
+            let placement = timeline_placement(project, track.as_ref(), start, collision)?;
             let preview = import::preview(
                 project,
+                placement,
                 info.duration,
                 info.video_streams,
                 info.audio_streams,
-                start,
-                target,
-                collision,
             );
             Ok((import::apply(project, info, &preview), preview.end))
         }
@@ -235,7 +241,7 @@ pub use desktop::*;
 mod desktop {
     use super::*;
     use crate::{
-        external_content::OwnedFile,
+        external_content::{OfferedFiles, OwnedFile},
         project::{Asset, AssetOrigin},
     };
     use shrimply_editing_api::{bin_drag::BinFiles, imports};
@@ -377,17 +383,13 @@ mod desktop {
     }
 
     impl Phase {
-        fn new(paths: Vec<PathBuf>, owned_files: Vec<OwnedFile>) -> Self {
+        fn new(paths: Vec<PathBuf>, owned_files: Vec<OwnedFile>, needs_remux: bool) -> Self {
             let files = PreparedFiles {
                 paths,
                 owned_files,
                 ..Default::default()
             };
-            if files
-                .paths
-                .iter()
-                .any(|path| import::file_kind(path) == Some(import::FileKind::RemuxToMp4))
-            {
+            if needs_remux {
                 Self::Pending(files)
             } else {
                 Self::prepare(files, project::active_project_path())
@@ -405,7 +407,7 @@ mod desktop {
             prepared: PreparedFiles,
             project: &Project,
             default_duration: Time,
-            preview: Option<&mut crate::scene::FileHover>,
+            preview: &mut [crate::scene::FilePreview],
         ) -> Self {
             // Resolve each Ebi bundle once, including drawing-only dependencies.
             // All Ebi entries share one draft so their project prefixes cannot collide.
@@ -427,8 +429,8 @@ mod desktop {
                 })
                 .collect();
             // Fast releases can arrive before hover inspection starts.
-            if let Some(preview) = preview {
-                preview.follow_inspections(&inspections);
+            for (file, job) in preview.iter_mut().zip(&inspections) {
+                file.inspection = job.clone();
             }
             let bundle = (!ebi.is_empty()).then(|| {
                 let draft = project.clone();
@@ -449,7 +451,7 @@ mod desktop {
             project: &Project,
             default_duration: Time,
             wake: Option<&Arc<dyn Fn() + Send + Sync>>,
-            preview: Option<&mut crate::scene::FileHover>,
+            preview: &mut [crate::scene::FilePreview],
         ) -> Option<Result<(), String>> {
             match self {
                 Self::Pending(_) => return None,
@@ -606,20 +608,26 @@ mod desktop {
 
         pub(crate) fn enqueue_destination(
             &mut self,
-            paths: Vec<PathBuf>,
+            files: OfferedFiles,
             owned_files: Vec<OwnedFile>,
             mut destination: Destination,
             default_duration: Time,
         ) -> Result<ImportStart, String> {
-            let kinds = crate::external_content::validate_dropped_files(&paths)?;
-            destination
-                .preview
-                .get_or_insert_with(|| crate::scene::FileHover::estimate(&kinds, default_duration));
+            let OfferedFiles { paths, kinds } = files;
+            let kinds = kinds?;
+            if destination.preview.len() != paths.len() {
+                destination.preview =
+                    crate::scene::FilePreview::estimates(&kinds, default_duration);
+            }
             Ok(self.push(
                 AssetOrigin::Imported,
                 destination,
                 default_duration,
-                Phase::new(paths, owned_files),
+                Phase::new(
+                    paths,
+                    owned_files,
+                    kinds.contains(&import::FileKind::RemuxToMp4),
+                ),
             ))
         }
 
@@ -647,9 +655,11 @@ mod desktop {
             if paths.is_empty() {
                 return Err("no import files were selected".into());
             }
+            let mut needs_remux = false;
             for path in &paths {
-                let is_vtt = import::file_kind(path).ok_or("unsupported file type")?
-                    == import::FileKind::Vtt;
+                let file_kind = import::file_kind(path).ok_or("unsupported file type")?;
+                needs_remux |= file_kind == import::FileKind::RemuxToMp4;
+                let is_vtt = file_kind == import::FileKind::Vtt;
                 if (kind == TrackKind::Caption) != is_vtt {
                     return Err(if is_vtt {
                         "VTT files can only be imported to caption tracks"
@@ -660,7 +670,7 @@ mod desktop {
                 }
             }
             let dest = Destination {
-                preview: None,
+                preview: Box::default(),
                 target: Target::Tracks(tracks),
                 start,
                 collision: DragCollisionMode::NewTrack,
@@ -669,7 +679,7 @@ mod desktop {
                 AssetOrigin::Imported,
                 dest,
                 default_duration,
-                Phase::new(paths, Vec::new()),
+                Phase::new(paths, Vec::new(), needs_remux),
             ))
         }
 
@@ -688,7 +698,7 @@ mod desktop {
                     .expect("import batch counter overflow"),
             );
             let needs_remux = matches!(phase, Phase::Pending(_));
-            self.preview_dirty |= destination.preview.is_some();
+            self.preview_dirty |= !destination.preview.is_empty();
             self.pending.push_back(PendingBatch {
                 batch,
                 project_path: project::active_project_path(),
@@ -713,7 +723,7 @@ mod desktop {
             let Phase::Pending(files) = pending.phase else {
                 unreachable!("validated pending remux");
             };
-            self.preview_dirty |= pending.destination.preview.is_some();
+            self.preview_dirty |= !pending.destination.preview.is_empty();
             if !accepted {
                 return Ok(());
             }
@@ -744,7 +754,7 @@ mod desktop {
                 project,
                 pending.default_duration,
                 wake,
-                pending.destination.preview.as_mut(),
+                &mut pending.destination.preview,
             )?;
             let PendingBatch {
                 origin,
@@ -787,9 +797,7 @@ mod desktop {
         pub(crate) fn preview_changed(&mut self) -> bool {
             let mut changed = std::mem::take(&mut self.preview_dirty);
             for batch in &mut self.pending {
-                if let Some(files) = &mut batch.destination.preview {
-                    changed |= files.poll();
-                }
+                changed |= crate::scene::FilePreview::poll(&mut batch.destination.preview);
             }
             changed
         }
@@ -798,19 +806,12 @@ mod desktop {
             let mut drag = crate::scene::ImportDrag::default();
             for batch in &self.pending {
                 let dest = &batch.destination;
-                if let Some(files) = &dest.preview
+                if !dest.preview.is_empty()
                     && let Target::Timeline(track) = &dest.target
-                    && let Ok(target) = timeline_target(project, track.as_ref())
+                    && let Ok(placement) =
+                        timeline_placement(project, track.as_ref(), dest.start, dest.collision)
                 {
-                    files.append_to(
-                        &mut drag,
-                        project,
-                        Placement {
-                            start: dest.start,
-                            target,
-                            collision: dest.collision,
-                        },
-                    );
+                    drag.append_files(project, placement, &dest.preview);
                 }
             }
             (!drag.clips.is_empty()).then_some(drag)
