@@ -151,20 +151,21 @@ struct SoftwareRayQuery<let Flags : uint>
 
     [mutating] bool Proceed()
     {
-        while (true)
+        while (leaf_index < leaf_end || node_index < node_end)
         {
-            while (leaf_index < leaf_end)
+            if (leaf_index < leaf_end)
             {
                 uint index = leaf_index++;
                 if (triangle(index)) return true;
+                continue;
             }
-            if (node_index >= node_end) return false;
             SoftwareBvhNode node = bvh_nodes[node_index];
             if (!overlaps(node)) { node_index = node.range.z; continue; }
             ++node_index;
             leaf_index = node.range.x;
             leaf_end = leaf_index + node.range.y;
         }
+        return false;
     }
 
     uint CandidateType() { return CANDIDATE_NON_OPAQUE_TRIANGLE; }
