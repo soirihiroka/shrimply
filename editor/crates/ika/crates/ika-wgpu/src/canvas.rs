@@ -2013,8 +2013,23 @@ impl Canvas {
     /// Read an RGBA frame with straight alpha.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn read_straight_rgba(&self, clear: Color) -> Result<Vec<u8>, String> {
-        crate::scene::copy_headless_frame(self.size, &self.recorded()?.items, gpu_color(clear))?
-            .into_straight_pixels()
+        self.read_straight_rgba_region(clear, Region::full(self.size))
+    }
+
+    /// Keep the full sampling domain for backdrop effects, copying only the requested pixels.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn read_straight_rgba_region(
+        &self,
+        clear: Color,
+        region: Region,
+    ) -> Result<Vec<u8>, String> {
+        crate::scene::headless::copy_headless_region(
+            self.size,
+            &self.recorded()?.items,
+            gpu_color(clear),
+            region,
+        )?
+        .into_straight_pixels()
     }
 
     fn recorded(&self) -> Result<std::cell::Ref<'_, Recording>, String> {
@@ -2218,7 +2233,8 @@ fn layer_region(size: [u32; 2], children: &[Item], effect: &LayerEffect) -> Opti
     region_for_size(size, bounds.inflate(padding.x, padding.y))
 }
 
-fn region_for_size(size: [u32; 2], bounds: Rect) -> Option<Region> {
+/// Clip device bounds to the frame and round outwards to whole pixels.
+pub fn region_for_size(size: [u32; 2], bounds: Rect) -> Option<Region> {
     let [width, height] = size.map(|side| side as f32);
     let bounds = bounds.intersection(&draw::rect([0., 0., width, height]))?;
     let min = bounds.min.to_array().map(|side| side.floor() as u32);

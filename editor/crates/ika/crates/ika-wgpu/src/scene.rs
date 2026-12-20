@@ -1046,13 +1046,32 @@ impl GpuRenderer {
         commands: &[impl DrawCommand],
         clear: wgpu::Color,
     ) -> Result<(RgbaReadback, Option<wgpu::SubmissionIndex>), String> {
+        self.copy_frame_region(size, commands, clear, Region::full(size))
+    }
+
+    fn copy_frame_region(
+        &mut self,
+        size: [u32; 2],
+        commands: &[impl DrawCommand],
+        clear: wgpu::Color,
+        region: Region,
+    ) -> Result<(RgbaReadback, Option<wgpu::SubmissionIndex>), String> {
+        if !region.fits(size) {
+            return Err("Readback region must be nonempty and inside the frame".into());
+        }
         if self.format != RGBA {
             return Err("RGBA readback requires an RGBA8 WebGPU renderer".into());
         }
         crate::check_dimensions(&self.device, size)?;
         let target = self.scratch_target(scratch::Kind::Readback, size, 0);
         let mut encoder = self.encode(Region::full(size), commands, &target.view, clear)?;
-        let readback = match RgbaReadback::copy(&self.device, &mut encoder, &target.texture) {
+        let readback = match RgbaReadback::copy_rect(
+            &self.device,
+            &mut encoder,
+            &target.texture,
+            region.origin,
+            region.size,
+        ) {
             Ok(readback) => readback,
             Err(error) => {
                 self.discard_encoded_resources();

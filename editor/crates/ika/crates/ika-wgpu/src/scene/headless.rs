@@ -1,6 +1,6 @@
 //! Shared headless scene renderer for native frame and shader readback.
 
-use super::{DrawCommand, GpuRenderer, RgbaReadback, Shader};
+use super::{DrawCommand, GpuRenderer, Region, RgbaReadback, Shader};
 use std::sync::{Mutex, MutexGuard, OnceLock};
 
 static SHARED_DEVICE: OnceLock<(wgpu::Device, wgpu::Queue)> = OnceLock::new();
@@ -27,8 +27,17 @@ pub fn copy_headless_frame(
     commands: &[impl DrawCommand],
     clear: wgpu::Color,
 ) -> Result<RgbaReadback, String> {
+    copy_headless_region(size, commands, clear, Region::full(size))
+}
+
+pub(crate) fn copy_headless_region(
+    size: [u32; 2],
+    commands: &[impl DrawCommand],
+    clear: wgpu::Color,
+    region: Region,
+) -> Result<RgbaReadback, String> {
     let mut renderer = headless_renderer()?;
-    let (readback, submission) = renderer.copy_frame(size, commands, clear)?;
+    let (readback, submission) = renderer.copy_frame_region(size, commands, clear, region)?;
     let device = renderer.device().clone();
     drop(renderer);
     readback.wait(&device, submission)?;

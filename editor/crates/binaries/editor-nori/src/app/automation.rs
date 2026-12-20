@@ -40,7 +40,7 @@ impl App {
         for waiter in std::mem::take(&mut self.waiters) {
             if rendered
                 && waiter.window == self.window().id()
-                && let Some(bounds) = self.selector_bounds(&waiter.selector)
+                && let Some(bounds) = self.selector_bounds(&waiter.selector, false)
             {
                 inspect::respond(
                     waiter.id,
@@ -241,19 +241,43 @@ impl App {
                 self.redraw(event_loop);
                 Ok(Value::Null)
             }
-            Request::Screenshot { path } => {
+            Request::Screenshot { path, crop } => {
                 let (canvas, clear) = self
                     .ui
                     .last_canvas
                     .as_ref()
                     .ok_or("No frame has been rendered")?;
-                let rgba = canvas.read_straight_rgba(*clear)?;
-                let [width, height] = canvas.size();
+                let region = if let Some(crop) = crop {
+                    let bounds = match crop {
+                        Target::Selector(selector) => self
+                            .selector_bounds(&selector, true)
+                            .ok_or_else(|| format!("No Nori node with selector {selector:?}"))?,
+                        Target::Coordinates([x, y, w, h]) => Rect::from_xywh(x, y, w, h),
+                    };
+                    let origin = self.window_host().content_origin();
+                    let scale = self.window().scale_factor() as f32;
+                    let min = (bounds.min + origin) * scale;
+                    let max = (bounds.max + origin) * scale;
+                    if !min.is_finite() || !max.is_finite() || !min.cmplt(max).all() {
+                        return Err(
+                            "Screenshot crop must have finite bounds and positive size".into()
+                        );
+                    }
+                    ika::gpu::canvas::region_for_size(
+                        canvas.size(),
+                        nori_ui::canvas::ika_rect(Rect { min, max }),
+                    )
+                    .ok_or("Screenshot crop is outside the frame")?
+                } else {
+                    ika::gpu::scene::Region::full(canvas.size())
+                };
+                let rgba = canvas.read_straight_rgba_region(*clear, region)?;
+                let [width, height] = region.size;
                 let image = shrimply_preview_render_core::capture::RgbaFrame::from_dimensions(
                     width, height, rgba,
                 )?;
                 std::fs::write(&path, image.png()?).map_err(|error| error.to_string())?;
-                Ok(json!({"path": path, "width": width, "height": height}))
+                Ok(json!({"path": path, "width": width, "height": height, "origin": region.origin}))
             }
             Request::Close => {
                 self.close(event_loop)?;
@@ -264,9 +288,9 @@ impl App {
 
     fn target(&self, target: Target) -> Result<Vec2, String> {
         let position = match target {
-            Target::Point(point) => Vec2::from_array(point),
+            Target::Coordinates(point) => Vec2::from_array(point),
             Target::Selector(selector) => self
-                .selector_bounds(&selector)
+                .selector_bounds(&selector, false)
                 .ok_or_else(|| format!("No enabled Nori node with selector {selector:?}"))?
                 .center(),
         };
@@ -284,19 +308,22 @@ impl App {
         Ok(position)
     }
 
-    fn selector_bounds(&self, selector: &str) -> Option<Rect> {
+    fn selector_bounds(&self, selector: &str, include_inactive: bool) -> Option<Rect> {
         self.ui
             .controls
             .targets()
             .iter()
             .find_map(|target| {
-                (!target.disabled && self.selector(target.action) == selector)
+                ((include_inactive || !target.disabled) && self.selector(target.action) == selector)
                     .then_some(target.bounds)
             })
             .or_else(|| {
                 self.ui.nodes.iter().find_map(|(id, _, bounds)| {
-                    (*id == selector && (self.ui.dialog.is_none() || id.starts_with("dialog.")))
-                        .then_some(*bounds)
+                    (*id == selector
+                        && (include_inactive
+                            || self.ui.dialog.is_none()
+                            || id.starts_with("dialog.")))
+                    .then_some(*bounds)
                 })
             })
     }

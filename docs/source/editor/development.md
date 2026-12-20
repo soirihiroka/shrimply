@@ -65,12 +65,23 @@ an editor window) and send newline-delimited JSON commands on stdin (`wait_for`,
 `close`); responses arrive on stdout matched by `id`:
 
 ```json
-{"id":0,"method":"wait_for","selector":"button.project-menu","timeout_ms":15000}
+{"id":0,"method":"wait_for","selector":"preview","timeout_ms":15000}
 {"id":1,"method":"snapshot"}
-{"id":2,"method":"click","target":"button.project-menu"}
-{"id":3,"method":"screenshot","path":"/tmp/nori-editor.png"}
-{"id":4,"method":"close"}
+{"id":2,"method":"screenshot","path":"/tmp/nori-editor.png"}
+{"id":3,"method":"screenshot","crop":"preview","path":"/tmp/nori-preview.png"}
+{"id":4,"method":"screenshot","crop":[16,48,280,120],"path":"/tmp/nori-detail.png"}
+{"id":5,"method":"click","target":"button.project-menu"}
+{"id":6,"method":"close"}
 ```
+
+Wait for the `wait_for` reply before issuing commands that depend on the editor
+being ready. Omit `crop` to capture the whole frame. To capture part of it,
+use a node ID from `snapshot` (such as `preview`, `inspector` or `timeline`) or
+its `[x, y, width, height]` bounds in logical window coordinates. Ika captures
+the composited pixels, including any overlapping UI. Nori accounts for the
+window inset and display scale, rounds outward to whole pixels, and clips to
+the frame. The reply includes the physical pixel `origin`, `width` and `height`.
+An empty or fully offscreen crop returns an error without writing a file.
 
 | Environment variable | Example | Effect |
 | --- | --- | --- |
