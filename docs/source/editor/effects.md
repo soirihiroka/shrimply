@@ -72,8 +72,6 @@ or audio stack you want to pre-render:
 | Raster: stylize & warp | Kuwahara, Mosaic, Halftone, CRT, Noise, Chromatic aberration, Edge detection, Emboss, Erode, Fisheye, Twirl, Bulge, Wave, Mirror, Kaleidoscope, Displacement map, Turbulent displacement, Glitch |
 | Audio | Cache, Gain, Pan, Pitch, Denoise (RNNoise / DeepFilterNet), 3-band EQ, Filter, Noise gate, Stereo width, Tremolo, Bitcrusher, Chorus, Compressor, Limiter, Reverb, Close up, Phone mic, Echo, Distortion, [Voice Change](integrations/local-ai.md#speech-and-voice) |
 
-## Lens and color controls
-
 For a speed zoom with colored edges, add **Zoom blur** and raise **Color split**.
 Move **Center** to the point that should stay sharp. To add reflections from a
 light source, position **Lens flare** over it. **Anamorphic streaks** and
@@ -92,10 +90,9 @@ vertical displacement. Mid-gray and transparent areas leave the image in
 place. **Phase** rotates the displacement direction. Clear the source to
 return to the procedural map.
 
-## Effects that use earlier frames
-
-These modifiers sample the clip after the effects above them. At the start
-of a clip they use only the available frames.
+Three modifiers use earlier frames from the same clip, including the effects
+above them in the stack. At the start of a clip they use only the available
+frames.
 
 - **Echo** blends earlier copies of the clip. Set **Frame spacing** for the
   distance between copies and **Decay** for how quickly the trail fades.
