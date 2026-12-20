@@ -3,7 +3,15 @@ use crate::import_queue::Placement;
 #[cfg(target_arch = "wasm32")]
 use shrimply_editing_api::bin_drag::BinFiles;
 
+pub(crate) struct ImportDrag {
+    pub point: Vec2,
+    pub clips: Vec<(import::ImportPreview, drawing::decoration::Icon)>,
+    pub virtual_tracks: Vec<(TrackKind, usize)>,
+}
+
+#[derive(Clone, Copy)]
 pub(super) struct PreviewSpec {
+    pub icon: drawing::decoration::Icon,
     pub duration: Time,
     pub video_streams: usize,
     pub audio_streams: usize,
@@ -12,6 +20,7 @@ pub(super) struct PreviewSpec {
 impl PreviewSpec {
     pub(super) fn from_info(info: &import::MediaInfo) -> Self {
         Self {
+            icon: drawing::video_item_icon(&import::video_content_for_import(info)),
             duration: info.duration,
             video_streams: info.video_streams,
             audio_streams: info.audio_streams,
@@ -74,31 +83,55 @@ impl Scene {
         #[cfg(not(target_arch = "wasm32"))]
         {
             self.external.drop_preview = None;
+            self.external.file_hover = None;
         }
         self.hide_drop_preview();
     }
 
     pub fn hide_drop_preview(&mut self) {
         if self.import_preview.take().is_some() {
+            self.drags.move_preview = Default::default();
             self.media_refresh.redraw.set(true);
         }
     }
 
-    pub(super) fn set_import_preview(&mut self, placement: Placement, spec: PreviewSpec) -> bool {
-        if spec.video_streams == 0 && spec.audio_streams == 0 {
-            self.hide_drop_preview();
-            return false;
+    pub(super) fn set_import_preview(
+        &mut self,
+        point: Vec2,
+        placement: Placement,
+        specs: impl IntoIterator<Item = PreviewSpec>,
+    ) -> bool {
+        let mut start = placement.start;
+        let mut clips = Vec::new();
+        let mut virtual_tracks = Vec::new();
+        for spec in specs {
+            if spec.video_streams == 0 && spec.audio_streams == 0 {
+                self.hide_drop_preview();
+                return false;
+            }
+            let preview = import::preview(
+                &self.project.borrow(),
+                spec.duration,
+                spec.video_streams,
+                spec.audio_streams,
+                start,
+                placement.target,
+                placement.collision,
+            );
+            for &track in &preview.virtual_tracks {
+                if !virtual_tracks.contains(&track) {
+                    virtual_tracks.push(track);
+                }
+            }
+            start = preview.end;
+            clips.push((preview, spec.icon));
         }
         self.media_refresh.redraw.set(true);
-        self.import_preview = Some(import::preview(
-            &self.project.borrow(),
-            spec.duration,
-            spec.video_streams,
-            spec.audio_streams,
-            placement.start,
-            placement.target,
-            placement.collision,
-        ));
+        self.import_preview = Some(ImportDrag {
+            point,
+            clips,
+            virtual_tracks,
+        });
         true
     }
 
@@ -129,19 +162,21 @@ impl Scene {
         let first = files.first();
         if self.project.borrow().text_files.get(first).is_some() {
             return self.set_import_preview(
+                point,
                 placement,
-                PreviewSpec {
+                [PreviewSpec {
+                    icon: drawing::decoration::Icon("code-symbolic"),
                     duration: self.default_visual_duration(),
                     video_streams: 1,
                     audio_streams: 0,
-                },
+                }],
             );
         }
         let Some(info) = self.bin_info(first) else {
             return false;
         };
         !info.caption_cues.is_empty()
-            || self.set_import_preview(placement, PreviewSpec::from_info(&info))
+            || self.set_import_preview(point, placement, [PreviewSpec::from_info(&info)])
     }
 
     #[cfg(target_arch = "wasm32")]

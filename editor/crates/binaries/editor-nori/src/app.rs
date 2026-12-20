@@ -229,7 +229,7 @@ pub enum Screen {
 
 pub enum Event {
     #[cfg(target_os = "linux")]
-    WaylandDrop(nori_sys::clipboard::FileDrop),
+    WaylandDrag(nori_sys::clipboard::FileDrag),
     #[cfg(target_arch = "wasm32")]
     BrowserIme(winit::event::Ime),
     #[cfg(not(target_arch = "wasm32"))]
@@ -904,6 +904,8 @@ pub(crate) struct WindowState {
     pub(crate) dropdown: Option<dropdown::Popup>,
     pub(crate) restore_dropdown_focus: Option<Action>,
     pub(crate) drag: drag::InspectorDrag,
+    #[cfg(not(target_arch = "wasm32"))]
+    file_drag: clipboard::FileDrag,
     touch_scroll: nori::input::scroll::TouchScroll,
     trackpad: Option<nori_ui::scale::ScrollGesture<Action>>,
     cursor_hidden: bool,
@@ -1740,7 +1742,15 @@ impl App {
         }
         let recording_time = frame_start.elapsed().saturating_sub(acquire_time);
         let native = self.window_host().surface_handle();
-        let notify = || native.pre_present_notify();
+        let notify = || {
+            // During a Wayland drag a compositor may defer frame callbacks until
+            // the next motion. Let metadata and snap animations repaint while held.
+            #[cfg(target_os = "linux")]
+            if self.ui.file_drag.seat.is_some() {
+                return;
+            }
+            native.pre_present_notify();
+        };
         let presented = if let Some(presenter) = &mut self.ui.presenter {
             presenter.present_with(&mut gpu.renderer, &canvas, clear, notify)
         } else {
@@ -2198,6 +2208,10 @@ impl App {
         {
             redraw |= self.drag_inspector(point, false);
         }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            redraw |= self.poll_file_hover();
+        }
         redraw |= self.poll_graph();
         redraw |= self.poll_export();
         redraw |= self.poll_caption();
@@ -2265,6 +2279,7 @@ impl App {
                     false
                 };
                 let mut active = app.advance_scroll();
+                active |= app.poll_file_hover();
                 active |= app.poll_text_touch();
                 active |= app.repeat_step(event_loop)
                     || revision
@@ -2565,16 +2580,9 @@ impl ApplicationHandler<Event> for App {
                 return;
             }
             #[cfg(target_os = "linux")]
-            Event::WaylandDrop(drop) => {
-                if let Some(position) = drop.position(self.window()) {
-                    let point = Vec2::from_array(position) - self.window_host().content_origin();
-                    let result = self.file_receiver(Some(point)).map(|receive| {
-                        if let Some(receive) = receive {
-                            self.submit_clipboard(clipboard::Request::FileDrop(drop, receive));
-                        }
-                    });
-                    self.report_err(result);
-                }
+            Event::WaylandDrag(drag) => {
+                let result = self.wayland_drag(drag);
+                self.report_err(result);
             }
             Event::FlushSignals => {
                 self.reactive.flush();
@@ -2870,6 +2878,7 @@ impl App {
                     | WindowEvent::MouseWheel { .. }
                     | WindowEvent::PinchGesture { .. }
                     | WindowEvent::Ime(_)
+                    | WindowEvent::HoveredFile(_)
                     | WindowEvent::DroppedFile(_)
             )
         {
@@ -2991,14 +3000,18 @@ impl App {
                 }
             }
             #[cfg(not(target_arch = "wasm32"))]
-            WindowEvent::DroppedFile(path) => {
-                let result = self
-                    .file_receiver(self.ui.pointer.position)
-                    .and_then(|receive| {
-                        receive.map_or(Ok(()), |receive| receive(self, vec![path]))
-                    });
-                self.report_err(result);
+            WindowEvent::FileDragMoved(position) => {
+                let point = self.window_host().content_position(position);
+                self.move_file_hover(point);
             }
+            #[cfg(not(target_arch = "wasm32"))]
+            WindowEvent::HoveredFile(path) => self.ui.file_drag.hovered.push(path),
+            #[cfg(not(target_arch = "wasm32"))]
+            WindowEvent::HoveredFileCancelled => {
+                self.clear_file_hover();
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            WindowEvent::DroppedFile(path) => self.ui.file_drag.dropped.push(path),
             WindowEvent::Focused(false) => {
                 #[cfg(not(target_arch = "wasm32"))]
                 let popup_focused = self.gpu.as_ref().is_some_and(Gpu::popup_has_focus);

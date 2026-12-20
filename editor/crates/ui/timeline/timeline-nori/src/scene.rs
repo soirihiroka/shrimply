@@ -25,6 +25,7 @@ mod input;
 mod keyboard;
 pub use keyboard::{TimelineCommand, TrackDeletion};
 mod placement;
+pub(crate) use placement::ImportDrag;
 pub mod pointer;
 mod scrolling;
 mod sequences;
@@ -119,6 +120,7 @@ pub struct Requests {
 #[derive(Default)]
 pub(crate) struct ExternalContentState {
     drop_preview: Option<drop_preview::DropPreview>,
+    file_hover: Option<drop_preview::FileHover>,
     pub(crate) imports: crate::import_queue::ImportQueue,
 }
 
@@ -209,7 +211,7 @@ pub struct Scene {
     pub property_clipboard: shrimply_property_transfer::SharedClipboard,
     #[cfg(target_arch = "wasm32")]
     pub media_info: HashMap<std::path::PathBuf, Arc<import::MediaInfo>>,
-    import_preview: Option<import::ImportPreview>,
+    import_preview: Option<ImportDrag>,
     scratch: nori_ui::frame::FrameArena,
     waveform_demand: RefCell<hashbrown::HashSet<uuid::Uuid>>,
     #[cfg(not(target_arch = "wasm32"))]

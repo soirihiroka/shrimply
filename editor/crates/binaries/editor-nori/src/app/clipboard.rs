@@ -41,7 +41,7 @@ pub(super) type FileReceiver = Box<dyn FnOnce(&mut App, Vec<PathBuf>) -> Result<
 
 pub(super) enum Request {
     #[cfg(target_os = "linux")]
-    FileDrop(nori_sys::clipboard::FileDrop, FileReceiver),
+    FileDrop(nori_sys::clipboard::FileDrop, PendingFiles, FileReceiver),
     ReadText(TextReceiver),
     Cut(String, Completion),
     Write(CopyText),
@@ -63,16 +63,17 @@ impl Request {
         match self {
             Self::Write(source) => source.copy().await?,
             #[cfg(target_os = "linux")]
-            Self::FileDrop(drop, apply) => {
-                let paths = nori_signals::run_blocking(move || {
-                    let paths = timeline::external_content::uri_paths(&drop.read()?);
-                    if paths.is_empty() {
-                        return Err("Drop contains no local files".to_owned());
+            Self::FileDrop(mut drop, pending, apply) => {
+                // Some sources only provide data after release.
+                let files = match pending.recv().await {
+                    Ok(Ok(files)) => files,
+                    _ => {
+                        let reader = drop.reader();
+                        nori_signals::run_blocking(move || read_files(reader)).await?
                     }
-                    Ok(paths)
-                })
-                .await?;
-                done(Box::new(move |app| apply(app, paths)));
+                };
+                drop.finish();
+                done(Box::new(move |app| apply(app, files.paths)));
             }
             Self::ReadText(apply) => {
                 #[cfg(not(target_arch = "wasm32"))]
@@ -135,6 +136,166 @@ fn read() -> Result<timeline::external_content::ClipboardContent, String> {
         Content::FileUrls(text) => ClipboardContent::text(text, true),
         Content::Text(text) => ClipboardContent::text(text, false),
         Content::Image(bytes) => ClipboardContent::image(&bytes),
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+type PendingFiles = async_channel::Receiver<Result<OfferedFiles, String>>;
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) struct OfferedFiles {
+    paths: Vec<PathBuf>,
+    kinds: Option<Vec<timeline::import::FileKind>>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Default)]
+pub(super) struct FileDrag {
+    // Winit sends one event per file. Keep the order and place the batch once.
+    pub hovered: Vec<PathBuf>,
+    pub dropped: Vec<PathBuf>,
+    point: Option<Vec2>,
+    pending: Option<PendingFiles>,
+    files: Option<OfferedFiles>,
+    #[cfg(target_os = "linux")]
+    pub seat: Option<u32>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn offered_files(paths: Vec<PathBuf>) -> Result<OfferedFiles, String> {
+    if paths.is_empty() {
+        return Err("Drop contains no local files".into());
+    }
+    let kinds = timeline::external_content::validate_dropped_files(&paths).ok();
+    Ok(OfferedFiles { paths, kinds })
+}
+
+#[cfg(target_os = "linux")]
+fn read_files(reader: nori_sys::clipboard::FileReader) -> Result<OfferedFiles, String> {
+    offered_files(timeline::external_content::uri_paths(&reader.read()?))
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl App {
+    fn start_file_hover(
+        &mut self,
+        read: impl FnOnce() -> Result<OfferedFiles, String> + Send + 'static,
+    ) {
+        let (send, pending) = async_channel::bounded(1);
+        let proxy = self.proxy.clone();
+        shrimply_rpc::spawn_blocking(move || {
+            if send.try_send(read()).is_ok() {
+                let _ = proxy.send_event(Event::Wake);
+            }
+        });
+        self.ui.file_drag.pending = Some(pending);
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(super) fn wayland_drag(
+        &mut self,
+        drag: nori_sys::clipboard::FileDrag,
+    ) -> Result<(), String> {
+        use nori_sys::clipboard::DragPhase;
+        let Some(position) = drag.position(self.window()) else {
+            return Ok(());
+        };
+        let point = Vec2::from_array(position) - self.window_host().content_origin();
+        match drag.phase {
+            DragPhase::Enter(reader) => {
+                self.clear_file_hover();
+                self.ui.file_drag.seat = Some(drag.seat);
+                self.ui.file_drag.point = Some(point);
+                self.start_file_hover(move || read_files(reader));
+            }
+            _ if self.ui.file_drag.seat != Some(drag.seat) => {}
+            DragPhase::Motion => self.move_file_hover(point),
+            DragPhase::Leave => {
+                self.clear_file_hover();
+            }
+            DragPhase::Drop(drop) => {
+                let transfer = self.take_file_drop(Some(point))?;
+                if let Some((drag, apply)) = transfer {
+                    if let Some(files) = drag.files {
+                        drop.finish();
+                        apply(self, files.paths)?;
+                    } else if let Some(pending) = drag.pending {
+                        self.submit_clipboard(Request::FileDrop(drop, pending, apply));
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn take_file_drop(
+        &mut self,
+        point: Option<Vec2>,
+    ) -> Result<Option<(FileDrag, FileReceiver)>, String> {
+        let apply = self.file_receiver(point);
+        let drag = self.clear_file_hover();
+        Ok(apply?.map(|apply| (drag, apply)))
+    }
+
+    pub(super) fn clear_file_hover(&mut self) -> FileDrag {
+        if let Screen::Editor(editor) = &mut self.screen {
+            editor.timeline.clear_drop_preview();
+        }
+        std::mem::take(&mut self.ui.file_drag)
+    }
+
+    pub(super) fn poll_file_hover(&mut self) -> bool {
+        if !self.ui.file_drag.dropped.is_empty() {
+            let point = self.ui.file_drag.point.or(self.ui.pointer.position);
+            let result = self.take_file_drop(point).and_then(|transfer| {
+                transfer.map_or(Ok(()), |(drag, apply)| apply(self, drag.dropped))
+            });
+            self.report_err(result);
+            return true;
+        }
+        if !self.ui.file_drag.hovered.is_empty() {
+            let paths = std::mem::take(&mut self.ui.file_drag.hovered);
+            let point = self.ui.file_drag.point.or(self.ui.pointer.position);
+            self.clear_file_hover();
+            self.ui.file_drag.point = point;
+            self.start_file_hover(move || offered_files(paths));
+        }
+        let drag = &mut self.ui.file_drag;
+        if let Some(pending) = &drag.pending
+            && let Ok(Ok(files)) = pending.try_recv()
+        {
+            drag.pending = None;
+            drag.files = Some(files);
+            if let Some(point) = drag.point {
+                self.move_file_hover(point);
+            }
+            return true;
+        }
+        false
+    }
+
+    pub(super) fn move_file_hover(&mut self, point: Vec2) {
+        self.ui.file_drag.point = Some(point);
+        let Some(OfferedFiles {
+            paths,
+            kinds: Some(kinds),
+        }) = &self.ui.file_drag.files
+        else {
+            return;
+        };
+        let tracks = self.layout().and_then(|layout| layout.tracks);
+        let Screen::Editor(editor) = &mut self.screen else {
+            return;
+        };
+        if self.ui.no_overlay()
+            && let Some(tracks) = tracks.filter(|tracks| tracks.contains(point))
+        {
+            editor
+                .timeline
+                .update_external_file_preview(paths, kinds, point - tracks.min);
+        } else {
+            editor.timeline.hide_drop_preview();
+        }
     }
 }
 

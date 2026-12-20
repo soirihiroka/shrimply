@@ -51,20 +51,20 @@ pub fn classify_external_text(text: String) -> ExternalText {
         .map_or(ExternalText::Text(text), ExternalText::ImageUrl)
 }
 
-pub(super) fn validate_dropped_files(paths: &[PathBuf]) -> Result<(), String> {
+pub fn validate_dropped_files(paths: &[PathBuf]) -> Result<Vec<import::FileKind>, String> {
     if paths.is_empty() {
         return Err("drop contains no files".into());
     }
-    for path in paths {
-        match crate::import::file_kind(path) {
-            None => return Err(format!("{} has an unsupported file type", path.display())),
-            Some(crate::import::FileKind::Vtt) => {
-                return Err("VTT files must be imported through a caption track".into());
+    paths
+        .iter()
+        .map(|path| match import::file_kind(path) {
+            None => Err(format!("{} has an unsupported file type", path.display())),
+            Some(import::FileKind::Vtt) => {
+                Err("VTT files must be imported through a caption track".into())
             }
-            Some(_) => {}
-        }
-    }
-    Ok(())
+            Some(kind) => Ok(kind),
+        })
+        .collect()
 }
 
 /// URI lists can contain comments and GNOME's copy/cut operation header.
@@ -232,10 +232,10 @@ impl crate::scene::Scene {
         let placement = self
             .external_drop_placement(point)
             .ok_or("files cannot be inserted at this timeline position")?;
-        Ok(crate::import_queue::destination(
-            &self.project.borrow(),
-            placement,
-        ))
+        let mut destination = crate::import_queue::destination(&self.project.borrow(), placement);
+        // Keep active requests alive until the import queue can join them after path validation.
+        destination.preview_inspections = self.pending_file_inspections();
+        Ok(destination)
     }
 
     fn enqueue_files(
@@ -258,7 +258,7 @@ impl crate::scene::Scene {
 
     /// Finish accepted file drops even while the timeline surface is detached.
     pub fn poll_external_content(&mut self) -> bool {
-        let mut changed = false;
+        let mut changed = self.poll_file_preview();
         while let Some(completion) = {
             let mut project = self.project.borrow_mut();
             self.external.imports.poll(&mut project, self.wake.as_ref())

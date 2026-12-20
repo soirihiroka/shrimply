@@ -15,6 +15,8 @@ pub struct Placement {
 
 /// Stable track address and exact snapped time captured when an external drop occurs.
 pub struct Destination {
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) preview_inspections: Vec<Inspection>,
     target: Target,
     start: Time,
     collision: DragCollisionMode,
@@ -30,6 +32,8 @@ pub fn destination(project: &Project, placement: Placement) -> Destination {
         }
     };
     Destination {
+        #[cfg(not(target_arch = "wasm32"))]
+        preview_inspections: Vec::new(),
         target: Target::Timeline(track),
         start: placement.start,
         collision: placement.collision,
@@ -254,7 +258,7 @@ mod desktop {
         pub needs_remux: bool,
     }
 
-    type Inspection = Arc<ProcessTask<Arc<import::MediaInfo>>>;
+    pub(crate) type Inspection = Arc<ProcessTask<Arc<import::MediaInfo>>>;
     type EbiBundle = (
         imports::PreparedEdit,
         ProjectChanges,
@@ -285,7 +289,7 @@ mod desktop {
     }
 
     pub(crate) struct InspectedFile {
-        info: Arc<import::MediaInfo>,
+        pub(crate) info: Arc<import::MediaInfo>,
         project_stamp: Option<imports::BinFileStamp>,
         sync_source: Option<(PathBuf, Option<PathBuf>)>,
     }
@@ -351,13 +355,6 @@ mod desktop {
                 return true;
             }
             false
-        }
-
-        pub(crate) fn info(&self) -> Option<&import::MediaInfo> {
-            match self {
-                Self::Ready(Ok(files)) => files.first().map(|file| file.info.as_ref()),
-                _ => None,
-            }
         }
     }
 
@@ -646,6 +643,7 @@ mod desktop {
                 }
             }
             let dest = Destination {
+                preview_inspections: Vec::new(),
                 target: Target::Tracks(tracks),
                 start,
                 collision: DragCollisionMode::NewTrack,

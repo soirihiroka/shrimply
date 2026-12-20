@@ -12,6 +12,7 @@ mod tracks;
 pub use crate::math::{item_rect, row_screen_y, row_y};
 use decoration::{Icon, draw_collaborator_selection, draw_framed_rect, draw_icon};
 pub(crate) use decoration::{draw_label, draw_playhead};
+pub(crate) use items::video_item_icon;
 pub(crate) use previews::MovePreview;
 use previews::*;
 use tracks::{TrackDrawInput, draw_tracks};
@@ -33,7 +34,7 @@ pub(crate) struct TimelineInput<'a, 'b> {
     pub(crate) drags: &'a mut crate::scene::ActiveDrags,
     pub drag_pointer: Option<Vec2>,
     pub focused_transition: Option<(crate::project::ItemAddress, TransitionSide)>,
-    pub import_preview: Option<&'a import::ImportPreview>,
+    pub import_preview: Option<&'a scene::ImportDrag>,
     pub live_recording: Option<&'a LiveRecordingDraw>,
     pub view: TimelineViewState,
     pub width: f64,
@@ -133,21 +134,15 @@ pub(crate) fn draw_timeline(input: TimelineInput<'_, '_>) -> bool {
         if let Some(selection) = view.selection {
             draw_selection(&draw, selection, content_height);
         }
-        if let Some(preview) = input.import_preview {
-            draw_import_preview(&draw, preview);
-        }
         if !layout.virtual_tracks.is_empty() {
             draw_virtual_track_ghosts(&draw, content_height);
         }
         let dragged_group = drags.dragged_group.as_ref().filter(|_| view.drag_moved);
         if let Some(group) = dragged_group {
             drags.move_preview.update_pointer(input.drag_pointer);
-            draw_dragged_group(
-                &draw,
-                group,
-                &mut drags.move_preview,
-                input.tools.snap_radius_px.is_some(),
-            );
+            draw_dragged_group(&draw, group, &mut drags.move_preview);
+        } else if let Some(preview) = input.import_preview {
+            draw_import_preview(&draw, preview, &mut drags.move_preview);
         }
         if let Some(resize) = drags.resize_drag.as_ref() {
             draw_resize_drag(&draw, resize);
