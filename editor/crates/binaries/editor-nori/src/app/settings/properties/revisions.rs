@@ -116,13 +116,11 @@ impl History {
     ) -> Row {
         let b = &self.branches[i];
         let mut label = format!("{}   ·   r{}", self.title(b), b.head);
-        if let Some(fork) = b.fork
-            && !b.name.starts_with(&format!("Fork of r{fork}"))
-        {
-            label.push_str(&format!(
-                "   ·   {}",
-                text_args("Fork of r%{revision}", &[("revision", fork.to_string())])
-            ));
+        if let Some(fork) = b.fork {
+            let origin = text_args("Fork of r%{revision}", &[("revision", fork.to_string())]);
+            if b.name != origin && !b.name.starts_with(&format!("{origin} (")) {
+                label.push_str(&format!("   ·   {origin}"));
+            }
         }
         tree_row(
             choices,
@@ -432,6 +430,26 @@ impl History {
 }
 
 impl Dialog {
+    fn remount_history(&mut self, controls: &mut Controls<Action>) {
+        // Inserting inline actions or loading more edits can move a focused row.
+        let focused = match controls.focused() {
+            Some(Action::Choice(i)) => self.choices.get(i).and_then(|c| match c.action {
+                Command::History(op) => Some(op),
+                _ => None,
+            }),
+            _ => None,
+        };
+        self.mount_properties();
+        if let Some(op) = focused {
+            controls.focus(
+                self.choices
+                    .iter()
+                    .position(|c| matches!(c.action, Command::History(next) if next == op))
+                    .map(Action::Choice),
+            );
+        }
+    }
+
     fn history(&mut self) -> Option<&mut History> {
         let panel = self.panel.as_mut()?;
         if panel.category != Page::Properties("history") {
@@ -495,8 +513,7 @@ impl App {
                 None
             }
             Op::More => h.groups.next_before.map(Job::More),
-            Op::Expand(id) if h.expanded.contains_key(&id) => {
-                let page = h.expanded.remove(&id).unwrap();
+            Op::Expand(id) if let Some(page) = h.expanded.remove(&id) => {
                 if page
                     .revisions
                     .iter()
@@ -577,7 +594,7 @@ impl App {
             dialog.scroll.offset = 0.;
         }
         if !matches!(op, Op::Save) {
-            dialog.mount_properties();
+            dialog.remount_history(&mut self.ui.controls);
         }
         Ok(())
     }
@@ -631,7 +648,7 @@ impl App {
                 }
             }
         }
-        dialog.mount_properties();
+        dialog.remount_history(&mut self.ui.controls);
         true
     }
 }

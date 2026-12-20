@@ -10,7 +10,7 @@ pub fn revision_title(revision: u64) -> String {
     )
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Action {
     Refresh,
     Branches,

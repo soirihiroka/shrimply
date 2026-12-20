@@ -1038,6 +1038,15 @@ fn draw_sheet_page(
         height += group_height;
     }
     scroll.set_extent(height, viewport.height());
+    if history
+        && remeasure
+        && let Some(Action::Choice(i)) = ui.controls.focused()
+        && i >= panel.pages.len()
+        && let Some(target) = focus_order.iter().find(|t| t.action == Action::Choice(i))
+        && let Some(range) = &target.range
+    {
+        scroll.reveal(range.clone());
+    }
     let scroll_offset = super::scroll_offset(ui, scroll);
     let list = Rect::from_min_size(
         viewport.min + vec2(0.0, page_padding - scroll_offset),
@@ -1132,7 +1141,8 @@ fn draw_sheet_page(
                 let layer = group.layer.get_or_insert_with(|| mount.layer());
                 let props = (appearance, draft);
                 // Editable rows need window coordinates for selection and IME placement.
-                if draft.is_some() {
+                // Crop tall trees to the viewport instead of allocating a tile for every edit.
+                if draft.is_some() || ink.height() > viewport.height() {
                     layer.draw(ui, ink, &props, |ui, ink| paint(ui, ink.outset(inset)));
                 } else {
                     layer.draw_local(ui, ink, &props, |ui, ink| paint(ui, ink.outset(inset)));
