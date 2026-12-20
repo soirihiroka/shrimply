@@ -18,7 +18,7 @@ use shrimply_project_protocol::{
 pub use shrimply_timeline_edit::edit::CollisionBehavior;
 use uuid::Uuid;
 
-const EDITING_PROTOCOL: u32 = 2;
+const EDITING_PROTOCOL: u32 = 3;
 pub type MediaRewrites = BTreeMap<PathBuf, PathBuf>;
 
 fn empty_arguments() -> Value {
@@ -205,6 +205,8 @@ def_structs! { [derive(Clone, Debug, Serialize, Deserialize)];
     }
     SessionState {
         version: SessionVersion, project: Option<Project>, participants: Vec<Presence>,
+        #[serde(default)] shared_revision: Option<u64>,
+        #[serde(default)] branch_name: Option<String>,
         sync_error: Option<String>, server_connected: Option<bool>,
         #[serde(default, skip_serializing_if = "Option::is_none")] mesh: Option<SessionMesh>,
         #[serde(default, skip_serializing_if = "Option::is_none")] server_version: Option<ServerVersion>,

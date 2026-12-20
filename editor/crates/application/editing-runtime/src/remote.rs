@@ -68,7 +68,8 @@ pub(super) struct Session {
     pub(super) participants: Vec<Presence>,
     recording_requests: Vec<LiveRecordingRequest>,
     pub(super) mesh: SessionMesh,
-    revision: u64,
+    pub(super) revision: u64,
+    pub(super) branch_name: Option<String>,
     publishing: bool,
     pub(super) last_error: Option<String>,
     pub(super) server_version: Option<ServerVersion>,
@@ -87,7 +88,7 @@ struct SyncWorker {
 }
 
 struct SyncRequest {
-    base: Project,
+    base: Arc<Project>,
     revision: u64,
     presence: Vec<Presence>,
     recording_requests: Vec<LiveRecordingRequest>,
@@ -234,6 +235,7 @@ impl Session {
             recording_requests: Vec::new(),
             mesh: SessionMesh::default(),
             revision,
+            branch_name: None,
             publishing: false,
             last_error: None,
             server_version: None,
@@ -368,6 +370,7 @@ impl Session {
                     self.adopt(Arc::unwrap_or_clone(version.project))?;
                     self.revision = version.revision;
                 }
+                self.branch_name = update.branch_name;
                 self.participants = update
                     .participants
                     .into_iter()
@@ -416,7 +419,7 @@ impl Session {
             ));
         }
         match self.worker.channel.send.try_send(SyncRequest {
-            base: self.project.borrow().clone(),
+            base: document::committed_project().expect("active shared session"),
             revision: self.revision,
             presence: local,
             recording_requests: std::mem::take(&mut self.recording_requests),

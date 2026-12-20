@@ -315,6 +315,8 @@ fn start_session(
                     revision: document::history_revision(),
                 };
                 to_json(&SessionState {
+                    shared_revision: remote.as_ref().map(|r| r.revision),
+                    branch_name: remote.as_ref().and_then(|r| r.branch_name.clone()),
                     version,
                     project: (known_version != Some(version))
                         .then(|| presence_project.borrow().clone()),
@@ -776,8 +778,9 @@ async fn apply_attached_changes(
         return Err("project edit was canceled".into());
     }
     let original = content_revision(&before)?;
+    let receipt = |rewrites| to_json(&(rewrites, remote.map(|r| r.borrow().revision)));
     if original == content_revision(&candidate)? {
-        return Ok(json!({}));
+        return receipt(shrimply_editing_api::protocol::MediaRewrites::new());
     }
     let (candidate, rewrites) = commit_candidate(
         live,
@@ -791,7 +794,7 @@ async fn apply_attached_changes(
     )
     .await?;
     replace_live_project(live, player, selection, candidate, None);
-    to_json(&rewrites)
+    receipt(rewrites)
 }
 
 #[allow(clippy::too_many_arguments)]

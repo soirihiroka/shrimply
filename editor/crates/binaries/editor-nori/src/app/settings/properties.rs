@@ -315,7 +315,7 @@ impl Dialog {
         state.navigation = Properties::navigation(&next, &state.target, state.history.is_some());
         state.dirty = dirty;
         state.categories = next;
-        if changed {
+        if changed && panel.category != Page::Properties("history") {
             self.mount_properties();
         }
         if !self.search_query.is_empty() {
@@ -537,7 +537,12 @@ impl App {
             dialog.mount_creation();
             return true;
         }
-        if !dialog.properties().is_some_and(Properties::is_project) {
+        if dialog
+            .panel
+            .as_ref()
+            .is_some_and(|p| p.category == Page::Properties("history"))
+            || !dialog.properties().is_some_and(Properties::is_project)
+        {
             return false;
         }
         let Some(entry) = dialog
@@ -644,154 +649,6 @@ impl App {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-mod revisions {
-    use super::*;
-    pub(super) struct History {
-        workspace: history::SharedWorkspace,
-        entries: Vec<history::Revision>,
-        next: Option<u64>,
-        pending: Option<nori_signals::Task<Result<history::Page, String>>>,
-        error: Option<String>,
-        loaded: bool,
-    }
-
-    impl History {
-        pub(super) fn new(workspace: history::SharedWorkspace) -> Self {
-            Self {
-                workspace,
-                entries: Vec::new(),
-                next: None,
-                pending: None,
-                error: None,
-                loaded: false,
-            }
-        }
-
-        fn load(&mut self, runtime: &Runtime, proxy: winit::event_loop::EventLoopProxy<Event>) {
-            if self.pending.is_some() {
-                return;
-            }
-            self.error = None;
-            let workspace = self.workspace.clone();
-            let before = self.next;
-            self.pending = Some(runtime.task(
-                move || {
-                    let _ = proxy.send_event(Event::Wake);
-                },
-                move || history::page(&workspace, before, crate::editor::format_date),
-            ));
-        }
-
-        pub(super) fn mount(
-            &self,
-            choices: &mut Vec<Choice>,
-            groups: &mut Vec<Group>,
-            fields: &mut Vec<TextField>,
-        ) {
-            let mut append = |rows: Vec<Row>| groups.push(Group::rows(rows));
-            if !self.entries.is_empty() {
-                append(
-                    self.entries
-                        .iter()
-                        .map(|entry| Row::Action {
-                            choice: Choice::new(
-                                &entry.title,
-                                Command::History(Some(entry.revision)),
-                            )
-                            .selector(format!("revision.{}", entry.revision))
-                            .push_to(choices),
-                            subtitle: entry.subtitle.clone(),
-                            icon: "window-new-symbolic",
-                            tooltip: "Open read-only version",
-                        })
-                        .collect(),
-                );
-            }
-            let more = if let Some(error) = &self.error {
-                append(vec![Row::detail(
-                    fields,
-                    shrimply_i18n::text("History").into_owned(),
-                    error.clone(),
-                    None,
-                )]);
-                "Retry"
-            } else if self.pending.is_some() || !self.loaded {
-                append(vec![Row::Loading(
-                    shrimply_i18n::text("Loading history…").into_owned(),
-                )]);
-                return;
-            } else if self.entries.is_empty() {
-                append(vec![Row::Setting {
-                    title: shrimply_i18n::text("No project versions yet").into_owned(),
-                    subtitle: String::new(),
-                    controls: vec![],
-                }]);
-                return;
-            } else if self.next.is_some() {
-                "Load Older Versions"
-            } else {
-                return;
-            };
-            append(vec![Row::Footer(
-                Choice::new(shrimply_i18n::text(more), Command::History(None))
-                    .selector("history.more")
-                    .push_to(choices),
-            )]);
-        }
-    }
-
-    impl Dialog {
-        fn history(&mut self) -> Option<&mut History> {
-            let panel = self.panel.as_mut()?;
-            if panel.category != Page::Properties("history") {
-                return None;
-            }
-            panel.properties.as_mut()?.history.as_mut()
-        }
-    }
-
-    impl App {
-        pub(in crate::app) fn history_command(
-            &mut self,
-            event_loop: &ActiveEventLoop,
-            revision: Option<u64>,
-        ) -> Result<(), String> {
-            let dialog = self.ui.dialog.as_mut().ok_or("History closed")?;
-            let history = dialog.history().ok_or("History unavailable")?;
-            if let Some(revision) = revision {
-                let workspace = history.workspace.clone();
-                return self.open_revision(event_loop, workspace, revision);
-            }
-            history.load(&self.reactive, self.proxy.clone());
-            dialog.mount_properties();
-            Ok(())
-        }
-
-        pub(in crate::app) fn poll_history(&mut self) -> bool {
-            let Some(dialog) = self.ui.dialog.as_mut() else {
-                return false;
-            };
-            let Some(history) = dialog.history() else {
-                return false;
-            };
-            if !history.loaded && history.pending.is_none() {
-                history.load(&self.reactive, self.proxy.clone());
-            }
-            let Some(result) = take_task(&mut history.pending) else {
-                return false;
-            };
-            history.loaded = true;
-            match result {
-                Ok(page) => {
-                    history.next = page.next_before;
-                    history.entries.extend(page.revisions);
-                }
-                Err(error) => history.error = Some(error),
-            }
-            dialog.mount_properties();
-            true
-        }
-    }
-}
+mod revisions;
 #[cfg(not(target_arch = "wasm32"))]
 use revisions::History;

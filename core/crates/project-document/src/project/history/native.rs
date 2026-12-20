@@ -299,7 +299,7 @@ pub fn take_rejected_remote_edit() -> bool {
 }
 
 pub fn clear_remote_save_error() {
-    if is_remote() {
+    if is_remote() && attached_publication_conflict().is_none() {
         set_save_status(SaveStatus::Saved);
     }
 }
@@ -970,7 +970,7 @@ impl HistoryWorker {
                         .attachment
                         .as_ref()
                         .is_some_and(|attachment| lock(&attachment.conflict).take().is_some());
-                    if !had_conflict {
+                    if !had_conflict || self.attachment.as_ref().is_some_and(|a| a.remote) {
                         self.status.post(StatusEvent::Save(SaveStatus::Saved));
                     }
                     let _ = response_tx.send(Ok(()));
@@ -1091,6 +1091,11 @@ fn publish_attached(
                 .and_then(|()| storage::write_project(backup, project))
                 .map_err(|error| format!("Could not preserve the pending edit: {error}"))?;
             attachment.staged = Some(project.clone());
+        }
+        if attachment.remote && lock(&attachment.conflict).is_some() {
+            return Ok(PublishOutcome::Conflict(
+                "The previous conflict is unresolved".into(),
+            ));
         }
         match (attachment.publish)(&attachment.published, project, label, preserve) {
             Ok(()) => {

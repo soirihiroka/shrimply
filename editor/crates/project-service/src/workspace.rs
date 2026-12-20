@@ -489,7 +489,20 @@ impl SharedWorkspace {
                     if !rebase {
                         return Err("The project changed while syncing media. Retrying.".into());
                     }
-                    head = self.get(client)?;
+                    head = client
+                        .sync(
+                            self.link.target,
+                            &crate::SyncRequest {
+                                incremental: true,
+                                revision: head.revision,
+                                presence: None,
+                                participants: Vec::new(),
+                            },
+                            &head.project,
+                        )
+                        .map_err(text)?
+                        .version
+                        .ok_or("revision conflict: shared branch changed")?;
                 }
                 Err(error) => {
                     if let Ok(Some(receipt)) = client.receipt(self.link.target, operation) {

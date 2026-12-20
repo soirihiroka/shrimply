@@ -189,7 +189,11 @@ mod desktop {
                                         path: None,
                                         remote: Some(ProjectLink {
                                             server: source.url.clone(),
-                                            target: crate::ProjectTarget{project_id:entry.id,branch_id:entry.branch_id,fork:entry.fork},
+                                            target: crate::ProjectTarget {
+                                                project_id: entry.id,
+                                                branch_id: entry.branch_id,
+                                                fork: entry.fork,
+                                            },
                                         }),
                                         opened_at: entry.opened_at,
                                     })

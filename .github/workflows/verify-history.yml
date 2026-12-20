@@ -27,5 +27,6 @@ jobs:
           echo "$SHA256  $RUNNER_TEMP/verus.zip" | sha256sum --check
           unzip -q "$RUNNER_TEMP/verus.zip" -d "$RUNNER_TEMP"
           rustup toolchain install 1.100.1 --profile minimal
+          set -o pipefail
           make project-server-verify VERUS="$RUNNER_TEMP/verus-x86-linux/verus" | tee "$RUNNER_TEMP/proof.log"
-          grep -E '([4-9]|[1-9][0-9]+) verified, 0 errors' "$RUNNER_TEMP/proof.log"
+          grep -E '([5-9]|[1-9][0-9]+) verified, 0 errors' "$RUNNER_TEMP/proof.log"

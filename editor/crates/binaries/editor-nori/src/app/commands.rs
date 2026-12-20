@@ -1378,8 +1378,29 @@ impl App {
                     .ok_or("The media approval has expired")?;
                 let _ = request.response.send(request.review.approve(kind));
             }
-            Command::History(_)
-            | Command::Spin(..)
+            #[cfg(not(target_arch = "wasm32"))]
+            Command::History(_) => unreachable!("in-place history action"),
+            #[cfg(not(target_arch = "wasm32"))]
+            Command::PromptReloadBranch => {
+                self.ui.dialog = Some(Dialog::single("Discard your local edits?", "Reload Branch", Command::ReloadBranch)
+                    .warning().message("Reloading replaces your unsaved work with the current shared branch. This cannot be undone."));
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            Command::ReloadBranch => self.active_editor()?.session.reload_branch()?,
+            #[cfg(not(target_arch = "wasm32"))]
+            Command::SaveConflictBranch => {
+                let path = shrimply_project_document::project::active_project_path();
+                let local = self.active_editor()?.session.project.borrow().clone();
+                self.begin_file_op("Saving branch…", async move {
+                    Event::ConflictSaved(
+                        nori_signals::run_blocking(move || {
+                            shrimply_editing_runtime::attached::save_conflicted_branch(&path, local)
+                        })
+                        .await,
+                    )
+                });
+            }
+            Command::Spin(..)
             | Command::CreateProject
             | Command::Options(_)
             | Command::ProjectSetting(_)
@@ -1594,7 +1615,17 @@ impl App {
             }
             Command::EditProject(entry) => {
                 #[cfg(not(target_arch = "wasm32"))]
-                self.launch_editor(entry.destination()?);
+                if let Some(link) = &entry.remote {
+                    let link = link.clone();
+                    self.begin_file_op(
+                        "Opening project…",
+                        nori_signals::run_blocking(move || {
+                            Event::DefaultBranch(link.default_branch().map(|b| b.session_path()))
+                        }),
+                    );
+                } else {
+                    self.launch_editor(entry.destination()?);
+                }
                 #[cfg(target_arch = "wasm32")]
                 self.open_listed(&entry, false)?;
             }

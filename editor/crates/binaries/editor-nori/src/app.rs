@@ -251,7 +251,11 @@ pub enum Event {
     #[cfg(not(target_arch = "wasm32"))]
     ProjectCreated(Result<PathBuf, String>),
     #[cfg(not(target_arch = "wasm32"))]
+    DefaultBranch(Result<PathBuf, String>),
+    #[cfg(not(target_arch = "wasm32"))]
     CloseFlushed(Result<(), String>),
+    #[cfg(not(target_arch = "wasm32"))]
+    ConflictSaved(Result<PathBuf, String>),
     #[cfg(not(target_arch = "wasm32"))]
     SaveAsFinished(
         Result<
@@ -345,7 +349,14 @@ enum Command {
     RecoverMedia(media_recovery::Action),
     Timeline(ContextMenuAction),
     Add(TrackAddAction),
-    History(Option<u64>),
+    #[cfg(not(target_arch = "wasm32"))]
+    History(crate::cross_ui::history::Action),
+    #[cfg(not(target_arch = "wasm32"))]
+    SaveConflictBranch,
+    #[cfg(not(target_arch = "wasm32"))]
+    PromptReloadBranch,
+    #[cfg(not(target_arch = "wasm32"))]
+    ReloadBranch,
     ProjectSetting(settings::ProjectSetting),
     PropertyValue(Rc<Property>, Option<String>),
     PropertyOptions(Rc<Property>),
@@ -2193,6 +2204,18 @@ impl App {
             }
         }
         #[cfg(not(target_arch = "wasm32"))]
+        if self.ui.dialog.is_none()
+            && !self.alert_blocked()
+            && let Screen::Editor(editor) = &self.screen
+            && let Some(conflict) = editor.session.branch_conflict()
+        {
+            self.ui.dialog = Some(Dialog::error("Conflicting edits", vec![
+                Choice::new("Reload Branch…", Command::PromptReloadBranch),
+                Choice::new("Save as New Branch", Command::SaveConflictBranch).primary(),
+            ]).message(format!("Another edit conflicts with yours. Save your work on a separate branch or reload to discard it.\n\n{conflict}")));
+            redraw = true;
+        }
+        #[cfg(not(target_arch = "wasm32"))]
         if let Some(point) = self.ui.pointer.position
             && self.ui.drag.target().is_some()
             && let Screen::Editor(editor) = &mut self.screen
@@ -2663,11 +2686,31 @@ impl ApplicationHandler<Event> for App {
             Event::ReportError(error) => self.report(error),
             Event::Alert(error) => self.alert("Shrimply", error),
             #[cfg(not(target_arch = "wasm32"))]
+            Event::DefaultBranch(result) => {
+                self.finish_file_op();
+                match result {
+                    Ok(path) => self.launch_editor(path),
+                    Err(error) => self.alert("Could not open branch", error),
+                }
+            }
+            #[cfg(not(target_arch = "wasm32"))]
             Event::ProjectCreated(result) => {
                 self.refresh_catalog();
                 match result {
                     Ok(path) => self.launch_editor(path),
                     Err(error) => self.report(error),
+                }
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            Event::ConflictSaved(result) => {
+                self.finish_file_op();
+                match result {
+                    Ok(path) => {
+                        let result = self.active_editor().and_then(|e| e.session.reload_branch());
+                        self.report_err(result);
+                        self.launch_editor(path);
+                    }
+                    Err(error) => self.alert("Could not save branch", error),
                 }
             }
             #[cfg(not(target_arch = "wasm32"))]

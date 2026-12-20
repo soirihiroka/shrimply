@@ -49,6 +49,8 @@ pub struct EditorSession {
     history_supported: bool,
     #[cfg(not(target_arch = "wasm32"))]
     editing: RefCell<Option<attached::Editor>>,
+    #[cfg(not(target_arch = "wasm32"))]
+    branch_label: RefCell<Option<String>>,
     #[cfg(target_os = "android")]
     _owner: shrimply_editing_runtime::embedded::Lease,
     pub project: Rc<RefCell<Project>>,
@@ -227,6 +229,8 @@ impl EditorSession {
             }),
             #[cfg(not(target_arch = "wasm32"))]
             editing: RefCell::new(Some(editing)),
+            #[cfg(not(target_arch = "wasm32"))]
+            branch_label:RefCell::default(),
             #[cfg(target_os = "android")]
             _owner: shrimply_editing_runtime::embedded::Lease::open(&project::active_project_path())?,
             project,
@@ -263,6 +267,11 @@ impl EditorSession {
                 return SessionUpdate::default();
             };
             let notice = editing.poll();
+            let branch = editing.branch_label();
+            if *self.branch_label.borrow() != branch {
+                self.branch_label.replace(branch);
+                self.title_dirty.set(true);
+            }
             let error = editing.sync_error();
             let mut current_error = self.sync_error.borrow_mut();
             if *current_error != error {
@@ -330,19 +339,40 @@ impl EditorSession {
         }
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn branch_conflict(&self) -> Option<String> {
+        self.editing.borrow().as_ref()?.branch_conflict()
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn reload_branch(&self) -> Result<(), String> {
+        self.editing
+            .borrow()
+            .as_ref()
+            .ok_or("Editor closed")?
+            .reload_branch();
+        Ok(())
+    }
+
     pub fn title(&self) -> EditorTitle {
         let project = self.project.borrow();
         let status = self.commit_status.borrow();
+        let name = &project.name;
+        #[cfg(not(target_arch = "wasm32"))]
+        let branch_name = self
+            .branch_label
+            .borrow()
+            .as_ref()
+            .map(|branch| format!("{name}  ·  {branch}"));
+        #[cfg(not(target_arch = "wasm32"))]
+        let name = branch_name.as_ref().unwrap_or(name);
         #[cfg(not(target_arch = "wasm32"))]
         if !matches!(*status, project::CommitStatus::SaveFailed(_))
             && let Some(error) = self.sync_error.borrow().as_ref()
         {
-            return editor_title(
-                &project.name,
-                &project::CommitStatus::SaveFailed(error.clone()),
-            );
+            return editor_title(name, &project::CommitStatus::SaveFailed(error.clone()));
         }
-        editor_title(&project.name, &status)
+        editor_title(name, &status)
     }
 
     #[cfg(not(target_arch = "wasm32"))]

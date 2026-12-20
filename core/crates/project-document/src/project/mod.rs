@@ -183,6 +183,9 @@ default_struct! {
         pub asset_import_sources: std::collections::BTreeMap<uuid::Uuid, std::path::PathBuf>,
         #[serde(skip)]
         pub asset_source_revision: u64,
+        // Shared by local undo snapshots and the asynchronous publication worker.
+        #[serde(skip)]
+        pub shared_revision: Option<std::sync::Arc<std::sync::atomic::AtomicU64>>,
         #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
         pub captured_http_assets: std::collections::BTreeMap<String, Asset>,
         #[serde(skip)]

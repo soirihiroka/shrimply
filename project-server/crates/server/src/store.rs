@@ -114,6 +114,8 @@ pub(super) async fn has_project_column(db: &Connection, column: &str) -> Result<
 const PATCH_CACHE_BYTES: usize = 1024 * 1024;
 const PATCH_CACHE_ENTRIES: usize = 64;
 struct Session {
+    branch_name: Option<String>,
+    accessed: Instant,
     target: ProjectTarget,
     patches: VecDeque<(u64, u64, Arc<Vec<u8>>)>,
     verified_media: BTreeSet<String>,
@@ -124,9 +126,17 @@ struct Session {
 }
 
 impl Session {
-    fn new(target: ProjectTarget, revision: u64, project: Document, root: Digest) -> Self {
+    fn new(
+        target: ProjectTarget,
+        branch_name: Option<String>,
+        revision: u64,
+        project: Document,
+        root: Digest,
+    ) -> Self {
         Self {
             target,
+            branch_name,
+            accessed: Instant::now(),
             patches: VecDeque::new(),
             verified_media: BTreeSet::new(),
             revision,
@@ -498,15 +508,20 @@ impl Store {
                 return Ok(false);
             }
             objects.write(tx, &key).await?;
-            tx.execute("INSERT INTO project_branches(id,project,head,name) VALUES (?1,?1,0,'Main')",[key.as_str()]).await?;
-            history::record(tx,&key,&key,history::Record{revision:0,parent:None,depth:1,root,label:"Create project"}).await?;
+            tx.execute(
+                "INSERT INTO project_branches(id, project, head, name) VALUES (?1, ?1, 0, 'Main')",
+                [key.as_str()],
+            ).await?;
+            history::record(tx, &key, &key, history::Record {
+                revision: 0, parent: None, depth: 1, root, label: "Create project",
+            }).await?;
             Ok(true)
         })
         .await?;
         if !created {
             return Err(Failure::Conflict(self.session(id.into()).await?.revision));
         }
-        let session = Session::new(id.into(), 0, document, root);
+        let session = Session::new(id.into(), Some("Main".into()), 0, document, root);
         let version = session.version();
         self.sessions.insert(id, session);
         Ok(version)
@@ -888,6 +903,7 @@ impl Store {
             Vec::new()
         };
         let response = SyncResponse {
+            branch_name: session.branch_name.clone(),
             version: (revision != session.revision && patches.is_empty())
                 .then(|| session.version()),
             patches,
@@ -914,9 +930,16 @@ impl Store {
         operation: Uuid,
         digest: Option<&str>,
     ) -> Result<Option<u64>, Failure> {
-        let Some(row)=query_optional(&self.connection,
-            "SELECT revision,request,coalesce(branch,project) FROM operation_receipts WHERE project=?1 AND operation=?2",
-            (target.project_id.to_string(),operation.to_string())).await? else {return Ok(None);};
+        let Some(row) = query_optional(
+            &self.connection,
+            "SELECT revision, request, coalesce(branch, project)
+             FROM operation_receipts WHERE project=?1 AND operation=?2",
+            (target.project_id.to_string(), operation.to_string()),
+        )
+        .await?
+        else {
+            return Ok(None);
+        };
         let saved: Vec<u8> = row.get(1)?;
         if row.get::<String>(2)? != target.branch_id.to_string()
             || digest.is_some_and(|d| !saved.starts_with(b"{") && saved != d.as_bytes())
@@ -985,42 +1008,119 @@ impl Store {
             ..
         } = request.project;
         let name = project_name(&document);
-        let next=write_tx(&mut self.connection, async |tx|{
-            let (head,exists)=history::head(tx,target).await?;
-            let row=query_one(tx,"SELECT p.revision,r.depth FROM projects p JOIN project_revisions r ON p.id=r.project WHERE p.id=?1 AND r.revision=?2",
-                (key.as_str(),history::sql_revision(head)?)).await?;
-            let revision=match lineage::publication(receipt,head,request.base_revision,row.get(0)?,row.get(1)?,changed) {
-                Publication::Conflict=>return Err(Failure::Conflict(head)),
-                Publication::Exhausted=>return Err(Failure::storage("project revision exhausted")),
-                Publication::Existing(r) if receipt.is_some()=>return Ok(r),
-                Publication::Existing(r)=>r,
-                Publication::Append{parent,revision,depth}=>{
-                    let next=history::sql_revision(revision)?;
-                    if !exists {
-                        let mut name=format!("Fork of r{parent}");
-                        let mut suffix=1;
-                        while query_optional(tx,"SELECT 1 FROM project_branches WHERE project=?1 AND name=?2",(key.as_str(),name.as_str())).await?.is_some() {
-                            suffix+=1;
-                            name=format!("Fork of r{parent} ({suffix})");
+        let next = write_tx(&mut self.connection, async |tx| {
+            let (head, mut branch_name) = history::head(tx, target).await?;
+            let row = query_one(
+                tx,
+                "SELECT p.revision, r.depth FROM projects p
+                 JOIN project_revisions r ON p.id=r.project WHERE p.id=?1 AND r.revision=?2",
+                (key.as_str(), history::sql_revision(head)?),
+            )
+            .await?;
+            let revision = match lineage::publication(
+                receipt,
+                head,
+                request.base_revision,
+                row.get(0)?,
+                row.get(1)?,
+                changed,
+            ) {
+                Publication::Conflict => return Err(Failure::Conflict(head)),
+                Publication::Exhausted => {
+                    return Err(Failure::storage("project revision exhausted"));
+                }
+                Publication::Existing(r) if receipt.is_some() => return Ok((r, branch_name)),
+                Publication::Existing(r) => r,
+                Publication::Append {
+                    parent,
+                    revision,
+                    depth,
+                } => {
+                    let next = history::sql_revision(revision)?;
+                    if branch_name.is_none() {
+                        let mut name = format!("Fork of r{parent}");
+                        let mut suffix = 1;
+                        while query_optional(
+                            tx,
+                            "SELECT 1 FROM project_branches WHERE project=?1 AND name=?2",
+                            (key.as_str(), name.as_str()),
+                        )
+                        .await?
+                        .is_some()
+                        {
+                            suffix += 1;
+                            name = format!("Fork of r{parent} ({suffix})");
                         }
-                        tx.execute("INSERT INTO project_branches (id,project,name,head,fork) VALUES (?1,?2,?3,?4,?4)",
-                            (branch.as_str(),key.as_str(),name,history::sql_revision(parent)?)).await?;
+                        tx.execute(
+                            "INSERT INTO project_branches (id, project, name, head, fork)
+                             VALUES (?1, ?2, ?3, ?4, ?4)",
+                            (
+                                branch.as_str(),
+                                key.as_str(),
+                                name.as_str(),
+                                history::sql_revision(parent)?,
+                            ),
+                        )
+                        .await?;
+                        branch_name = Some(name);
                     }
-                    if let Some(objects)=objects {objects.write(tx,&key).await?;}
-                    history::record(tx,&key,&branch,history::Record{revision:next,parent:Some(history::sql_revision(parent)?),depth:history::sql_revision(depth)?,root,label:&request.label}).await?;
-                    if tx.execute("UPDATE project_branches SET head=?1,project_name=?2 WHERE project=?3 AND id=?4 AND head=?5",
-                        (next,name,key.as_str(),branch.as_str(),history::sql_revision(parent)?)).await? !=1 {
+                    if let Some(objects) = objects {
+                        objects.write(tx, &key).await?;
+                    }
+                    history::record(
+                        tx,
+                        &key,
+                        &branch,
+                        history::Record {
+                            revision: next,
+                            parent: Some(history::sql_revision(parent)?),
+                            depth: history::sql_revision(depth)?,
+                            root,
+                            label: &request.label,
+                        },
+                    )
+                    .await?;
+                    if tx
+                        .execute(
+                            "UPDATE project_branches SET head=?1, project_name=?2
+                         WHERE project=?3 AND id=?4 AND head=?5",
+                            (
+                                next,
+                                name,
+                                key.as_str(),
+                                branch.as_str(),
+                                history::sql_revision(parent)?,
+                            ),
+                        )
+                        .await?
+                        != 1
+                    {
                         return Err(Failure::Conflict(head));
                     }
-                    tx.execute("UPDATE projects SET revision=?1 WHERE id=?2",(next,key.as_str())).await?;
+                    tx.execute(
+                        "UPDATE projects SET revision=?1 WHERE id=?2",
+                        (next, key.as_str()),
+                    )
+                    .await?;
                     revision
                 }
             };
-            tx.execute("INSERT INTO operation_receipts(project,operation,request,revision,branch) VALUES (?1,?2,?3,?4,?5)",
-                (key.as_str(),request.operation_id.to_string(),request.operation_digest.as_bytes(),history::sql_revision(revision)?,branch.as_str())).await?;
-            Ok(revision)
-        }).await;
-        let next = match next {
+            tx.execute(
+                "INSERT INTO operation_receipts(project, operation, request, revision, branch)
+                 VALUES (?1, ?2, ?3, ?4, ?5)",
+                (
+                    key.as_str(),
+                    request.operation_id.to_string(),
+                    request.operation_digest.as_bytes(),
+                    history::sql_revision(revision)?,
+                    branch.as_str(),
+                ),
+            )
+            .await?;
+            Ok((revision, branch_name))
+        })
+        .await;
+        let (next, branch_name) = match next {
             Err(e @ Failure::Conflict(_)) => {
                 self.sessions.remove(&target.branch_id);
                 return Err(e);
@@ -1032,6 +1132,7 @@ impl Store {
                 .sessions
                 .get_mut(&target.branch_id)
                 .expect("session was opened");
+            session.branch_name = branch_name;
             session.append_patch(next, patch);
             session.revision = next;
             session.root = root;
@@ -1047,6 +1148,7 @@ impl Store {
         branch: Uuid,
         req: rpc::BranchUpdate,
     ) -> Result<(), Failure> {
+        let id = branch;
         let (project, branch) = (project.to_string(), branch.to_string());
         write_tx(&mut self.connection, async |tx| {
             query_optional(
@@ -1084,7 +1186,13 @@ impl Store {
             }
             Ok(())
         })
-        .await
+        .await?;
+        if let Some(name) = req.name
+            && let Some(session) = self.sessions.get_mut(&id)
+        {
+            session.branch_name = Some(name.trim().to_owned());
+        }
+        Ok(())
     }
 
     pub(super) async fn name_revision(
@@ -1109,20 +1217,27 @@ impl Store {
     async fn session(&mut self, target: ProjectTarget) -> Result<&mut Session, Failure> {
         let id = target.branch_id;
         if !self.sessions.contains_key(&id) {
-            let (revision, _) = history::head(&self.connection, target).await?;
+            let (revision, branch_name) = history::head(&self.connection, target).await?;
             let (project, root) = history::load(
                 &self.connection,
                 &target.project_id.to_string(),
                 history::sql_revision(revision)?,
             )
             .await?;
+            // Checkouts are cheap to open and may never receive an edit. Keep
+            // recently active branches warm, including their presence leases.
             self.sessions
-                .insert(id, Session::new(target, revision, project, root));
+                .retain(|_, s| s.accessed.elapsed() < PRESENCE_TTL);
+            self.sessions.insert(
+                id,
+                Session::new(target, branch_name, revision, project, root),
+            );
         }
         let session = self.sessions.get_mut(&id).expect("session was loaded");
         if session.target != target {
             return Err(Failure::bad_request("invalid branch origin"));
         }
+        session.accessed = Instant::now();
         Ok(session)
     }
 }

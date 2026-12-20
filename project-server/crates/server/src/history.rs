@@ -126,6 +126,30 @@ impl Encoder<'_> {
                 Some((prior, part)) if same_value(prior, value) => return Ok(part),
                 old => old,
             };
+            // An equal-length edit preserves page boundaries. Only descend
+            // into the pages that actually differ, retaining the old layout.
+            if !matches!(packing, Packing::TextFile)
+                && let (Some(reader), Some((prior, Part::Object(root)))) =
+                    (self.reader, old.as_ref())
+                && let Some(changed) = changed_pages(prior, value)
+            {
+                let Node::Pages(mut pages) = reader.raw_node(*root).await? else {
+                    return Err(Failure::storage("expected paged history object"));
+                };
+                for (index, before, after) in changed {
+                    let page = pages
+                        .get_mut(index)
+                        .ok_or_else(|| Failure::storage("missing history page"))?;
+                    let Part::Object(next) = self
+                        .part(&after, Some((&before, Part::Object(*page))), packing)
+                        .await?
+                    else {
+                        return Err(Failure::storage("expected a history page"));
+                    };
+                    *page = next;
+                }
+                return self.add(Node::Pages(pages)).map(Part::Object);
+            }
             let separate = matches!(packing, Packing::TextFile)
                 || matches!(value, Value::String(s) if s.len() > INLINE_BYTES)
                 || matches!(value, Value::Bytes(b) if b.len() > INLINE_BYTES);
@@ -189,6 +213,47 @@ impl Encoder<'_> {
     }
 }
 
+fn changed_pages(before: &Value, after: &Value) -> Option<Vec<(usize, Value, Value)>> {
+    let mut changed = Vec::new();
+    match (before, after) {
+        (Value::Seq(a), Value::Seq(b)) if a.len() > PAGE_ENTRIES && a.len() == b.len() => {
+            for (i, (old, new)) in a
+                .chunks(PAGE_ENTRIES)
+                .zip(b.chunks(PAGE_ENTRIES))
+                .enumerate()
+            {
+                if !old.iter().zip(new).all(|(a, b)| same_value(a, b)) {
+                    changed.push((i, Value::Seq(old.to_vec()), Value::Seq(new.to_vec())));
+                }
+            }
+        }
+        (Value::Map(a), Value::Map(b)) if a.len() > PAGE_ENTRIES && a.len() == b.len() => {
+            let (mut old, mut new) = (a.iter(), b.iter());
+            for i in 0..a.len().div_ceil(PAGE_ENTRIES) {
+                let page = |iter: std::collections::btree_map::Iter<'_, Value, Value>| {
+                    Value::Map(
+                        iter.take(PAGE_ENTRIES)
+                            .map(|(k, v)| (k.clone(), v.clone()))
+                            .collect(),
+                    )
+                };
+                let (left, right) = (old.clone(), new.clone());
+                let same = old.by_ref().zip(new.by_ref()).take(PAGE_ENTRIES).fold(
+                    true,
+                    |same, ((k, v), (key, value))| {
+                        same && same_value(k, key) && same_value(v, value)
+                    },
+                );
+                if !same {
+                    changed.push((i, page(left), page(right)));
+                }
+            }
+        }
+        _ => return None,
+    }
+    Some(changed)
+}
+
 fn item_id<'a>(value: &'a Value, key: &Value) -> Option<&'a str> {
     let Value::Map(fields) = value else {
         return None;
@@ -221,24 +286,28 @@ fn same_value(left: &Value, right: &Value) -> bool {
 }
 
 impl<'a> Reader<'a> {
+    async fn raw_node(self, digest: Digest) -> Result<Node, Failure> {
+        let bytes: Vec<u8> = {
+            let mut stmt = self
+                .db
+                .prepare_cached(
+                    "SELECT object FROM project_objects WHERE project = ?1 AND digest = ?2",
+                )
+                .await?;
+            stmt.query_row((self.project, &digest[..])).await?.get(0)?
+        };
+        if digest_bytes(&bytes) != digest {
+            return Err(Failure::storage("project history object checksum mismatch"));
+        }
+        shrimply_rpc::decode(&bytes).map_err(Failure::storage)
+    }
+
     fn node(
         self,
         digest: Digest,
     ) -> Pin<Box<dyn Future<Output = Result<Node, Failure>> + Send + 'a>> {
         Box::pin(async move {
-            let bytes: Vec<u8> = {
-                let mut stmt = self
-                    .db
-                    .prepare_cached(
-                        "SELECT object FROM project_objects WHERE project = ?1 AND digest = ?2",
-                    )
-                    .await?;
-                stmt.query_row((self.project, &digest[..])).await?.get(0)?
-            };
-            if digest_bytes(&bytes) != digest {
-                return Err(Failure::storage("project history object checksum mismatch"));
-            }
-            match shrimply_rpc::decode(&bytes).map_err(Failure::storage)? {
+            match self.raw_node(digest).await? {
                 Node::Pages(pages) => {
                     let mut pages = pages.into_iter();
                     let first = pages
@@ -313,21 +382,21 @@ pub(super) async fn migrate(db: &mut Connection) -> Result<(), Failure> {
     write_tx(db, async |db| {
         db.execute_batch(
             "CREATE TABLE IF NOT EXISTS project_objects (
-                 project TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
-                 digest BLOB NOT NULL,
-                 object BLOB NOT NULL,
-                 PRIMARY KEY (project, digest)
-             );
-             CREATE TABLE IF NOT EXISTS project_revisions (
-                 project TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
-                 revision INTEGER NOT NULL,
-                 root BLOB NOT NULL,
-                 created_at INTEGER,
-                 label TEXT NOT NULL,
-                 name TEXT,
-                 PRIMARY KEY (project, revision),
-                 FOREIGN KEY (project, root) REFERENCES project_objects(project, digest)
-             );",
+                     project TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+                     digest BLOB NOT NULL,
+                     object BLOB NOT NULL,
+                     PRIMARY KEY (project, digest)
+                 );
+                 CREATE TABLE IF NOT EXISTS project_revisions (
+                     project TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+                     revision INTEGER NOT NULL,
+                     root BLOB NOT NULL,
+                     created_at INTEGER,
+                     label TEXT NOT NULL,
+                     name TEXT,
+                     PRIMARY KEY (project, revision),
+                     FOREIGN KEY (project, root) REFERENCES project_objects(project, digest)
+                 );",
         )
         .await?;
         if has_project_column(db, "document").await? {
@@ -345,10 +414,10 @@ pub(super) async fn migrate(db: &mut Connection) -> Result<(), Failure> {
                 let (root, objects) = Objects::pack(&decode_document(&bytes)?, None).await?;
                 objects.write(db, &id).await?;
                 db.execute(
-                    "INSERT INTO project_revisions (project, revision, root, label) VALUES (?1, ?2, ?3, 'History started')",
-                    (id.as_str(), revision, &root[..]),
-                )
-                .await?;
+                        "INSERT INTO project_revisions (project, revision, root, label) VALUES (?1, ?2, ?3, 'History started')",
+                        (id.as_str(), revision, &root[..]),
+                    )
+                    .await?;
             }
             db.execute("ALTER TABLE projects DROP COLUMN document", ())
                 .await?;
@@ -356,25 +425,31 @@ pub(super) async fn migrate(db: &mut Connection) -> Result<(), Failure> {
         if !has_project_column(db, "default_branch").await? {
             db.execute_batch(
                 "ALTER TABLE projects ADD COLUMN default_branch TEXT;
-                 ALTER TABLE project_revisions ADD COLUMN parent INTEGER;
-                 ALTER TABLE project_revisions ADD COLUMN depth INTEGER;
-                 ALTER TABLE project_revisions ADD COLUMN branch TEXT;
-                 ALTER TABLE project_revisions ADD COLUMN description TEXT;
-                 CREATE TABLE project_branches (
-                     id TEXT PRIMARY KEY,
-                     project TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
-                     name TEXT NOT NULL,
-                     head INTEGER NOT NULL,
-                     fork INTEGER,
-                     project_name TEXT,
-                     UNIQUE(project, name)
-                 );
-                 INSERT INTO project_branches(id, project, name, head)
-                     SELECT id, id, 'Main', revision FROM projects;
-                 UPDATE projects SET default_branch = id;"
-            ).await?;
+                     ALTER TABLE project_revisions ADD COLUMN parent INTEGER;
+                     ALTER TABLE project_revisions ADD COLUMN depth INTEGER;
+                     ALTER TABLE project_revisions ADD COLUMN branch TEXT;
+                     ALTER TABLE project_revisions ADD COLUMN description TEXT;
+                     CREATE TABLE project_branches (
+                         id TEXT PRIMARY KEY,
+                         project TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+                         name TEXT NOT NULL,
+                         head INTEGER NOT NULL,
+                         fork INTEGER,
+                         project_name TEXT,
+                         UNIQUE(project, name)
+                     );
+                     INSERT INTO project_branches(id, project, name, head)
+                         SELECT id, id, 'Main', revision FROM projects;
+                     UPDATE projects SET default_branch = id;",
+            )
+            .await?;
             // Old imports may begin at a nonzero revision. Link only real snapshots.
-            let mut rows = db.query("SELECT project, revision FROM project_revisions ORDER BY project, revision", ()).await?;
+            let mut rows = db
+                .query(
+                    "SELECT project, revision FROM project_revisions ORDER BY project, revision",
+                    (),
+                )
+                .await?;
             let mut lineage = Vec::new();
             while let Some(row) = rows.next().await? {
                 lineage.push((row.get::<String>(0)?, row.get::<i64>(1)?));
@@ -382,18 +457,22 @@ pub(super) async fn migrate(db: &mut Connection) -> Result<(), Failure> {
             drop(rows);
             let mut update = db.prepare("UPDATE project_revisions SET parent=?3, depth=?4, branch=project WHERE project=?1 AND revision=?2").await?;
             let mut depth = 0_i64;
-            let mut prior: Option<(&str,i64)> = None;
-            for (project,rev) in &lineage {
-                let parent = prior.filter(|(id,_)| *id == project.as_str()).map(|(_,n)| n);
+            let mut prior: Option<(&str, i64)> = None;
+            for (project, rev) in &lineage {
+                let parent = prior
+                    .filter(|(id, _)| *id == project.as_str())
+                    .map(|(_, n)| n);
                 depth = if parent.is_some() { depth + 1 } else { 1 };
-                update.execute((project.as_str(), *rev, parent, depth)).await?;
-                prior = Some((project.as_str(),*rev));
+                update
+                    .execute((project.as_str(), *rev, parent, depth))
+                    .await?;
+                prior = Some((project.as_str(), *rev));
             }
             drop(update);
             db.execute_batch(
-                "CREATE INDEX branch_history ON project_revisions(branch, revision);
-                 CREATE INDEX branch_tags ON project_revisions(branch, revision) WHERE name IS NOT NULL;"
-            ).await?;
+                    "CREATE INDEX branch_history ON project_revisions(branch, revision);
+                     CREATE INDEX branch_tags ON project_revisions(branch, revision) WHERE name IS NOT NULL;"
+                ).await?;
         }
         Ok(())
     })
@@ -475,10 +554,13 @@ pub(super) async fn branches(db: &Connection, project: &str) -> Result<BranchLis
     Ok(BranchList { branches })
 }
 
-pub(super) async fn head(db: &Connection, target: ProjectTarget) -> Result<(u64, bool), Failure> {
+pub(super) async fn head(
+    db: &Connection,
+    target: ProjectTarget,
+) -> Result<(u64, Option<String>), Failure> {
     let row = query_optional(
         db,
-        "SELECT project, head, fork FROM project_branches WHERE id=?1",
+        "SELECT project, head, fork, name FROM project_branches WHERE id=?1",
         [target.branch_id.to_string()],
     )
     .await?;
@@ -487,10 +569,10 @@ pub(super) async fn head(db: &Connection, target: ProjectTarget) -> Result<(u64,
             if row.get::<String>(0)? == target.project_id.to_string()
                 && row.get::<Option<u64>>(2)? == target.fork =>
         {
-            Ok((row.get(1)?, true))
+            Ok((row.get(1)?, Some(row.get(3)?)))
         }
         Some(_) => Err(Failure::bad_request("branch belongs to another checkout")),
-        None => Ok((target.fork.ok_or(Failure::Missing)?, false)),
+        None => Ok((target.fork.ok_or(Failure::Missing)?, None)),
     }
 }
 
@@ -504,11 +586,7 @@ pub(super) async fn list(
     let project = target.project_id.to_string();
     let (head, _) = head(db, target).await?;
     let limit = req.limit.clamp(1, 100) as usize;
-    let cutoff = req
-        .before
-        .map(sql_revision)
-        .transpose()?
-        .unwrap_or(i64::MAX);
+    let upper = lineage::upper_bound(head, req.before, req.grouped);
     let start = req.after_depth.unwrap_or(0);
     let mut end = sql_revision(head)?;
     let mut revisions = Vec::new();
@@ -516,23 +594,23 @@ pub(super) async fn list(
         let row = query_optional(db, "SELECT revision, created_at, label, name, parent, depth, branch, description FROM project_revisions WHERE project=?1 AND revision=?2", (project.as_str(),end)).await?.ok_or(Failure::Missing)?;
         revisions.push(info(&row)?);
     }
-    let before = if req.grouped { cutoff.min(end) } else { cutoff };
+    let before = upper.map(sql_revision).transpose()?.unwrap_or(-1);
     let filter = if req.grouped {
         "AND name IS NOT NULL"
     } else {
         ""
     };
     let sql = format!(
-        "SELECT revision, created_at, label, name, parent, depth, branch, description FROM project_revisions WHERE branch=?1 AND revision<=?2 AND revision<?3 AND depth>?4 {filter} ORDER BY revision DESC LIMIT ?5"
+        "SELECT revision, created_at, label, name, parent, depth, branch, description FROM project_revisions WHERE branch=?1 AND revision<=?2 AND revision<=?3 AND depth>?4 {filter} ORDER BY revision DESC LIMIT ?5"
     );
-    while revisions.len() <= limit {
+    while before >= 0 && revisions.len() <= limit {
         let row = query_optional(db,
             "SELECT r.branch, b.fork, r.depth FROM project_revisions r JOIN project_branches b ON b.id=r.branch WHERE r.project=?1 AND r.revision=?2",
             (project.as_str(),end)).await?.ok_or(Failure::Missing)?;
-        if !lineage::contains(start, head.saturating_add(1), row.get(2)?) {
+        if row.get::<u64>(2)? <= start {
             break;
         }
-        if before > 0 {
+        {
             let mut rows = db
                 .query(
                     &sql,

@@ -1263,19 +1263,23 @@ async fn publish_bursts() {
                                 }
                                 Err(status) if status.code() == Code::Aborted => {
                                     let sync = Instant::now();
-                                    let reply = c
-                                        .get(authorized(
-                                            token,
-                                            rpc::ProjectId {
-                                                project: project.clone(),
-                                            },
-                                        ))
-                                        .await
-                                        .unwrap()
-                                        .into_inner();
-                                    revision = reply.revision;
-                                    current = decode(&reply.document).unwrap();
-                                    wire += reply.document.len();
+                                    let reply = c.sync(authorized(token, rpc::ProjectValue {
+                                        project: project.clone(),
+                                        msgpack:encode_json(&json!({"revision":revision,"incremental":true})),
+                                    })).await.unwrap().into_inner();
+                                    wire+=reply.msgpack.len();
+                                    let sync_reply:SyncResponse<Project,Value>=decode(&reply.msgpack).unwrap();
+                                    if let Some(version)=sync_reply.version {
+                                        revision=version.revision;
+                                        current=std::sync::Arc::unwrap_or_clone(version.project);
+                                    } else {
+                                        assert!(!sync_reply.patches.is_empty());
+                                        for (rev,patch) in sync_reply.patches {
+                                            let changes: shrimply_project_document::project::ProjectChanges = serde_json::from_slice(&patch).unwrap();
+                                            current=changes.apply(&current).unwrap();
+                                            revision=rev;
+                                        }
+                                    }
                                     sync_us += sync.elapsed().as_micros();
                                 }
                                 Err(error) => panic!("{error}"),

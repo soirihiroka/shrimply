@@ -170,6 +170,8 @@ pub struct SyncRequest<P> {
 #[derive(Serialize, Deserialize)]
 #[serde(bound(deserialize = "T: Deserialize<'de>, P: Deserialize<'de>"))]
 pub struct SyncResponse<T, P> {
+    #[serde(default)]
+    pub branch_name: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub patches: Vec<(u64, Arc<Vec<u8>>)>,
     pub version: Option<ProjectVersion<T>>,

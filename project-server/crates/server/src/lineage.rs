@@ -66,15 +66,55 @@ pub fn group_size(start: u64, end: u64) -> Option<u64> {
     if start < end { Some(end - start) } else { None }
 }
 
+// Exclusive cursors include the previous page's *last* entry only on the
+// previous page. Group pages emit the head separately, even if tagged.
 #[cfg_attr(verus_keep_ghost, verus_spec(result =>
-    ensures result == (start < depth && depth <= end),
+    ensures
+        match result {
+            Some(r) => r <= head && (!grouped || r < head)
+                && (before.is_none() || r < before.unwrap())
+                && (r == head || (grouped && r + 1 == head)
+                    || (before.is_some() && r + 1 == before.unwrap())),
+            None => before == Some(0u64) || (grouped && head == 0),
+        },
 ))]
-pub fn contains(start: u64, end: u64, depth: u64) -> bool {
-    start < depth && depth <= end
+pub fn upper_bound(head: u64, before: Option<u64>, grouped: bool) -> Option<u64> {
+    let limit = if grouped {
+        if head == 0 {
+            return None;
+        }
+        head - 1
+    } else {
+        head
+    };
+    match before {
+        Some(0) => None,
+        Some(r) if r <= limit => Some(r - 1),
+        _ => Some(limit),
+    }
 }
 
 #[cfg(verus_keep_ghost)]
 verus! {
+    // A successful publication has a fresh ID and one predecessor. Inserting
+    // that edge and moving one head preserves every existing edge and sibling.
+    proof fn append_isolated(
+        parents: Map<int, int>, heads: Map<int,int>, branch:int, parent:int, revision:int
+    )
+        requires
+            !parents.dom().contains(revision),
+            parent < revision,
+            forall |i: int| parents.dom().contains(i) ==> parents[i] < i,
+        ensures
+            forall |i: int| parents.dom().contains(i) ==>
+                parents.insert(revision,parent)[i] == parents[i],
+            forall |i: int| parents.insert(revision,parent).dom().contains(i) ==>
+                parents.insert(revision,parent)[i] < i,
+            heads.insert(branch,revision)[branch] == revision,
+            forall |b:int| heads.dom().contains(b) && b != branch ==>
+                heads.insert(branch,revision)[b] == heads[b],
+    {}
+
     // The same equivalence read backwards proves removal. Applying it to each
     // split preserves the partition for any number of retrospective tags.
     proof fn tag_partition(start: u64, split: u64, end: u64, depth: u64)

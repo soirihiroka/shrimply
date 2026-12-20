@@ -649,6 +649,7 @@ impl ProjectClient {
             Some(current)
         };
         Ok(SyncResponse {
+            branch_name: reply.branch_name,
             version,
             patches: Vec::new(),
             participants: reply.participants,

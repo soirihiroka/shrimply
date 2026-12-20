@@ -61,6 +61,22 @@ impl ProjectChanges {
         self.changes.is_empty()
     }
 
+    /// Compact field-level comparison for the shared history inspector.
+    pub fn summary(&self) -> String {
+        use std::fmt::Write;
+        let mut out = String::new();
+        for change in &self.changes {
+            let _ = writeln!(
+                out,
+                "{}   {} → {}",
+                change.location(),
+                change.before.preview(),
+                change.after.preview()
+            );
+        }
+        out
+    }
+
     /// Apply the changes atomically if their prior values still match.
     pub fn apply(&self, project: &Project) -> Result<Project, ChangeError> {
         self.apply_inner(project, false)
@@ -116,22 +132,21 @@ fn shared_value(project: &Project) -> Result<Value, serde_json::Error> {
 }
 
 impl Change {
+    fn location(&self) -> String {
+        self.path
+            .iter()
+            .map(|part| match part {
+                Segment::Field(name) | Segment::Item(name) => name.as_ref(),
+            })
+            .collect::<Vec<_>>()
+            .join("/")
+    }
     fn apply(&self, project: &mut Value, retry: bool) -> Result<(), ChangeError> {
         let (last, parents) = self
             .path
             .split_last()
             .ok_or_else(|| ChangeError::Invalid("change must address a document field".into()))?;
-        let conflict = || {
-            let path = self
-                .path
-                .iter()
-                .map(|part| match part {
-                    Segment::Field(name) | Segment::Item(name) => name.as_ref(),
-                })
-                .collect::<Vec<_>>()
-                .join("/");
-            ChangeError::Conflict(path)
-        };
+        let conflict = || ChangeError::Conflict(self.location());
         let parent = parents
             .iter()
             .try_fold(project, |parent, segment| match segment {
@@ -198,6 +213,17 @@ impl Change {
 }
 
 impl Field {
+    fn preview(&self) -> String {
+        match self {
+            Self::Missing => "∅".into(),
+            Self::Present(Value::Array(a)) => format!("[{}]", a.len()),
+            Self::Present(Value::Object(o)) => format!("{{{}}}", o.len()),
+            Self::Present(Value::String(s)) if s.len() > 96 => {
+                format!("{}…", s.chars().take(72).collect::<String>())
+            }
+            Self::Present(v) => v.to_string(),
+        }
+    }
     fn matches(&self, value: Option<&Value>) -> bool {
         match self {
             Self::Missing => value.is_none(),
