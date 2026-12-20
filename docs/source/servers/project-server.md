@@ -53,9 +53,32 @@ path prefix.
 
 ## Shared projects and version history
 
-Collaborators keep independent playheads and selections. Non-overlapping edits
-merge onto the latest revision automatically; active editing requires a server
-connection.
+Open **Project Properties → History** to see the current branch and its
+revisions. **HEAD** marks the open branch. A star marks the default branch.
+
+- **Preview** opens a read-only copy in a separate desktop window.
+- **Check out** opens an editable copy of any revision. The first change you
+  publish creates a shared branch at that revision. Closing without editing
+  leaves no new branch.
+- **All branches** shows where each branch forked. Choose one to browse its
+  history, open it, rename it or **Make default**. Changing the default affects
+  future opens. Editors already working on a branch stay there.
+- **Tag** gives a revision a title and optional description. Each tag groups
+  every edit since the previous tag, including collaborators’ work. Edits
+  after the newest tag appear in **Recent changes**. Expand any group to
+  compare, check out or tag individual edits. Expansion is local to your view.
+- A tag belongs to a revision and appears on every branch that includes it.
+  For example, inserting a tag at revision 20 between tags at 10 and 30 splits
+  the group into 11–20 and 21–30 on a linear history. Removing it rejoins the
+  groups. Every original revision stays available.
+
+Collaborators on one branch keep independent playheads and selections.
+Shrimply automatically applies compatible edits to the latest revision.
+If concurrent edits conflict, **Save as New Branch** preserves your draft
+on a separate branch and opens it. **Reload Branch** asks for confirmation
+before replacing your draft with the shared version. Active editing requires
+a server connection. Each revision has at most one parent. There is no
+cross-branch merge.
 
 - Use **Save As** to export a standalone `.shrimp` file and
   its adjacent `.media` folder (move both together).
@@ -70,17 +93,27 @@ connection.
 ### CLI version history
 
 Upgrade Shrimply and the project server together. Address a shared project in
-the CLI with `SERVER_URL#PROJECT_UUID`:
+the CLI with `SERVER_URL#PROJECT_UUID` to follow its current default branch.
 
 ```sh
 shared_project='https://project-server.example#00000000-0000-4000-8000-000000000001'
-shrimply --project "$shared_project" project history list
+shrimply --project "$shared_project" project history branches
+shrimply --project "$shared_project" project history list --grouped
+shrimply --project "$shared_project" project history checkout --revision 8
 shrimply --project "$shared_project" project history diff --from 8 --to 12
-shrimply --project "$shared_project" project history name --revision 12 --name 'Review cut'
+shrimply --project "$shared_project" project history tag --revision 12 --name 'Review cut' --description 'Trimmed the opening scene'
+shrimply --project "$shared_project" --dry-run project history untag --revision 12
 shrimply --project "$shared_project" --dry-run project history restore --revision 8 --expected-head 12
 ```
 
-Omit `--dry-run` to publish the restored revision as a new head
+Use the returned `target` from `checkout` or `branches` as the next
+`--project` argument to stay on that branch. A checkout creates a fresh
+target each time. Reuse the same target to continue editing it.
+Use `project history rename-branch --branch UUID --name NAME` and
+`project history make-default --branch UUID` with the branch ID from
+`branches`. Omit `--grouped` to list every edit.
+
+Omit `--dry-run` on `restore` to publish the restored revision as a new head
 (`--expected-head` aborts if newer edits landed in the meantime).
 
 ### Embedded project text files
@@ -105,6 +138,11 @@ The container stores `/data/projects.sqlite` alongside
 named volume, make them writable by UID/GID `10001` (for example,
 `sudo install -d -o 10001 -g 10001 /srv/shrimply-projects`) and mount at
 `/data`. Stop the server before backing up or moving both paths together.
+
+Upgrade the editor and server together for project protocol 7. Back up both
+paths before the first start. The upgrade places existing revisions on
+**Main**, preserves their IDs and turns existing version names into tags.
+To roll back, restore the pre-upgrade database and blobs together.
 
 ### Environment variables and CLI
 
