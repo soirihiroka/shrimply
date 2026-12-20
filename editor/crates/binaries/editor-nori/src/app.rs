@@ -228,6 +228,8 @@ pub enum Screen {
 }
 
 pub enum Event {
+    #[cfg(target_os = "linux")]
+    WaylandDrop(nori_sys::clipboard::FileDrop),
     #[cfg(target_arch = "wasm32")]
     BrowserIme(winit::event::Ime),
     #[cfg(not(target_arch = "wasm32"))]
@@ -2557,6 +2559,18 @@ impl ApplicationHandler<Event> for App {
                 self.dispatch_window_event(event_loop, WindowEvent::Ime(event));
                 return;
             }
+            #[cfg(target_os = "linux")]
+            Event::WaylandDrop(drop) => {
+                if let Some(position) = drop.position(self.window()) {
+                    let point = Vec2::from_array(position) - self.window_host().content_origin();
+                    let result = self.file_receiver(Some(point)).map(|receive| {
+                        if let Some(receive) = receive {
+                            self.submit_clipboard(clipboard::Request::FileDrop(drop, receive));
+                        }
+                    });
+                    self.report_err(result);
+                }
+            }
             Event::FlushSignals => {
                 self.reactive.flush();
                 return;
@@ -2964,7 +2978,14 @@ impl App {
                 }
             }
             #[cfg(not(target_arch = "wasm32"))]
-            WindowEvent::DroppedFile(path) if self.ui.presenter.is_none() => self.drop_path(path),
+            WindowEvent::DroppedFile(path) => {
+                let result = self
+                    .file_receiver(self.ui.pointer.position)
+                    .and_then(|receive| {
+                        receive.map_or(Ok(()), |receive| receive(self, vec![path]))
+                    });
+                self.report_err(result);
+            }
             WindowEvent::Focused(false) => {
                 #[cfg(not(target_arch = "wasm32"))]
                 let popup_focused = self.gpu.as_ref().is_some_and(Gpu::popup_has_focus);

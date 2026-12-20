@@ -332,9 +332,8 @@ impl ScrollView {
     }
 
     /// Draw a fixed bar over externally scrolled content, before drawing its controls.
-    /// Only filter content actually painted under the fixed bar.
-    /// Pass the content displacement under this edge in points.
-    /// Scrolling reveals a one-device-pixel divider inside the bar.
+    /// Pinned bars keep their material at rest. Adaptive scrollers skip this
+    /// pass until content overlaps. Displacement controls only the divider.
     pub fn paint_pinned_edge(
         painter: &Painter<'_>,
         theme: &impl Theme,
@@ -346,21 +345,18 @@ impl ScrollView {
         if crate::math::is_empty(band) {
             return;
         }
-        let scrolled = distance > 0.;
-        if !scrolled
-            || !paint_edge_blur(
-                painter,
-                theme,
-                band,
-                edge,
-                background,
-                ScrollEdgeStyle::Hard,
-                1.,
-            )
-        {
+        if !paint_edge_blur(
+            painter,
+            theme,
+            band,
+            edge,
+            background,
+            ScrollEdgeStyle::Hard,
+            1.,
+        ) {
             painter.rect_filled(band, 0., background.with_alpha(1.));
         }
-        if !scrolled {
+        if distance <= 0. {
             return;
         }
         let pixel = painter.canvas().pixel_scale().recip();

@@ -1,6 +1,6 @@
-//! Native Wayland clipboard attached to the window's live wl_display on its own
+//! Native Wayland clipboard and file drops attached to the window's live wl_display on its own
 //! EventQueue so reads/writes never rely on external CLI tools or conflict with winit.
-use raw_window_handle::{HasDisplayHandle, RawDisplayHandle};
+use raw_window_handle::{HasDisplayHandle, HasWindowHandle, RawDisplayHandle, RawWindowHandle};
 use rustix::{
     event::{EventfdFlags, PollFd, PollFlags, Timespec, eventfd, poll},
     io::Errno,
@@ -34,12 +34,14 @@ const TEXT_MIMES: &[&str] = &[
     "TEXT",
     "STRING",
 ];
+const URI_LIST: &str = "text/uri-list";
 const PNG_MIMES: &[&str] = &["image/png"];
 const INLINE_SEND_LIMIT: usize = 4096;
 
 static CLIENT: OnceLock<Option<Client>> = OnceLock::new();
 
 struct Client {
+    _display: Box<dyn HasDisplayHandle + Send + Sync>,
     tx: Mutex<mpsc::Sender<Request>>,
     wakeup: Arc<OwnedFd>,
 }
@@ -51,8 +53,12 @@ impl Client {
             .map_err(|_| "Wayland clipboard lock poisoned".to_owned())?
             .send(request)
             .map_err(|_| "Wayland clipboard thread stopped".to_owned())?;
-        let _ = rustix::io::write(&*self.wakeup, &1u64.to_ne_bytes());
+        self.wake();
         Ok(())
+    }
+
+    fn wake(&self) {
+        let _ = rustix::io::write(&*self.wakeup, &1u64.to_ne_bytes());
     }
 }
 
@@ -68,12 +74,16 @@ enum Request {
     },
 }
 
-pub fn attach(display: impl HasDisplayHandle + Send + 'static) {
+pub fn attach(
+    display: impl HasDisplayHandle + Send + Sync + 'static,
+    on_drop: impl Fn(FileDrop) + Send + 'static,
+) {
     CLIENT.get_or_init(|| {
         let RawDisplayHandle::Wayland(handle) = display.display_handle().ok()?.as_raw() else {
             return None;
         };
-        // SAFETY: the worker holds the display until run drops all foreign Wayland proxies.
+        // SAFETY: the process-wide client retains the display for the worker
+        // and any offers still being read after the worker exits.
         let backend = unsafe { Backend::from_foreign_display(handle.display.as_ptr().cast()) };
         let connection = Connection::from_backend(backend);
         let wakeup = Arc::new(eventfd(0, EventfdFlags::CLOEXEC | EventfdFlags::NONBLOCK).ok()?);
@@ -81,12 +91,10 @@ pub fn attach(display: impl HasDisplayHandle + Send + 'static) {
         let thread_wakeup = Arc::clone(&wakeup);
         std::thread::Builder::new()
             .name("nori-wayland-clipboard".into())
-            .spawn(move || {
-                run(connection, rx, thread_wakeup);
-                drop(display);
-            })
+            .spawn(move || run(connection, rx, thread_wakeup, on_drop))
             .ok()?;
         Some(Client {
+            _display: Box::new(display),
             tx: Mutex::new(tx),
             wakeup,
         })
@@ -173,11 +181,23 @@ fn flush(connection: &Connection) -> Result<bool, WaylandError> {
     }
 }
 
-fn run(connection: Connection, rx: mpsc::Receiver<Request>, wakeup: Arc<OwnedFd>) {
+fn run(
+    connection: Connection,
+    rx: mpsc::Receiver<Request>,
+    wakeup: Arc<OwnedFd>,
+    on_drop: impl Fn(FileDrop) + 'static,
+) {
     let mut queue = connection.new_event_queue::<State>();
     let qh = queue.handle();
     let _registry = connection.display().get_registry(&qh, ());
-    let mut state = State::default();
+    let mut state = State {
+        on_drop: Box::new(on_drop),
+        data_device_manager: None,
+        seats: HashMap::new(),
+        pending_offers: HashMap::new(),
+        last_input_seat: None,
+        last_selection_seat: None,
+    };
     // Roundtrip 1: bind wl_data_device_manager and wl_seat globals (and get_data_device).
     // Roundtrip 2: receive wl_seat capabilities (binding keyboard/pointer/touch) and initial selection.
     // Roundtrip 3: receive initial wl_keyboard/wl_pointer Enter serials if already focused.
@@ -253,6 +273,51 @@ struct OfferState {
     mimes: Vec<String>,
 }
 
+fn receive_pipe(offer: &wl_data_offer::WlDataOffer, mime: &str) -> Result<OwnedFd, String> {
+    let (read_fd, write_fd) = pipe_with(PipeFlags::CLOEXEC).map_err(|e| e.to_string())?;
+    offer.receive(mime.to_owned(), write_fd.as_fd());
+    Ok(read_fd)
+}
+
+/// The seat owns the offer until release. A successful drop transfers ownership
+/// to the reader, so a subsequent leave or new drag cannot cancel the transfer.
+pub struct FileDrop {
+    offer: wl_data_offer::WlDataOffer,
+    surface: ObjectId,
+    position: [f32; 2],
+    copy: bool,
+}
+
+impl FileDrop {
+    pub fn position(&self, window: &impl HasWindowHandle) -> Option<[f32; 2]> {
+        let RawWindowHandle::Wayland(handle) = window.window_handle().ok()?.as_raw() else {
+            return None;
+        };
+        (handle.surface.as_ptr() == self.surface.as_ptr().cast()).then_some(self.position)
+    }
+
+    /// Read off both the UI and Wayland event threads.
+    pub fn read(self) -> Result<String, String> {
+        let fd = receive_pipe(&self.offer, URI_LIST)?;
+        // The dispatch thread flushes and retries with POLLOUT on backpressure.
+        client()?.wake();
+        let text = super::decode_text(URI_LIST, read_pipe(fd, super::MAX_TEXT_BYTES)?)?;
+        if self.offer.version() >= 3 {
+            self.offer.finish();
+        }
+        Ok(text)
+    }
+}
+
+impl Drop for FileDrop {
+    fn drop(&mut self) {
+        self.offer.destroy();
+        if let Ok(client) = client() {
+            client.wake();
+        }
+    }
+}
+
 struct SeatState {
     seat: wl_seat::WlSeat,
     data_device: Option<wl_data_device::WlDataDevice>,
@@ -261,7 +326,7 @@ struct SeatState {
     touch: Option<wl_touch::WlTouch>,
     serial: Option<u32>,
     selection: Option<OfferState>,
-    dnd_offer: Option<wl_data_offer::WlDataOffer>,
+    dnd_offer: Option<FileDrop>,
 }
 
 impl SeatState {
@@ -282,9 +347,7 @@ impl SeatState {
         if let Some(offer) = self.selection.take() {
             offer.offer.destroy();
         }
-        if let Some(offer) = self.dnd_offer.take() {
-            offer.destroy();
-        }
+        self.dnd_offer = None;
         if let Some(kb) = self.keyboard.take()
             && kb.version() >= 3
         {
@@ -316,8 +379,8 @@ struct SourceData {
     bytes: Arc<Vec<u8>>,
 }
 
-#[derive(Default)]
 struct State {
+    on_drop: Box<dyn Fn(FileDrop)>,
     data_device_manager: Option<wl_data_device_manager::WlDataDeviceManager>,
     seats: HashMap<u32, SeatState>,
     pending_offers: HashMap<ObjectId, OfferState>,
@@ -409,10 +472,7 @@ impl State {
                     let offer = self.active_selection().ok_or(super::EMPTY)?;
                     let mime = super::preferred(offer.mimes.iter().map(String::as_str), text_only)?
                         .to_owned();
-                    let (read_fd, write_fd) =
-                        pipe_with(PipeFlags::CLOEXEC).map_err(|e| e.to_string())?;
-                    offer.offer.receive(mime.clone(), write_fd.as_fd());
-                    drop(write_fd);
+                    let read_fd = receive_pipe(&offer.offer, &mime)?;
                     flush(connection).map_err(|e| e.to_string())?;
                     Ok((mime, read_fd))
                 })();
@@ -621,24 +681,55 @@ impl Dispatch<wl_data_device::WlDataDevice, u32> for State {
                     offer.offer.destroy();
                 }
             }
-            wl_data_device::Event::Enter { id, .. } => {
-                if let Some(offer) = &id {
-                    state.pending_offers.remove(&offer.id());
-                }
-                if let Some(seat) = state.seats.get_mut(&seat_name) {
-                    if let Some(old) = seat.dnd_offer.take() {
-                        old.destroy();
-                    }
-                    seat.dnd_offer = id;
-                } else if let Some(offer) = id {
+            wl_data_device::Event::Enter {
+                id,
+                serial,
+                surface,
+                x,
+                y,
+            } => {
+                let Some(offer) = id else { return };
+                let files = state
+                    .pending_offers
+                    .remove(&offer.id())
+                    .is_some_and(|pending| pending.mimes.iter().any(|mime| mime == URI_LIST));
+                let Some(seat) = state.seats.get_mut(&seat_name).filter(|_| files) else {
+                    offer.accept(serial, None);
                     offer.destroy();
+                    return;
+                };
+                offer.accept(serial, Some(URI_LIST.to_owned()));
+                // Import references the original path. Never let the source delete it.
+                let legacy = offer.version() < 3;
+                if !legacy {
+                    use wl_data_device_manager::DndAction;
+                    offer.set_actions(DndAction::Copy, DndAction::Copy);
+                }
+                seat.dnd_offer = Some(FileDrop {
+                    offer,
+                    surface: surface.id(),
+                    position: [x as f32, y as f32],
+                    copy: legacy,
+                });
+            }
+            wl_data_device::Event::Motion { x, y, .. } => {
+                if let Some(drag) = state
+                    .seats
+                    .get_mut(&seat_name)
+                    .and_then(|s| s.dnd_offer.as_mut())
+                {
+                    drag.position = [x as f32, y as f32];
                 }
             }
             wl_data_device::Event::Leave | wl_data_device::Event::Drop => {
-                if let Some(seat) = state.seats.get_mut(&seat_name)
-                    && let Some(old) = seat.dnd_offer.take()
+                if let Some(drag) = state
+                    .seats
+                    .get_mut(&seat_name)
+                    .and_then(|s| s.dnd_offer.take())
+                    && matches!(event, wl_data_device::Event::Drop)
+                    && drag.copy
                 {
-                    old.destroy();
+                    (state.on_drop)(drag);
                 }
             }
             _ => {}
@@ -659,6 +750,15 @@ impl Dispatch<wl_data_offer::WlDataOffer, ()> for State {
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
+        if let wl_data_offer::Event::Action { dnd_action } = event
+            && let Some(drag) = state
+                .seats
+                .values_mut()
+                .filter_map(|s| s.dnd_offer.as_mut())
+                .find(|drag| drag.offer == *offer)
+        {
+            drag.copy = dnd_action == WEnum::Value(wl_data_device_manager::DndAction::Copy);
+        }
         if let wl_data_offer::Event::Offer { mime_type } = event {
             if let Some(pending) = state.pending_offers.get_mut(&offer.id()) {
                 pending.mimes.push(mime_type);

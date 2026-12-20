@@ -16,7 +16,7 @@ const READ_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 const TIMED_OUT: &str = "Clipboard owner did not respond";
 
 #[cfg(target_os = "linux")]
-pub use wayland::attach;
+pub use wayland::{FileDrop, attach};
 
 pub fn copy(text: &str) -> Result<(), String> {
     #[cfg(target_os = "linux")]

@@ -437,7 +437,8 @@ impl Scene {
 
     pub(super) fn tracks_animating(&self) -> bool {
         #[cfg(not(target_arch = "wasm32"))]
-        if !self.external.imports.is_empty() {
+        // The editor wakes on process completion, including detached timelines.
+        if self.wake.is_none() && !self.external.imports.is_empty() {
             return true;
         }
         self.touch.input.waiting_long_press()

@@ -39,7 +39,7 @@ pub(crate) struct TimelineInput<'a, 'b> {
     pub width: f64,
     pub height: f64,
     pub timeline_width: f64,
-    pub animation_seconds: f64,
+    pub track_bounds: Rect,
     pub waveform_chunks_per_second: u32,
 }
 
@@ -97,7 +97,8 @@ pub(crate) fn draw_timeline(input: TimelineInput<'_, '_>) -> bool {
             timeline_width: input.timeline_width,
             waveform_chunks_per_second: input.waveform_chunks_per_second,
             view,
-            animation_seconds: input.animation_seconds,
+            track_bounds: input.track_bounds,
+            spinner_style: input.theme.spinner_style(),
             theme,
         };
         let drags = input.drags;

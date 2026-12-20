@@ -367,7 +367,12 @@ pub fn draw_audio_clip(
     } else if detailed {
         draw_recording_progress(draw.painter, item.id, clip_x, y, clip_width);
     }
-    let icon = if item.audio_generation.is_some() {
+    let icon = if detailed
+        && matches!(waveform, WaveformState::Loading)
+        && !matches!(item.source, AudioSource::FoldedSequence(_))
+    {
+        None
+    } else if item.audio_generation.is_some() {
         Some(Icon("magic-wand-symbolic"))
     } else {
         match &item.source {
@@ -541,15 +546,18 @@ fn draw_audio_body(
     };
     let waveform = match waveform {
         WaveformState::Loading if detailed => {
-            batch.animating = true;
-            draw_loading_waveform(
-                draw,
-                visible_clip_x,
-                visible_clip_width,
-                baseline,
-                TRACK_HEIGHT - f64::from(header),
-                accent,
-            );
+            let mut body = rect(visible_clip_x, y, visible_clip_width, TRACK_HEIGHT);
+            body.min.y += header;
+            if let Some(bounds) = crate::math::waveform_spinner_bounds(body, draw.track_bounds) {
+                batch.animating = true;
+                nori_ui::spinner::draw_styled(
+                    draw.painter.canvas(),
+                    bounds,
+                    draw.theme.view_fg,
+                    nori_ui::Spinner::default().0,
+                    draw.spinner_style,
+                );
+            }
             return (clip_x, clip_width);
         }
         WaveformState::Loaded(Some(wave)) if !wave.peaks.is_empty() && wave.max_peak != 0 => {
@@ -686,38 +694,5 @@ pub fn draw_waveform_columns(draw: &TimelineDraw<'_>, y: f64, color: Color) {
                 );
             }
         }
-    }
-}
-
-fn draw_loading_waveform(
-    draw: &TimelineDraw<'_>,
-    clip_x: f64,
-    clip_width: f64,
-    baseline_y: f64,
-    height: f64,
-    accent: Color,
-) {
-    let painter = draw.painter;
-    let left = clip_x + ITEM_PADDING_X;
-    let width = (clip_width - ITEM_PADDING_X * 2.0).max(1.0);
-    painter.rect_filled(
-        rect(left, baseline_y, width, 1.0),
-        0.,
-        accent.alpha_multiply(0.5),
-    );
-    let bar_width = 4.0f64.min(width);
-    let bar_spacing = 8.0;
-    let bar_count = ((width / bar_spacing).ceil() as usize).clamp(8, 240);
-    let max_bar_h = (height - 15.0).max(1.0);
-    for index in 0..bar_count {
-        let bar_x = (left + index as f64 * bar_spacing).min(left + width - bar_width);
-        let phase = ((bar_x - left) / 34.0 - draw.animation_seconds * 1.4) * std::f64::consts::TAU;
-        let pulse = (phase.sin() + 1.0) * 0.5;
-        let height = 3.0 + pulse * max_bar_h;
-        painter.rect_filled(
-            rect(bar_x, baseline_y - height, bar_width.max(1.0), height),
-            0.,
-            accent.alpha_multiply((0.32 + 0.68 * pulse) as f32),
-        );
     }
 }
