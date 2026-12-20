@@ -111,7 +111,7 @@ impl Display for Failure {
 }
 
 pub const PAGE_ENTRIES: usize = 64;
-const INLINE_BYTES: usize = 128;
+pub const INLINE_BYTES: usize = 128;
 pub type Digest = [u8; 32];
 
 #[derive(Serialize, Deserialize)]

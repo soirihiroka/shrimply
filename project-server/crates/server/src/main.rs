@@ -1,5 +1,6 @@
-mod history;
+#![recursion_limit = "256"]
 
+mod history;
 mod live;
 mod maintenance;
 mod media;
