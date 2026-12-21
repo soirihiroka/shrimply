@@ -29,7 +29,7 @@ enum Capture {
         _session: Session,
         frames: Frames,
         metadata: Arc<Metadata>,
-        rendered: Option<(usize, u64, Raster)>,
+        rendered: Option<((usize, u64, u32), Raster)>,
     },
 }
 
@@ -38,16 +38,15 @@ struct Settings {
     url: BrowserUrl,
     binary: PathBuf,
     size: [u32; 2],
-    downsample: Option<u32>,
+    animation: bool,
     revision: u64,
 }
 
 impl Settings {
     fn open(self, wake: Option<SourceWake>) -> Result<Capture, String> {
         let url = self.url.as_str();
-        if let Some(scale) = self.downsample {
-            let (session, frames, metadata) =
-                Session::animation(&self.binary, url, self.size, scale)?;
+        if self.animation {
+            let (session, frames, metadata) = Session::animation(&self.binary, url, self.size)?;
             return Ok(Capture::Animation {
                 _session: session,
                 frames,
@@ -111,27 +110,23 @@ impl Source {
         accurate: bool,
         wake: Option<&SourceWake>,
     ) -> Result<Status, String> {
-        let (url, downsample, scene) = match &item.content {
-            VideoItemContent::Browser { url } => (url, None, ""),
+        let (url, animation) = match &item.content {
+            VideoItemContent::Browser { url } => (url, None),
             VideoItemContent::WebAnimation(web) => (
                 web.url
                     .as_ref()
                     .ok_or("Set the Web Animation plugin URL in the Inspector")?,
-                Some(if accurate {
-                    1
-                } else {
-                    web.preview_downsample.factor()
-                }),
-                web.scene.as_str(),
+                Some(web),
             ),
             _ => unreachable!("web clip"),
         };
         let binary = browser::binary().ok_or("Choose a browser in Preferences → Integrations")?;
+        let size = [canvas.width, canvas.height];
         let settings = Settings {
             url: url.clone(),
             binary,
-            size: [canvas.width, canvas.height],
-            downsample,
+            size,
+            animation: animation.is_some(),
             revision: browser::revision(url.as_str()),
         };
         if self.settings.as_ref() != Some(&settings) {
@@ -162,6 +157,13 @@ impl Source {
                 rendered,
                 ..
             } => {
+                let web = animation.expect("animation settings");
+                let scene = &web.scene;
+                let downsample = if accurate {
+                    1
+                } else {
+                    web.preview_downsample.factor()
+                };
                 let (index, scene) = metadata
                     .scene(scene)
                     .ok_or_else(|| format!("Web animation scene {scene:?} was not found"))?;
@@ -175,17 +177,15 @@ impl Source {
                     return Ok(Status::Empty);
                 };
                 let frame = scene.frame_at(time)?;
-                if let Some((i, f, raster)) = rendered
-                    && *i == index
-                    && *f == frame
+                let key = (index, frame, downsample);
+                if let Some((previous, raster)) = rendered
+                    && *previous == key
                 {
                     return Ok(Status::Ready(raster.clone()));
                 }
-                let raster = read_frame(
-                    frames.seek_png(&scene.name, frame),
-                    [canvas.width, canvas.height],
-                )?;
-                *rendered = Some((index, frame, raster.clone()));
+                let raster =
+                    read_frame(frames.seek_png(&scene.name, frame, size, downsample), size)?;
+                *rendered = Some((key, raster.clone()));
                 Ok(Status::Ready(raster))
             }
         }

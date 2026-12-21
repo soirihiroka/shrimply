@@ -408,12 +408,20 @@ impl Frames {
         }
     }
 
-    pub fn seek_png(&mut self, scene: &str, frame: u64) -> Result<Vec<u8>, String> {
+    pub fn seek_png(
+        &mut self,
+        scene: &str,
+        frame: u64,
+        [width, height]: [u32; 2],
+        downsample: u32,
+    ) -> Result<Vec<u8>, String> {
         let target = json!({"scene":scene, "frame":frame});
         self.evaluate(&format!("{INJECT}({target})"))?;
         png(&self.call(
             "Page.captureScreenshot",
-            json!({"format":"png","optimizeForSpeed":true}),
+            // Scale the capture, keeping the same tab and layout across preview quality changes.
+            json!({"format":"png","optimizeForSpeed":true,
+                "clip":{"x":0,"y":0,"width":width,"height":height,"scale":1.0/f64::from(downsample)}}),
         )?)
     }
 }
@@ -543,19 +551,14 @@ impl Session {
         Ok((session, page))
     }
 
-    fn open(
-        binary: &Path,
-        url: &str,
-        [width, height]: [u32; 2],
-        scale: u32,
-    ) -> Result<(Self, Frames), String> {
+    fn open(binary: &Path, url: &str, [width, height]: [u32; 2]) -> Result<(Self, Frames), String> {
         let (session, mut page) = Self::launch(binary)?;
         page.call("Page.enable", json!({}))?;
         page.call("Page.setDownloadBehavior", json!({"behavior":"deny"}))?;
         page.call(
             "Emulation.setDeviceMetricsOverride",
             json!({"width":width,"height":height,
-            "deviceScaleFactor":1.0/f64::from(scale), "mobile":false}),
+            "deviceScaleFactor":1, "mobile":false}),
         )?;
         page.call(
             "Emulation.setDefaultBackgroundColorOverride",
@@ -574,7 +577,7 @@ impl Session {
     }
 
     pub fn live(binary: &Path, url: &str, size: [u32; 2]) -> Result<(Self, Frames), String> {
-        let (session, mut page) = Self::open(binary, url, size, 1)?;
+        let (session, mut page) = Self::open(binary, url, size)?;
         page.send("Page.startScreencast", json!({"format":"png"}))?;
         Ok((session, page))
     }
@@ -583,11 +586,10 @@ impl Session {
         binary: &Path,
         url: &str,
         size: [u32; 2],
-        scale: u32,
     ) -> Result<(Self, Frames, Arc<Metadata>), String> {
         let generation = revision(url);
         let result = (|| {
-            let (session, mut page) = Self::open(binary, url, size, scale)?;
+            let (session, mut page) = Self::open(binary, url, size)?;
             let metadata: Metadata = serde_json::from_value(page.evaluate(&format!("{INJECT}()"))?)
                 .map_err(|error| format!("Invalid web animation metadata: {error}"))?;
             if metadata.scenes.is_empty()
