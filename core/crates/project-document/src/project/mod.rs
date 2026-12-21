@@ -69,11 +69,11 @@ pub use conversion::from_shared_document as decode_shared_document;
 pub use generated::VisualSource as VideoItemContent;
 pub use generated::{
     AsciinemaCursorStyle, AsciinemaItem, AsciinemaTheme, BlenderItem, BlenderPreviewDownsample,
-    BlenderRenderMethod, DEFAULT_TEXT_FONT_FAMILY, DynamicControl, EbiItem, FontFamily,
+    BlenderRenderMethod, BrowserUrl, DEFAULT_TEXT_FONT_FAMILY, DynamicControl, EbiItem, FontFamily,
     FontVariation, KritaMode, LayerVisibility, LayeredImageItem, MANIM_ANTI_ALIASING_KEY,
-    ManimItem, ManimParameter, ManimParameterValue, MotionCanvasItem, PdfItem, ShapeItem,
-    ShapeKind, ShapeRoundingStrategy, TextDirection, TextFontStyle, TextHorizontalAlign, TextItem,
-    VisualSource,
+    ManimItem, ManimParameter, ManimParameterValue, PdfItem, ShapeItem, ShapeKind,
+    ShapeRoundingStrategy, TextDirection, TextFontStyle, TextHorizontalAlign, TextItem,
+    VisualSource, WebAnimationItem,
 };
 #[cfg(feature = "editor")]
 pub use gesture::{
@@ -1265,7 +1265,9 @@ impl VideoItem {
     pub fn natural_transform(&self, canvas_size: CanvasSize) -> Transform {
         if matches!(
             self.content,
-            VideoItemContent::Background(_) | VideoItemContent::FoldedSequence(_)
+            VideoItemContent::Background(_)
+                | VideoItemContent::Browser { .. }
+                | VideoItemContent::FoldedSequence(_)
         ) {
             return Transform::fill(canvas_size);
         }

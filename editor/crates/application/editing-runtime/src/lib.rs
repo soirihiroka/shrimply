@@ -1024,7 +1024,7 @@ fn serve_until(path: &Path, stop: &AtomicBool, ready: impl FnOnce()) -> Result<(
         let preferences = preferences::open_with_defaults();
         let preference = preferences::snapshot(&preferences);
         shrimply_blender_core::set_binary(preference.blender_binary);
-        shrimply_motion_canvas_core::set_binary(preference.chrome_binary);
+        shrimply_browser_core::set_binary(preference.chrome_binary);
         shrimply_audio_engine::pneuma::set_server_urls(&preference.compute_server_urls);
         let player = player_state::new(project.duration(), project.fps);
         if let Some(position) = project.cursor_position {

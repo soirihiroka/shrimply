@@ -1,0 +1,23 @@
+{
+  "name": "@shrimply/vite-plugin",
+  "version": "0.1.0",
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./index.d.mts",
+      "default": "./index.mjs"
+    },
+    "./client": {
+      "types": "./client.d.mts",
+      "default": "./client.mjs"
+    }
+  },
+  "files": [
+    "*.mjs",
+    "*.d.mts"
+  ],
+  "engines": {
+    "node": ">=18"
+  },
+  "types": "./index.d.mts"
+}

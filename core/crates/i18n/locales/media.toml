@@ -4159,11 +4159,11 @@ vi = "Blender không được hỗ trợ trên Android"
 hi = "Android पर Blender समर्थित नहीं है"
 he = "Blender אינו נתמך ב-Android"
 
-["Motion Canvas is not supported on Android"]
-en = "Motion Canvas is not supported on Android"
+["Web capture is not supported on Android"]
+en = "Web capture is not supported on Android"
 
-["Could not load Motion Canvas"]
-en = "Could not load Motion Canvas"
+["Could not load Web Animation"]
+en = "Could not load Web Animation"
 
-["Reload Motion Canvas project and scene metadata"]
-en = "Reload Motion Canvas project and scene metadata"
+["Reload webpage"]
+en = "Reload webpage"

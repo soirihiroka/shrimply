@@ -75,7 +75,6 @@ pub enum VisualMediaKind {
     Manim,
     Ebi,
     Blender,
-    MotionCanvas,
     LayeredImage,
     Obj,
     Gaussian,
@@ -155,7 +154,7 @@ pub fn approve_inspection(path: &Path) -> Result<(), String> {
     if matches!(
         file_kind(path),
         Some(FileKind::Visual(
-            VisualMediaKind::Manim | VisualMediaKind::Blender | VisualMediaKind::MotionCanvas
+            VisualMediaKind::Manim | VisualMediaKind::Blender
         ))
     ) {
         shrimply_trust_core::approve_import(vec![path.to_owned()])?;
@@ -256,9 +255,21 @@ pub fn file_kind(path: &Path) -> Option<FileKind> {
     if ebi_lang::is_source_extension(extension) {
         return Some(FileKind::Visual(Ebi));
     }
+    // .ts and .mts can also be TypeScript. Only offer binary streams as video.
     #[cfg(not(target_arch = "wasm32"))]
-    if shrimply_motion_canvas_core::is_project_file(path) {
-        return Some(FileKind::Visual(MotionCanvas));
+    if (extension.eq_ignore_ascii_case("ts") || extension.eq_ignore_ascii_case("mts"))
+        && path.is_file()
+    {
+        use std::io::Read;
+        let mut bytes = [0; 512];
+        if let Ok(n) = fs::File::open(path).and_then(|mut file| file.read(&mut bytes))
+            && !bytes[..n].contains(&0)
+            && std::str::from_utf8(&bytes[..n])
+                .err()
+                .is_none_or(|error| error.error_len().is_none())
+        {
+            return None;
+        }
     }
     Some(match extension.to_ascii_lowercase().as_str() {
         "mp4" | "m4v" | "mov" | "mkv" | "webm" | "mxf" | "avi" | "mpg" | "mpeg" | "ts" | "m2ts"
@@ -569,18 +580,11 @@ pub fn inspect_asset(
             info.caption_cues = caption_cues;
             Ok(info)
         }
-        FileKind::Visual(
-            kind @ (VisualMediaKind::Manim
-            | VisualMediaKind::Blender
-            | VisualMediaKind::MotionCanvas),
-        ) => {
+        FileKind::Visual(kind @ (VisualMediaKind::Manim | VisualMediaKind::Blender)) => {
             shrimply_trust_core::require(path)?;
             let duration = match kind {
                 VisualMediaKind::Blender => Time {
                     seconds: shrimply_blender_core::file_duration(path)?,
-                },
-                VisualMediaKind::MotionCanvas => Time {
-                    seconds: shrimply_motion_canvas_core::file_duration(path)?,
                 },
                 _ => default_visual_duration,
             };
@@ -1016,7 +1020,6 @@ impl VisualMediaKind {
             VisualMediaKind::Manim => VideoItemContent::Manim(Box::default()),
             VisualMediaKind::Ebi => VideoItemContent::Ebi(Box::default()),
             VisualMediaKind::Blender => VideoItemContent::Blender(Box::default()),
-            VisualMediaKind::MotionCanvas => VideoItemContent::MotionCanvas(Box::default()),
             VisualMediaKind::LayeredImage => {
                 VideoItemContent::LayeredImage(Box::new(LayeredImageItem {
                     layers: layers.to_vec(),

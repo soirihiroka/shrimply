@@ -602,6 +602,7 @@ fn encode_video_packets<B: VideoBackend>(
     report(0, 0)?;
     let mut benches = Vec::with_capacity(if cx.benchmark { total as usize } else { 0 });
     let mut scaler = None;
+    let mut live_start: Option<(Time, Instant)> = None;
     let bg = u32::from_le_bytes([0, 0, 0, s.background_alpha]);
     for index in 0..total {
         check_cancelled(cx.cancelled)?;
@@ -610,7 +611,23 @@ fn encode_video_packets<B: VideoBackend>(
         let position =
             time_from_frame(index, s.fps).ok_or("export frame exceeds the exact range")?;
         let r_start = Instant::now();
-        let rendered = compositor.render_accurate(cx.project, position, bg, cx.cancelled)?;
+        // Live pages cannot seek. Pace only sequential export, never single-frame captures.
+        if let Some((start, clock)) = live_start {
+            let elapsed = position
+                .saturating_sub(start)
+                .as_nonnegative_duration_ceil();
+            while let Some(wait) = elapsed.checked_sub(clock.elapsed()) {
+                check_cancelled(cx.cancelled)?;
+                std::thread::sleep(wait.min(Duration::from_millis(20)));
+            }
+        }
+        let plan = compositor.prepare_accurate(cx.project, position, cx.cancelled)?;
+        if plan.content == shrimply_preview_render_core::FrameContent::Live {
+            live_start.get_or_insert_with(|| (position, Instant::now()));
+        } else {
+            live_start = None;
+        }
+        let rendered = compositor.render_gpu(plan, bg)?;
         let mut frame = if s.video_encoder == VideoEncoder::Gif {
             rgba_to_gif_frame(
                 &readback_rgba(compositor, &rendered)?,

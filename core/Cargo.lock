@@ -5889,6 +5889,7 @@ dependencies = [
  "shrimply-visual-modifiers",
  "strum 0.28.0",
  "tracing",
+ "url",
  "uuid",
  "wasm-bindgen",
  "wasm-bindgen-futures",

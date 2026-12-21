@@ -38,7 +38,7 @@ ebi-data = { workspace = true, features = ["native-text", "media"] }
 shrimply-visual-modifiers = { workspace = true, features = ["preview", "text-mesh"] }
 shrimply-asset = { workspace = true }
 shrimply-blender-core = { workspace = true }
-shrimply-motion-canvas-core = { workspace = true }
+shrimply-browser-core = { workspace = true }
 shrimply-layered-image-loader = { workspace = true }
 shrimply-affine-l1-stabilization.workspace = true
 shrimply-mesh-flow-stabilization = { workspace = true }

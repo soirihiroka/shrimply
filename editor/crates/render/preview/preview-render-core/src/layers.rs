@@ -247,7 +247,12 @@ impl Scene {
                     }
                 }
             }
-            VideoItemContent::Blender(_) | VideoItemContent::MotionCanvas(_) => {
+            VideoItemContent::Browser { .. }
+            | VideoItemContent::WebAnimation(_)
+            | VideoItemContent::Blender(_) => {
+                use shrimply_visual_core::blender::Status;
+                let accurate = self.requested_accuracy.content_accurate();
+                let wake = self.source_waker.as_ref();
                 let status = if matches!(item.content, VideoItemContent::Blender(_)) {
                     let source = match self.blender.entry(item.id) {
                         Entry::Occupied(entry) => entry.into_mut(),
@@ -255,48 +260,30 @@ impl Scene {
                             shrimply_visual_core::blender::Source::new(item, project.canvas_size)?,
                         ),
                     };
-                    source.poll(
-                        item,
-                        project.canvas_size,
-                        content_time,
-                        self.requested_accuracy.content_accurate(),
-                        self.source_waker.as_ref(),
-                    )?
+                    source.poll(item, project.canvas_size, content_time, accurate, wake)?
                 } else {
-                    let source = match self.motion_canvas.entry(item.id) {
-                        Entry::Occupied(entry) => entry.into_mut(),
-                        Entry::Vacant(entry) => {
-                            entry.insert(shrimply_visual_core::motion_canvas::Source::new(item)?)
-                        }
-                    };
-                    source.poll(
+                    self.web_active.insert(item.id);
+                    self.web.entry(item.id).or_default().poll(
                         item,
                         project.canvas_size,
                         content_time,
-                        self.requested_accuracy.content_accurate(),
-                        self.source_waker.as_ref(),
+                        accurate,
+                        wake,
                     )?
                 };
-                let frame = match status {
-                    shrimply_visual_core::blender::Status::Empty => return Ok(None),
-                    shrimply_visual_core::blender::Status::Loading => {
+                let image = match status {
+                    Status::Empty => return Ok(None),
+                    Status::Loading => {
                         self.screens.insert(address.clone(), MediaScreen::Loading);
                         return Ok(None);
                     }
-                    shrimply_visual_core::blender::Status::Ready(frame) => frame,
-                };
-                let scale = frame.display_scale;
-                let image = if let Some((cached, image)) = self.blender_images.get(&item.id)
-                    && Arc::ptr_eq(cached, &frame)
-                {
-                    image.clone()
-                } else {
-                    let image =
-                        Raster::from_rgba8([frame.width, frame.height], frame.pixels.clone())?;
-                    self.blender_images.insert(item.id, (frame, image.clone()));
-                    image
+                    Status::Ready(image) => image,
                 };
                 let [width, height] = image.size();
+                let scale = panko::Vec2::new(
+                    project.canvas_size.width as f32 / width as f32,
+                    project.canvas_size.height as f32 / height as f32,
+                );
                 Ok(Some(ResolvedSource {
                     source: Source::Image(image),
                     width,
@@ -726,7 +713,8 @@ impl Scene {
                             && matches!(
                                 item.content,
                                 VideoItemContent::Blender(_)
-                                    | VideoItemContent::MotionCanvas(_)
+                                    | VideoItemContent::WebAnimation(_)
+                                    | VideoItemContent::Browser { .. }
                                     | VideoItemContent::Manim(_)
                                     | VideoItemContent::Ebi(_)
                             ) =>

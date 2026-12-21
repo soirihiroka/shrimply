@@ -323,9 +323,8 @@ mod native {
         pub(crate) manim_updates: Vec<shrimply_manim_state::Update>,
         loading: bool,
         pub(crate) blender: HashMap<uuid::Uuid, shrimply_visual_core::blender::Source>,
-        pub(crate) motion_canvas: HashMap<uuid::Uuid, shrimply_visual_core::motion_canvas::Source>,
-        pub(crate) blender_images:
-            HashMap<uuid::Uuid, (Arc<shrimply_visual_core::blender::Frame>, Raster)>,
+        pub(crate) web: HashMap<uuid::Uuid, shrimply_visual_core::web::Source>,
+        pub(crate) web_active: HashSet<uuid::Uuid>,
         pub(crate) gaussians: HashMap<uuid::Uuid, shrimply_visual_core::gaussian::Source>,
         pub(crate) objs: HashMap<uuid::Uuid, shrimply_visual_core::obj::State>,
         pub(crate) stabilization_pending: bool,
@@ -566,15 +565,19 @@ mod native {
             );
         }
 
-        fn ebi_needs_update(&self) -> bool {
-            self.ebi
-                .iter()
-                .any(|(id, source)| self.ebi_active.contains(id) && source.needs_update())
+        fn generated_needs_update(&self) -> bool {
+            self.web
+                .values()
+                .any(shrimply_visual_core::web::Source::needs_update)
+                || self
+                    .ebi
+                    .iter()
+                    .any(|(id, source)| self.ebi_active.contains(id) && source.needs_update())
         }
 
         pub fn needs_update(&self) -> bool {
             self.media.needs_update()
-                || self.ebi_needs_update()
+                || self.generated_needs_update()
                 || self.audio_pending
                 || self.loading
                 || self.stabilization_pending
@@ -627,8 +630,7 @@ mod native {
             self.loading = false;
             self.loading_delay = Default::default();
             self.blender.clear();
-            self.motion_canvas.clear();
-            self.blender_images.clear();
+            self.web.clear();
             self.gaussians.clear();
             self.objs.clear();
             self.live_frames.clear();
@@ -656,12 +658,6 @@ mod native {
             });
             retain_items(&mut self.blender, project, |i, _| {
                 matches!(i.content, VideoItemContent::Blender(_))
-            });
-            retain_items(&mut self.motion_canvas, project, |i, _| {
-                matches!(i.content, VideoItemContent::MotionCanvas(_))
-            });
-            self.blender_images.retain(|id, _| {
-                self.blender.contains_key(id) || self.motion_canvas.contains_key(id)
             });
             retain_items(&mut self.gaussians, project, |i, s| s.matches(i));
             retain_items(&mut self.objs, project, |i, _| {
@@ -747,13 +743,14 @@ mod native {
             if self.prepared == Some(key)
                 && !self.audio_pending
                 && !self.loading
-                && !self.ebi_needs_update()
+                && !self.generated_needs_update()
             {
                 return Ok(None);
             }
             self.screens.clear();
             self.loading = false;
             self.stabilization_pending = false;
+            self.web_active.clear();
             self.ebi_active.clear();
             self.ebi_sources = Default::default();
             let mut external_layers = Vec::with_capacity(dependency_records.len());
@@ -775,6 +772,7 @@ mod native {
             }
             let live_layer = live_recording.and_then(|(track, frame)| frame.map(|f| (track, f)));
             let layers = self.layers(project, &audio, items, live_layer)?;
+            self.web.retain(|id, _| self.web_active.contains(id));
             self.loading = MediaScreen::loading(&self.screens);
             if self.loading_delay.hold(self.loading)
                 || self.stabilization_pending

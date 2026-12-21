@@ -783,7 +783,7 @@ impl InspectorController {
             recent_servers,
         );
         #[cfg(not(target_arch = "wasm32"))]
-        let (mut manim_cards, blender_meta, motion_canvas_meta) = {
+        let (mut manim_cards, blender_meta, web_animation_meta) = {
             let project = self.project.borrow();
             let item = project
                 .video_item(address)
@@ -798,17 +798,13 @@ impl InspectorController {
                     ),
                 )
             });
-            let motion_canvas =
-                matches!(item.content, VideoItemContent::MotionCanvas(_)).then(|| {
-                    (
-                        item.file.path().to_string_lossy().into_owned(),
-                        crate::video::motion_canvas::metadata(
-                            &item.file,
-                            shrimply_motion_canvas_core::binary().as_deref(),
-                        ),
-                    )
-                });
-            (manim, blender, motion_canvas)
+            let web_animation = match &item.content {
+                VideoItemContent::WebAnimation(web) => {
+                    Some(crate::video::web_animation::metadata(web))
+                }
+                _ => None,
+            };
+            (manim, blender, web_animation)
         };
         #[cfg(not(target_arch = "wasm32"))]
         if let Some((_, Some(scene))) = &manim_cards {
@@ -826,12 +822,12 @@ impl InspectorController {
                 .unwrap_or_else(|error| panic!("could not synchronize Blender metadata: {error}"));
         }
         #[cfg(not(target_arch = "wasm32"))]
-        if let Some((_, crate::video::motion_canvas::MetadataState::Ready(metadata))) =
-            &motion_canvas_meta
+        if let Some(crate::video::web_animation::MetadataState::Ready(metadata)) =
+            &web_animation_meta
         {
-            self.sync_motion_canvas_metadata(target, metadata)
+            self.sync_web_animation_metadata(target, metadata)
                 .unwrap_or_else(|error| {
-                    panic!("could not synchronize Motion Canvas metadata: {error}")
+                    panic!("could not synchronize Web Animation metadata: {error}")
                 });
         }
         #[cfg(not(target_arch = "wasm32"))]
@@ -844,7 +840,10 @@ impl InspectorController {
             .expect("resolved video inspector target must remain available");
         let runtime = crate::model::target_runtime(&project, &self.player_state, target);
         let title = crate::model::video_title(item).to_string();
-        let mut items = vec![crate::video::playback::card(item, runtime).boxed()];
+        let mut items = Vec::new();
+        if !matches!(item.content, VideoItemContent::Browser { .. }) {
+            items.push(crate::video::playback::card(item, runtime).boxed());
+        }
         #[cfg(not(target_arch = "wasm32"))]
         if let Some((cards, _)) = manim_cards {
             items.extend(cards.into_iter().map(InspectorItem::boxed));
@@ -859,10 +858,10 @@ impl InspectorController {
             {
                 visual_cards.push(crate::video::blender::card(blender, asset, metadata));
             }
-            if let Some((asset, metadata)) = &motion_canvas_meta
-                && let VideoItemContent::MotionCanvas(mc) = &item.content
+            if let Some(metadata) = &web_animation_meta
+                && let VideoItemContent::WebAnimation(mc) = &item.content
             {
-                visual_cards.push(crate::video::motion_canvas::card(mc, asset, metadata));
+                visual_cards.push(crate::video::web_animation::card(mc, metadata));
             }
         }
         let ebi = self.ebi_presentation(item).map(|(card, inspection)| {

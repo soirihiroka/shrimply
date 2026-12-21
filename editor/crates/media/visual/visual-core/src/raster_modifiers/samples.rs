@@ -65,7 +65,7 @@ impl SamplePass {
 
 impl ChainRequest<'_> {
     fn previous(self, before: Uuid, frames: u32) -> Result<Option<ExternalDependency>, String> {
-        if self.item.is_live() && !self.item.has_recorded_live_media() {
+        if self.item.uses_live_input() {
             return Err("Temporal effects require recorded media".into());
         }
         let offset = panko_core::time_from_frame(u64::from(frames), self.project.fps)

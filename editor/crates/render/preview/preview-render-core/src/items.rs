@@ -51,7 +51,7 @@ impl FrameContent {
 impl PreparedItem<'_> {
     pub(super) fn uses_live_input(&self) -> bool {
         let source = self.motion_blur_source.as_ref().unwrap_or(&self.item);
-        (source.is_live() && !source.has_recorded_live_media())
+        source.uses_live_input()
             || self
                 .children
                 .as_ref()

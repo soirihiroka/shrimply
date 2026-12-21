@@ -1740,6 +1740,29 @@ impl App {
                     self.timeline_result(result);
                 }
             }
+            Command::Add(action @ (TrackAddAction::Browser | TrackAddAction::WebAnimation))
+                if input.is_none() =>
+            {
+                #[cfg(not(target_arch = "wasm32"))]
+                if shrimply_browser_core::binary().is_none() {
+                    return Err("Choose a browser in Preferences → Integrations".into());
+                }
+                let (title, message) = match action {
+                    TrackAddAction::Browser => (
+                        "Browser",
+                        "Enter a webpage URL. The page runs live, even when playback is paused.",
+                    ),
+                    _ => (
+                        "Web Animation",
+                        "Enter a Shrimply plugin URL. Start the development server first.",
+                    ),
+                };
+                self.ui.dialog = Some(
+                    Dialog::single(title, "Add", Command::Add(action))
+                        .message(message)
+                        .input(String::new()),
+                );
+            }
             Command::Add(action) => {
                 let request = self
                     .pending_add
@@ -1749,7 +1772,7 @@ impl App {
                 if self
                     .active_editor()?
                     .timeline
-                    .activate_track_add_at(key, action, position)?
+                    .activate_track_add_at(key, action, position, input)?
                     == TrackAddOutcome::Import
                 {
                     self.open_path(PathAction::ImportTrack);

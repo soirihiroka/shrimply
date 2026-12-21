@@ -426,9 +426,10 @@ impl Project {
                         clip.file.path().display()
                     ));
                 }
-                VideoItemContent::Manim(_)
-                | VideoItemContent::Blender(_)
-                | VideoItemContent::MotionCanvas(_) => {
+                VideoItemContent::Browser { .. } | VideoItemContent::WebAnimation(_) => {
+                    return Err("Export web clips to video before sharing the project".into());
+                }
+                VideoItemContent::Manim(_) | VideoItemContent::Blender(_) => {
                     return Err(format!(
                         "Shared source projects require a media export before importing {}",
                         clip.file.path().display()
@@ -617,9 +618,7 @@ impl Project {
             .filter(|item| {
                 matches!(
                     item.content,
-                    VideoItemContent::Manim(_)
-                        | VideoItemContent::Blender(_)
-                        | VideoItemContent::MotionCanvas(_)
+                    VideoItemContent::Manim(_) | VideoItemContent::Blender(_)
                 )
             })
             .map(|item| item.file.path().to_path_buf())

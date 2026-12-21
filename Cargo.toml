@@ -30,7 +30,7 @@ members = [
     "editor/crates/media/audio/transcription",
     "editor/crates/diagnostics/profiling",
     "editor/crates/media/visual/blender/blender-core",
-    "editor/crates/media/visual/motion-canvas/motion-canvas-core",
+    "editor/crates/media/visual/browser-core",
     "editor/crates/project-evaluation",
     "editor/crates/render/export/export-core",
     "editor/crates/media/visual/manim/manim-bridge",
@@ -149,7 +149,7 @@ shrimply-audio-engine = { path = "editor/crates/media/audio/audio-engine" }
 shrimply-audio-modifiers = { path = "core/crates/media/audio/audio-modifiers" }
 shrimply-background = { path = "core/crates/media/visual/background" }
 shrimply-blender-core = { path = "editor/crates/media/visual/blender/blender-core" }
-shrimply-motion-canvas-core = { path = "editor/crates/media/visual/motion-canvas/motion-canvas-core" }
+shrimply-browser-core = { path = "editor/crates/media/visual/browser-core" }
 shrimply-components-nori = { path = "editor/crates/ui/components/components-nori" }
 shrimply-compute-client = { path = "core/crates/integrations/compute-client" }
 shrimply-editor-state = { path = "editor/crates/application/editor-state" }
