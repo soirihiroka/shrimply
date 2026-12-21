@@ -1,7 +1,7 @@
 use shrimply_resource_pipeline::process::ProcessTask;
-use std::{path::PathBuf, sync::Arc, task::Poll};
+use std::{path::PathBuf, task::Poll};
 
-use panko::Vec2;
+use ika::image::Raster;
 use panko_core::Fraction;
 use shrimply_asset::{Asset, AssetSnapshot};
 use shrimply_project_document::project::{
@@ -9,33 +9,43 @@ use shrimply_project_document::project::{
     generated_source_time_at,
 };
 
-use crate::modifier_input::rgba_byte_len;
-
-pub struct Frame {
-    pub pixels: Arc<[u8]>,
-    pub width: u32,
-    pub height: u32,
-    pub display_scale: Vec2,
-}
-
 pub enum Status {
     Empty,
     Loading,
-    Ready(Arc<Frame>),
+    Ready(Raster),
 }
 
-pub(crate) enum SessionHandle<S: Send + 'static> {
+#[derive(Default)]
+enum State<S: Send + 'static> {
+    #[default]
     Idle,
     Opening(ProcessTask<S>),
     Ready(Box<S>),
     Failed(String),
 }
 
+// Only the owner schedules cleanup. The detached state must drop normally
+// when the background task releases it.
+pub(crate) struct SessionHandle<S: Send + 'static>(State<S>);
+
+impl<S: Send + 'static> Default for SessionHandle<S> {
+    fn default() -> Self {
+        Self(State::Idle)
+    }
+}
+
 impl<S: Send + 'static> SessionHandle<S> {
+    pub(crate) fn ready(&self) -> Option<&S> {
+        match &self.0 {
+            State::Ready(session) => Some(session),
+            _ => None,
+        }
+    }
+
     pub(crate) fn close(&mut self) {
-        let session = std::mem::replace(self, Self::Idle);
+        let session = std::mem::take(&mut self.0);
         // Session teardown terminates and reaps the child process.
-        if matches!(session, Self::Ready(_) | Self::Opening(_)) {
+        if matches!(session, State::Ready(_) | State::Opening(_)) {
             shrimply_rpc::spawn_blocking(move || drop(session));
         }
     }
@@ -48,21 +58,21 @@ impl<S: Send + 'static> SessionHandle<S> {
     ) -> Result<Option<&mut S>, String> {
         let mut open = Some(open);
         loop {
-            match self {
-                Self::Idle => {
+            match &mut self.0 {
+                State::Idle => {
                     let task_fn = open.take().expect("open closure used once")()?;
-                    *self =
-                        Self::Opening(shrimply_dependency_queue::enqueue_cpu(label, move |_| {
+                    self.0 =
+                        State::Opening(shrimply_dependency_queue::enqueue_cpu(label, move |_| {
                             task_fn()
                         }));
                 }
-                Self::Opening(task) => match task.poll_with_wake(wake) {
-                    Poll::Ready(Ok(s)) => *self = Self::Ready(Box::new(s)),
-                    Poll::Ready(Err(e)) => *self = Self::Failed(e),
+                State::Opening(task) => match task.poll_with_wake(wake) {
+                    Poll::Ready(Ok(s)) => self.0 = State::Ready(Box::new(s)),
+                    Poll::Ready(Err(e)) => self.0 = State::Failed(e),
                     Poll::Pending => return Ok(None),
                 },
-                Self::Failed(e) => return Err(e.clone()),
-                Self::Ready(session) => return Ok(Some(session)),
+                State::Failed(e) => return Err(e.clone()),
+                State::Ready(session) => return Ok(Some(session)),
             }
         }
     }
@@ -74,32 +84,6 @@ impl<S: Send + 'static> Drop for SessionHandle<S> {
     }
 }
 
-pub(crate) fn build_frame(
-    source_name: &str,
-    pixels: Vec<u8>,
-    width: u32,
-    height: u32,
-    canvas_size: CanvasSize,
-) -> Result<Arc<Frame>, String> {
-    if width == 0 || height == 0 {
-        return Err(format!("{source_name} returned an empty frame"));
-    }
-    if pixels.len() != rgba_byte_len(width, height)? {
-        return Err(format!(
-            "{source_name} returned a frame with the wrong byte length"
-        ));
-    }
-    Ok(Arc::new(Frame {
-        pixels: pixels.into(),
-        width,
-        height,
-        display_scale: Vec2::new(
-            canvas_size.width as f32 / width as f32,
-            canvas_size.height as f32 / height as f32,
-        ),
-    }))
-}
-
 pub struct Source {
     file: Asset,
     snapshot: AssetSnapshot,
@@ -107,7 +91,7 @@ pub struct Source {
     canvas_size: CanvasSize,
     binary: Option<PathBuf>,
     session: SessionHandle<shrimply_blender_core::Session>,
-    frame: Option<Arc<Frame>>,
+    frame: Option<Raster>,
     rendered: Option<(Fraction, shrimply_blender_core::RenderMethod, CanvasSize)>,
 }
 
@@ -131,7 +115,7 @@ impl Source {
             settings: (**blender).clone(),
             canvas_size,
             binary: shrimply_blender_core::binary(),
-            session: SessionHandle::Idle,
+            session: SessionHandle::default(),
             frame: None,
             rendered: None,
         })
@@ -201,7 +185,7 @@ impl Source {
         if self.rendered == Some((source_time.seconds, method, render_size))
             && let Some(frame) = &self.frame
         {
-            return Ok(Status::Ready(Arc::clone(frame)));
+            return Ok(Status::Ready(frame.clone()));
         }
         let rendered = match session.render(shrimply_blender_core::RenderRequest {
             scene: &scene_name,
@@ -223,15 +207,9 @@ impl Source {
         if rendered.width != render_size.width || rendered.height != render_size.height {
             return Err("Blender returned a frame with the wrong dimensions".into());
         }
-        let frame = build_frame(
-            "Blender",
-            rendered.pixels,
-            rendered.width,
-            rendered.height,
-            canvas_size,
-        )?;
+        let frame = Raster::from_rgba8([rendered.width, rendered.height], rendered.pixels)?;
         self.rendered = Some((source_time.seconds, method, render_size));
-        self.frame = Some(Arc::clone(&frame));
+        self.frame = Some(frame.clone());
         Ok(Status::Ready(frame))
     }
 

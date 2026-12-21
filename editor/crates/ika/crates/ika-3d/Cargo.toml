@@ -1,0 +1,15 @@
+[package]
+name = "ika-3d"
+version = "0.1.0"
+edition = "2024"
+build = "build.rs"
+
+[dependencies]
+ika = { workspace = true, features = ["media"] }
+shrimply-asset = { workspace = true }
+panko = { workspace = true }
+shrimply-scene-3d = { workspace = true }
+shrimply-transform-3d = { workspace = true }
+
+[build-dependencies]
+shrimply-slang-build = { workspace = true }

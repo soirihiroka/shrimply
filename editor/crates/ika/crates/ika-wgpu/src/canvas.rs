@@ -78,6 +78,10 @@ impl Bitmap {
         self.size
     }
 
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+
     pub fn pixels(&self) -> &[u8] {
         &self.pixels
     }
@@ -686,6 +690,18 @@ impl Canvas {
         }
     }
 
+    /// Start a new recording without reallocating the item and scope lists.
+    pub fn reset(&mut self, size: [u32; 2]) {
+        self.size = size;
+        let recording = self.recording.get_mut();
+        recording.items.clear();
+        recording.scopes.clear();
+        recording.state = DrawingState::default();
+        recording.error = None;
+        recording.work = self.work_limit;
+        recording.mask_pixels = 0;
+    }
+
     pub fn size(&self) -> [u32; 2] {
         self.size
     }
@@ -833,6 +849,14 @@ impl Canvas {
         content
     }
 
+    fn record_reference<T>(&self, effect: LayerEffect, draw: impl FnOnce() -> T) -> T {
+        self.push_scope(Some((1., effect, Some(Region::full(self.size)))));
+        self.recording.borrow_mut().state.clips = empty_clips();
+        let result = draw();
+        self.restore();
+        result
+    }
+
     /// Record the mask first for clients that build a filter stack from
     /// the outside in. Apply it after the content when the layer restores.
     pub fn save_masked_layer<T>(
@@ -842,14 +866,7 @@ impl Canvas {
         draw: impl FnOnce() -> T,
     ) -> T {
         self.save_layer(1.);
-        self.push_scope(Some((
-            1.,
-            LayerEffect::Mask { luminance, invert },
-            Some(Region::full(self.size)),
-        )));
-        self.recording.borrow_mut().state.clips = empty_clips();
-        let result = draw();
-        self.restore();
+        let result = self.record_reference(LayerEffect::Mask { luminance, invert }, draw);
         let mut recording = self.recording.borrow_mut();
         let start = recording
             .scopes
@@ -871,6 +888,27 @@ impl Canvas {
                 .mask = Some(Box::new(mask));
         }
         result
+    }
+
+    /// Record full-size reference layers ahead of the main drawing. The scene
+    /// binds them to the filter's reference-consuming passes in order.
+    pub fn save_sampled_layer<T>(
+        &self,
+        filter: ika_compositing::compute::Filter,
+        inputs: impl Iterator<Item = T>,
+        mut draw: impl FnMut(T) -> Result<(), String>,
+    ) -> Result<(), String> {
+        let expected = filter.reference_count();
+        self.save_layer_with(1., LayerEffect::Compute(filter.into()));
+        let mut count = 0;
+        for input in inputs {
+            self.record_reference(LayerEffect::Normal, || draw(input))?;
+            count += 1;
+        }
+        if count != expected {
+            return Err("Incorrect number of compute reference layers".into());
+        }
+        Ok(())
     }
 
     /// Current local-to-device axis lengths for filters specified in local units.
@@ -1975,8 +2013,23 @@ impl Canvas {
     /// Read an RGBA frame with straight alpha.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn read_straight_rgba(&self, clear: Color) -> Result<Vec<u8>, String> {
-        crate::scene::copy_headless_frame(self.size, &self.recorded()?.items, gpu_color(clear))?
-            .into_straight_pixels()
+        self.read_straight_rgba_region(clear, Region::full(self.size))
+    }
+
+    /// Keep the full sampling domain for backdrop effects, copying only the requested pixels.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn read_straight_rgba_region(
+        &self,
+        clear: Color,
+        region: Region,
+    ) -> Result<Vec<u8>, String> {
+        crate::scene::headless::copy_headless_region(
+            self.size,
+            &self.recorded()?.items,
+            gpu_color(clear),
+            region,
+        )?
+        .into_straight_pixels()
     }
 
     fn recorded(&self) -> Result<std::cell::Ref<'_, Recording>, String> {
@@ -2180,7 +2233,8 @@ fn layer_region(size: [u32; 2], children: &[Item], effect: &LayerEffect) -> Opti
     region_for_size(size, bounds.inflate(padding.x, padding.y))
 }
 
-fn region_for_size(size: [u32; 2], bounds: Rect) -> Option<Region> {
+/// Clip device bounds to the frame and round outwards to whole pixels.
+pub fn region_for_size(size: [u32; 2], bounds: Rect) -> Option<Region> {
     let [width, height] = size.map(|side| side as f32);
     let bounds = bounds.intersection(&draw::rect([0., 0., width, height]))?;
     let min = bounds.min.to_array().map(|side| side.floor() as u32);

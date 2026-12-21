@@ -164,23 +164,29 @@ pub fn load_project_snapshot(path: &Path) -> Result<Project, String> {
 
 fn read_project_with_frame_grid_repair(
     path: &Path,
-) -> Result<(ProjectValidationOutcome, String), String> {
-    if !is_project_path(path) {
+) -> Result<(ProjectValidationOutcome, String, bool), String> {
+    if !is_snapshot_path(path) {
         return Err(format!(
             "{} is not a supported project file",
             path.display()
         ));
     }
     let (project, fingerprint) = storage::read_project(path)?;
+    let recovered = recovery::load(&recovery::path(path), &fingerprint)?;
+    let project = match &recovered {
+        Some(bytes) => decode_shrimp(bytes)?,
+        None => project,
+    };
     let outcome = validate_with_frame_grid_repair(project)?;
     Ok((
         prepare_validation_outcome(outcome, path.parent().unwrap_or_else(|| Path::new("."))),
         fingerprint,
+        recovered.is_some(),
     ))
 }
 
 pub fn read_project_for_editor(path: &Path) -> Result<ProjectValidationOutcome, String> {
-    read_project_with_frame_grid_repair(path).map(|(outcome, _)| outcome)
+    read_project_with_frame_grid_repair(path).map(|(outcome, ..)| outcome)
 }
 
 struct LockGuard<'a>(&'a Path, bool);
@@ -195,7 +201,7 @@ impl Drop for LockGuard<'_> {
 pub fn prepare_project_with_frame_grid_repair(
     path: &Path,
 ) -> Result<ProjectPreparation, ProjectLoadError> {
-    if !is_project_path(path) {
+    if !is_snapshot_path(path) {
         return Err(ProjectLoadError::Other(format!(
             "{} is not a supported project file",
             path.display()
@@ -205,31 +211,14 @@ pub fn prepare_project_with_frame_grid_repair(
     let mut lock = LockGuard(path, true);
     let started = Instant::now();
     tracing::info!(path = %path.display(), "Loading project");
-    let (outcome, fingerprint) =
+    let (outcome, fingerprint, recovered) =
         read_project_with_frame_grid_repair(path).map_err(ProjectLoadError::Other)?;
-    let mut project = match outcome {
+    let project = match outcome {
         ProjectValidationOutcome::Valid(project) => project,
         ProjectValidationOutcome::FrameGridRepair(project) => {
             return Ok(ProjectPreparation::FrameGridRepair(project));
         }
     };
-    let recovered = (|| {
-        let Some(bytes) = recovery::load(&recovery::path(path), &fingerprint)? else {
-            return Ok(false);
-        };
-        let outcome = validate_with_frame_grid_repair(decode_shrimp(&bytes)?)?;
-        let directory = path.parent().unwrap_or_else(|| Path::new("."));
-        match prepare_validation_outcome(outcome, directory) {
-            ProjectValidationOutcome::Valid(candidate) => {
-                project = candidate;
-                Ok(true)
-            }
-            ProjectValidationOutcome::FrameGridRepair(_) => {
-                Err("project recovery data needs frame-grid repair".to_string())
-            }
-        }
-    })()
-    .map_err(ProjectLoadError::Other)?;
     lock.1 = false;
     tracing::info!(
         path = %path.display(),
@@ -299,7 +288,7 @@ pub fn take_rejected_remote_edit() -> bool {
 }
 
 pub fn clear_remote_save_error() {
-    if is_remote() {
+    if is_remote() && attached_publication_conflict().is_none() {
         set_save_status(SaveStatus::Saved);
     }
 }
@@ -789,6 +778,12 @@ impl HistoryWorker {
                     Err(error) => return Err(FlushError::Retry(error)),
                 }
             }
+            if let Some(attachment) = &self.attachment
+                && let Some(message) = lock(&attachment.conflict).clone()
+            {
+                self.pending_save = false;
+                return Err(FlushError::Conflict(message));
+            }
             if !only_pending || self.pending_save {
                 save_view_state_project(
                     &self.path,
@@ -966,13 +961,10 @@ impl HistoryWorker {
                     recovery::discard(&self.recovery_path);
                     self.pending_save &= self.attachment.is_some();
                     self.pending_content = false;
-                    let had_conflict = self
-                        .attachment
-                        .as_ref()
-                        .is_some_and(|attachment| lock(&attachment.conflict).take().is_some());
-                    if !had_conflict {
-                        self.status.post(StatusEvent::Save(SaveStatus::Saved));
+                    if let Some(attachment) = &self.attachment {
+                        lock(&attachment.conflict).take();
                     }
+                    self.status.post(StatusEvent::Save(SaveStatus::Saved));
                     let _ = response_tx.send(Ok(()));
                 }
                 HistoryJob::CommitSaved {
@@ -1013,11 +1005,14 @@ impl HistoryWorker {
                         recovery::discard(&self.recovery_path);
                         Ok(())
                     };
-                    let done = !matches!(result, Err(FlushError::Retry(_)));
-                    let _ = response_tx.send(match result {
-                        Ok(()) | Err(FlushError::Conflict(_)) => Ok(()),
-                        Err(FlushError::Retry(error)) => Err(error),
-                    });
+                    let result = result.map_err(FlushError::into_message);
+                    let done = result.is_ok();
+                    // Release the database connection before the owner unlocks the
+                    // branch and reports that it is safe to copy the closed file.
+                    if done {
+                        drop(self.attachment.take());
+                    }
+                    let _ = response_tx.send(result);
                     if done {
                         break;
                     }
@@ -1091,6 +1086,11 @@ fn publish_attached(
                 .and_then(|()| storage::write_project(backup, project))
                 .map_err(|error| format!("Could not preserve the pending edit: {error}"))?;
             attachment.staged = Some(project.clone());
+        }
+        if lock(&attachment.conflict).is_some() {
+            return Ok(PublishOutcome::Conflict(
+                "The previous conflict is unresolved".into(),
+            ));
         }
         match (attachment.publish)(&attachment.published, project, label, preserve) {
             Ok(()) => {

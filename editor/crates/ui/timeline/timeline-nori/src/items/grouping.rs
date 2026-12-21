@@ -422,8 +422,7 @@ pub(crate) fn snapped_clip_duration(start: Time, default_duration: Time, step: T
 }
 
 pub(crate) fn is_freezable_video(item: &VideoItem) -> bool {
-    item.supports_playback_speed()
-        && !(matches!(item.content, VideoItemContent::Live(_)) && !item.has_recorded_live_media())
+    item.supports_playback_speed() && !item.uses_live_input()
 }
 
 struct FreezeTarget {
@@ -455,10 +454,7 @@ fn freeze_offset(item: &VideoItem, local_cut: Time, step: Time) -> Option<Freeze
     });
     if matches!(
         item.content,
-        VideoItemContent::Manim(_)
-            | VideoItemContent::Ebi(_)
-            | VideoItemContent::Blender(_)
-            | VideoItemContent::MotionCanvas(_)
+        VideoItemContent::Manim(_) | VideoItemContent::Ebi(_) | VideoItemContent::Blender(_)
     ) {
         let extent = (item.source_duration > Time::ZERO).then_some(item.source_duration);
         let offset = crate::project::generated_source_time_with_extent(item, sample_pos, extent)?;
@@ -467,8 +463,10 @@ fn freeze_offset(item: &VideoItem, local_cut: Time, step: Time) -> Option<Freeze
             .max(crate::project::generated_time_viewport(item));
         Some(FreezeOffset::Animation { offset, viewport })
     } else {
-        let time_offset = if matches!(item.content, VideoItemContent::LayeredImage(_))
-            && item.source_duration == Time::ZERO
+        let time_offset = if matches!(
+            item.content,
+            VideoItemContent::LayeredImage(_) | VideoItemContent::WebAnimation(_)
+        ) && item.source_duration == Time::ZERO
         {
             shifted_media_source_offset(
                 item.time_offset,

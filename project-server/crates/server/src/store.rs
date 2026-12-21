@@ -1,21 +1,26 @@
 use std::{
-    collections::{BTreeMap, BTreeSet},
-    fmt::Display,
+    collections::{BTreeMap, BTreeSet, VecDeque},
     path::Path,
     sync::Arc,
     time::{Duration, Instant},
 };
 
+pub(super) use crate::history::{
+    Document, Failure, has_project_column, query_one, query_optional, write_tx,
+};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde::{Deserialize, Serialize};
 use serde_value::Value;
-use shrimply_project_document::project::{Project, decode_shrimp};
+use shrimply_project_document::project::{
+    Project, ProjectChanges, decode_shared_document, decode_shrimp,
+};
+use shrimply_project_protocol::ProjectTarget;
 use shrimply_project_protocol::{
     LEGACY_CHECKPOINT_FIELD, LivePlaybackClaim, LivePlaybackOwner, ProjectSummary, ProjectVersion,
     PublishRequest, SyncResponse, blob_digest, valid_digest,
 };
 use shrimply_rpc::{db, decode, project as rpc};
-use turso::{Connection, Database, IntoParams, Row};
+use turso::{Connection, Database, Row};
 use uuid::Uuid;
 
 use crate::{
@@ -27,8 +32,6 @@ const LEGACY_HEADER: &[u8] = b"SHRIMP\0\x01\x07\0\0\0";
 const PRESENCE_TTL: Duration = Duration::from_secs(5);
 const HTTP_CAPTURE_LEASE_SECONDS: i64 = 90;
 pub(super) const DB_BUSY_TIMEOUT: Duration = db::DEFAULT_BUSY_TIMEOUT;
-
-pub(super) type Document = BTreeMap<String, Value>;
 
 #[derive(Clone, Deserialize, Serialize)]
 pub(super) struct Presence {
@@ -48,66 +51,14 @@ struct PlayingLiveClip {
     started: Instant,
 }
 
-#[derive(Debug)]
-pub(super) enum Failure {
-    BadRequest(String),
-    Conflict(u64),
-    Storage(String),
-    Missing,
-}
-
-impl Failure {
-    pub(super) fn storage(error: impl Display) -> Self {
-        Self::Storage(error.to_string())
-    }
-
-    pub(super) fn bad_request(error: impl Display) -> Self {
-        Self::BadRequest(error.to_string())
-    }
-}
-
-impl From<turso::Error> for Failure {
-    fn from(error: turso::Error) -> Self {
-        Self::storage(error)
-    }
-}
-
-pub(super) async fn write_tx<T>(
-    conn: &mut Connection,
-    f: impl AsyncFnOnce(&Connection) -> Result<T, Failure>,
-) -> Result<T, Failure> {
-    db::write_tx(conn, Failure::from, f).await
-}
-
-pub(super) async fn query_optional(
-    conn: &Connection,
-    sql: &str,
-    params: impl IntoParams,
-) -> Result<Option<Row>, Failure> {
-    Ok(db::query_optional(conn, sql, params).await?)
-}
-
-pub(super) async fn query_one(
-    db: &Connection,
-    sql: &str,
-    params: impl IntoParams,
-) -> Result<Row, Failure> {
-    query_optional(db, sql, params)
-        .await?
-        .ok_or_else(|| Failure::storage(turso::Error::QueryReturnedNoRows))
-}
-
-pub(super) async fn has_project_column(db: &Connection, column: &str) -> Result<bool, Failure> {
-    Ok(query_one(
-        db,
-        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('projects') WHERE name = ?1)",
-        [column],
-    )
-    .await?
-    .get(0)?)
-}
-
+const PATCH_CACHE_BYTES: usize = 1024 * 1024;
+const PATCH_CACHE_ENTRIES: usize = 64;
 struct Session {
+    branch_name: Option<String>,
+    accessed: Instant,
+    target: ProjectTarget,
+    patches: VecDeque<(u64, u64, Arc<Vec<u8>>)>,
+    verified_media: BTreeSet<String>,
     revision: u64,
     document: Arc<Document>,
     root: Digest,
@@ -115,12 +66,36 @@ struct Session {
 }
 
 impl Session {
-    fn new(revision: u64, project: Document, root: Digest) -> Self {
+    fn new(
+        target: ProjectTarget,
+        branch_name: Option<String>,
+        revision: u64,
+        project: Document,
+        root: Digest,
+    ) -> Self {
         Self {
+            target,
+            branch_name,
+            accessed: Instant::now(),
+            patches: VecDeque::new(),
+            verified_media: BTreeSet::new(),
             revision,
             document: Arc::new(project),
             root,
             participants: BTreeMap::new(),
+        }
+    }
+
+    fn append_patch(&mut self, revision: u64, patch: Option<Vec<u8>>) {
+        if let Some(bytes) = patch.filter(|p| p.len() <= PATCH_CACHE_BYTES) {
+            self.patches
+                .push_back((self.revision, revision, Arc::new(bytes)));
+            let mut size = self.patches.iter().map(|p| p.2.len()).sum::<usize>();
+            while self.patches.len() > PATCH_CACHE_ENTRIES || size > PATCH_CACHE_BYTES {
+                size -= self.patches.pop_front().unwrap().2.len();
+            }
+        } else {
+            self.patches.clear();
         }
     }
 
@@ -197,6 +172,7 @@ pub(super) struct PreparedDocument {
     objects: Option<Objects>,
     reused_root: Option<Digest>,
     media: BTreeSet<String>,
+    patch: Option<Vec<u8>>,
 }
 
 impl PreparedDocument {
@@ -222,6 +198,38 @@ impl PreparedDocument {
             objects: Some(objects),
             reused_root: previous.map(|(_, _, root)| root),
             media,
+            patch: None,
+        })
+    }
+
+    pub(super) async fn changes(
+        patch: &[u8],
+        previous: (Reader<'_>, &Document, Digest),
+    ) -> Result<Self, Failure> {
+        let changes: ProjectChanges =
+            serde_json::from_slice(patch).map_err(Failure::bad_request)?;
+        if changes.is_empty() {
+            return Err(Failure::bad_request("empty project change set"));
+        }
+        let mut candidate = changes
+            .apply(&typed_document(previous.1)?)
+            .map_err(Failure::bad_request)?;
+        candidate.clear_view_state();
+        candidate.validate_shared().map_err(Failure::BadRequest)?;
+        let media = document_media(&candidate)?;
+        let bytes = shrimply_rpc::encode(&candidate).map_err(Failure::bad_request)?;
+        if bytes.len() > shrimply_project_protocol::grpc::MAX_DOCUMENT_BYTES {
+            return Err(Failure::bad_request("project exceeds document size limit"));
+        }
+        let document = decode(&bytes).map_err(Failure::bad_request)?;
+        let (root, objects) = Objects::pack(&document, Some(previous)).await?;
+        Ok(Self {
+            document,
+            root,
+            objects: Some(objects),
+            reused_root: Some(previous.2),
+            media,
+            patch: Some(patch.to_vec()),
         })
     }
 
@@ -235,6 +243,7 @@ impl PreparedDocument {
             objects: None,
             reused_root: None,
             media,
+            patch: None,
         })
     }
 }
@@ -354,6 +363,9 @@ impl Store {
             })
             .await?;
         }
+        if !query_one(&connection,"SELECT EXISTS(SELECT 1 FROM pragma_table_info('operation_receipts') WHERE name='branch')",()).await?.get::<bool>(0)? {
+            connection.execute("ALTER TABLE operation_receipts ADD COLUMN branch TEXT",()).await?;
+        }
         history::migrate(&mut connection).await?;
         Ok((
             database,
@@ -387,7 +399,7 @@ impl Store {
         let mut rows = self
             .connection
             .query(
-                "SELECT id, name, opened_at FROM projects ORDER BY opened_at DESC, name COLLATE NOCASE, id",
+                "SELECT p.id, coalesce(b.project_name,p.name), p.opened_at,b.id,b.fork FROM projects p JOIN project_branches b ON p.default_branch=b.id ORDER BY p.opened_at DESC, 2 COLLATE NOCASE, p.id",
                 (),
             )
             .await?;
@@ -397,6 +409,8 @@ impl Store {
             let name: String = row.get(1)?;
             let opened_at: Option<i64> = row.get(2)?;
             projects.push(ProjectSummary {
+                branch_id: Uuid::parse_str(&row.get::<String>(3)?).map_err(Failure::storage)?,
+                fork: row.get(4)?,
                 id: Uuid::parse_str(&id).map_err(Failure::storage)?,
                 name: if name.trim().is_empty() { id } else { name },
                 opened_at,
@@ -426,45 +440,66 @@ impl Store {
         };
         let key = id.to_string();
         let name = project_name(&document);
-        let created = write_tx(&mut self.connection, async |tx| {
-            let created = tx
-                .execute(
-                    "INSERT INTO projects (id, revision, name, opened_at) VALUES (?1, 0, ?2, unixepoch()) ON CONFLICT(id) DO NOTHING",
-                    (key.as_str(), name),
-                )
-                .await?;
-            if created == 0 {
-                return Ok(false);
-            }
-            objects.write(tx, &key).await?;
-            history::record(tx, &key, 0, root, "Create project").await?;
-            Ok(true)
-        })
-        .await?;
+        let created = history::create(&mut self.connection, key, name, root, objects).await?;
         if !created {
-            return Err(Failure::Conflict(self.session(id).await?.revision));
+            return Err(Failure::Conflict(self.session(id.into()).await?.revision));
         }
-        let session = Session::new(0, document, root);
+        let session = Session::new(id.into(), Some("Main".into()), 0, document, root);
         let version = session.version();
         self.sessions.insert(id, session);
         Ok(version)
     }
 
-    pub(super) async fn exists(&mut self, id: Uuid) -> Result<(), Failure> {
-        self.session(id).await.map(|_| ())
+    pub(super) async fn exists(&self, id: Uuid) -> Result<(), Failure> {
+        if self
+            .sessions
+            .get(&id)
+            .is_some_and(|s| s.target.project_id == id)
+        {
+            return Ok(());
+        }
+        query_optional(
+            &self.connection,
+            "SELECT 1 FROM projects WHERE id=?1",
+            [id.to_string()],
+        )
+        .await?
+        .ok_or(Failure::Missing)?;
+        Ok(())
     }
 
-    pub(super) async fn get(&mut self, id: Uuid) -> Result<ProjectVersion<Document>, Failure> {
-        let version = self.session(id).await?.version();
-        self.record_access(id).await?;
+    pub(super) async fn live_exists(&self, id: Uuid) -> Result<(), Failure> {
+        if self.sessions.contains_key(&id) {
+            return Ok(());
+        }
+        query_optional(
+            &self.connection,
+            "SELECT 1 FROM project_branches WHERE id=?1",
+            [id.to_string()],
+        )
+        .await?
+        .ok_or(Failure::Missing)?;
+        Ok(())
+    }
+
+    pub(super) async fn get(
+        &mut self,
+        target: ProjectTarget,
+    ) -> Result<ProjectVersion<Document>, Failure> {
+        let version = self.session(target).await?.version();
+        self.record_access(target.project_id).await?;
         Ok(version)
     }
 
     pub(super) async fn publication_base(
         &mut self,
-        id: Uuid,
+        target: ProjectTarget,
+        base: u64,
     ) -> Result<(Arc<Document>, Digest), Failure> {
-        let session = self.session(id).await?;
+        let session = self.session(target).await?;
+        if session.revision != base {
+            return Err(Failure::Conflict(session.revision));
+        }
         Ok((session.document.clone(), session.root))
     }
 
@@ -478,7 +513,19 @@ impl Store {
         Ok(())
     }
 
-    pub(super) async fn delete(&mut self, id: Uuid) -> Result<Vec<String>, Failure> {
+    pub(super) async fn delete(&mut self, id: Uuid) -> Result<(Vec<String>, Vec<Uuid>), Failure> {
+        let mut branches = history::branches(&self.connection, &id.to_string())
+            .await?
+            .branches
+            .into_iter()
+            .map(|b| Uuid::parse_str(&b.id).map_err(Failure::storage))
+            .collect::<Result<Vec<_>, _>>()?;
+        branches.extend(
+            self.sessions
+                .values()
+                .filter(|s| s.target.project_id == id && s.branch_name.is_none())
+                .map(|s| s.target.branch_id),
+        );
         let key = id.to_string();
         let unreferenced = write_tx(&mut self.connection, async |tx| {
             let unreferenced = {
@@ -510,8 +557,9 @@ impl Store {
             Ok(unreferenced)
         })
         .await?;
-        self.sessions.remove(&id);
-        Ok(unreferenced)
+        self.sessions
+            .retain(|_, session| session.target.project_id != id);
+        Ok((unreferenced, branches))
     }
 
     pub(super) async fn waveform(&self, project: Uuid, key: &str) -> Result<Vec<u8>, Failure> {
@@ -760,14 +808,28 @@ impl Store {
 
     pub(super) async fn sync(
         &mut self,
-        id: Uuid,
+        target: ProjectTarget,
         revision: u64,
+        incremental: bool,
         presence: impl IntoIterator<Item = Presence>,
     ) -> Result<SyncResponse<Document, Presence>, Failure> {
-        let session = self.session(id).await?;
+        let session = self.session(target).await?;
         let joined = session.update_presence(presence)?;
+        let patches: Vec<_> = if incremental {
+            session
+                .patches
+                .iter()
+                .skip_while(|p| p.0 != revision)
+                .map(|(_, rev, bytes)| (*rev, bytes.clone()))
+                .collect()
+        } else {
+            Vec::new()
+        };
         let response = SyncResponse {
-            version: (revision != session.revision).then(|| session.version()),
+            branch_name: session.branch_name.clone(),
+            version: (revision != session.revision && patches.is_empty())
+                .then(|| session.version()),
+            patches,
             participants: session
                 .participants
                 .values()
@@ -780,133 +842,163 @@ impl Store {
             live_playback: session.live_playback(),
         };
         if joined {
-            self.record_access(id).await?;
+            self.record_access(target.project_id).await?;
         }
         Ok(response)
     }
 
-    async fn operation(
+    pub(super) async fn receipt(
         &self,
-        id: Uuid,
+        target: ProjectTarget,
         operation: Uuid,
-    ) -> Result<Option<(u64, Vec<u8>)>, Failure> {
+        digest: Option<&str>,
+    ) -> Result<Option<u64>, Failure> {
         let Some(row) = query_optional(
             &self.connection,
-            "SELECT revision, request FROM operation_receipts WHERE project = ?1 AND operation = ?2",
-            (id.to_string(), operation.to_string()),
+            "SELECT revision, request, coalesce(branch, project)
+             FROM operation_receipts WHERE project=?1 AND operation=?2",
+            (target.project_id.to_string(), operation.to_string()),
         )
         .await?
         else {
             return Ok(None);
         };
-        Ok(Some((row.get(0)?, row.get(1)?)))
-    }
-
-    pub(super) async fn receipt(&self, id: Uuid, operation: Uuid) -> Result<Option<u64>, Failure> {
-        Ok(self.operation(id, operation).await?.map(|(rev, _)| rev))
+        let saved: Vec<u8> = row.get(1)?;
+        if row.get::<String>(2)? != target.branch_id.to_string()
+            || digest.is_some_and(|d| !saved.starts_with(b"{") && saved != d.as_bytes())
+        {
+            return Err(Failure::bad_request(
+                "operation ID was used for a different edit or branch",
+            ));
+        }
+        Ok(Some(row.get(0)?))
     }
 
     pub(super) async fn publish(
         &mut self,
-        id: Uuid,
+        target: ProjectTarget,
         request: PublishRequest<PreparedDocument>,
     ) -> Result<u64, Failure> {
         if !valid_digest(&request.operation_digest) {
-            return Err(Failure::BadRequest("invalid operation digest".into()));
+            return Err(Failure::bad_request("invalid operation digest"));
         }
-        if let Some((revision, recorded)) = self.operation(id, request.operation_id).await? {
-            if !recorded.starts_with(b"{") && recorded != request.operation_digest.as_bytes() {
-                return Err(Failure::BadRequest(
-                    "operation ID was used for a different edit".into(),
-                ));
-            }
-            return Ok(revision);
-        }
-        let (current_revision, session_root) = {
-            let session = self.session(id).await?;
-            (session.revision, session.root)
-        };
-        if request.base_revision != current_revision
-            || request
+        let id = target.project_id;
+        let key = id.to_string();
+        let branch = target.branch_id.to_string();
+        let receipt = self
+            .receipt(
+                target,
+                request.operation_id,
+                Some(&request.operation_digest),
+            )
+            .await?;
+        let session = self.session(target).await?;
+        let current = session.revision;
+        let changed = request.project.root != session.root;
+        if receipt.is_none()
+            && request
                 .project
                 .reused_root
-                .is_some_and(|root| root != session_root)
+                .is_some_and(|r| r != session.root)
         {
-            return Err(Failure::Conflict(current_revision));
+            return Err(Failure::Conflict(current));
         }
-        for digest in request.media.iter().chain(request.project.media.iter()) {
-            match self.media(id, digest).await {
-                Ok(blob) if self.blobs.has_blob(digest, blob.length).await? => {}
-                Ok(_) | Err(Failure::Missing) => {
-                    return Err(Failure::BadRequest(format!(
-                        "shared project media {digest} has not finished uploading"
-                    )));
+        let missing: Vec<_> = request
+            .project
+            .media
+            .difference(&session.verified_media)
+            .cloned()
+            .collect();
+        if receipt.is_none() {
+            for digest in request.media.iter().chain(&missing) {
+                match self.media(id, digest).await {
+                    Ok(blob) if self.blobs.has_blob(digest, blob.length).await? => {}
+                    Ok(_) | Err(Failure::Missing) => {
+                        return Err(Failure::bad_request(format!(
+                            "shared project media {digest} has not finished uploading"
+                        )));
+                    }
+                    Err(e) => return Err(e),
                 }
-                Err(error) => return Err(error),
             }
         }
         let PreparedDocument {
             document,
             root,
             objects,
+            patch,
+            media,
             ..
         } = request.project;
-        let key = id.to_string();
-        let next_revision = if root == session_root {
-            current_revision
-        } else {
-            current_revision
-                .checked_add(1)
-                .ok_or_else(|| Failure::Storage("project revision exhausted".into()))?
-        };
-        let previous_revision = i64::try_from(current_revision)
-            .map_err(|_| Failure::Storage("project revision exhausted".into()))?;
-        let revision = i64::try_from(next_revision)
-            .map_err(|_| Failure::Storage("project revision exhausted".into()))?;
         let name = project_name(&document);
-        let operation_id = request.operation_id.to_string();
-        let operation_digest = request.operation_digest.as_bytes();
-        let label = request.label.as_str();
-        let committed = write_tx(&mut self.connection, async |tx| {
-            let changed = tx
-                .execute(
-                    "UPDATE projects SET revision = ?1, name = ?2 WHERE id = ?3 AND revision = ?4",
-                    (revision, name, key.as_str(), previous_revision),
-                )
-                .await?;
-            if changed != 1 {
-                return Ok(false);
-            }
-            if revision != previous_revision {
-                if let Some(objects) = objects {
-                    objects.write(tx, &key).await?;
-                }
-                history::record(tx, &key, revision, root, label).await?;
+        let next = write_tx(&mut self.connection, async |tx| {
+            let (revision, branch_name) = history::append(
+                tx,
+                target,
+                history::Edit {
+                    receipt,
+                    base_revision: request.base_revision,
+                    changed,
+                    root,
+                    objects,
+                    label: &request.label,
+                    name,
+                },
+            )
+            .await?;
+            if receipt.is_some() {
+                return Ok((revision, branch_name));
             }
             tx.execute(
-                "INSERT INTO operation_receipts VALUES (?1, ?2, ?3, ?4)",
+                "INSERT INTO operation_receipts(project, operation, request, revision, branch)
+                 VALUES (?1, ?2, ?3, ?4, ?5)",
                 (
                     key.as_str(),
-                    operation_id.as_str(),
-                    operation_digest,
-                    revision,
+                    request.operation_id.to_string(),
+                    request.operation_digest.as_bytes(),
+                    history::sql_revision(revision)?,
+                    branch.as_str(),
                 ),
             )
             .await?;
-            Ok(true)
+            Ok((revision, branch_name))
         })
-        .await?;
-        if !committed {
-            self.sessions.remove(&id);
-            return Err(Failure::Conflict(self.session(id).await?.revision));
-        }
-        if next_revision != current_revision {
-            let session = self.sessions.get_mut(&id).expect("session was opened");
-            session.document = Arc::new(document);
+        .await;
+        let (next, branch_name) = match next {
+            Err(e @ Failure::Conflict(_)) => {
+                self.sessions.remove(&target.branch_id);
+                return Err(e);
+            }
+            result => result?,
+        };
+        if receipt.is_none() && next != current {
+            let session = self
+                .sessions
+                .get_mut(&target.branch_id)
+                .expect("session was opened");
+            session.branch_name = branch_name;
+            session.append_patch(next, patch);
+            session.revision = next;
             session.root = root;
-            session.revision = next_revision;
+            session.document = Arc::new(document);
+            session.verified_media = media;
         }
-        Ok(next_revision)
+        Ok(next)
+    }
+
+    pub(super) async fn update_branch(
+        &mut self,
+        project: Uuid,
+        branch: Uuid,
+        req: rpc::BranchUpdate,
+    ) -> Result<(), Failure> {
+        history::update_branch(&mut self.connection, project, branch, &req).await?;
+        if let Some(name) = req.name
+            && let Some(session) = self.sessions.get_mut(&branch)
+        {
+            session.branch_name = Some(name.trim().to_owned());
+        }
+        Ok(())
     }
 
     pub(super) async fn name_revision(
@@ -914,27 +1006,45 @@ impl Store {
         id: Uuid,
         revision: u64,
         name: &str,
+        description: Option<&str>,
+        remove: bool,
     ) -> Result<rpc::RevisionInfo, Failure> {
-        history::name(&self.connection, &id.to_string(), revision, name).await
+        history::name(
+            &self.connection,
+            &id.to_string(),
+            revision,
+            name,
+            description,
+            remove,
+        )
+        .await
     }
 
-    async fn session(&mut self, id: Uuid) -> Result<&mut Session, Failure> {
+    async fn session(&mut self, target: ProjectTarget) -> Result<&mut Session, Failure> {
+        let id = target.branch_id;
         if !self.sessions.contains_key(&id) {
-            let key = id.to_string();
-            let revision: u64 = query_optional(
+            let (revision, branch_name) = history::head(&self.connection, target).await?;
+            let (project, root) = history::load(
                 &self.connection,
-                "SELECT revision FROM projects WHERE id = ?1",
-                [key.as_str()],
+                &target.project_id.to_string(),
+                history::sql_revision(revision)?,
             )
-            .await?
-            .ok_or(Failure::Missing)?
-            .get(0)?;
-            let (project, root) =
-                history::load(&self.connection, &key, history::sql_revision(revision)?).await?;
+            .await?;
+            // Checkouts are cheap to open and may never receive an edit. Keep
+            // recently active branches warm, including their presence leases.
             self.sessions
-                .insert(id, Session::new(revision, project, root));
+                .retain(|_, s| s.accessed.elapsed() < PRESENCE_TTL);
+            self.sessions.insert(
+                id,
+                Session::new(target, branch_name, revision, project, root),
+            );
         }
-        Ok(self.sessions.get_mut(&id).expect("session was loaded"))
+        let session = self.sessions.get_mut(&id).expect("session was loaded");
+        if session.target != target {
+            return Err(Failure::bad_request("invalid branch origin"));
+        }
+        session.accessed = Instant::now();
+        Ok(session)
     }
 }
 
@@ -975,10 +1085,7 @@ fn typed_document(document: &Document) -> Result<Project, Failure> {
         let bytes = STANDARD.decode(legacy).map_err(Failure::bad_request)?;
         return decode_shrimp(&bytes).map_err(Failure::BadRequest);
     }
-    let fields = serde::de::value::MapDeserializer::<_, serde_value::DeserializerError>::new(
-        document.clone().into_iter(),
-    );
-    Project::deserialize(fields).map_err(Failure::bad_request)
+    decode_shared_document(document.clone()).map_err(Failure::BadRequest)
 }
 
 pub(super) fn decode_document(bytes: &[u8]) -> Result<Document, Failure> {

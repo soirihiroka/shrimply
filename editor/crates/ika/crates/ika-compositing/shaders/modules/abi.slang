@@ -72,6 +72,7 @@ struct RadialBlurParams {
 struct ZoomBlurParams {
   Vec2 center;
   float strength;
+  float color_split;
   uint samples;
 };
 

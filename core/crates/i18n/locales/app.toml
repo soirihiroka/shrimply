@@ -4300,8 +4300,8 @@ vi = "Sắc độ CIE"
 hi = "CIE क्रोमैटिसिटी"
 he = "כרומטיות CIE"
 
-["Motion Canvas"]
-en = "Motion Canvas"
+["Web Animation"]
+en = "Web Animation"
 
 ["Browser"]
 en = "Browser"
@@ -4317,3 +4317,18 @@ en = "Checking browser…"
 
 ["Could not configure browser"]
 en = "Could not configure browser"
+
+["Browser…"]
+en = "Browser…"
+
+["Web Animation…"]
+en = "Web Animation…"
+
+["URL"]
+en = "URL"
+
+["Enter a webpage URL. The page runs live, even when playback is paused."]
+en = "Enter a webpage URL. The page runs live, even when playback is paused."
+
+["Enter a Shrimply plugin URL. Start the development server first."]
+en = "Enter a Shrimply plugin URL. Start the development server first."

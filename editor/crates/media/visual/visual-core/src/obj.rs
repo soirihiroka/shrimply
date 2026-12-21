@@ -6,15 +6,15 @@ use std::{
 
 use crate::vector_modifiers::Eval;
 use hashbrown::HashMap;
-use shrimply_asset::Asset;
-use shrimply_project_document::project::{CanvasSize, VideoItem, VideoItemContent};
-use shrimply_project_evaluation::{
-    TransformExpressionCache, VisualEvaluation, resolve_obj_scene, resolve,
-};
-use shrimply_render_3d_core::{
+use ika_3d::{
     GroundParams, GroundShape, ObjRenderSession, PointLightParams, SceneIdentity, SceneObject,
     SceneRenderParams, SunLightParams, SurfaceMaterialParams,
     obj::{RenderQuality, ShadingModel},
+};
+use shrimply_asset::Asset;
+use shrimply_project_document::project::{CanvasSize, VideoItem, VideoItemContent};
+use shrimply_project_evaluation::{
+    TransformExpressionCache, VisualEvaluation, resolve, resolve_obj_scene,
 };
 use shrimply_visual_modifiers::{ModifierEffect, scene_3d::Scene3dModifierEffect};
 use uuid::Uuid;
@@ -43,7 +43,7 @@ pub struct Request<'a> {
     pub track_id: Uuid,
 }
 
-pub use shrimply_render_3d_core::PreparedFrame as Prepared;
+pub use ika_3d::PreparedFrame as Prepared;
 
 impl State {
     pub fn prepare(&mut self, request: Request<'_>) -> Result<Prepared, String> {
@@ -65,8 +65,14 @@ impl State {
             request.sequence_path,
             request.track_id,
             request.position,
-            (&mut params.scene.camera.position, &mut params.scene.camera.rotation_degrees),
-            (&mut params.scene.camera.projection, &mut params.scene.camera.vertical_fov_degrees),
+            (
+                &mut params.scene.camera.position,
+                &mut params.scene.camera.rotation_degrees,
+            ),
+            (
+                &mut params.scene.camera.projection,
+                &mut params.scene.camera.vertical_fov_degrees,
+            ),
         )?;
 
         let mut objects = Vec::new();
@@ -273,24 +279,11 @@ impl State {
         } else {
             RenderQuality::Interactive
         };
-        let [width, height] = crate::generated::size(request.render_canvas);
-        let uniforms = params.uniforms(width, height).map_err(|e| e.to_string())?;
-        let environment = params
-            .scene
-            .environment
-            .file
-            .as_ref()
-            .map(Asset::snapshot)
-            .transpose()
-            .map_err(|e| e.to_string())?;
-        Ok(Prepared {
-            session: Arc::clone(session),
+        Prepared::new(
+            Arc::clone(session),
             params,
-            uniforms,
-            environment,
-            width,
-            height,
-        })
+            crate::generated::size(request.render_canvas),
+        )
     }
 }
 

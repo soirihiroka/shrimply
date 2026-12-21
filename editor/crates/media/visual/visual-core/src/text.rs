@@ -74,22 +74,8 @@ pub struct RasterKey {
 }
 
 impl GeneratedVisual for PreparedText {
-    fn supports_local_raster(&self) -> bool {
-        let text = &self.draw;
-        if text.layout.color_path.is_some() {
-            return false;
-        }
-        text.shadow_color.a == 0
-            || !generated::has_shadow(text.shadow_offset, text.shadow_width, text.shadow_blur)
-    }
-
-    fn record(
-        &self,
-        render_size: CanvasSize,
-        canvas_size: CanvasSize,
-        operations: &[VectorOperation],
-    ) -> Result<Canvas, String> {
-        self.record_with_masks(render_size, canvas_size, operations, &[])
+    fn draw_on(&self, canvas: &Canvas, operations: &[VectorOperation]) -> Result<(), String> {
+        self.draw_with_masks(canvas, operations, &[])
     }
 
     fn cache_key(&self) -> Option<CanvasContentKey> {
@@ -124,18 +110,6 @@ impl GeneratedVisual for PreparedText {
 }
 
 impl PreparedText {
-    pub fn record_with_masks(
-        &self,
-        render_size: CanvasSize,
-        canvas_size: CanvasSize,
-        operations: &[VectorOperation],
-        masks: &[TextMaskOperation],
-    ) -> Result<Canvas, String> {
-        let canvas = generated::ika_canvas(render_size, canvas_size);
-        self.draw_with_masks(&canvas, operations, masks)?;
-        Ok(canvas)
-    }
-
     fn draw_with_masks(
         &self,
         canvas: &Canvas,
@@ -226,31 +200,13 @@ pub struct MaskedTextFrame<T, M> {
     pub masks: M,
 }
 
-impl generated::VectorDrawing for MaskedTextFrame<PreparedText, Vec<TextMaskOperation>> {
-    fn draw_on(&self, canvas: &Canvas, operations: &[VectorOperation]) -> Result<(), String> {
-        self.frame.draw_with_masks(canvas, operations, &self.masks)
-    }
-}
-
 impl<T: std::borrow::Borrow<PreparedText>, M: AsRef<[TextMaskOperation]>> GeneratedVisual
     for MaskedTextFrame<T, M>
 {
-    fn supports_local_raster(&self) -> bool {
-        self.masks.as_ref().is_empty() && self.frame.borrow().supports_local_raster()
-    }
-
-    fn record(
-        &self,
-        render_size: CanvasSize,
-        canvas_size: CanvasSize,
-        operations: &[VectorOperation],
-    ) -> Result<Canvas, String> {
-        self.frame.borrow().record_with_masks(
-            render_size,
-            canvas_size,
-            operations,
-            self.masks.as_ref(),
-        )
+    fn draw_on(&self, canvas: &Canvas, operations: &[VectorOperation]) -> Result<(), String> {
+        self.frame
+            .borrow()
+            .draw_with_masks(canvas, operations, self.masks.as_ref())
     }
 
     fn cache_key(&self) -> Option<CanvasContentKey> {

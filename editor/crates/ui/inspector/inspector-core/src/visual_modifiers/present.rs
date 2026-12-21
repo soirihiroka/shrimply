@@ -40,16 +40,23 @@ pub(super) fn effect_body(
     runtime: InspectorRuntime,
 ) -> Option<InspectorSection> {
     let cfg = || SectionBuilder::new(format!("/modifiers/{index}/effect/effect/config"), runtime);
+    if let Some(shrimply_visual_modifiers::SharedEffect::Transform(t)) = effect.shared() {
+        return Some(transform_section(t, index, runtime));
+    }
     let params = effect.params();
     if !params.is_empty() {
         let mut b = cfg();
+        if let ModifierEffect::Raster(effect) = effect
+            && let RasterModifierEffect::DisplacementMap(map) = &**effect
+        {
+            mask::source_control(&mut b, project, address, map.item_id, modifier_id);
+        }
         b.params(&params);
         return Some(b.finish(Some(modifier_id)));
     }
 
     Some(match effect {
         ModifierEffect::Vector(effect) => match &**effect {
-            VectorModifierEffect::Transform(v) => transform_section(v, index, runtime),
             VectorModifierEffect::Repeat(v) => {
                 let mut b = cfg();
                 fields!(b, v;
@@ -91,6 +98,45 @@ pub(super) fn effect_body(
                     f32 blue_offset_y => "Blue Y", PX_F32;
                 );
                 b.finish(None)
+            }
+            RasterModifierEffect::ColorCurves(v) => {
+                use shrimply_visual_modifiers::color_curves::CurveChannel;
+                let t = eval_time(runtime);
+                let mut b = cfg();
+                b.enum_choice(
+                    "channel",
+                    "Channel",
+                    v.channel,
+                    CurveChannel::CHOICES,
+                    "edit-curve-channel",
+                );
+                let field = crate::present::enum_text(v.channel);
+                let points = v.points(v.channel);
+                let (labels, spec): (&[&str], _) = if v.channel.cyclic() {
+                    (
+                        &["Red", "Yellow", "Green", "Cyan", "Blue", "Magenta"],
+                        range(-1.0, 1.0, ""),
+                    )
+                } else {
+                    (
+                        &["Black", "Shadows", "Midtones", "Highlights", "White"],
+                        UNIT,
+                    )
+                };
+                let graph = crate::InspectorControl::new(
+                    crate::ControlKind::ColorCurve,
+                    b.path(&field),
+                    "",
+                )
+                .value(&field)
+                .components(points.iter().map(|v| v.value_at(t).to_string()).collect())
+                .prefixes(labels.iter().copied());
+                b.add(graph);
+                for (i, (value, label)) in points.iter().zip(labels).enumerate() {
+                    b.f32_c(&format!("{field}/{i}"), label, value, spec);
+                }
+                b.f32_c("mix", "Mix", &v.mix, UNIT);
+                b.finish(Some(modifier_id))
             }
             RasterModifierEffect::ColorGrading(v) => {
                 color_grading::presentation(v, index, modifier_id, runtime)
@@ -173,7 +219,6 @@ pub(super) fn effect_body(
             RasterModifierEffect::Mask(v) => {
                 mask::presentation(project, address, v, index, modifier_id, runtime)
             }
-            RasterModifierEffect::Transform(v) => transform_section(v, index, runtime),
             RasterModifierEffect::Sampling(v) => {
                 let mut b = cfg();
                 b.step("method", "Method", &v.method, "edit-raster-sampling", false);

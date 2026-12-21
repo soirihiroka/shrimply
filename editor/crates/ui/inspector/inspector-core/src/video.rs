@@ -18,37 +18,36 @@ pub mod asciinema;
 pub mod blender;
 pub mod ebi_inspection;
 #[cfg(not(target_arch = "wasm32"))]
-pub mod motion_canvas;
-#[cfg(not(target_arch = "wasm32"))]
 pub mod pdf;
 pub mod playback;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod source_images;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod web_animation;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ReloadKind {
     Blender,
-    MotionCanvas,
+    Web,
     Manim,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
 pub fn reload_asset(asset: &str, kind: ReloadKind) -> Result<(), String> {
-    let source = shrimply_project_document::project::Asset::from(std::path::Path::new(asset));
+    let source = || shrimply_project_document::project::Asset::from(std::path::Path::new(asset));
     match kind {
         ReloadKind::Blender => {
+            let source = source();
             shrimply_blender_core::invalidate_metadata(source.path());
             source
                 .mark_dirty()
                 .map_err(|e| format!("could not mark Blender source dirty: {e}"))
         }
-        ReloadKind::MotionCanvas => {
-            shrimply_motion_canvas_core::invalidate_metadata(source.path());
-            source
-                .mark_dirty()
-                .map_err(|e| format!("could not mark Motion Canvas source dirty: {e}"))
+        ReloadKind::Web => {
+            shrimply_browser_core::reload(asset);
+            Ok(())
         }
-        ReloadKind::Manim => crate::manim_parameters::reload_source(&source),
+        ReloadKind::Manim => crate::manim_parameters::reload_source(&source()),
     }
 }
 
@@ -170,6 +169,31 @@ impl InspectorController {
             return r;
         }
         #[cfg(not(target_arch = "wasm32"))]
+        if path == "/content/url" {
+            let url = shrimply_project_document::BrowserUrl::try_from(text.to_owned())?;
+            return self.edit_video_item(target, commit_name, true, |item| {
+                match &mut item.content {
+                    VideoItemContent::Browser { url: current } => {
+                        if current == &url {
+                            return Ok(false);
+                        }
+                        *current = url;
+                    }
+                    VideoItemContent::WebAnimation(web) => {
+                        if web.url.as_ref() == Some(&url) {
+                            return Ok(false);
+                        }
+                        web.url = Some(url);
+                        web.scene.clear();
+                        item.file = Default::default();
+                        item.source_duration = shrimply_project_document::Time::ZERO;
+                    }
+                    _ => return Err("This clip has no webpage URL".into()),
+                }
+                Ok(true)
+            });
+        }
+        #[cfg(not(target_arch = "wasm32"))]
         if path == source_images::KRITA_MODE {
             return self.set_krita_mode(
                 target,
@@ -213,6 +237,19 @@ impl InspectorController {
                     ..Default::default()
                 });
             };
+        if let Some((index, "pixel_aspect")) =
+            crate::visual_modifiers::split_modifier_path(path, "")
+        {
+            let runtime = crate::model::target_runtime(&project, &self.player_state, target);
+            let canvas = project.canvas_size;
+            let item = project
+                .video_item_mut(address)
+                .ok_or("video item is no longer available")?;
+            if crate::visual_modifiers::set_pixel_aspect(item, canvas, index, runtime, text)? {
+                finish(project, true);
+            }
+            return Ok(());
+        }
         let direct = {
             let item = project
                 .video_item_mut(address)
@@ -225,7 +262,7 @@ impl InspectorController {
                         blender::set_field(item, path, text)
                             .map(|c| (Ok(c), path == blender::SCENE_PATH))
                             .or_else(|| {
-                                motion_canvas::set_field(item, path, text).map(|c| (Ok(c), true))
+                                web_animation::set_field(item, path, text).map(|c| (Ok(c), true))
                             })
                     }
                     #[cfg(target_arch = "wasm32")]
@@ -495,6 +532,13 @@ pub(crate) fn visual_cards(
         #[cfg(not(target_arch = "wasm32"))]
         VideoItemContent::Pdf(_) => items.push(pdf::card(item)),
         VideoItemContent::Asciinema(ac) => items.push(asciinema::card(ac, runtime)),
+        #[cfg(not(target_arch = "wasm32"))]
+        VideoItemContent::Browser { url } => items.push(web_animation::page_card(
+            "browser",
+            "Browser",
+            url.as_str(),
+            InspectorSection::default(),
+        )),
         VideoItemContent::Background(bg) => items.push(crate::background::card(bg, runtime)),
         VideoItemContent::Obj(scene) => items.extend(crate::scene_3d::cards(
             project,

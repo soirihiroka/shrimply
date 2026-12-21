@@ -28,6 +28,25 @@ float2 sample_grid_bilinear(StructuredBuffer<float2> grid, uint gw, uint gh, flo
               lerp(grid[high.y * gw + low.x], grid[high.y * gw + high.x], f.x), f.y);
 }
 
+// One U Y0 V Y1 word per horizontal pair. Chroma is full height, so
+// interpolate only along the row and clamp at the edges of each scanline.
+[shader("compute")][numthreads(16, 16, 1)]
+void video_uyvy_to_rgba(uint3 id : SV_DispatchThreadID, StructuredBuffer<uint> input,
+                        RWStructuredBuffer<uint> output, uniform uint width, uniform uint height,
+                        uniform int4 coefficients, uniform uint full_range, uniform float chroma_x) {
+  uint x = id.x, y = id.y;
+  if (x >= width || y >= height) return;
+  uint pairs = (width + 1u) / 2u;
+  uint pair = x / 2u;
+  bool odd = (x & 1u) != 0u;
+  uint neighbor = odd ? min(pair + 1u, pairs - 1u) : max(pair, 1u) - 1u;
+  Color src = color_from_rgba(input[y * pairs + pair]);
+  Color adj = color_from_rgba(input[y * pairs + neighbor]);
+  float weight = (odd ? 1.0f - chroma_x : chroma_x) * 0.5f;
+  float2 uv = lerp(float2(src.r, src.b), float2(adj.r, adj.b), weight);
+  output[y * width + x] = color_to_rgba(from_ycbcr(odd ? src.a : src.g, uv, coefficients, full_range != 0u));
+}
+
 [shader("compute")][numthreads(16, 16, 1)]
 void video_420_to_rgba(uint3 id : SV_DispatchThreadID,
                   StructuredBuffer<uint> y_plane, StructuredBuffer<uint> uv_plane,
@@ -212,4 +231,28 @@ void float_mip(uint3 id : SV_DispatchThreadID, StructuredBuffer<float4> input,
   uint2 q = min(p + 1, uint2(width - 1, height - 1));
   output[id.x] = (input[p.y * width + p.x] + input[p.y * width + q.x] +
                   input[q.y * width + p.x] + input[q.y * width + q.x]) * 0.25;
+}
+
+// Flat regions have no reliable motion vector. Fall back to the same pixel
+// in the earlier frame and let video_denoise reject color or alpha changes.
+[shader("compute")][numthreads(COMPUTE_GROUP_SIZE, 1, 1)]
+void align_history(uint3 id : SV_DispatchThreadID, StructuredBuffer<uint> reference,
+                   StructuredBuffer<float2> forward, StructuredBuffer<float2> backward,
+                   RWStructuredBuffer<uint> output,
+                   uniform uint width, uniform uint height, uniform uint grid_width, uniform uint grid_height) {
+  uint i = id.x;
+  if (i >= width * height) return;
+  float2 extent = float2(width - 1u, height - 1u);
+  float2 p = float2(i % width, i / width);
+  float2 motion = sample_grid_bilinear(forward, grid_width, grid_height, p / extent);
+  float2 q = p + motion;
+  if (any(q < 0.0f) || any(q > extent)) {
+    output[i] = reference[i];
+    return;
+  }
+  float2 reverse = sample_grid_bilinear(backward, grid_width, grid_height, q / extent);
+  float2 error = motion + reverse;
+  // Allow a pixel of sub-grid rounding and a small relative flow error.
+  output[i] = dot(error, error) > 1.0f + 0.01f * (dot(motion, motion) + dot(reverse, reverse))
+      ? reference[i] : sample_bilinear_rgba(reference, width, height, q.x, q.y);
 }

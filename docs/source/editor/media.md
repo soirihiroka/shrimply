@@ -74,6 +74,17 @@ scenes, add lights, ground planes, and 3D primitives through
 live footage on another track, see
 [3D camera tracking](integrations/local-ai.md#segmentation-tracking-and-ocr).
 
+Select a 3D Scene clip and open **Render Style → Scene Renderer** to choose how
+Shrimply draws the scene in preview and export. **Ray tracing** is the default.
+It supports all camera types, environment lighting, ground planes, shadows,
+reflections, and the PBR, Toon, and Depth shaders.
+
+With a perspective or orthographic camera, choose **Rasterization** for
+depth-tested meshes, 3D shapes, and 3D text. This mode uses diffuse lighting,
+vertex colors, and base-color textures. For a tracked camera, the projection
+must stay perspective throughout the clip. Switch back to **Ray tracing**
+to restore the saved ray-tracing settings.
+
 ## Captions
 
 Add a caption track and drag in a `.vtt` file (**Add → Import Captions…**),

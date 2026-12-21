@@ -352,12 +352,12 @@ pub fn raster_plan(
         }
         Kind::Glitch => {
             let strength = transition.effect_amount.clamp(0.0, 1.0) * (1.0 - visibility);
-            return (strength > 0.0).then_some(RasterTransition::Pixel(
-                PixelEffect::TransitionGlitch {
-                    strength,
-                    seed: (visibility * 24.0) as u32,
-                },
-            ));
+            return (strength > 0.0).then_some(RasterTransition::Pixel(PixelEffect::Glitch {
+                color_split: 1.0,
+                blocks: 0.0,
+                strength,
+                seed: (visibility * 24.0) as u32,
+            }));
         }
         Kind::Blur | Kind::Whip => {
             let maximum = if transition.kind == Kind::Whip {
@@ -384,6 +384,7 @@ pub fn raster_plan(
                 shrimply_render_core::ZoomBlurParams {
                     center: transition.iris_center,
                     strength,
+                    color_split: 0.0,
                     samples: 16,
                 },
             )));

@@ -15,9 +15,7 @@ fn requires_drop(kind: import::FileKind) -> bool {
         kind,
         import::FileKind::RemuxToMp4
             | import::FileKind::Visual(
-                import::VisualMediaKind::Manim
-                    | import::VisualMediaKind::Blender
-                    | import::VisualMediaKind::MotionCanvas
+                import::VisualMediaKind::Manim | import::VisualMediaKind::Blender
             )
     )
 }

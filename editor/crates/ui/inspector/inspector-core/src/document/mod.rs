@@ -131,7 +131,7 @@ impl crate::InspectorController {
                 | pdf
                 | self.poll_ebi_parameters()
                 | crate::video::blender::poll_metadata()
-                | crate::video::motion_canvas::poll_metadata()
+                | shrimply_browser_core::poll_metadata()
                 | crate::manim_parameters::poll_scenes()
                 | self.poll_metadata()
                 | self.visual_sources.borrow_mut().poll()
@@ -284,7 +284,13 @@ impl crate::InspectorController {
             #[cfg(target_arch = "wasm32")]
             ReloadAsset { .. } => Err("Reload requires access to the original source".into()),
             #[cfg(not(target_arch = "wasm32"))]
-            ReloadAsset { asset, kind } => crate::video::reload_asset(asset, *kind),
+            ReloadAsset { asset, kind } => {
+                crate::video::reload_asset(asset, *kind)?;
+                if matches!(kind, crate::video::ReloadKind::Web) {
+                    self.refresh_video();
+                }
+                Ok(())
+            }
             Live(action) => self
                 .activate_live_action(target, *action)
                 .expect("live card actions must be handled"),

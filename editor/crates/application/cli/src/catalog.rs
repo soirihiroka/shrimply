@@ -114,6 +114,12 @@ fn leaf(name: &str, def: &Definition) -> Command {
     let mut command = Command::new(name.to_owned())
         .about(def.summary)
         .after_help(format!("Schema: shrimply schema {}", def.path));
+    if let Some(alias) = def
+        .legacy_path()
+        .and_then(|path| path.split_whitespace().next_back())
+    {
+        command = command.alias(alias);
+    }
     for (field, property) in properties {
         if field == "project_path" {
             continue;

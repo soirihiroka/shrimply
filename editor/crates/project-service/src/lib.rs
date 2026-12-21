@@ -7,21 +7,28 @@ mod client;
 pub mod discovery;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod file_sync;
+#[cfg(not(target_arch = "wasm32"))]
+mod history;
 pub mod live;
 #[cfg(not(target_arch = "wasm32"))]
+pub mod local;
+#[cfg(not(target_arch = "wasm32"))]
 mod workspace;
+#[cfg(not(target_arch = "wasm32"))]
+pub use history::HistoryWorkspace;
 
-use uuid::Uuid;
+pub use shrimply_project_protocol::ProjectTarget;
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub struct ProjectLink {
     pub server: String,
-    pub project_id: Uuid,
+    #[serde(flatten)]
+    pub target: ProjectTarget,
 }
 
 impl ProjectLink {
     pub fn argument(&self) -> String {
-        format!("{}#{}", self.server, self.project_id)
+        format!("{}#{}", self.server, self.target)
     }
 }
 
@@ -35,7 +42,7 @@ pub use {
         LiveControlState, LiveFrame, LiveRecordingSessionState, LiveSessionSummary, LiveStreamKind,
         MediaBlob, MeshHostDevices, SERVER_PROTOCOL, ServerVersion, blob_digest, version_name,
     },
-    shrimply_rpc::project::{RevisionInfo, RevisionList, StorageInfoReply},
+    shrimply_rpc::project::{Branch, BranchList, RevisionInfo, RevisionList, StorageInfoReply},
     shrimply_rpc::project_maintenance::{Action as MaintenanceAction, Plan as MaintenancePlan},
     workspace::{SharedWorkspace, project_argument},
 };

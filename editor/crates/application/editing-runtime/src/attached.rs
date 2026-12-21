@@ -4,7 +4,10 @@ use std::{
     fs,
     path::{Path, PathBuf},
     rc::Rc,
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
     time::{Duration, Instant},
 };
 
@@ -16,7 +19,7 @@ use shrimply_editing_api::{
     },
 };
 use shrimply_project_document::project::{self, Project, ProjectChanges, PublishError};
-use shrimply_project_service::{ServerVersion, SharedWorkspace};
+use shrimply_project_service::{ProjectVersion, ServerVersion, SharedWorkspace, local};
 use uuid::Uuid;
 
 use super::{
@@ -123,13 +126,17 @@ pub fn restart_local_service(path: &Path) -> Result<(), String> {
 }
 
 pub fn load_snapshot(path: &Path, bridge: Bridge) -> Result<Project, String> {
-    let mut snapshot = decode!(
-        LiveSnapshot,
-        bridge
-            .request_with_timeout(BridgeCommand::Snapshot, OPEN_TIMEOUT)
-            .map_err(text)?
-    );
+    let response = bridge
+        .request_with_timeout(BridgeCommand::Snapshot, OPEN_TIMEOUT)
+        .map_err(text)?;
+    let revision = response
+        .pointer("/shared_project/revision")
+        .or_else(|| response.get("local_revision"))
+        .and_then(|v| v.as_u64());
+    let mut snapshot = decode!(LiveSnapshot, response);
+    snapshot.project.shared_revision = revision.map(|r| Arc::new(AtomicU64::new(r)));
     if let Some(media) = RemoteMedia::open(path)? {
+        revision.ok_or("Missing shared revision")?;
         media.bind(&mut snapshot.project)?;
     }
     snapshot.project.bind_project_files();
@@ -140,17 +147,42 @@ pub fn load_snapshot(path: &Path, bridge: Bridge) -> Result<Project, String> {
 pub fn load_saved_snapshot(path: &Path) -> Result<Project, String> {
     match RemoteMedia::open(path)? {
         Some(media) => Ok(Arc::unwrap_or_clone(media.load_version()?.project)),
+        None if project::database_path(path).is_some() => {
+            Ok(Arc::unwrap_or_clone(local::load(path)?.project))
+        }
         None => project::load_project_snapshot(path),
     }
 }
 
-pub async fn save_copy(path: &Path, project: &Project) -> Result<(), String> {
+pub async fn save_as(path: PathBuf, snapshot: Project) -> Result<Option<PathBuf>, String> {
+    if project::is_snapshot_path(&path) {
+        save_copy(&path, snapshot, project::save_project_copy).await?;
+        return Ok(None);
+    }
+    let source = project::active_project_path();
+    if project::database_path(&source).is_some() {
+        return super::run_blocking("Copy project history", move || {
+            local::copy(&source, &path).map(Some)
+        })
+        .await;
+    }
+    save_copy(&path, snapshot, local::create).await?;
+    Ok(Some(path))
+}
+
+pub async fn save_copy(
+    path: &Path,
+    mut project: Project,
+    save: fn(&Path, &Project) -> Result<(), String>,
+) -> Result<(), String> {
     use shrimply_project_service::{blob_digest, file_sync::stage_copy};
-    let mut project = project.clone();
-    let remote = super::run_blocking("Open project media", || {
-        RemoteMedia::open(&project::active_project_path())
-    })
-    .await?;
+    let source = project::active_project_path();
+    if project::database_path(&source).is_some() {
+        let path = path.to_owned();
+        return super::run_blocking("Export snapshot", move || save(&path, &project)).await;
+    }
+    let remote =
+        super::run_blocking("Open project media", move || RemoteMedia::open(&source)).await?;
     if let Some(media) = remote {
         project.captured_http_assets.extend(
             media
@@ -188,10 +220,7 @@ pub async fn save_copy(path: &Path, project: &Project) -> Result<(), String> {
     })
     .await?;
     let Some(stage) = stage else {
-        return super::run_blocking("Save project copy", move || {
-            project::save_project_copy(&path, &project)
-        })
-        .await;
+        return super::run_blocking("Save project copy", move || save(&path, &project)).await;
     };
     let media = path.with_extension("media");
     let mut sources = BTreeMap::<PathBuf, PathBuf>::new();
@@ -235,7 +264,7 @@ pub async fn save_copy(path: &Path, project: &Project) -> Result<(), String> {
         });
         project.project_http_assets = None;
         fs::rename(stage.path(), &media).map_err(text)?;
-        if let Err(error) = project::save_project_copy(&path, &project) {
+        if let Err(error) = save(&path, &project) {
             if let Err(cleanup) = fs::remove_dir_all(&media) {
                 tracing::warn!(path = %media.display(), %cleanup, "Could not clean up the failed managed copy");
             }
@@ -250,6 +279,7 @@ pub fn activate(path: &Path, project: &Project) {
     let remote = SharedWorkspace::open(path)
         .expect("project location was checked on open")
         .is_some();
+    let revision = project.shared_revision.clone();
     let mut in_flight: Option<(ApplyChanges, Arc<Project>)> = None;
     let mut canonical_media = MediaRewrites::new();
     project::activate_attached_project(
@@ -260,7 +290,7 @@ pub fn activate(path: &Path, project: &Project) {
             let mut acknowledged = None;
             if let Some((operation, sent)) = &mut in_flight {
                 let sent = sent.clone();
-                let result = publish(&target, operation);
+                let result = publish(&target, operation, revision.as_deref());
                 if matches!(&result, Err(PublishError::Conflict(_))) {
                     in_flight = None;
                 }
@@ -299,7 +329,7 @@ pub fn activate(path: &Path, project: &Project) {
                     replay: false,
                     asset_import_sources: after.asset_import_sources.clone(),
                 };
-                let result = publish(&target, &mut operation);
+                let result = publish(&target, &mut operation, revision.as_deref());
                 if retry && matches!(&result, Err(PublishError::Retry(_))) {
                     in_flight = Some((operation, Arc::new(after.clone())));
                 }
@@ -310,7 +340,11 @@ pub fn activate(path: &Path, project: &Project) {
     );
 }
 
-fn publish(target: &Path, operation: &mut ApplyChanges) -> Result<MediaRewrites, PublishError> {
+fn publish(
+    target: &Path,
+    operation: &mut ApplyChanges,
+    revision: Option<&AtomicU64>,
+) -> Result<MediaRewrites, PublishError> {
     let bridge = version::reconnect(target).map_err(|e| PublishError::Retry(e.to_string()))?;
     let receipt = bridge
         .request(BridgeCommand::ApplyChanges(operation.clone()))
@@ -327,14 +361,80 @@ fn publish(target: &Path, operation: &mut ApplyChanges) -> Result<MediaRewrites,
                 PublishError::Retry(error.to_string())
             }
         })?;
-    serde_json::from_value(receipt).map_err(|error| {
-        operation.replay = true;
-        PublishError::Retry(error.to_string())
+    // Retry the provider copy even when the service replayed a receipt.
+    #[cfg(target_os = "android")]
+    local::flush(target).map_err(PublishError::Retry)?;
+    // A local editor explicitly attached to an older service gets only the rewrite map.
+    if revision.is_none() && receipt.is_object() {
+        return serde_json::from_value(receipt).map_err(|error| PublishError::Retry(text(error)));
+    }
+    let (rewrites, acknowledged): (MediaRewrites, Option<u64>) = serde_json::from_value(receipt)
+        .map_err(|error| {
+            operation.replay = true;
+            PublishError::Retry(error.to_string())
+        })?;
+    if let (Some(revision), Some(value)) = (revision, acknowledged) {
+        revision.store(value, Ordering::Release);
+    }
+    Ok(rewrites)
+}
+
+pub struct BranchResolution {
+    pub fork: Option<PathBuf>,
+    version: ProjectVersion,
+    started: Instant,
+    local_revision: u64,
+}
+
+pub fn resolve_branch(
+    path: &Path,
+    local_revision: u64,
+    draft: Option<Project>,
+) -> Result<BranchResolution, String> {
+    let started = Instant::now();
+    let media = RemoteMedia::open(path)?;
+    let version = match &media {
+        Some(media) => media.load_version()?,
+        None => local::load(path)?,
+    };
+    let fork = if let Some(draft) = draft {
+        let base = draft
+            .shared_revision
+            .as_ref()
+            .ok_or("Missing branch revision")?
+            .load(Ordering::Acquire);
+        let path = if let Some(media) = media {
+            let link = media.workspace.link();
+            let fork = SharedWorkspace::new(link.with_target(link.target.checkout(base)));
+            let (saved, _) = fork.publish(
+                &media.client,
+                fork.get(&media.client)?,
+                draft,
+                "Save conflicting edits",
+                Uuid::new_v4(),
+                false,
+                &Default::default(),
+            )?;
+            (saved.revision != base).then(|| fork.link().session_path())
+        } else {
+            local::save_fork(path, base, &draft)?
+        };
+        Some(path.ok_or("No changes to save on a new branch. Reload to continue.")?)
+    } else {
+        None
+    };
+    Ok(BranchResolution {
+        fork,
+        version,
+        started,
+        local_revision,
     })
 }
 
 struct PollState {
     version: Option<SessionVersion>,
+    applied_seek: Option<Uuid>,
+    branch_name: Option<String>,
     next_update: Instant,
     next_inventory: Instant,
     sync_error: Option<String>,
@@ -383,6 +483,8 @@ impl Editor {
         let target = target.to_path_buf();
         let worker_media = media.clone();
         let mut next_performance = Instant::now();
+        let mut next_label = next_performance;
+        let mut local_label = None;
         let worker = WorkerChannel::spawn(move |mut update: SessionUpdates| {
             let started = Instant::now();
             let file_sync_rev = worker_media.as_ref().and_then(|media| {
@@ -411,6 +513,13 @@ impl Editor {
                     {
                         media.bind(project)?;
                     }
+                    if worker_media.is_none() {
+                        if started >= next_label || state.project.is_some() {
+                            local_label = local::branch_label(&target)?;
+                            next_label = started + INVENTORY_INTERVAL;
+                        }
+                        state.branch_name = local_label.clone();
+                    }
                     Ok(state)
                 });
             if send_perf && result.is_ok() {
@@ -420,7 +529,7 @@ impl Editor {
         });
         if let Some(media) = &media {
             shrimply_project_service::live::set_connection(
-                media.workspace.link().project_id,
+                media.workspace.link().target.branch_id,
                 media.client.clone(),
             );
         }
@@ -435,6 +544,8 @@ impl Editor {
             accepted_server_version,
             state: RefCell::new(PollState {
                 version: None,
+                applied_seek: None,
+                branch_name: None,
                 next_update: now,
                 next_inventory: now,
                 sync_error: None,
@@ -502,6 +613,7 @@ impl Editor {
                     let recovered = {
                         let mut s = self.state.borrow_mut();
                         s.sync_error = state.sync_error.take();
+                        s.branch_name = state.branch_name.take();
                         if let Some(version) = state.server_version.take()
                             && s.server_version
                                 .replace(version.clone())
@@ -555,13 +667,17 @@ impl Editor {
             }
         }
         let now = Instant::now();
-        let (version, send_inventory) = {
+        let (version, applied_seek, send_inventory) = {
             let mut s = self.state.borrow_mut();
             if now < s.next_update {
                 return version_notice;
             }
             s.next_update = now + UPDATE_INTERVAL;
-            (s.version, self.media.is_some() && now >= s.next_inventory)
+            (
+                s.version,
+                s.applied_seek,
+                self.media.is_some() && now >= s.next_inventory,
+            )
         };
         let presence = super::peers::capture(
             self.presence_id,
@@ -586,8 +702,9 @@ impl Editor {
             )
         });
         match self.worker.send.try_send(SessionUpdates {
-            version: version.filter(|_| project::attached_publication_conflict().is_none()),
+            version,
             presence,
+            applied_seek,
             performance: None,
             device_inventory,
             recording_requests,
@@ -609,6 +726,41 @@ impl Editor {
         self.state.borrow().sync_error.clone()
     }
 
+    pub fn branch_label(&self) -> Option<String> {
+        self.state.borrow().branch_name.clone().or_else(|| {
+            self.media
+                .as_ref()?
+                .workspace
+                .link()
+                .target
+                .fork
+                .map(|r| format!("r{r} · New branch on edit"))
+        })
+    }
+
+    pub fn branch_conflict(&self) -> Option<String> {
+        project::attached_publication_conflict()
+    }
+
+    pub fn reload_branch(&self, resolution: BranchResolution) -> Result<(), String> {
+        if resolution.local_revision != project::history_revision()
+            || self.branch_conflict().is_none()
+        {
+            return Err(
+                "The draft changed while resolving the conflict. Your latest edits are still here."
+                    .into(),
+            );
+        }
+        let version = resolution.version;
+        self.adopt_snapshot(
+            resolution.started,
+            Arc::unwrap_or_clone(version.project),
+            Some(version.revision),
+        )?;
+        self.state.borrow_mut().version = None;
+        Ok(())
+    }
+
     fn sync_snapshot(&self, started: Instant, state: SessionState) -> Result<(), String> {
         let collaborators = state
             .participants
@@ -624,34 +776,64 @@ impl Editor {
             })
             .collect();
         player_state::set_collaborators(&self.player, collaborators);
-        if let Some(mut candidate) = state.project {
-            if project::has_unpublished_edits() {
-                return Err("local edits are waiting to be published".into());
-            }
-            let project = self.project.borrow();
-            let committed = project::committed_project().ok_or("editor session is closed")?;
-            let revision = content_revision(&project)?;
-            if content_revision(&committed)? != revision {
-                return Err("an interactive edit is in progress".into());
-            }
-            candidate.copy_view_state_from(&project);
-            drop(project);
-            let candidate_revision = content_revision(&candidate)?;
-            if candidate_revision != revision || project::attached_publication_conflict().is_some()
-            {
-                project::adopt_attached_snapshot(&candidate, started)?;
-                if candidate_revision != revision {
-                    replace_live_project(
-                        &self.project,
-                        &self.player,
-                        &self.selection,
-                        candidate,
-                        None,
-                    );
-                }
+        if let Some(candidate) = state.project
+            && self.branch_conflict().is_none()
+        {
+            self.adopt_snapshot(started, candidate, state.shared_revision)?;
+        }
+        let mut poll = self.state.borrow_mut();
+        poll.version = Some(state.version);
+        let previous = poll.applied_seek;
+        poll.applied_seek = state.seek.map(|(id, _)| id);
+        drop(poll);
+        if let Some((id, position)) = state.seek
+            && previous != Some(id)
+        {
+            player_state::seek_time(&self.player, position);
+        }
+        Ok(())
+    }
+
+    fn adopt_snapshot(
+        &self,
+        started: Instant,
+        mut candidate: Project,
+        shared_revision: Option<u64>,
+    ) -> Result<(), String> {
+        if project::has_unpublished_edits() {
+            return Err("local edits are waiting to be published".into());
+        }
+        let project = self.project.borrow();
+        let committed = project::committed_project().ok_or("editor session is closed")?;
+        let revision = content_revision(&project)?;
+        if content_revision(&committed)? != revision {
+            return Err("an interactive edit is in progress".into());
+        }
+        let shared = project.shared_revision.clone();
+        if let (Some(current), Some(incoming)) = (&shared, shared_revision)
+            && incoming < current.load(Ordering::Acquire)
+        {
+            return Err("Waiting for the editing service to catch up".into());
+        }
+        candidate.shared_revision = shared.clone();
+        candidate.copy_view_state_from(&project);
+        drop(project);
+        let candidate_revision = content_revision(&candidate)?;
+        if candidate_revision != revision || project::attached_publication_conflict().is_some() {
+            project::adopt_attached_snapshot(&candidate, started)?;
+            if candidate_revision != revision {
+                replace_live_project(
+                    &self.project,
+                    &self.player,
+                    &self.selection,
+                    candidate,
+                    None,
+                );
             }
         }
-        self.state.borrow_mut().version = Some(state.version);
+        if let (Some(shared), Some(value)) = (shared, shared_revision) {
+            shared.store(value, Ordering::Release);
+        }
         Ok(())
     }
 }

@@ -3951,6 +3951,7 @@ dependencies = [
  "kamadak-exif",
  "lofty",
  "panko-core",
+ "rayon",
  "rmp-serde",
  "schemars",
  "serde",
@@ -4039,6 +4040,7 @@ dependencies = [
  "shrimply-visual-modifiers",
  "strum 0.28.0",
  "tracing",
+ "url",
  "uuid",
  "wasm-bindgen",
  "wasm-bindgen-futures",
@@ -4052,15 +4054,17 @@ name = "shrimply-project-protocol"
 version = "0.2.1"
 dependencies = [
  "serde",
+ "serde-value",
  "shrimply-project-types",
  "shrimply-resource-pipeline",
  "shrimply-rpc",
+ "tonic",
  "uuid",
 ]
 
 [[package]]
 name = "shrimply-project-server"
-version = "0.3.2"
+version = "0.3.3"
 dependencies = [
  "base64 0.23.1",
  "branches",

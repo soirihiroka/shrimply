@@ -61,6 +61,17 @@ impl ProjectChanges {
         self.changes.is_empty()
     }
 
+    /// A missing value distinguishes additions and removals from edits.
+    pub fn previews(&self) -> impl Iterator<Item = (String, Option<String>, Option<String>)> {
+        self.changes.iter().map(|change| {
+            (
+                change.location(),
+                change.before.preview(),
+                change.after.preview(),
+            )
+        })
+    }
+
     /// Apply the changes atomically if their prior values still match.
     pub fn apply(&self, project: &Project) -> Result<Project, ChangeError> {
         self.apply_inner(project, false)
@@ -98,6 +109,7 @@ impl ProjectChanges {
         };
         let mut candidate: Project = serde_json::from_value(candidate)
             .map_err(|error| ChangeError::Invalid(error.to_string()))?;
+        candidate.shared_revision = project.shared_revision.clone();
         candidate.copy_view_state_from(project);
         candidate.inherit_asset_readers(project);
         candidate.index_assets().map_err(ChangeError::Invalid)?;
@@ -116,22 +128,21 @@ fn shared_value(project: &Project) -> Result<Value, serde_json::Error> {
 }
 
 impl Change {
+    fn location(&self) -> String {
+        self.path
+            .iter()
+            .map(|part| match part {
+                Segment::Field(name) | Segment::Item(name) => name.as_ref(),
+            })
+            .collect::<Vec<_>>()
+            .join("/")
+    }
     fn apply(&self, project: &mut Value, retry: bool) -> Result<(), ChangeError> {
         let (last, parents) = self
             .path
             .split_last()
             .ok_or_else(|| ChangeError::Invalid("change must address a document field".into()))?;
-        let conflict = || {
-            let path = self
-                .path
-                .iter()
-                .map(|part| match part {
-                    Segment::Field(name) | Segment::Item(name) => name.as_ref(),
-                })
-                .collect::<Vec<_>>()
-                .join("/");
-            ChangeError::Conflict(path)
-        };
+        let conflict = || ChangeError::Conflict(self.location());
         let parent = parents
             .iter()
             .try_fold(project, |parent, segment| match segment {
@@ -198,6 +209,22 @@ impl Change {
 }
 
 impl Field {
+    fn preview(&self) -> Option<String> {
+        Some(match self {
+            Self::Missing => return None,
+            Self::Present(Value::Array(a)) => format!("[{}]", a.len()),
+            Self::Present(Value::Object(o)) => format!("{{{}}}", o.len()),
+            Self::Present(Value::String(s)) if !s.is_empty() => {
+                let mut chars = s.chars();
+                let mut preview = chars.by_ref().take(96).collect::<String>();
+                if chars.next().is_some() {
+                    preview.push('…');
+                }
+                preview
+            }
+            Self::Present(v) => v.to_string(),
+        })
+    }
     fn matches(&self, value: Option<&Value>) -> bool {
         match self {
             Self::Missing => value.is_none(),

@@ -312,21 +312,21 @@ impl<'a> Converter<'a> {
                 TimelineValue::new_const(shrimply_property_model::VideoSampleMethod::Nearest);
         }
         item.content = source.visual;
-        item.transform = shrimply_project_document::Transform::natural_size(
+        let mut transform = shrimply_project_document::ResolvedTransform::natural_size(
             self.canvas_size,
             source.width,
             source.height,
         );
-        item.transform.rotation_degrees = TimelineValue::new_const(source.rotation_degrees);
+        transform.rotation_degrees = source.rotation_degrees;
         let oriented = math::oriented_size(
             Vec2::new(source.width.max(1) as f32, source.height.max(1) as f32),
             source.rotation_degrees,
         );
-        item.transform.scale = TimelineValue::new_const(Vec2::splat(math::fit_scale(
+        transform.scale = Vec2::splat(math::fit_scale(
             math::canvas_vec2(self.canvas_size),
             oriented,
-        )));
-        item.default_transform = Some(item.transform.clone());
+        ));
+        item.set_initial_transform(transform);
         item.markers = self.producer_clip_markers(producer)?;
         self.apply_visual_effects(entry, entry_in, &mut item)?;
         Ok(item)

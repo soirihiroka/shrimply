@@ -630,6 +630,11 @@ float3 mat3_mul(Mat3 matrix, float3 value) {
   return matrix.x_axis * value.x + (matrix.y_axis * value.y + matrix.z_axis * value.z);
 }
 
+[ForceInline]
+float2 center_px(uint w, uint h, Vec2 c) {
+  return float2(c.x * float(w - 1u), c.y * float(h - 1u));
+}
+
 float2 vec2_value(Vec2 value) { return float2(value.x, value.y); }
 
 [ForceInline]
@@ -686,4 +691,20 @@ Color sample_premultiplied(StructuredBuffer<uint> input, uint width, uint height
 
 uint sample_bilinear_rgba(StructuredBuffer<uint> input, uint width, uint height, float x, float y) {
   return color_to_rgba(color_unpremultiply(sample_premultiplied(input, width, height, x, y)));
+}
+
+// The brightest channel keeps saturated lamps eligible for lens effects.
+float highlight_weight(Color c, float threshold) {
+  return smoothstep_exact(max(0.0f, threshold - 0.08f), min(1.0f, threshold + 0.08f), rec709_luma(c));
+}
+
+// Screen the light in premultiplied space so it can extend beyond an alpha edge.
+uint optical_light(Color base, float3 emission, uint tint, float intensity) {
+  Color dye = color_premultiply(color_from_rgba(tint));
+  float3 light = 1.0f - exp(-emission * color_rgb(dye) * intensity);
+  float coverage = max(light.r, max(light.g, light.b));
+  if (coverage == 0.0f) return color_to_rgba(base);
+  float alpha = base.a + coverage * (1.0f - base.a);
+  float3 rgb = color_rgb(base) * base.a * (1.0f - light) + light;
+  return color_to_rgba(color_from_rgb(rgb / alpha, alpha));
 }

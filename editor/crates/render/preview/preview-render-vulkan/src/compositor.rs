@@ -14,7 +14,7 @@ use shrimply_visual_core::{
 };
 use std::{cell::RefCell, collections::HashMap, num::NonZeroUsize, sync::Arc};
 
-pub(super) type ExternalMasks = Vec<(ExternalDependency, Buffer)>;
+pub(super) type ExternalInputs = HashMap<ExternalDependency, Buffer>;
 pub(super) type RasterLayer = (Nv12LayerParams, Buffer);
 
 struct PrepRegistry {
@@ -22,10 +22,14 @@ struct PrepRegistry {
     luts: HashMap<usize, Dependency>,
 }
 
+fn needs_background(layer: &Layer) -> bool {
+    matches!(&layer.source, Source::Obj(plan) if !plan.is_rasterized())
+}
+
 fn visit_layer<'a>(compositor: &Compositor, layer: &'a Layer, visit: &mut impl FnMut(&'a Layer)) {
     visit(layer);
     match &layer.source {
-        Source::Group(children) => children
+        Source::Group(children) | Source::CanvasStack(children) => children
             .iter()
             .for_each(|c| visit_layer(compositor, c, visit)),
         Source::RasterMorph(m) if !compositor.morphs.map.contains_key(&m.key) => {
@@ -84,13 +88,13 @@ fn has_uncached_cpu_prep(
 }
 
 /// Schedule uncached CPU image conversions & LUT packs on workers and collect
-/// exact external-mask dependencies for `layer` (zero false edges).
+/// exact external input dependencies for `layer` (zero false edges).
 fn layer_dependencies<'a>(
     compositor: &Compositor,
     state: &'a RefCell<(&mut Compositor, &mut Vec<Submission>)>,
     scheduler: &mut Scheduler<'a, ()>,
     preps: &mut PrepRegistry,
-    mask_deps: &HashMap<&ExternalDependency, Dependency>,
+    input_deps: &HashMap<&ExternalDependency, Dependency>,
     layer: &'a Layer,
     deps: &mut Vec<Dependency>,
 ) {
@@ -117,43 +121,59 @@ fn layer_dependencies<'a>(
             add_image(raster);
         }
         for modifier in &node.effects {
-            match &modifier.operation {
-                Operation::Mask(m) => {
-                    if let Some(src) = &m.source
-                        && let Some(&edge) = mask_deps.get(src)
-                    {
-                        deps.push(edge);
-                    }
-                }
-                Operation::Lut(spec) => {
-                    if let Some(lut) = &spec.lut
-                        && !compositor.sources.has_lut(lut)
-                    {
-                        let key = Arc::as_ptr(lut) as usize;
-                        let dep = *preps.luts.entry(key).or_insert_with(|| {
-                            let w_lut: Arc<CubeLut> = lut.clone();
-                            let packed = scheduler
-                                .on_worker("pack lut", [], move |_| Ok(w_lut.pack_rgba32f_bytes()));
-                            let u_lut = lut.clone();
-                            scheduler
-                                .on_caller("upload lut", [packed.completion()], move |_| {
-                                    let bytes = packed.take();
-                                    let mut s = state.borrow_mut();
-                                    let (c, _) = &mut *s;
-                                    c.sources.insert_lut(&c.renderer, &u_lut, &bytes)
-                                })
-                                .completion()
-                        });
-                        deps.push(dep);
-                    }
-                }
-                _ => {}
+            deps.extend(
+                modifier
+                    .operation
+                    .dependencies()
+                    .filter_map(|src| input_deps.get(src).copied()),
+            );
+            if let Operation::Lut(spec) = &modifier.operation
+                && let Some(lut) = &spec.lut
+                && !compositor.sources.has_lut(lut)
+            {
+                let key = Arc::as_ptr(lut) as usize;
+                let dep = *preps.luts.entry(key).or_insert_with(|| {
+                    let w_lut: Arc<CubeLut> = lut.clone();
+                    let packed = scheduler
+                        .on_worker("pack lut", [], move |_| Ok(w_lut.pack_rgba32f_bytes()));
+                    let u_lut = lut.clone();
+                    scheduler
+                        .on_caller("upload lut", [packed.completion()], move |_| {
+                            let bytes = packed.take();
+                            let mut s = state.borrow_mut();
+                            let (c, _) = &mut *s;
+                            c.sources.insert_lut(&c.renderer, &u_lut, &bytes)
+                        })
+                        .completion()
+                });
+                deps.push(dep);
             }
         }
     });
 }
 
-/// Schedule external masks and top-level layers through `Scheduler` so CPU
+fn render_external(
+    compositor: &mut Compositor,
+    external: &ExternalLayers,
+    size: (u32, u32),
+    inputs: &mut ExternalInputs,
+    submissions: &mut Vec<Submission>,
+) -> Result<(), String> {
+    let layers = render_layers(
+        compositor,
+        &external.layers,
+        size,
+        inputs,
+        submissions,
+        None,
+        None,
+    )?;
+    let buffer = composite_into(&mut compositor.renderer, &layers, size, 0, submissions)?;
+    inputs.insert(external.dependency.clone(), buffer);
+    Ok(())
+}
+
+/// Schedule external inputs and top-level layers through `Scheduler` so CPU
 /// source preparation overlaps GPU encoding and independent layers carry zero
 /// false dependencies.
 pub(super) fn render_plan_dag(
@@ -166,26 +186,16 @@ pub(super) fn render_plan_dag(
 ) -> Result<(Vec<RasterLayer>, Option<RasterLayer>), String> {
     // Zero-overhead fast path when all CPU sources (images/LUTs) are already cached.
     if !has_uncached_cpu_prep(compositor, external_layers, source_layers) {
-        let mut masks = Vec::with_capacity(external_layers.len());
+        let mut inputs = ExternalInputs::with_capacity(external_layers.len());
         for external in external_layers {
-            let rendered = render_layers(
-                compositor,
-                &external.layers,
-                size,
-                &masks,
-                submissions,
-                None,
-                None,
-            )?;
-            let buffer = composite_into(&mut compositor.renderer, &rendered, size, 0, submissions)?;
-            masks.push((external.dependency.clone(), buffer));
+            render_external(compositor, external, size, &mut inputs, submissions)?;
         }
         let mut scope = None;
         let layers = render_layers(
             compositor,
             source_layers,
             size,
-            &masks,
+            &inputs,
             submissions,
             Some(&mut scope),
             viewport_canvases,
@@ -194,19 +204,19 @@ pub(super) fn render_plan_dag(
     }
 
     let state_cell = RefCell::new((compositor, submissions));
-    let masks_cell: RefCell<ExternalMasks> =
-        RefCell::new(Vec::with_capacity(external_layers.len()));
+    let inputs_cell: RefCell<ExternalInputs> =
+        RefCell::new(ExternalInputs::with_capacity(external_layers.len()));
     let layer_slots_cell: RefCell<Vec<Option<Vec<RasterLayer>>>> =
         RefCell::new(vec![None; source_layers.len()]);
     let scope_cell: RefCell<Option<RasterLayer>> = RefCell::new(None);
-    let (state, masks, layer_slots, scope_slot) =
-        (&state_cell, &masks_cell, &layer_slots_cell, &scope_cell);
+    let (state, inputs, layer_slots, scope_slot) =
+        (&state_cell, &inputs_cell, &layer_slots_cell, &scope_cell);
     let mut scheduler = Scheduler::<()>::default();
     let mut preps = PrepRegistry {
         images: HashMap::new(),
         luts: HashMap::new(),
     };
-    let mut mask_deps: HashMap<&ExternalDependency, Dependency> =
+    let mut input_deps: HashMap<&ExternalDependency, Dependency> =
         HashMap::with_capacity(external_layers.len());
 
     for external in external_layers {
@@ -219,26 +229,18 @@ pub(super) fn render_plan_dag(
                     state,
                     &mut scheduler,
                     &mut preps,
-                    &mask_deps,
+                    &input_deps,
                     layer,
                     &mut deps,
                 );
             }
         }
-        let out = scheduler.on_caller("external mask", deps, move |_| {
+        let out = scheduler.on_caller("external input", deps, move |_| {
             let mut s = state.borrow_mut();
             let (c, subs) = &mut *s;
-            let current_masks = masks.borrow();
-            let rendered =
-                render_layers(c, &external.layers, size, &current_masks, subs, None, None)?;
-            drop(current_masks);
-            let buffer = composite_into(&mut c.renderer, &rendered, size, 0, subs)?;
-            masks
-                .borrow_mut()
-                .push((external.dependency.clone(), buffer));
-            Ok(())
+            render_external(c, external, size, &mut inputs.borrow_mut(), subs)
         });
-        mask_deps.insert(&external.dependency, out.completion());
+        input_deps.insert(&external.dependency, out.completion());
     }
 
     let mut layer_deps = Vec::with_capacity(source_layers.len());
@@ -251,12 +253,12 @@ pub(super) fn render_plan_dag(
                 state,
                 &mut scheduler,
                 &mut preps,
-                &mask_deps,
+                &input_deps,
                 layer,
                 &mut deps,
             );
         }
-        let obj_background = (matches!(layer.source, Source::Obj(_)) && index > 0).then(|| {
+        let obj_background = (needs_background(layer) && index > 0).then(|| {
             let bg =
                 scheduler.on_caller("obj background", layer_deps[..index].to_vec(), move |_| {
                     let preceding: Vec<RasterLayer> = layer_slots.borrow()[..index]
@@ -283,7 +285,7 @@ pub(super) fn render_plan_dag(
                 c,
                 layer,
                 size,
-                &masks.borrow(),
+                &inputs.borrow(),
                 subs,
                 Some(&mut *scope_slot.borrow_mut()),
                 viewport_canvas,
@@ -312,7 +314,7 @@ fn render_layers(
     compositor: &mut Compositor,
     source_layers: &[Layer],
     size: (u32, u32),
-    external_masks: &ExternalMasks,
+    external_inputs: &ExternalInputs,
     submissions: &mut Vec<Submission>,
     mut scope: Option<&mut Option<RasterLayer>>,
     viewport_canvases: Option<&[bool]>,
@@ -320,14 +322,14 @@ fn render_layers(
     let _measurement = shrimply_profiling::measure("Vulkan rendering / Prepare layers");
     let mut result = Vec::with_capacity(source_layers.len());
     for (index, layer) in source_layers.iter().enumerate() {
-        let obj_bg = (matches!(layer.source, Source::Obj(_)) && !result.is_empty())
+        let obj_bg = (needs_background(layer) && !result.is_empty())
             .then(|| composite_into(&mut compositor.renderer, &result, size, 0, submissions))
             .transpose()?;
         result.append(&mut render_layer(
             compositor,
             layer,
             size,
-            external_masks,
+            external_inputs,
             submissions,
             scope.as_deref_mut(),
             viewport_canvases.map(|c| c[index]),
@@ -342,14 +344,14 @@ fn render_layer(
     compositor: &mut Compositor,
     layer: &Layer,
     size: (u32, u32),
-    external_masks: &ExternalMasks,
+    external_inputs: &ExternalInputs,
     submissions: &mut Vec<Submission>,
     mut scope: Option<&mut Option<RasterLayer>>,
     viewport_canvas: Option<bool>,
     obj_background: Option<&Buffer>,
 ) -> Result<Vec<RasterLayer>, String> {
     if let Source::RasterMorph(morph) = &layer.source {
-        let rendered = compositor.raster_morph(morph, size, external_masks, submissions)?;
+        let rendered = compositor.raster_morph(morph, size, external_inputs, submissions)?;
         if let Some(scope) = scope.as_deref_mut()
             && let Some(idx) = morph.scope_endpoint_index()
         {
@@ -360,7 +362,11 @@ fn render_layer(
     let mut generated_region = None;
     let mut generated_opaque = false;
     let buffer = match &layer.source {
-        Source::Image(image) => compositor.sources.image(&compositor.renderer, image)?,
+        Source::Image(_) | Source::Video(_) | Source::Background(_) => {
+            compositor
+                .sources
+                .raster(&mut compositor.renderer, &layer.source, submissions)?
+        }
         Source::LivePreview(frame) => match &frame.pixels {
             LivePreviewPixels::Rgba(rgba) => {
                 compositor
@@ -371,14 +377,22 @@ fn render_layer(
                 return Err("Unsupported native live preview frame on this platform".into());
             }
         },
-        Source::Video(video) => compositor.sources.video(&mut compositor.renderer, video)?,
-        Source::Generated(frame) => {
-            let extent = layer
-                .canvas_extent(viewport_canvas.unwrap_or(true) && frame.canvas_bounds_supported());
+        Source::Generated(_) | Source::CanvasStack(_) => {
+            use crate::ebi::Drawing;
+            let drawing = match &layer.source {
+                Source::Generated(frame) => Drawing::Frame(frame),
+                Source::CanvasStack(children) => Drawing::Stack {
+                    children,
+                    size: layer.render_size,
+                    sources: &mut compositor.sources,
+                },
+                _ => unreachable!(),
+            };
+            let extent = layer.canvas_extent(viewport_canvas.unwrap_or(true) && drawing.bounded());
             let (buffer, region, opaque) = crate::ebi::render_generated(
                 &mut compositor.renderer,
                 &mut compositor.ebi_gpu,
-                frame,
+                drawing,
                 extent,
                 submissions,
             )?;
@@ -386,17 +400,12 @@ fn render_layer(
             generated_region = (extent != CanvasExtent::Full).then_some(region);
             buffer
         }
-        Source::Background(uniforms) => {
-            compositor
-                .sources
-                .background(&mut compositor.renderer, uniforms, submissions)?
-        }
         Source::Group(children) => {
             let children = render_layers(
                 compositor,
                 children,
                 size,
-                external_masks,
+                external_inputs,
                 submissions,
                 scope.as_deref_mut(),
                 None,
@@ -412,7 +421,7 @@ fn render_layer(
                 let (buf, region, _) = crate::ebi::render_generated(
                     renderer,
                     &mut compositor.ebi_gpu,
-                    frame,
+                    crate::ebi::Drawing::Frame(frame),
                     CanvasExtent::Full,
                     subs,
                 )?;
@@ -455,7 +464,7 @@ fn render_layer(
             (parameters, buffer),
             LayerResources {
                 sources: &mut compositor.sources,
-                external_masks,
+                external_inputs,
                 canvas_size: size,
                 sam2_target: compositor.sam2_target.as_ref(),
                 sam2_proxy: &mut compositor.sam2_proxy,
@@ -476,7 +485,7 @@ fn render_layer(
                     compositor,
                     std::slice::from_ref(endpoint.as_ref()),
                     size,
-                    external_masks,
+                    external_inputs,
                     submissions,
                     Some(scope),
                     None,
@@ -492,14 +501,14 @@ pub(super) fn materialize_morph_endpoint(
     compositor: &mut Compositor,
     layer: &Layer,
     size: (u32, u32),
-    external_masks: &ExternalMasks,
+    external_inputs: &ExternalInputs,
     submissions: &mut Vec<Submission>,
 ) -> Result<RasterLayer, String> {
     let mut rendered = render_layers(
         compositor,
         std::slice::from_ref(layer),
         size,
-        external_masks,
+        external_inputs,
         submissions,
         None,
         None,

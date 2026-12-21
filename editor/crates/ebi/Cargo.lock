@@ -5821,6 +5821,7 @@ dependencies = [
  "kamadak-exif",
  "lofty",
  "panko-core",
+ "rayon",
  "rmp-serde",
  "schemars",
  "serde",

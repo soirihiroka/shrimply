@@ -304,7 +304,7 @@ define_preferences! {
                 } else {
                     #[cfg(not(target_arch = "wasm32"))]
                     {
-                        shrimply_motion_canvas_core::default_binary()
+                        shrimply_browser_core::default_binary()
                     }
                     #[cfg(target_arch = "wasm32")]
                     {
@@ -507,7 +507,7 @@ macro_rules! define_preference_ids {
                     #[cfg(not(target_arch = "wasm32"))]
                     available: self != Self::WebGpuPower
                         && (self != Self::BlenderBinary || shrimply_blender_core::SUPPORTED)
-                        && (self != Self::ChromeBinary || shrimply_motion_canvas_core::SUPPORTED),
+                        && (self != Self::ChromeBinary || shrimply_browser_core::SUPPORTED),
                     #[cfg(target_arch = "wasm32")]
                     available: !matches!(self, Self::BlenderBinary | Self::ChromeBinary),
                 }
@@ -1057,15 +1057,15 @@ pub(crate) fn apply_blender_binary(store: &SharedPreferences, path: Option<PathB
 
 #[cfg(not(any(target_os = "android", target_arch = "wasm32")))]
 pub(crate) fn validate_chrome_binary(path: &Path) -> Result<PathBuf, String> {
-    let path = shrimply_motion_canvas_core::canonical_binary(path)?;
-    shrimply_motion_canvas_core::probe(&path)?;
+    let path = shrimply_browser_core::canonical_binary(path)?;
+    shrimply_browser_core::probe(&path)?;
     Ok(path)
 }
 
 #[cfg(not(any(target_os = "android", target_arch = "wasm32")))]
 pub(crate) fn apply_chrome_binary(store: &SharedPreferences, path: Option<PathBuf>) {
     set_chrome_binary(store, path.as_deref());
-    shrimply_motion_canvas_core::set_binary(snapshot(store).chrome_binary);
+    shrimply_browser_core::set_binary(snapshot(store).chrome_binary);
 }
 
 #[cfg(not(target_arch = "wasm32"))]

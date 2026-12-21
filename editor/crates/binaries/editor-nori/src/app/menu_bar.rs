@@ -179,7 +179,11 @@ impl App {
             new_track,
             NativeMenuItem::Separator,
             action("Save", Command(Shortcut::SAVE), editing),
-            action("Save As…", Command(Shortcut::SAVE_AS), editing),
+            action(
+                ProjectAction::SaveAs.label(),
+                Command(Shortcut::SAVE_AS),
+                editing,
+            ),
             action(
                 "Export…",
                 Command(Shortcut::EXPORT),

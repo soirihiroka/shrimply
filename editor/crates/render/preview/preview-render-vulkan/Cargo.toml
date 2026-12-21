@@ -4,6 +4,7 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
+ika = { workspace = true, features = ["scene"] }
 ika-video-render = { workspace = true, default-features = true }
 shrimply-visual-frame.workspace = true
 shrimply-render-core = { workspace = true, features = ["shaders"] }

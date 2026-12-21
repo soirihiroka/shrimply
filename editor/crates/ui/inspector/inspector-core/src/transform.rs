@@ -422,7 +422,7 @@ fn edit_time(keyframed: bool, runtime: InspectorRuntime) -> Result<Time, String>
     }
 }
 
-fn edit_vec_curve<T>(
+pub(crate) fn edit_vec_curve<T>(
     timeline: &mut TimelineValue<T>,
     runtime: InspectorRuntime,
     next: T,

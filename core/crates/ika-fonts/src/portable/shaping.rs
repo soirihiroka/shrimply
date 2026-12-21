@@ -3,7 +3,10 @@ use super::{
     LayoutOptions, Paragraph, Pen, ShapedParagraph, epoch, first_baseline, glyph_runs, layout,
     parley_style, parse_face, vertical,
 };
-use crate::{Font, FontEpoch, ShapedText, TextSegment, typography::FontStyle};
+use crate::{
+    Font, FontEpoch, ShapedText, TextSegment,
+    typography::{FontStyle, InlineStyle},
+};
 use parley::{
     Alignment, FontVariations, FontWeight, LineHeight, StyleProperty, style::OverflowWrap,
 };
@@ -29,6 +32,7 @@ pub struct Options {
     pub weight: i32,
     pub style: FontStyle,
     pub variations: Vec<(String, f32)>,
+    pub inline_styles: Arc<[InlineStyle]>,
     pub vertical: bool,
     pub alignment: Alignment,
     pub tracking: f64,
@@ -44,6 +48,7 @@ impl Options {
             weight: 400,
             style: FontStyle::Normal,
             variations: Vec::new(),
+            inline_styles: Arc::default(),
             vertical: false,
             alignment: Alignment::Left,
             tracking: 0.,
@@ -78,6 +83,7 @@ struct Key {
     weight: i32,
     style: FontStyle,
     variations: Arc<[(String, u32)]>,
+    inline_styles: Arc<[InlineStyle]>,
     vertical: bool,
     alignment: u8,
     tracking: u64,
@@ -128,6 +134,31 @@ fn validate_options(options: &Options) -> Result<(), String> {
     Ok(())
 }
 
+pub fn apply_styles(
+    builder: &mut parley::RangedBuilder<'_, ()>,
+    text: &str,
+    styles: &[InlineStyle],
+) {
+    for style in styles {
+        let range = &style.range;
+        if range.is_empty() || text.get(range.clone()).is_none() {
+            continue;
+        }
+        if style.bold {
+            builder.push(StyleProperty::FontWeight(FontWeight::BOLD), range.clone());
+        }
+        if style.italic {
+            builder.push(
+                StyleProperty::FontStyle(parley::FontStyle::Italic),
+                range.clone(),
+            );
+        }
+        if style.underline {
+            builder.push(StyleProperty::Underline(true), range.clone());
+        }
+    }
+}
+
 /// Build a Parley paragraph with full typography options (weight, slant, variable axes, tracking, line spacing, alignment).
 pub fn paragraph(font: &Font, text: &str, options: &Options) -> Result<Paragraph, String> {
     validate_options(options)?;
@@ -157,6 +188,7 @@ pub fn paragraph(font: &Font, text: &str, options: &Options) -> Result<Paragraph
                 options.weight.clamp(1, 1000) as f32,
             )));
             builder.push_default(StyleProperty::FontStyle(parley_style(options.style)));
+            apply_styles(builder, text, &options.inline_styles);
             if options.tracking != 0. {
                 builder.push_default(StyleProperty::LetterSpacing(options.tracking as f32));
             }
@@ -226,6 +258,7 @@ pub fn shape(font: &Font, text: &str, options: &Options) -> Result<Arc<ShapedTex
         size: options.size.to_bits(),
         weight: options.weight,
         style: options.style,
+        inline_styles: options.inline_styles.clone(),
         variations: options
             .variations
             .iter()
@@ -246,7 +279,9 @@ pub fn shape(font: &Font, text: &str, options: &Options) -> Result<Arc<ShapedTex
 
     let para = shaped_paragraph(font, text, options)?;
     let shaped = Arc::new(extract_shaped(&para)?);
-    let bytes = size_of::<ShapedText>() + shaped.outline.len() * size_of::<TextSegment>();
+    let bytes = size_of::<ShapedText>()
+        + std::mem::size_of_val(key.inline_styles.as_ref())
+        + shaped.outline.len() * size_of::<TextSegment>();
     cache
         .lock()
         .expect("shaped text cache poisoned")

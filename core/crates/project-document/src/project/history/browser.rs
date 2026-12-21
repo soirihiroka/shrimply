@@ -34,7 +34,7 @@ pub async fn read_file(handle: &FileSystemFileHandle) -> Result<Vec<u8>, String>
 
 fn file_path(handle: &FileSystemFileHandle) -> Result<PathBuf, String> {
     let path = Path::new("/").join(handle.name());
-    if !is_project_path(&path) {
+    if !is_snapshot_path(&path) {
         return Err("Choose a .shrimp project file".into());
     }
     Ok(path)

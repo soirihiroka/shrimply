@@ -20,13 +20,32 @@ const SCROLL_LINE: f32 = 32.0;
 
 impl Dialog {
     fn sidebar_action(&self, action: Action) -> bool {
-        matches!(action, Action::SettingsSearchResult(_))
-            || matches!(action, Action::Choice(i) if self.panel.as_ref().is_some_and(|p| i < p.pages.len()))
+        match action {
+            Action::SettingsSearchResult(_) => true,
+            Action::Choice(i) => self.panel.as_ref().is_some_and(|p| {
+                i < p.pages.len() || p.history_refs().iter().any(|item| {
+                    matches!(item, settings::model::HistoryRef::Link { choice, .. } if *choice == i)
+                })
+            }),
+            _ => false,
+        }
     }
 
-    fn scroll_target(&mut self, sidebar: bool) -> &mut nori_ui::VirtualList {
+    fn scroll_target(
+        &mut self,
+        sidebar: bool,
+        action: Option<Action>,
+    ) -> &mut nori_ui::VirtualList {
         if sidebar {
             &mut self.search_scroll
+        } else if let Some(Action::Choice(i)) = action
+            && let Some(graph) = self.panel.as_mut().and_then(settings::Panel::history_graph)
+            && graph
+                .rows
+                .iter()
+                .any(|row| row.choice == i || row.toggle == Some(i))
+        {
+            &mut graph.scroll
         } else {
             &mut self.scroll
         }
@@ -43,7 +62,7 @@ impl Dialog {
         let Some(range) = target.range.clone() else {
             return;
         };
-        self.scroll_target(self.sidebar_action(target.action))
+        self.scroll_target(self.sidebar_action(target.action), next)
             .reveal(range);
     }
 }
@@ -67,7 +86,7 @@ impl App {
         {
             return;
         }
-        if matches!(&self.ui.gesture, Gesture::Scrub { scrub, .. } if scrub.moved()) {
+        if matches!(&self.ui.gesture, Gesture::Scrub { scrub, .. } if scrub.capture_pointer()) {
             let acquired = self.window_host().lock_pointer(point);
             if let Gesture::Scrub { lock, .. } = &mut self.ui.gesture {
                 *lock = acquired;
@@ -129,7 +148,7 @@ impl App {
 
     pub(super) fn relative_motion(&mut self, delta: Vec2) {
         if self.ui.gesture.is_scrub() {
-            self.scrub_property(delta.x);
+            self.scrub_property(delta);
         } else if let Screen::Editor(editor) = &mut self.screen {
             editor.timeline.relative_motion(delta);
         }
@@ -217,7 +236,7 @@ impl App {
         if self.drag_eq_band(position) || self.drag_color_grading(position) {
             return;
         }
-        if self.scrub_property(position.x) {
+        if self.scrub_property(position) {
             return;
         }
         if let Screen::Editor(editor) = &mut self.screen
@@ -748,11 +767,17 @@ impl App {
             && !on_divider
             && (button == MouseButton::Right
                 || (cfg!(target_os = "macos") && primary && native && self.ui.modifiers.ctrl))
-            && let Some(Action::Code(id)) = self.ui.controls.hit(position)
         {
-            self.finish_edit(true);
-            self.code_context_menu(id, Some(position), false);
-            return;
+            match self.ui.controls.hit(position) {
+                Some(Action::Code(id)) => {
+                    self.finish_edit(true);
+                    self.code_context_menu(id, Some(position), false);
+                    return;
+                }
+                #[cfg(not(target_arch = "wasm32"))]
+                Some(Action::Choice(i)) if self.history_context_menu(i, position) => return,
+                _ => {}
+            }
         }
         if primary
             && !on_divider
@@ -993,15 +1018,14 @@ impl App {
                                         self.begin_eq_drag(index, band, position);
                                     }
                                 }
-                                Some(Action::Property(index, axis))
+                                Some(action @ (Action::Property(..) | Action::CurvePoint(_)))
                                     if let Screen::Editor(editor) = &mut self.screen =>
                                 {
                                     if let Some(scrub) = property::Scrub::begin(
                                         editor,
                                         self.inspector_tab,
-                                        index,
-                                        axis,
-                                        position.x,
+                                        action,
+                                        position,
                                     ) {
                                         self.ui.gesture = Gesture::Scrub {
                                             scrub: Box::new(scrub),
@@ -2357,7 +2381,7 @@ impl App {
                         .controls
                         .focused()
                         .is_some_and(|a| a == Action::Entry || dialog.sidebar_action(a)));
-            let scroll = dialog.scroll_target(sidebar);
+            let scroll = dialog.scroll_target(sidebar, self.ui.controls.focused());
             if let Some(bounds) = scroll.bounds() {
                 let direction = if key == Key::PageDown { 1. } else { -1. };
                 scroll.scroll(
@@ -2546,7 +2570,11 @@ impl App {
             [
                 Some(("Sidebar", &mut dialog.search_scroll)),
                 Some(("Content", &mut dialog.scroll)),
-                None,
+                dialog
+                    .panel
+                    .as_mut()
+                    .and_then(settings::Panel::history_graph)
+                    .map(|graph| ("History", &mut graph.scroll)),
                 None,
             ]
         } else {

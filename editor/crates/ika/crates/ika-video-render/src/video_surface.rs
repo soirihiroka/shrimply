@@ -341,6 +341,26 @@ impl Renderer {
         let sw_surface = surface_format(frame);
         let format = sw_surface.unwrap_or_else(|| frame.format());
         if sw_surface.is_none()
+            && format == Pixel::UYVY422
+            && let Ok(color) = video_color(frame)
+        {
+            let row = width.div_ceil(2) as usize * 4;
+            let packed = plane_bytes(frame, 0, row, height as usize, row)?;
+            let input = self.upload(&packed)?;
+            let output = self.allocate(rgba_bytes)?;
+            let mut args = self.arguments("video_uyvy_to_rgba")?;
+            args.set_buffer("input", &input)?
+                .set_buffer("output", &output)?
+                .set_val("width", width)?
+                .set_val("height", height)?
+                .set_val("coefficients", color.coefficients)?
+                .set_val("full_range", u32::from(color.full_range))?
+                .set_val("chroma_x", color.chroma_offset[0])?;
+            let submission = self.dispatch(args, [width as usize, height as usize, 1])?;
+            shrimply_profiling::increment("Video transfer / Packed UYVY422 upload");
+            return Ok((output, submission));
+        }
+        if sw_surface.is_none()
             && format == Pixel::NV12
             && let Ok(color) = video_color(frame)
         {

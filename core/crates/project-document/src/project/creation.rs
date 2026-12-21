@@ -1,12 +1,16 @@
-#[cfg(not(target_arch = "wasm32"))]
-use std::path::PathBuf;
-
 use panko_core::Fraction;
 
-use super::{AudioTrack, CanvasSize, CaptionTrack, Project, VisualTrack, normalize_tags};
+use super::{CanvasSize, Project, normalize_tags};
 
-#[cfg(not(target_arch = "wasm32"))]
-use super::{history, with_project_extension};
+impl Project {
+    pub fn with_default_tracks() -> Self {
+        Self {
+            video_tracks: vec![Default::default()],
+            audio_tracks: vec![Default::default()],
+            ..Self::default()
+        }
+    }
+}
 
 pub struct NewProject(Project);
 
@@ -20,39 +24,14 @@ impl NewProject {
         let mut project = Project {
             name: project_name(name)?,
             tags: normalize_tags(tags),
-            ..Project::default()
+            ..Project::with_default_tracks()
         };
         project.set_video_settings(size, fps)?;
-        project.caption_tracks.push(CaptionTrack::default());
-        project.video_tracks.push(VisualTrack::default());
-        project.audio_tracks.push(AudioTrack::default());
         Ok(Self(project))
     }
 
     pub fn into_document(self) -> Project {
         self.0
-    }
-
-    #[cfg(not(target_arch = "wasm32"))]
-    pub fn write(self, path: PathBuf, replace: bool) -> Result<PathBuf, String> {
-        let path = with_project_extension(path);
-        if let Some(parent) = path
-            .parent()
-            .filter(|parent| !parent.as_os_str().is_empty())
-        {
-            std::fs::create_dir_all(parent).map_err(|error| {
-                format!(
-                    "could not create project directory {}: {error}",
-                    parent.display()
-                )
-            })?;
-        }
-        if replace {
-            history::create_project_file(&path, &self.0)?;
-        } else {
-            history::create_new_project_file(&path, &self.0)?;
-        }
-        Ok(path)
     }
 }
 

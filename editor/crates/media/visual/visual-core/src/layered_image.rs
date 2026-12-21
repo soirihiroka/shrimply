@@ -17,19 +17,16 @@ const LAYER_NOISE_MULTIPLIER: u32 = 0x85eb_ca6b;
 struct SvgLayer(Option<Arc<ika::svg::Svg>>);
 
 impl GeneratedVisual for SvgLayer {
-    fn record(
+    fn draw_on(
         &self,
-        render_size: CanvasSize,
-        canvas_size: CanvasSize,
+        canvas: &ika::gpu::canvas::Canvas,
         _: &[VectorOperation],
-    ) -> Result<ika::gpu::canvas::Canvas, String> {
-        let canvas = crate::generated::ika_canvas(render_size, canvas_size);
+    ) -> Result<(), String> {
         if let Some(svg) = &self.0 {
-            let bounds =
-                ika::draw::rect([0., 0., canvas_size.width as f32, canvas_size.height as f32]);
-            svg.draw(&canvas, bounds, 1.)?;
+            let [w, h] = canvas.size();
+            svg.draw(canvas, ika::draw::rect([0., 0., w as f32, h as f32]), 1.)?;
         }
-        Ok(canvas)
+        Ok(())
     }
 }
 

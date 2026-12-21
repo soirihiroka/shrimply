@@ -2,6 +2,7 @@ use super::*;
 use crate::items::PreparedItem;
 use ika::gpu::canvas::Operation;
 use shrimply_project_document::project::{CanvasSize, VideoItem, VisualClipTransitionKind};
+use shrimply_property_model::timeline_value::VisitTimelines;
 use std::collections::hash_map::Entry;
 use std::sync::Arc;
 
@@ -62,6 +63,7 @@ impl Scene {
         project: &Project,
         item: &VideoItem,
         address: &ItemAddress,
+        lane: usize,
         audio: &FrameAudioAnalysis,
         evaluation: &VisualEvaluation,
         transform: Mat3,
@@ -84,10 +86,11 @@ impl Scene {
             }))
         };
         if let Some(vector) = vector {
+            let grid = vector.frame.render_size;
             return out(
                 Source::Generated(Box::new(vector.frame)),
-                render_canvas.width,
-                render_canvas.height,
+                grid.width,
+                grid.height,
             );
         }
         match &item.content {
@@ -175,10 +178,11 @@ impl Scene {
                         },
                     );
                 }
-                let operations = (!capture_host && transform != Mat3::IDENTITY)
-                    .then(|| Operation::Transform(transform).into())
-                    .into_iter()
-                    .collect();
+                let mut operations = shrimply_visual_core::modifiers::plan(item)?
+                    .vector_operations(item, evaluation, &mut self.expressions)?;
+                if !capture_host && transform != Mat3::IDENTITY {
+                    operations.insert(0, Operation::Transform(transform).into());
+                }
                 let generated = shrimply_visual_core::generated::GeneratedFrame {
                     visual: shrimply_visual_core::generated::Source::Ebi(
                         shrimply_visual_core::ebi::RecordedVisual::new(frame),
@@ -243,7 +247,12 @@ impl Scene {
                     }
                 }
             }
-            VideoItemContent::Blender(_) | VideoItemContent::MotionCanvas(_) => {
+            VideoItemContent::Browser { .. }
+            | VideoItemContent::WebAnimation(_)
+            | VideoItemContent::Blender(_) => {
+                use shrimply_visual_core::blender::Status;
+                let accurate = self.requested_accuracy.content_accurate();
+                let wake = self.source_waker.as_ref();
                 let status = if matches!(item.content, VideoItemContent::Blender(_)) {
                     let source = match self.blender.entry(item.id) {
                         Entry::Occupied(entry) => entry.into_mut(),
@@ -251,48 +260,30 @@ impl Scene {
                             shrimply_visual_core::blender::Source::new(item, project.canvas_size)?,
                         ),
                     };
-                    source.poll(
-                        item,
-                        project.canvas_size,
-                        content_time,
-                        self.requested_accuracy.content_accurate(),
-                        self.source_waker.as_ref(),
-                    )?
+                    source.poll(item, project.canvas_size, content_time, accurate, wake)?
                 } else {
-                    let source = match self.motion_canvas.entry(item.id) {
-                        Entry::Occupied(entry) => entry.into_mut(),
-                        Entry::Vacant(entry) => {
-                            entry.insert(shrimply_visual_core::motion_canvas::Source::new(item)?)
-                        }
-                    };
-                    source.poll(
+                    self.web_active.insert(item.id);
+                    self.web.entry(item.id).or_default().poll(
                         item,
                         project.canvas_size,
                         content_time,
-                        self.requested_accuracy.content_accurate(),
-                        self.source_waker.as_ref(),
+                        accurate,
+                        wake,
                     )?
                 };
-                let frame = match status {
-                    shrimply_visual_core::blender::Status::Empty => return Ok(None),
-                    shrimply_visual_core::blender::Status::Loading => {
+                let image = match status {
+                    Status::Empty => return Ok(None),
+                    Status::Loading => {
                         self.screens.insert(address.clone(), MediaScreen::Loading);
                         return Ok(None);
                     }
-                    shrimply_visual_core::blender::Status::Ready(frame) => frame,
-                };
-                let scale = frame.display_scale;
-                let image = if let Some((cached, image)) = self.blender_images.get(&item.id)
-                    && Arc::ptr_eq(cached, &frame)
-                {
-                    image.clone()
-                } else {
-                    let image =
-                        Raster::from_rgba8([frame.width, frame.height], frame.pixels.clone())?;
-                    self.blender_images.insert(item.id, (frame, image.clone()));
-                    image
+                    Status::Ready(image) => image,
                 };
                 let [width, height] = image.size();
+                let scale = panko::Vec2::new(
+                    project.canvas_size.width as f32 / width as f32,
+                    project.canvas_size.height as f32 / height as f32,
+                );
                 Ok(Some(ResolvedSource {
                     source: Source::Image(image),
                     width,
@@ -304,7 +295,7 @@ impl Scene {
             }
             VideoItemContent::LayeredImage(layered) => {
                 let Some(media::Frame::LayeredImage(frame)) =
-                    self.media.frame(address, media::Plane::Content)
+                    self.media.frame(address, media::Plane::Content(lane))
                 else {
                     return Err("Layered image document was not prepared".into());
                 };
@@ -421,7 +412,7 @@ impl Scene {
             }
             _ => {
                 let Some(media::Frame::Image(image)) =
-                    self.media.frame(address, media::Plane::Content)
+                    self.media.frame(address, media::Plane::Content(lane))
                 else {
                     return Err(
                         "This visual source is not yet supported by the GPU compositor".into(),
@@ -483,7 +474,7 @@ impl Scene {
             let (time, sample_time, content_time) =
                 (prepared.time, prepared.sample_time, prepared.content_time);
             let capture_host = prepared.capture_branch
-                == shrimply_visual_core::modifier_input::CaptureBranch::Host;
+                == shrimply_visual_core::raster_modifiers::CaptureBranch::Host;
             let modifier_input = matches!(
                 &self.capture_target,
                 Some(CaptureTarget::ModifierInput { .. })
@@ -552,12 +543,12 @@ impl Scene {
             let mask_screen = prepared
                 .dependencies
                 .iter()
-                .filter_map(|dep| self.unavailable_masks.get(dep))
+                .filter_map(|dep| self.unavailable_inputs.get(dep))
                 .copied()
                 .max();
             if let Some(screen) = self
                 .media
-                .screen(&address, self.strict_sources)?
+                .screen(&address, prepared.lane, self.strict_sources)?
                 .max(mask_screen)
             {
                 self.screens.insert(address.clone(), screen);
@@ -579,11 +570,17 @@ impl Scene {
                             && clip_transition.is_some_and(|t| {
                                 t.definition.kind == VisualClipTransitionKind::Morph
                             }),
-                        svg: match self.media.frame(&address, media::Plane::Content) {
+                        svg: match self
+                            .media
+                            .frame(&address, media::Plane::Content(prepared.lane))
+                        {
                             Some(media::Frame::Svg(svg)) => Some(svg.clone()),
                             _ => None,
                         },
-                        asciinema: match self.media.frame(&address, media::Plane::Content) {
+                        asciinema: match self
+                            .media
+                            .frame(&address, media::Plane::Content(prepared.lane))
+                        {
                             Some(media::Frame::Asciinema(rec)) => Some(Arc::clone(rec)),
                             _ => None,
                         },
@@ -591,30 +588,40 @@ impl Scene {
                     })
                 })
                 .transpose()?;
+            let sampling = vector.as_ref().and_then(|v| v.sampling);
             let render_canvas = vector
                 .as_ref()
+                .filter(|_| sampling.is_none())
                 .map_or(project.canvas_size, |v| v.frame.render_size);
             let sample_method = shrimply_visual_core::generated::sampling(
-                shrimply_visual_core::raster_modifiers::source_sampling(
-                    item,
-                    &evaluation,
-                    &mut self.expressions,
-                ),
+                sampling.unwrap_or_else(|| {
+                    resolve(&item.sample_method, &evaluation, &mut self.expressions)
+                }),
                 self.requested_accuracy.content_accurate(),
             );
-            let mut raster_transform = if capture_host
-                || vector.is_some()
-                || matches!(
-                    item.content,
-                    VideoItemContent::Background(_)
-                        | VideoItemContent::Ebi(_)
-                        | VideoItemContent::Gaussian(_)
-                        | VideoItemContent::Obj(_)
-                ) {
-                Mat3::IDENTITY
-            } else {
-                transform.matrix()
-            };
+            // Resolve the sample grid back into project coordinates before
+            // later modifiers, so a Transform retains its authored pivot.
+            let mut raster_transform =
+                if let Some(v) = vector.as_ref().filter(|_| sampling.is_some()) {
+                    let grid = v.frame.render_size;
+                    shrimply_visual_core::modifiers::math::sample_transform(
+                        [render_canvas.width, render_canvas.height],
+                        [grid.width, grid.height],
+                    )
+                } else if capture_host
+                    || vector.is_some()
+                    || matches!(
+                        item.content,
+                        VideoItemContent::Background(_)
+                            | VideoItemContent::Ebi(_)
+                            | VideoItemContent::Gaussian(_)
+                            | VideoItemContent::Obj(_)
+                    )
+                {
+                    Mat3::IDENTITY
+                } else {
+                    transform.matrix()
+                };
             let mut opacity = resolve(
                 &item.compositing.opacity,
                 &evaluation,
@@ -688,6 +695,7 @@ impl Scene {
                     project,
                     item,
                     &address,
+                    prepared.lane,
                     audio,
                     &evaluation,
                     transform.matrix(),
@@ -705,7 +713,8 @@ impl Scene {
                             && matches!(
                                 item.content,
                                 VideoItemContent::Blender(_)
-                                    | VideoItemContent::MotionCanvas(_)
+                                    | VideoItemContent::WebAnimation(_)
+                                    | VideoItemContent::Browser { .. }
                                     | VideoItemContent::Manim(_)
                                     | VideoItemContent::Ebi(_)
                             ) =>
@@ -786,9 +795,11 @@ impl Scene {
                 )?,
             };
             if mask_screen.is_some() {
-                effects.retain(|m| !matches!(&m.operation,
-                    shrimply_visual_core::raster_modifiers::Operation::Mask(mask)
-                    if mask.source.as_ref().is_some_and(|dep| self.unavailable_masks.contains_key(dep))));
+                effects.retain(|m| {
+                    !m.operation
+                        .dependencies()
+                        .any(|dep| self.unavailable_inputs.contains_key(dep))
+                });
             }
             let parameters = rgba_params(
                 resolved.width,
@@ -804,6 +815,9 @@ impl Scene {
                 sample_method,
             );
             let layer = Layer {
+                animated: matches!(resolved.source, Source::Video(_))
+                    || item.transform.has_keyframes()
+                    || item.compositing.opacity.has_keyframes(),
                 scope_source: (self.scope_target.as_deref() == Some(&address))
                     .then_some(ScopeSource::Current),
                 stabilization,
@@ -811,8 +825,9 @@ impl Scene {
                     .video_mask
                     .filter(|_| feedback.is_none())
                     .map(|size| {
-                        let Some(media::Frame::Image(image)) =
-                            self.media.frame(&address, media::Plane::Alpha)
+                        let Some(media::Frame::Image(image)) = self
+                            .media
+                            .frame(&address, media::Plane::Alpha(prepared.lane))
                         else {
                             return Err("Alpha video stream did not produce a raster image".into());
                         };

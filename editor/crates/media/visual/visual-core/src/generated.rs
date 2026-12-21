@@ -26,19 +26,10 @@ pub fn sampling(
 }
 
 pub trait GeneratedVisual {
-    fn record(
-        &self,
-        render_size: CanvasSize,
-        canvas_size: CanvasSize,
-        operations: &[VectorOperation],
-    ) -> Result<Canvas, String>;
+    fn draw_on(&self, canvas: &Canvas, operations: &[VectorOperation]) -> Result<(), String>;
 
     fn cache_key(&self) -> Option<CanvasContentKey> {
         None
-    }
-
-    fn supports_local_raster(&self) -> bool {
-        false
     }
 }
 
@@ -79,11 +70,7 @@ pub enum CanvasExtent {
     Full,
     Tight,
     Tiled,
-    LocalRaster,
 }
-
-pub type CanvasRecording = (Canvas, Region);
-pub type CanvasCache<T> = ika::gpu::scene::RetainedLayers<CanvasKey, T>;
 
 #[cfg(not(target_arch = "wasm32"))]
 impl GeneratedFrame {
@@ -92,24 +79,14 @@ impl GeneratedFrame {
     }
 
     pub fn canvas_key(&self, extent: CanvasExtent) -> Option<CanvasKey> {
-        self.canvas_key_at(extent, self.canvas_transform()?)
-    }
-
-    pub fn canvas_transform(&self) -> Option<panko::Mat3> {
-        match self.operations.as_slice() {
-            [] => Some(panko::Mat3::IDENTITY),
-            [VectorOperation::Canvas(Operation::Transform(matrix))] => Some(*matrix),
-            _ => None,
-        }
-    }
-
-    pub fn canvas_key_at(&self, extent: CanvasExtent, transform: panko::Mat3) -> Option<CanvasKey> {
         let Source::Canvas(visual) = &self.visual else {
             return None;
         };
-        if extent == CanvasExtent::LocalRaster && !visual.supports_local_raster() {
-            return None;
-        }
+        let transform = match self.operations.as_slice() {
+            [] => panko::Mat3::IDENTITY,
+            [VectorOperation::Canvas(Operation::Transform(matrix))] => *matrix,
+            _ => return None,
+        };
         Some(CanvasKey {
             content: visual.cache_key()?,
             dimensions: [size(self.render_size), size(self.canvas_size)],
@@ -118,48 +95,23 @@ impl GeneratedFrame {
         })
     }
 
-    pub fn record_local_canvas(
-        &self,
-        transform: panko::Mat3,
-    ) -> Result<Option<CanvasRecording>, String> {
+    pub fn draw_on(&self, canvas: &Canvas, opacity: f32) -> Result<(), String> {
         let Source::Canvas(visual) = &self.visual else {
-            return Ok(None);
+            return Err("Ebi requires a GPU render target".into());
         };
-        let canvas = visual.record(
-            self.render_size,
-            self.canvas_size,
-            &[Operation::Transform(transform).into()],
-        )?;
-        let Some(region) = canvas.content_region()? else {
-            return Ok(None);
-        };
-        let bounds = canvas.size();
-        // A transparent texel around the complete source protects filtering.
-        // Fall back to the original vector when the local raster would crop it.
-        if (0..2).any(|a| region.origin[a] == 0 || region.origin[a] + region.size[a] >= bounds[a]) {
-            return Ok(None);
+        if opacity < 1. {
+            canvas.save_layer(opacity);
+        } else {
+            canvas.save();
         }
-        Ok(Some((
-            canvas,
-            Region {
-                origin: region.origin.map(|v| v - 1),
-                size: region.size.map(|v| v + 2),
-            },
-        )))
-    }
-
-    pub fn record_canvas(&self, extent: CanvasExtent) -> Result<Option<CanvasRecording>, String> {
-        let Source::Canvas(visual) = &self.visual else {
-            return Ok(None);
-        };
-        let canvas = visual.record(self.render_size, self.canvas_size, &self.operations)?;
-        let region = canvas_region(&canvas, extent)?;
-        Ok(Some((canvas, region)))
+        let result = visual.draw_on(canvas, &self.operations);
+        canvas.restore();
+        result
     }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn canvas_region(canvas: &Canvas, extent: CanvasExtent) -> Result<Region, String> {
+pub fn canvas_region(canvas: &Canvas, extent: CanvasExtent) -> Result<Region, String> {
     const TARGET_ALIGNMENT: NonZeroU32 = NonZeroU32::new(64).unwrap();
     if extent == CanvasExtent::Full {
         return Ok(Region::full(canvas.size()));
@@ -277,21 +229,20 @@ pub(crate) fn shadow_offset(distance: f32, direction: f32, rotation_degrees: f32
     )
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn size(size: CanvasSize) -> [u32; 2] {
     [size.width.max(1), size.height.max(1)]
 }
 
-pub(crate) fn ika_canvas(render: CanvasSize, logical: CanvasSize) -> Canvas {
+#[cfg(not(target_arch = "wasm32"))]
+pub fn scale_canvas(canvas: &Canvas, logical: CanvasSize) {
     use panko::{Affine2, Vec2};
-    let dimensions = size(render);
-    let scale = Vec2::from_array(dimensions.map(|s| s as f32))
+    let scale = Vec2::from_array(canvas.size().map(|s| s as f32))
         / Vec2::from_array(size(logical).map(|s| s as f32));
-    let canvas = Canvas::new(dimensions);
     canvas.transform(Affine2::from_scale(scale));
-    canvas
 }
 
-pub(crate) fn draw_ika_operations(
+pub fn draw_ika_operations(
     canvas: &Canvas,
     operations: &[VectorOperation],
     draw: &mut impl FnMut() -> Result<(), String>,
@@ -359,43 +310,8 @@ pub fn transition(item: &VideoItem, position: Time, scene_3d: bool) -> Option<Ge
     })
 }
 
-pub fn render_canvas(
-    item: &VideoItem,
-    native: CanvasSize,
-    evaluation: &VisualEvaluation,
-    expressions: &mut TransformExpressionCache,
-) -> CanvasSize {
-    const MAX_RENDER_DIMENSION: f32 = 16_384.0;
-    let dim = |v: f32, fallback| {
-        if v > 0.0 {
-            v.round().clamp(1.0, MAX_RENDER_DIMENSION) as u32
-        } else {
-            fallback
-        }
-    };
-    item.modifiers
-        .iter()
-        .filter(|m| m.enabled)
-        .find_map(|m| match &m.effect {
-            shrimply_visual_modifiers::ModifierEffect::Rasterize(effect) => Some(effect),
-            _ => None,
-        })
-        .map(|effect| {
-            let s = shrimply_project_evaluation::resolve(effect.size(), evaluation, expressions);
-            CanvasSize {
-                width: dim(s.x, native.width),
-                height: dim(s.y, native.height),
-            }
-        })
-        .unwrap_or_else(|| item.rendered_canvas_size(native))
-}
-
-pub trait VectorDrawing: GeneratedVisual {
-    fn draw_on(&self, canvas: &Canvas, operations: &[VectorOperation]) -> Result<(), String>;
-}
-
 pub struct PreparedVector {
-    pub visual: Box<dyn VectorDrawing>,
+    pub visual: Box<dyn GeneratedVisual>,
     pub offset: panko_geometry::ComposedTransform2D,
     pub morph_scene: Option<crate::vector_morph::MorphScene>,
 }
@@ -422,7 +338,7 @@ pub fn prepare_vector(
     if !masks.is_empty() && !matches!(item.content, VideoItemContent::Text(_)) {
         return Err("TextMask requires a text source".into());
     }
-    let (visual, offset, morph_scene): (Box<dyn VectorDrawing>, _, _) = match &item.content {
+    let (visual, offset, morph_scene): (Box<dyn GeneratedVisual>, _, _) = match &item.content {
         VideoItemContent::Shape(_) => {
             let shape = crate::shape::prepare(native, item, evaluation, transition, expressions);
             let offset = panko_geometry::ComposedTransform2D {

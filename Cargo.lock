@@ -3874,6 +3874,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "ika-3d"
+version = "0.1.0"
+dependencies = [
+ "ika",
+ "panko",
+ "shrimply-asset",
+ "shrimply-scene-3d",
+ "shrimply-slang-build",
+ "shrimply-transform-3d",
+]
+
+[[package]]
 name = "ika-animation"
 version = "0.1.0"
 dependencies = [
@@ -3985,6 +3997,8 @@ dependencies = [
  "ash",
  "ffmpeg-next",
  "half",
+ "ika",
+ "ika-3d",
  "ika-compositing",
  "ika-video",
  "libc",
@@ -4002,7 +4016,6 @@ dependencies = [
  "shrimply-3dgs-shaders",
  "shrimply-asset",
  "shrimply-profiling",
- "shrimply-render-3d-core",
  "shrimply-render-core",
  "shrimply-scene-3d",
  "shrimply-slang-build",
@@ -8229,8 +8242,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "shrimply-browser-core"
+version = "0.3.3"
+dependencies = [
+ "base64 0.23.1",
+ "panko-core",
+ "serde",
+ "serde_json",
+ "shrimply-i18n",
+ "shrimply-trust-core",
+ "tempfile",
+ "windows 0.101.0",
+]
+
+[[package]]
 name = "shrimply-cli"
-version = "0.3.2"
+version = "0.3.3"
 dependencies = [
  "base64 0.23.1",
  "clap 4.6.10",
@@ -8245,10 +8272,10 @@ dependencies = [
  "serde_json",
  "shrimply-audio-engine",
  "shrimply-blender-core",
+ "shrimply-browser-core",
  "shrimply-editing-api",
  "shrimply-editing-runtime",
  "shrimply-export-core",
- "shrimply-motion-canvas-core",
  "shrimply-preferences-core",
  "shrimply-preview-render-core",
  "shrimply-preview-render-vulkan",
@@ -8327,7 +8354,7 @@ dependencies = [
 
 [[package]]
 name = "shrimply-editing-api"
-version = "0.3.2"
+version = "0.3.3"
 dependencies = [
  "panko",
  "panko-core",
@@ -8372,13 +8399,13 @@ dependencies = [
  "shrimply-asset",
  "shrimply-audio-engine",
  "shrimply-blender-core",
+ "shrimply-browser-core",
  "shrimply-compute-client",
  "shrimply-dependency-queue",
  "shrimply-editing-api",
  "shrimply-editor-state",
  "shrimply-local-ipc",
  "shrimply-manim-bridge",
- "shrimply-motion-canvas-core",
  "shrimply-path-core",
  "shrimply-preview-render-vulkan",
  "shrimply-profiling",
@@ -8405,7 +8432,7 @@ dependencies = [
 
 [[package]]
 name = "shrimply-editor-android"
-version = "0.3.2"
+version = "0.3.3"
 dependencies = [
  "ika-fonts",
  "ika-video-render",
@@ -8421,7 +8448,7 @@ dependencies = [
 
 [[package]]
 name = "shrimply-editor-nori"
-version = "0.3.2"
+version = "0.3.3"
 dependencies = [
  "async-channel",
  "block2 0.6.2",
@@ -8456,6 +8483,7 @@ dependencies = [
  "shrimply-audio-engine",
  "shrimply-background",
  "shrimply-blender-core",
+ "shrimply-browser-core",
  "shrimply-cli",
  "shrimply-components-nori",
  "shrimply-editing-api",
@@ -8469,7 +8497,6 @@ dependencies = [
  "shrimply-keyframe-graph-nori",
  "shrimply-local-ipc",
  "shrimply-media-import",
- "shrimply-motion-canvas-core",
  "shrimply-otio-parser",
  "shrimply-path-core",
  "shrimply-playback-performance",
@@ -8592,6 +8619,7 @@ dependencies = [
  "ebi-lang",
  "hashbrown 0.17.2",
  "ika",
+ "ika-3d",
  "ika-fonts",
  "js-sys",
  "panko",
@@ -8606,6 +8634,7 @@ dependencies = [
  "shrimply-audio-engine",
  "shrimply-audio-modifiers",
  "shrimply-blender-core",
+ "shrimply-browser-core",
  "shrimply-components-nori",
  "shrimply-compute-client",
  "shrimply-dependency-queue",
@@ -8616,7 +8645,6 @@ dependencies = [
  "shrimply-manim-bridge",
  "shrimply-media-import",
  "shrimply-media-info",
- "shrimply-motion-canvas-core",
  "shrimply-path-core",
  "shrimply-pdf",
  "shrimply-preview-provider-nori",
@@ -8628,7 +8656,6 @@ dependencies = [
  "shrimply-project-types",
  "shrimply-property-model",
  "shrimply-property-transfer",
- "shrimply-render-3d-core",
  "shrimply-resource-pipeline",
  "shrimply-rpc",
  "shrimply-scene-3d",
@@ -8835,7 +8862,6 @@ dependencies = [
  "shrimply-dependency-queue",
  "shrimply-layered-image-loader",
  "shrimply-media-info",
- "shrimply-motion-canvas-core",
  "shrimply-pdf",
  "shrimply-project-document",
  "shrimply-property-model",
@@ -8860,6 +8886,7 @@ dependencies = [
  "kamadak-exif",
  "lofty",
  "panko-core",
+ "rayon",
  "rmp-serde",
  "schemars",
  "serde",
@@ -8883,19 +8910,6 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 2.0.119",
-]
-
-[[package]]
-name = "shrimply-motion-canvas-core"
-version = "0.3.2"
-dependencies = [
- "panko-core",
- "serde",
- "serde_json",
- "shrimply-i18n",
- "shrimply-trust-core",
- "tempfile",
- "uuid",
 ]
 
 [[package]]
@@ -9072,11 +9086,11 @@ dependencies = [
  "sha2",
  "shrimply-asset",
  "shrimply-blender-core",
+ "shrimply-browser-core",
  "shrimply-codec-ipc",
  "shrimply-components-nori",
  "shrimply-compute-client",
  "shrimply-i18n",
- "shrimply-motion-canvas-core",
  "shrimply-npm",
  "shrimply-path-core",
  "shrimply-project-document",
@@ -9200,6 +9214,7 @@ dependencies = [
 name = "shrimply-preview-render-vulkan"
 version = "0.1.0"
 dependencies = [
+ "ika",
  "ika-video-render",
  "panko-core",
  "panko-geometry",
@@ -9279,6 +9294,7 @@ dependencies = [
  "shrimply-visual-modifiers",
  "strum 0.28.0",
  "tracing",
+ "url",
  "uuid",
  "wasm-bindgen",
  "wasm-bindgen-futures",
@@ -9315,15 +9331,17 @@ name = "shrimply-project-protocol"
 version = "0.2.1"
 dependencies = [
  "serde",
+ "serde-value",
  "shrimply-project-types",
  "shrimply-resource-pipeline",
  "shrimply-rpc",
+ "tonic",
  "uuid",
 ]
 
 [[package]]
 name = "shrimply-project-service"
-version = "0.3.2"
+version = "0.3.3"
 dependencies = [
  "base64 0.23.1",
  "futures-util",
@@ -9419,18 +9437,6 @@ dependencies = [
  "shrimply-path-core",
  "shrimply-rpc",
  "tracing",
-]
-
-[[package]]
-name = "shrimply-render-3d-core"
-version = "0.1.0"
-dependencies = [
- "ika",
- "panko",
- "shrimply-asset",
- "shrimply-scene-3d",
- "shrimply-slang-build",
- "shrimply-transform-3d",
 ]
 
 [[package]]
@@ -9799,6 +9805,7 @@ dependencies = [
  "ebi-runtime",
  "hashbrown 0.17.2",
  "ika",
+ "ika-3d",
  "ika-fonts",
  "num-traits",
  "panko",
@@ -9813,19 +9820,18 @@ dependencies = [
  "shrimply-asset",
  "shrimply-background",
  "shrimply-blender-core",
+ "shrimply-browser-core",
  "shrimply-compute-client",
  "shrimply-dependency-queue",
  "shrimply-i18n",
  "shrimply-layered-image-loader",
  "shrimply-media-import",
  "shrimply-mesh-flow-stabilization",
- "shrimply-motion-canvas-core",
  "shrimply-paint-render",
  "shrimply-path-core",
  "shrimply-project-document",
  "shrimply-project-evaluation",
  "shrimply-property-model",
- "shrimply-render-3d-core",
  "shrimply-render-core",
  "shrimply-resource-pipeline",
  "shrimply-rpc",

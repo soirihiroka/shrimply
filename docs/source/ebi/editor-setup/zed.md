@@ -17,7 +17,7 @@ Install the [Shrimply CLI](../../editor/cli.md) or place standalone `ebi-lsp` on
 
 ## Configuration
 
-To point at a custom executable or pin a `.shrimp` project context, add to Zed's
+To point at a custom executable or pin a `.shrimplydb` project context, add to Zed's
 `settings.json`:
 
 ```json
@@ -33,7 +33,7 @@ To point at a custom executable or pin a `.shrimp` project context, add to Zed's
     "ebi-lsp": {
       "binary": {
         "path": "/absolute/path/to/shrimply",
-        "arguments": ["ebi", "lsp", "--project", "/path/to/project.shrimp"]
+        "arguments": ["ebi", "lsp", "--project", "/path/to/project.shrimplydb"]
       }
     }
   }

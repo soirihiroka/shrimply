@@ -16,7 +16,7 @@ pub use shrimply_timeline_value::{
 
 pub const DEFAULT_TEXT_FONT_FAMILY: &str = ika_fonts::Font::DEFAULT_SANS_SERIF_FAMILY;
 
-pub use ika_fonts::FontFamily;
+pub use ika_fonts::{FontFamily, typography::InlineStyle};
 
 #[crate::model_enum(hash)]
 pub enum TextFontStyle {

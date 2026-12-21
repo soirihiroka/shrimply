@@ -457,15 +457,15 @@ pub fn draw(
 
         if let Some(popup) = &mut app.ui.dropdown {
             use crate::app::MenuAnchor;
-            let anchor = match popup.anchor {
-                MenuAnchor::Control(action) => ui
-                    .controls
-                    .targets()
-                    .iter()
-                    .find(|target| target.action == action)
-                    .map(|target| target.bounds),
-                MenuAnchor::Context(point, _) => Some(Rect::from_center_size(point, Vec2::ONE)),
-                MenuAnchor::Bounds(bounds) => Some(bounds),
+            let (anchor, target) = match popup.anchor {
+                MenuAnchor::Control(action) => {
+                    let target = ui.controls.targets().iter().rfind(|t| t.action == action);
+                    (target.map(|t| t.bounds), target)
+                }
+                MenuAnchor::Context(point, _) => {
+                    (Some(Rect::from_center_size(point, Vec2::ONE)), None)
+                }
+                MenuAnchor::Bounds(bounds) => (Some(bounds), None),
             };
             if popup.anchor.owner() == Some(Action::Paint(crate::app::PaintAction::Size)) {
                 if let Some(anchor) = anchor
@@ -494,13 +494,11 @@ pub fn draw(
                     .closed
                     .is_none_or(|closed| closed.elapsed() < popup.state.exit_duration(&theme))
             {
-                let (trigger, arrow) = match popup.anchor {
-                    MenuAnchor::Control(action) => ui
-                        .controls
-                        .dropdown_anchor(action)
-                        .unwrap_or((anchor, anchor)),
-                    _ => (anchor, anchor),
-                };
+                // Glass aligns ordinary pickers to the text. Inspector menus span the field.
+                let field = target
+                    .filter(|t| t.dropdown.is_some() && matches!(t.action, Action::Property(..)));
+                let (trigger, arrow) = target.and_then(|t| t.dropdown).unwrap_or((anchor, anchor));
+                let trigger = field.map_or(trigger, |t| t.hover_bounds);
                 let selected = popup.selected;
                 let opened = popup.opened.elapsed();
                 let exit = popup.closed.map(|closed| closed.elapsed());
@@ -532,6 +530,8 @@ pub fn draw(
                         .exit_elapsed(exit);
                 if matches!(popup.anchor, MenuAnchor::Context(..)) {
                     menu = menu.context_menu();
+                } else if field.is_some() {
+                    menu = menu.fit_field();
                 }
                 let previous;
                 if let Some(((items, old), elapsed, forward)) = transition {

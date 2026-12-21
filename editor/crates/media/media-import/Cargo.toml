@@ -24,7 +24,6 @@ ffmpeg-next.workspace = true
 hashbrown.workspace = true
 shrimply-3dgs-core = { workspace = true }
 shrimply-blender-core.workspace = true
-shrimply-motion-canvas-core.workspace = true
 percent-encoding = "2"
 roxmltree.workspace = true
 serde_json.workspace = true

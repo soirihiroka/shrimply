@@ -53,12 +53,51 @@ path prefix.
 
 ## Shared projects and version history
 
-Collaborators keep independent playheads and selections. Non-overlapping edits
-merge onto the latest revision automatically; active editing requires a server
-connection.
+Desktop databases and shared projects use the same history graph.
+Open **Project Settings → History** in the editor or **Properties → History**
+in the launcher. The graph shows all branches, newest revision first. Each
+dot is a revision. Follow a colored line down to see where a branch started.
+**HEAD** marks the open branch and a star marks the default branch.
 
-- Use **Save As** to export a standalone `.shrimp` file and
-  its adjacent `.media` folder (move both together).
+Select a revision to see its description and changes since its parent below
+the graph. Each edited property shows the old and new values together, for
+example **Canvas width** 1920 → 1080. Select a branch or checkpoint in the
+sidebar to jump to it. Right-click a row or open the **⋮** menu to work with
+that revision. **Compare From Here** uses the selected revision as the
+starting point until you stop comparing.
+
+Use the arrows to expand or collapse edits. A fork point stays visible even
+when its group is collapsed. The graph shows inherited edits once, on the
+branch where they were made.
+
+- **Preview** opens a read-only copy in a separate desktop window.
+- **Check Out** opens an editable copy of any revision. The first change you
+  save creates a branch at that revision. Closing without editing
+  leaves no new branch.
+- Select a revision to open its branch, rename it or **Make Default**.
+  Changing the default affects
+  future opens. Editors already working on a branch stay there.
+- **Create Checkpoint…** gives a revision a title and optional description.
+  A checkpoint groups every edit since the previous checkpoint, including
+  collaborators’ work. Later edits form a group at the branch tip. Expand any
+  group to compare, check out or create a checkpoint on an individual edit.
+  Expansion is local to your view.
+- A checkpoint appears on every branch that includes its revision.
+  For example, adding a checkpoint at revision 20 between checkpoints at
+  revisions 10 and 30 splits the group into 11–20 and 21–30 on a linear
+  history. Removing it rejoins the groups. Every revision stays available.
+
+Collaborators on one branch keep independent playheads and selections.
+Shrimply automatically applies compatible edits to the latest revision.
+If concurrent edits conflict, **Save as New Branch** preserves your draft
+on a separate branch and opens it. **Reload Branch** asks for confirmation
+before replacing your draft with the shared version. Active editing requires
+a server connection. Each revision has at most one parent. There is no
+cross-branch merge.
+
+- **Save As…** saves the current shared revision as a new local
+  `.shrimplydb` project or a `.shrimp` snapshot. Server history stays on the
+  server. Keep the adjacent `.media` folder with the saved file.
 - [Blender](../editor/integrations/blender.md) and
   [Manim](../editor/integrations/manim.md) scenes are supported in local desktop
   projects only—they run external local tools and rely on local imports or
@@ -70,17 +109,27 @@ connection.
 ### CLI version history
 
 Upgrade Shrimply and the project server together. Address a shared project in
-the CLI with `SERVER_URL#PROJECT_UUID`:
+the CLI with `SERVER_URL#PROJECT_UUID` to follow its current default branch.
 
 ```sh
 shared_project='https://project-server.example#00000000-0000-4000-8000-000000000001'
-shrimply --project "$shared_project" project history list
+shrimply --project "$shared_project" project history branches
+shrimply --project "$shared_project" project history list --grouped
+shrimply --project "$shared_project" project history checkout --revision 8
 shrimply --project "$shared_project" project history diff --from 8 --to 12
-shrimply --project "$shared_project" project history name --revision 12 --name 'Review cut'
+shrimply --project "$shared_project" project history checkpoint --revision 12 --name 'Review cut' --description 'Trimmed the opening scene'
+shrimply --project "$shared_project" --dry-run project history remove-checkpoint --revision 12
 shrimply --project "$shared_project" --dry-run project history restore --revision 8 --expected-head 12
 ```
 
-Omit `--dry-run` to publish the restored revision as a new head
+Use the returned `target` from `checkout` or `branches` as the next
+`--project` argument to stay on that branch. A checkout creates a fresh
+target each time. Reuse the same target to continue editing it.
+Use `project history rename-branch --branch UUID --name NAME` and
+`project history make-default --branch UUID` with the branch ID from
+`branches`. Omit `--grouped` to list every edit.
+
+Omit `--dry-run` on `restore` to publish the restored revision as a new head
 (`--expected-head` aborts if newer edits landed in the meantime).
 
 ### Embedded project text files
@@ -105,6 +154,11 @@ The container stores `/data/projects.sqlite` alongside
 named volume, make them writable by UID/GID `10001` (for example,
 `sudo install -d -o 10001 -g 10001 /srv/shrimply-projects`) and mount at
 `/data`. Stop the server before backing up or moving both paths together.
+
+Upgrade the editor and server together for project protocol 7. Back up both
+paths before the first start. The upgrade places existing revisions on
+**Main**, preserves their IDs and turns existing version names into checkpoints.
+To roll back, restore the pre-upgrade database and blobs together.
 
 ### Environment variables and CLI
 

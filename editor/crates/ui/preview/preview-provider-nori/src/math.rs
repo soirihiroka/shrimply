@@ -93,8 +93,3 @@ pub fn cursor_zoom_rect(rect: Rect, previous_zoom: f32, zoom: f32, cursor: Vec2)
     let ratio = zoom / previous_zoom;
     Rect::from_min_size(cursor + (rect.min - cursor) * ratio, rect.size() * ratio)
 }
-
-/// Keep desktop caption metrics while fitting the same overlay into compact previews.
-pub fn caption_preview_scale(size: Vec2) -> f32 {
-    (size / vec2(640.0, 360.0)).min_element().clamp(0.0, 1.0)
-}

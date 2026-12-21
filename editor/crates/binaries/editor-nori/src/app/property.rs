@@ -147,11 +147,14 @@ impl Editor {
     }
 }
 
+pub(crate) const CURVE_HEIGHT: f32 = 148.0;
+
 pub(crate) struct Scrub {
     property: Property,
     axis: usize,
     index: usize,
     origin: f32,
+    vertical: bool,
     drag: number::NumberDrag,
     transaction: Option<Box<shrimply_inspector_core::InspectorEditTransaction>>,
     pending: bool,
@@ -176,10 +179,14 @@ impl Scrub {
     pub(super) fn begin(
         editor: &Editor,
         category: usize,
-        index: usize,
-        axis: usize,
-        origin: f32,
+        action: Action,
+        origin: Vec2,
     ) -> Option<Self> {
+        let (index, axis, vertical) = match action {
+            Action::Property(index, axis) => (index, axis, false),
+            Action::CurvePoint(index) => (index, 0, true),
+            _ => return None,
+        };
         let control = editor.inspector_control(category, index)?;
         if !numeric(control.kind) || !control.value_editable() {
             return None;
@@ -192,7 +199,8 @@ impl Scrub {
             },
             axis,
             index,
-            origin,
+            origin: if vertical { -origin.y } else { origin.x },
+            vertical,
             drag: number::NumberDrag::begin(last),
             transaction: None,
             pending: false,
@@ -200,11 +208,12 @@ impl Scrub {
         })
     }
 
-    pub(super) fn moved(&self) -> bool {
-        self.drag.moved()
+    pub(super) fn capture_pointer(&self) -> bool {
+        !self.vertical && self.drag.moved()
     }
 
-    fn update(&mut self, x: f32, relative: bool) -> bool {
+    fn update(&mut self, point: Vec2, relative: bool) -> bool {
+        let x = if self.vertical { -point.y } else { point.x };
         let moved = if relative {
             self.drag.update_relative(f64::from(x))
         } else {
@@ -221,7 +230,13 @@ impl Scrub {
             return Ok(());
         }
         let control = &self.property.control;
-        let next = self.drag.value(&config(control));
+        let mut config = config(control);
+        if self.vertical {
+            let spec = &control.number;
+            config.drag_pixels =
+                f64::from(CURVE_HEIGHT) * spec.drag_step / (spec.maximum - spec.minimum);
+        }
+        let next = self.drag.value(&config);
         if next != self.last {
             let transaction = match &mut self.transaction {
                 Some(transaction) => transaction,
@@ -747,7 +762,7 @@ impl App {
         true
     }
 
-    pub(super) fn scrub_property(&mut self, x: f32) -> bool {
+    pub(super) fn scrub_property(&mut self, point: Vec2) -> bool {
         let (Gesture::Scrub { scrub, lock }, Screen::Editor(editor)) =
             (&mut self.ui.gesture, &mut self.screen)
         else {
@@ -756,7 +771,7 @@ impl App {
         if editor.document.target != scrub.property.target {
             return self.finish_scrub(false);
         }
-        scrub.update(x, lock.is_some())
+        scrub.update(point, lock.is_some())
     }
 
     pub(super) fn flush_scrub(&mut self) {

@@ -169,20 +169,19 @@ impl MediaClip {
                     video_dimensions(&self.path, self.stream),
                 ),
             };
-        let mut item = VideoItem::background_item(canvas_size, self.range.start, self.range.end);
-        item.time_offset = self.source_offset;
-        item.source_duration = self.source_duration();
-        configure_video_item(
-            &mut item,
-            canvas_size,
-            dimensions,
-            false,
+        let mut item = VideoItem {
+            start: self.range.start,
+            end: self.range.end,
+            time_offset: self.source_offset,
+            source_duration: self.source_duration(),
             content,
-            self.stream,
-            Asset::new(&self.path),
-        );
-        item.playback_speed = self.speed.into();
-        item.group_id = self.group_id;
+            track_id: self.stream,
+            file: Asset::new(&self.path),
+            playback_speed: self.speed.into(),
+            group_id: self.group_id,
+            ..Default::default()
+        };
+        configure_video_item(&mut item, canvas_size, dimensions);
         if self.level != 1.0 {
             item.compositing.opacity = TimelineValue::new_const(self.level.min(1.0));
         }
@@ -427,6 +426,7 @@ pub fn save_interchange_project(
     destination: &Path,
     mut project: Project,
     cancellation: CancelToken,
+    save: impl FnOnce(&Path, &Project) -> Result<(), String>,
 ) -> Result<(), String> {
     let mut outputs = HashMap::new();
     let sources: BTreeSet<_> = project.assets().into_iter().map(Asset::path).collect();
@@ -449,7 +449,7 @@ pub fn save_interchange_project(
         }
     });
     check_cancellation(&cancellation)?;
-    shrimply_project_document::project::create_project_file(destination, &project)?;
+    save(destination, &project)?;
     for output in outputs.into_values() {
         output.keep();
     }

@@ -151,6 +151,7 @@ pub enum Action {
     SequenceBack,
     MediaFile(usize),
     Property(usize, usize),
+    CurvePoint(usize),
     EqPlot(usize),
     EqBand(usize, usize),
     ColorGrading(usize, nori_ui::GradingAction),
@@ -251,17 +252,13 @@ pub enum Event {
     #[cfg(not(target_arch = "wasm32"))]
     ProjectCreated(Result<PathBuf, String>),
     #[cfg(not(target_arch = "wasm32"))]
+    DefaultBranch(Result<PathBuf, String>),
+    #[cfg(not(target_arch = "wasm32"))]
     CloseFlushed(Result<(), String>),
     #[cfg(not(target_arch = "wasm32"))]
-    SaveAsFinished(
-        Result<
-            (
-                PathBuf,
-                Option<Box<shrimply_project_document::project::Project>>,
-            ),
-            String,
-        >,
-    ),
+    BranchResolved(Result<shrimply_editing_runtime::attached::BranchResolution, String>),
+    #[cfg(not(target_arch = "wasm32"))]
+    SaveAsFinished(Result<Option<PathBuf>, String>),
     #[cfg(not(target_arch = "wasm32"))]
     MediaDownloaded(Result<(), String>),
     #[cfg(not(target_arch = "wasm32"))]
@@ -288,6 +285,8 @@ enum Command {
     Project(project_menu::Action),
     Submenu(Vec<Choice>),
     MenuBack,
+    #[cfg(not(target_arch = "wasm32"))]
+    SaveAs(&'static str),
     ReplaceFile(PathAction, PathBuf),
     BinAction(shrimply_inspector_core::InspectorControlAction),
     Options(Vec<Choice>),
@@ -345,7 +344,14 @@ enum Command {
     RecoverMedia(media_recovery::Action),
     Timeline(ContextMenuAction),
     Add(TrackAddAction),
-    History(Option<u64>),
+    #[cfg(not(target_arch = "wasm32"))]
+    History(crate::cross_ui::history::Action),
+    #[cfg(not(target_arch = "wasm32"))]
+    SaveConflictBranch,
+    #[cfg(not(target_arch = "wasm32"))]
+    PromptReloadBranch,
+    #[cfg(not(target_arch = "wasm32"))]
+    ReloadBranch,
     ProjectSetting(settings::ProjectSetting),
     PropertyValue(Rc<Property>, Option<String>),
     PropertyOptions(Rc<Property>),
@@ -385,7 +391,7 @@ enum PathAction {
     ShortcutFile(shortcuts::FileAction),
     New(Box<creation::Request>),
     Open,
-    SaveAs,
+    SaveAs(&'static str),
     #[cfg(not(target_arch = "wasm32"))]
     ImportProject(Option<Box<creation::Request>>),
     #[cfg(not(target_arch = "wasm32"))]
@@ -450,6 +456,10 @@ impl Choice {
     }
 
     pub(crate) fn destructive(&self) -> bool {
+        #[cfg(not(target_arch = "wasm32"))]
+        if matches!(self.action, Command::ReloadBranch) {
+            return true;
+        }
         matches!(
             self.action,
             Command::ConfirmDeleteProject(_)
@@ -1108,7 +1118,7 @@ pub struct App {
     pending_file_op: bool,
     deferred_alerts: std::collections::VecDeque<Dialog>,
     #[cfg(target_os = "android")]
-    pending_launcher: Option<&'static str>,
+    pending_launcher: Option<String>,
 }
 
 pub fn run(
@@ -1244,7 +1254,8 @@ pub fn run(
             Screen::Loading(Box::new(Loading {
                 loader: ProjectLoader::new(project.clone()),
                 status: String::new(),
-                filename: project
+                filename: shrimply_project_document::project::database_path(project)
+                    .unwrap_or(project)
                     .file_name()
                     .unwrap_or(project.as_os_str())
                     .to_string_lossy()
@@ -1742,7 +1753,14 @@ impl App {
         }
         let recording_time = frame_start.elapsed().saturating_sub(acquire_time);
         let native = self.window_host().surface_handle();
-        let notify = || native.pre_present_notify();
+        let first_or_retry = self.ui.last_frame.is_none() || self.ui.retry_present;
+        let notify = || {
+            // Some Wayland compositors only acknowledge the first buffer after
+            // another commit. Start throttling once the window has presented.
+            if !first_or_retry {
+                native.pre_present_notify();
+            }
+        };
         let presented = if let Some(presenter) = &mut self.ui.presenter {
             presenter.present_with(&mut gpu.renderer, &canvas, clear, notify)
         } else {
@@ -1756,7 +1774,7 @@ impl App {
             gpu.renderer.queue().on_submitted_work_done(move || {
                 submitted.fetch_sub(1, Relaxed);
             });
-            if self.ui.last_frame.is_none() || self.ui.retry_present {
+            if first_or_retry {
                 crate::startup_status().set_attribute("hidden", "").unwrap();
             }
         }
@@ -1840,7 +1858,7 @@ impl App {
             }
             #[cfg(not(target_arch = "wasm32"))]
             {
-                if self.pending_file_op {
+                if self.pending_file_op || editor.session.branch_conflict().is_some() {
                     return Ok(());
                 }
                 if shrimply_project_document::project::has_unpublished_edits() {
@@ -1865,6 +1883,30 @@ impl App {
         Ok(())
     }
 
+    #[cfg(target_os = "android")]
+    fn return_to_launcher(
+        &mut self,
+        target: String,
+        event_loop: &ActiveEventLoop,
+    ) -> Result<(), String> {
+        self.pending_launcher = Some(target);
+        let result = self.close(event_loop);
+        if !self.pending_file_op {
+            self.pending_launcher = None;
+        }
+        result
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn open_branch(&mut self, path: PathBuf, _event_loop: &ActiveEventLoop) -> Result<(), String> {
+        #[cfg(target_os = "android")]
+        if matches!(self.screen, Screen::Editor(_)) {
+            return self.return_to_launcher(path.to_string_lossy().into_owned(), _event_loop);
+        }
+        self.launch_editor(path);
+        Ok(())
+    }
+
     #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn finish_close(&mut self, event_loop: &ActiveEventLoop, save: bool) {
         #[cfg(target_os = "android")]
@@ -1877,7 +1919,7 @@ impl App {
         }
         #[cfg(target_os = "android")]
         if let Some(target) = launcher
-            && let Err(error) = nori_sys::android::call("launcher", target)
+            && let Err(error) = nori_sys::android::call("launcher", &target)
         {
             // The session is already shut down. Exit after acknowledging the error.
             self.exit_status = 1;
@@ -1952,27 +1994,10 @@ impl App {
         else {
             return self.run_pending(Self::save_project);
         };
-        self.begin_file_op("Saving project copy…", async move {
+        self.begin_file_op("Saving project…", async move {
             let result = async {
                 nori_signals::run_blocking(move || flush.wait()).await?;
-                shrimply_editing_runtime::attached::save_copy(&path, &source).await?;
-                nori_signals::run_blocking(move || {
-                    #[cfg(target_os = "android")]
-                    {
-                        shrimply_project_service::catalog::register(&path, &source)?;
-                        Ok((path, None))
-                    }
-                    #[cfg(not(target_os = "android"))]
-                    {
-                        let mut candidate =
-                            shrimply_editing_runtime::attached::open(&path, &[], None)
-                                .map_err(|error| error.to_string())?
-                                .expect("opening a new copy cannot relaunch the editor");
-                        candidate.copy_view_state_from(&source);
-                        Ok((path, Some(Box::new(candidate))))
-                    }
-                })
-                .await
+                shrimply_editing_runtime::attached::save_as(path, source).await
             }
             .await;
             Event::SaveAsFinished(result)
@@ -2191,6 +2216,18 @@ impl App {
                 self.alert("Shrimply", error);
                 redraw = true;
             }
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.ui.dialog.is_none()
+            && !self.alert_blocked()
+            && let Screen::Editor(editor) = &self.screen
+            && let Some(conflict) = editor.session.branch_conflict()
+        {
+            self.ui.dialog = Some(Dialog::error("Conflicting edits", vec![
+                Choice::new("Reload Branch…", Command::PromptReloadBranch),
+                Choice::new("Save as New Branch", Command::SaveConflictBranch).primary(),
+            ]).message(format!("Another edit conflicts with yours. Save your work on a separate branch or reload to discard it.\n\n{conflict}")));
+            redraw = true;
         }
         #[cfg(not(target_arch = "wasm32"))]
         if let Some(point) = self.ui.pointer.position
@@ -2663,11 +2700,34 @@ impl ApplicationHandler<Event> for App {
             Event::ReportError(error) => self.report(error),
             Event::Alert(error) => self.alert("Shrimply", error),
             #[cfg(not(target_arch = "wasm32"))]
+            Event::DefaultBranch(result) => {
+                self.finish_file_op();
+                match result {
+                    Ok(path) => self.launch_editor(path),
+                    Err(error) => self.alert("Could not open branch", error),
+                }
+            }
+            #[cfg(not(target_arch = "wasm32"))]
             Event::ProjectCreated(result) => {
                 self.refresh_catalog();
                 match result {
                     Ok(path) => self.launch_editor(path),
                     Err(error) => self.report(error),
+                }
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            Event::BranchResolved(result) => {
+                self.finish_file_op();
+                let resolved = result.and_then(|mut resolution| {
+                    let fork = resolution.fork.take();
+                    self.active_editor()?.session.reload_branch(resolution)?;
+                    if let Some(path) = fork {
+                        self.open_branch(path, event_loop)?;
+                    }
+                    Ok::<_, String>(())
+                });
+                if let Err(error) = resolved {
+                    self.alert("Could not resolve conflicting edits", error);
                 }
             }
             #[cfg(not(target_arch = "wasm32"))]
@@ -2681,12 +2741,10 @@ impl ApplicationHandler<Event> for App {
             #[cfg(not(target_arch = "wasm32"))]
             Event::SaveAsFinished(result) => {
                 self.finish_file_op();
-                let res = result.and_then(|(path, candidate)| {
-                    self.active_editor()?
-                        .session
-                        .finish_save_as(path, candidate)
-                });
-                self.save_result(res);
+                if let Some(Some(path)) = self.save_result(result) {
+                    let result = self.open_branch(path, event_loop);
+                    self.report_err(result);
+                }
             }
             #[cfg(not(target_arch = "wasm32"))]
             Event::MediaRelinked(revision, result) => {
@@ -3044,6 +3102,9 @@ impl App {
                         {
                             Some("new") => self.activate(Action::NewProject, event_loop),
                             Some("open") => self.activate(Action::OpenProject, event_loop),
+                            Some(path) if std::path::Path::new(path).is_absolute() => {
+                                self.launch_editor(path.into())
+                            }
                             _ => {}
                         }
                     }

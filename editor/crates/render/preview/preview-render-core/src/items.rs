@@ -2,7 +2,7 @@ use super::*;
 use shrimply_project_document::project::{ItemAddress, VideoItem, VisualTrack};
 use shrimply_visual_core::{
     clip_transition::{ActiveClipTransition, held_item},
-    modifier_input::{CaptureBranch, capture_branch, capture_item},
+    raster_modifiers::{CaptureBranch, capture_branch, capture_item},
     sequence::{Selection, active_tracks, morph_endpoint},
 };
 use std::borrow::Cow;
@@ -20,6 +20,7 @@ pub(super) struct PreparedItem<'a> {
     pub clip_transition: Option<ActiveClipTransition>,
     pub morph_peer: Option<uuid::Uuid>,
     pub children: Option<Vec<PreparedItem<'a>>>,
+    pub lane: usize,
     pub dependencies: Vec<shrimply_visual_core::raster_modifiers::ExternalDependency>,
     pub video_mask: Option<shrimply_project_document::project::CanvasSize>,
 }
@@ -50,7 +51,7 @@ impl FrameContent {
 impl PreparedItem<'_> {
     pub(super) fn uses_live_input(&self) -> bool {
         let source = self.motion_blur_source.as_ref().unwrap_or(&self.item);
-        (source.is_live() && !source.has_recorded_live_media())
+        source.uses_live_input()
             || self
                 .children
                 .as_ref()
@@ -75,6 +76,8 @@ pub(super) struct Scope {
     pub path: Vec<uuid::Uuid>,
     pub ancestors: Vec<uuid::Uuid>,
     pub positions: Vec<Time>,
+    pub before: Option<uuid::Uuid>,
+    pub lane: usize,
 }
 
 impl Scene {
@@ -157,10 +160,19 @@ impl Scene {
                 audio
             });
             let item_audio = sampled_audio.as_ref().unwrap_or(audio);
-            let item = if endpoint_time.is_some() || branch != CaptureBranch::Normal {
+            let item = if endpoint_time.is_some()
+                || (branch != CaptureBranch::Normal && scope.before.is_none())
+            {
                 Cow::Borrowed(active.item)
             } else {
-                held_item(active.item, position, clip_transition.is_some())
+                held_item(active.item, position, active.clip_transition.is_some())
+            };
+            let item = if let Some(before) = scope.before
+                && branch == CaptureBranch::Item
+            {
+                shrimply_visual_core::raster_modifiers::capture_before(item, before)?
+            } else {
+                capture_item(item, branch)
             };
             let show_capture = self.live_recording_active() && branch == CaptureBranch::Normal;
             let Some(item) = super::live_preview_item(item, show_capture) else {
@@ -179,8 +191,6 @@ impl Scene {
                     None => (item, None),
                 }
             };
-            let item = capture_item(item, branch);
-            let motion_blur_source = motion_blur_source.map(|source| capture_item(source, branch));
             let ignore_visibility = branch != CaptureBranch::Normal
                 || matches!(
                     target,
@@ -189,12 +199,10 @@ impl Scene {
                         ..
                     })
                 );
+            let evaluation =
+                VisualEvaluation::for_item_with_audio(project, &item, sample_time, item_audio);
             if !ignore_visibility
-                && !resolve_bool(
-                    &item.visibility,
-                    &VisualEvaluation::for_item_with_audio(project, &item, sample_time, item_audio),
-                    &mut self.expressions,
-                )
+                && !resolve_bool(&item.visibility, &evaluation, &mut self.expressions)
             {
                 continue;
             }
@@ -234,6 +242,7 @@ impl Scene {
                 }
                 _ => Time::ZERO,
             };
+            let mut lane = scope.lane;
             let children = if let VideoItemContent::FoldedSequence(reference) = item.content {
                 let Some((sequence, time)) = shrimply_visual_core::sequence::resolve(
                     project,
@@ -250,6 +259,8 @@ impl Scene {
                     path: scope.path.clone(),
                     ancestors: scope.ancestors.clone(),
                     positions: item_scope_positions.clone(),
+                    before: scope.before,
+                    lane: scope.lane,
                 };
                 child_scope.path.push(item.id);
                 child_scope.ancestors.push(reference.sequence_id);
@@ -271,9 +282,16 @@ impl Scene {
                     address.clone(),
                     source_time,
                     self.requested_accuracy,
-                    media::Plane::Content,
+                    media::Plane::Content(lane),
                 ) {
-                    requests.push(req);
+                    if lane != 0
+                        && item.alpha_mask_video.is_none()
+                        && let Some(shared) = req.shared_content_lane(requests)
+                    {
+                        lane = shared;
+                    } else {
+                        requests.push(req);
+                    }
                 }
                 None
             };
@@ -290,7 +308,7 @@ impl Scene {
                         address.clone(),
                         source_time,
                         self.requested_accuracy,
-                        media::Plane::Alpha,
+                        media::Plane::Alpha(lane),
                     )
                     .ok_or("This source does not provide an alpha video stream")?;
                     requests.push(req);
@@ -306,8 +324,11 @@ impl Scene {
                     scope_positions: &item_scope_positions,
                     require_complete_assets: false,
                 },
+                &evaluation,
+                &mut self.expressions,
             )?;
             items.push(PreparedItem {
+                lane,
                 dependencies,
                 item,
                 motion_blur_source,

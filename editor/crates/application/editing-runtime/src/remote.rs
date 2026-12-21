@@ -50,7 +50,7 @@ impl RemoteMedia {
     }
 
     pub(crate) fn waveform_source(&self) -> (ProjectClient, Uuid) {
-        (self.client.clone(), self.workspace.link().project_id)
+        (self.client.clone(), self.workspace.link().target.project_id)
     }
 }
 
@@ -68,7 +68,8 @@ pub(super) struct Session {
     pub(super) participants: Vec<Presence>,
     recording_requests: Vec<LiveRecordingRequest>,
     pub(super) mesh: SessionMesh,
-    revision: u64,
+    pub(super) revision: u64,
+    pub(super) branch_name: Option<String>,
     publishing: bool,
     pub(super) last_error: Option<String>,
     pub(super) server_version: Option<ServerVersion>,
@@ -87,6 +88,7 @@ struct SyncWorker {
 }
 
 struct SyncRequest {
+    base: Arc<Project>,
     revision: u64,
     presence: Vec<Presence>,
     recording_requests: Vec<LiveRecordingRequest>,
@@ -94,7 +96,8 @@ struct SyncRequest {
 
 impl SyncWorker {
     fn start(media: RemoteMedia) -> Self {
-        let project_id = media.workspace.link().project_id;
+        let target = media.workspace.link().target;
+        let project_id = target.branch_id;
         let (inventory, inventory_updates) = mpsc::sync_channel::<(Instant, MeshHostDevices)>(1);
         let inventory_client = media.client.clone();
         thread::spawn(move || {
@@ -131,12 +134,14 @@ impl SyncWorker {
             let mut result = media
                 .client
                 .sync(
-                    project_id,
+                    target,
                     &ServerSyncRequest {
+                        incremental: true,
                         revision: req.revision,
                         presence: None,
                         participants: req.presence,
                     },
+                    &req.base,
                 )
                 .map_err(text)
                 .and_then(|mut update| {
@@ -230,6 +235,7 @@ impl Session {
             recording_requests: Vec::new(),
             mesh: SessionMesh::default(),
             revision,
+            branch_name: None,
             publishing: false,
             last_error: None,
             server_version: None,
@@ -321,7 +327,7 @@ impl Session {
             obj.insert(
                 "shared_project".into(),
                 json!({
-                    "id": link.project_id,
+                    "id": link.target.project_id, "branch":link.target.branch_id,"fork":link.target.fork,
                     "server": link.server,
                     "revision": self.revision,
                     "participants": self.participants,
@@ -364,6 +370,7 @@ impl Session {
                     self.adopt(Arc::unwrap_or_clone(version.project))?;
                     self.revision = version.revision;
                 }
+                self.branch_name = update.branch_name;
                 self.participants = update
                     .participants
                     .into_iter()
@@ -392,7 +399,7 @@ impl Session {
                 && let Some(message) = &error
             {
                 tracing::warn!(
-                    project = %self.media.workspace.link().project_id,
+                    project = %self.media.workspace.link().target.project_id,
                     error = %message,
                     "Shared project synchronization failed"
                 );
@@ -412,6 +419,7 @@ impl Session {
             ));
         }
         match self.worker.channel.send.try_send(SyncRequest {
+            base: document::committed_project().expect("active shared session"),
             revision: self.revision,
             presence: local,
             recording_requests: std::mem::take(&mut self.recording_requests),

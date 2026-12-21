@@ -1,9 +1,11 @@
+mod history;
+
 use super::{Action, FontId, ICON_SIZE, Rect, Ui, vec2};
 use crate::app::{
     Appearance, Choice, Dialog, FocusTarget, TextField,
     settings::{
         Page, RowControl, SettingRow,
-        model::{Group, PageLayout, Panel},
+        model::{Group, HistoryRef, PageLayout, Panel},
     },
 };
 use ika::fonts::typography::HeadingLevel;
@@ -21,6 +23,7 @@ use std::ops::Range;
 
 const NAV_GAP: f32 = 2.0;
 const ROW: f32 = 52.;
+const FORM_LABEL_OPACITY: f32 = 0.65;
 const PAGE_SIDE_PADDING: f32 = 12.0;
 const PAGE_VERTICAL_PADDING: f32 = 24.0;
 const GROUP_SPACING: f32 = 24.0;
@@ -53,14 +56,8 @@ fn row_height(theme: Theme, row: &SettingRow, form: bool) -> f32 {
         SettingRow::Footer(_) if form => 44.,
         SettingRow::Footer(_) => theme.sheet_style().control_height,
         SettingRow::Add(_) => 40.,
-        SettingRow::Action { .. } if theme.style == Style::Adwaita => 54.,
-        SettingRow::Item { .. } | SettingRow::Action { .. }
-            if theme.style != Style::MaterialExpressive =>
-        {
-            base
-        }
+        SettingRow::Item { .. } if theme.style != Style::MaterialExpressive => base,
         SettingRow::Item { subtitle, .. }
-        | SettingRow::Action { subtitle, .. }
         | SettingRow::Spin { subtitle, .. }
         | SettingRow::Setting { subtitle, .. }
             if !form =>
@@ -96,11 +93,6 @@ fn measure_row(
                 .subtitle(subtitle)
                 .row_height(slots.label.width())
         }
-        SettingRow::Action {
-            choice, subtitle, ..
-        } => Label::new(&choices[*choice].label)
-            .subtitle(subtitle)
-            .row_height(action_slots(slot)[0].width()),
         SettingRow::Spin {
             title, subtitle, ..
         } => nori_ui::SpinRow::<Action>::preferred_height(&theme, title, subtitle, width),
@@ -126,14 +118,6 @@ fn measure_row(
         _ => minimum,
     };
     minimum.max(natural)
-}
-
-fn action_slots(slot: Rect) -> [Rect; 2] {
-    row(
-        row_content(slot),
-        8.,
-        [Item::stretch(slot.size()), Item::square(Icon::SIZE)],
-    )
 }
 
 #[derive(Default)]
@@ -201,7 +185,6 @@ fn modal_size(
     if export || form {
         // AdwPreferencesPage propagates natural height. The modal constrains
         // that request to the space available inside the window margins.
-        let group = panel_group(theme, form);
         let groups = &panel.groups[..panel.groups.len() - usize::from(footer_action)];
         let rows = groups
             .iter()
@@ -216,7 +199,7 @@ fn modal_size(
                     .and_then(|layout| layout.groups.get(index))
                     .map_or_else(
                         || {
-                            group
+                            panel_group(theme, form)
                                 .layout(&g.rows, |row| row_height(theme, row, form))
                                 .last()
                                 .map_or(0., |(_, range)| range.end)
@@ -238,6 +221,8 @@ fn modal_size(
             + GROUP_SPACING * groups.len().saturating_sub(1) as f32)
             .min(style.form_max_height.unwrap_or(parent.height()));
         vec2(if form { sp(520.).max(520.) } else { 640. }, height)
+    } else if panel.category == Page::Properties("history") {
+        vec2(1160., 710.)
     } else if panel.server_config {
         vec2(540., 550.)
     } else if panel.category == Page::CaptionSpeech {
@@ -352,7 +337,12 @@ pub(crate) fn draw(
                 dialog.slide = slide;
                 dialog.navigation = page;
                 match page {
-                    nori_ui::NavigationPage::Sidebar => dialog.scroll.detach(),
+                    nori_ui::NavigationPage::Sidebar => {
+                        dialog.scroll.detach();
+                        if let Some(graph) = dialog.panel.as_mut().and_then(Panel::history_graph) {
+                            graph.scroll.detach();
+                        }
+                    }
                     nori_ui::NavigationPage::Detail => {
                         dialog.search_scroll.detach();
                         // Unmount persistent search when the sidebar leaves the tree.
@@ -454,6 +444,12 @@ fn draw_sidebar(
     compact: bool,
 ) {
     let panel = dialog.panel.as_ref().expect("settings modal");
+    // The detail pane already registered its controls in split mode.
+    let first = if compact {
+        0
+    } else {
+        ui.controls.targets().iter().count()
+    };
     let search_label = panel.search_label();
     let placeholder = match panel.category {
         Page::Shortcuts(_) => search_label,
@@ -564,10 +560,15 @@ fn draw_sidebar(
         nav.max.y = (nav.bottom() - gutter).max(nav.top());
     }
     let searching = !search_query.is_empty();
+    let refs = if compact || searching {
+        &[][..]
+    } else {
+        panel.history_refs()
+    };
     let count = if searching {
         results.len()
     } else {
-        panel.pages.len()
+        panel.pages.len() + refs.len()
     };
     let (height, gap) = if searching {
         (
@@ -579,7 +580,7 @@ fn draw_sidebar(
     } else {
         nori_ui::Sheet::sidebar_row(&theme)
     };
-    let grouped = grouped && !searching;
+    let grouped = grouped && !searching && refs.is_empty();
     let stride = height + gap;
     let extent = (count as f32 * stride - gap).max(0.);
     let view = if pinned.is_some() {
@@ -603,7 +604,7 @@ fn draw_sidebar(
         view.viewport().height(),
     );
     if ui.is_interactive() {
-        header_focus(&mut dialog.focus_order, ui, 0);
+        header_focus(&mut dialog.focus_order, ui, first);
     }
     view.show(ui, search_scroll, extent, |ui, _, search_offset| {
         let cells = nori_ui::VirtualList::cells_at(
@@ -650,7 +651,26 @@ fn draw_sidebar(
             );
         } else {
             for (i, slot) in cells {
-                draw_sidebar_page(ui, panel, i, slot, compact, false);
+                if i < panel.pages.len() {
+                    draw_sidebar_page(ui, panel, i, slot, compact, false);
+                } else {
+                    match &refs[i - panel.pages.len()] {
+                        HistoryRef::Heading(label) => {
+                            ui.draw(
+                                Label::new(label).font(FontId::supporting().semibold()),
+                                slot.outset(vec2(-12., 0.)),
+                            );
+                        }
+                        HistoryRef::Link { choice, icon } => {
+                            let c = &dialog.choices[*choice];
+                            ui.draw(
+                                nori_ui::SidebarItem::new(&c.label, Action::Choice(*choice), icon)
+                                    .selected(c.selected),
+                                slot,
+                            );
+                        }
+                    }
+                }
             }
         }
     });
@@ -669,6 +689,11 @@ fn draw_sidebar(
                 &mut dialog.focus_order,
                 if searching {
                     Action::SettingsSearchResult(index)
+                } else if index >= panel.pages.len() {
+                    match refs[index - panel.pages.len()] {
+                        HistoryRef::Heading(_) => continue,
+                        HistoryRef::Link { choice, .. } => Action::Choice(choice),
+                    }
                 } else {
                     Action::Choice(index)
                 },
@@ -722,7 +747,6 @@ fn measure_page(
     ctx: PageCtx<'_>,
     body: &mut [Group],
     fields: &[TextField],
-    row_group: &nori_ui::RowGroup,
     viewport: Rect,
 ) -> Vec<Vec<Range<f32>>> {
     let base = field_height(ctx.control_height, ctx.form);
@@ -798,7 +822,7 @@ fn measure_page(
     let width = viewport.width();
     body.iter()
         .map(|group| {
-            row_group
+            panel_group(ui.theme, ctx.form)
                 .layout(&group.rows, |entry| {
                     measure_row(ui, ctx.choices, entry, ctx.appearance, width, ctx.form)
                 })
@@ -870,9 +894,7 @@ fn push_row_focus(
             }
             push(Action::Field(*field), full, true);
         }
-        SettingRow::Action { choice, .. }
-        | SettingRow::Footer(choice)
-        | SettingRow::Add(choice) => add(*choice),
+        SettingRow::Footer(choice) | SettingRow::Add(choice) => add(*choice),
         SettingRow::Item {
             selection, menu, ..
         } => {
@@ -943,6 +965,21 @@ fn draw_sheet_page(
     let panel = dialog.panel.as_mut().expect("settings modal");
     let properties = matches!(panel.category, Page::Properties(_));
     let history = panel.category == Page::Properties("history");
+    if let Some(graph) = panel.history_graph() {
+        if dialog.focus_order.is_empty() && ui.is_interactive() {
+            header_focus(&mut dialog.focus_order, ui, 0);
+        }
+        history::draw(
+            ui,
+            content,
+            edge_insets,
+            graph,
+            &dialog.choices,
+            &mut dialog.focus_order,
+            &mut dialog.scroll,
+        );
+        return;
+    }
     let (page_padding, group_gap, bottom_padding) = if history {
         (4., 12., 16.)
     } else if properties {
@@ -973,7 +1010,6 @@ fn draw_sheet_page(
     let view = view.scrollbar_insets(top, bottom);
     let viewport = view.content;
     let heading = FontId::body().semibold();
-    let row_group = panel_group(theme, form);
     let text = nori_ui::canvas::TextEnvironment::current();
     let count = panel.groups.len() - usize::from(footer_action);
     let remeasure = panel.layout.as_ref().is_none_or(|layout| {
@@ -995,7 +1031,7 @@ fn draw_sheet_page(
         if form || panel.category == Page::Export {
             ui.controls.redraw_at(web_time::Instant::now());
         }
-        let groups = measure_page(ui, ctx, body, fields, &row_group, viewport);
+        let groups = measure_page(ui, ctx, body, fields, viewport);
         panel.layout = Some(PageLayout {
             width: viewport.width(),
             text,
@@ -1135,7 +1171,7 @@ fn draw_sheet_page(
                     }
                     _ => {}
                 }
-                row_group.show_layout(
+                panel_group(theme, form).show_layout(
                     ui,
                     card,
                     group.rows.iter().zip(ranges.iter().cloned()),
@@ -1147,7 +1183,8 @@ fn draw_sheet_page(
                 let layer = group.layer.get_or_insert_with(|| mount.layer());
                 let props = (appearance, draft);
                 // Editable rows need window coordinates for selection and IME placement.
-                if draft.is_some() {
+                // Crop tall groups to the viewport.
+                if draft.is_some() || ink.height() > viewport.height() {
                     layer.draw(ui, ink, &props, |ui, ink| paint(ui, ink.outset(inset)));
                 } else {
                     layer.draw_local(ui, ink, &props, |ui, ink| paint(ui, ink.outset(inset)));
@@ -1168,7 +1205,7 @@ fn draw_sheet_page(
 fn form_label<'a>(ui: &Ui<'_>, title: &'a str, form: bool) -> Label<'a> {
     let label = Label::new(title);
     if form {
-        label.color(ui.foreground().alpha_multiply(0.65))
+        label.color(ui.foreground().alpha_multiply(FORM_LABEL_OPACITY))
     } else {
         label
     }
@@ -1343,32 +1380,6 @@ fn draw_row(
                     layout: *layout,
                 },
                 area,
-            );
-        }
-        SettingRow::Action {
-            choice,
-            subtitle,
-            icon,
-            tooltip,
-        } => {
-            let title = &choices[*choice].label;
-            let name = format!("{title}, {subtitle}");
-            let tooltip = shrimply_i18n::text(tooltip);
-            ui.draw(
-                Button::new(&name, Action::Choice(*choice))
-                    .style(ButtonStyle::TEXT)
-                    .tooltip(&tooltip)
-                    .radius(Radius::Fixed(0.))
-                    .child(|ui: &mut Ui<'_>, bounds: Rect| {
-                        let [body, suffix] = action_slots(bounds);
-                        Label::new(title).subtitle(subtitle).paint_row(
-                            &ui.painter,
-                            body,
-                            ui.foreground(),
-                        );
-                        ui.draw(Icon::new(icon), suffix);
-                    }),
-                slot,
             );
         }
         SettingRow::Loading(title) => {
@@ -1568,7 +1579,11 @@ fn preference<'a>(
             let row = nori_ui::ComboRow::new(title, value, action)
                 .subtitle(subtitle)
                 .disabled(!option.enabled);
-            return Some(Preference::Combo(if form { row.expanded() } else { row }));
+            return Some(Preference::Combo(if form {
+                row.expanded().label_opacity(FORM_LABEL_OPACITY)
+            } else {
+                row
+            }));
         }
     }
     None

@@ -42,7 +42,7 @@ pub use session::{
     VideoDecoderSession, braw_uses_sdk_sidecar,
 };
 
-const LOCAL_FORWARD_DECODE_SECONDS: i64 = 1;
+pub const LOCAL_FORWARD_DECODE_SECONDS: i64 = 1;
 #[cfg(not(target_arch = "wasm32"))]
 const MAX_NONADVANCING_FRAMES: usize = 32;
 

@@ -261,6 +261,7 @@ impl App {
             | Action::Seek(_)
             | Action::Code(_)
             | Action::Graph(_)
+            | Action::CurvePoint(_)
             | Action::EqPlot(_)
             | Action::EqBand(..) => self.ui.controls.focus(Some(action)),
             Action::ColorGrading(index, inner) => {
@@ -400,7 +401,7 @@ impl App {
             Action::Rename => {
                 self.exit_fullscreen(event_loop);
                 let editor = self.active_editor()?;
-                let mut field = TextField::new(editor.title.name.clone());
+                let mut field = TextField::new(editor.session.project.borrow().name.clone());
                 field.select_all();
                 editor.rename = Some(field);
             }
@@ -707,16 +708,15 @@ impl App {
                 ));
             }
             Action::Play(player) | Action::Previous(player) | Action::Next(player) => {
-                use shrimply_preview_render_core::playback::{step_in_range, toggle_in_range};
                 let Some(transport) = self.transport(player) else {
                     return Ok(());
                 };
                 let range = transport.range;
                 let state = transport.state;
                 if action == Action::Play(player) {
-                    toggle_in_range(state, range);
+                    player_state::toggle_playing(state, range);
                 } else {
-                    step_in_range(
+                    player_state::step_frames(
                         state,
                         if action == Action::Next(player) {
                             1
@@ -1057,17 +1057,17 @@ impl App {
             PathAction::New(ref request) => {
                 PathBuf::from(launcher::default_project_filename(&request.name))
             }
-            PathAction::SaveAs => crate::cross_ui::editor::suggested_save_as_path(),
+            PathAction::SaveAs(ext) => crate::cross_ui::editor::suggested_save_as_path(ext),
             _ => PathBuf::new(),
         };
         let title = match action {
             PathAction::New(_) => "Create Project",
             PathAction::Open => "Open project file",
-            PathAction::SaveAs => "Save project copy",
+            PathAction::SaveAs(_) => Project::SaveAs.label().trim_end_matches('…'),
             PathAction::ImportBin | PathAction::ImportTrack => "Import media file",
             _ => unreachable!("opens through its own dialog"),
         };
-        if matches!(action, PathAction::New(_) | PathAction::SaveAs) {
+        if matches!(action, PathAction::New(_) | PathAction::SaveAs(_)) {
             return self.choose_project_destination(action, title, &suggested);
         }
         let mut dialog = nori_sys::FileDialog::new().set_title(title);
@@ -1089,14 +1089,15 @@ impl App {
         title: &str,
         path: &Path,
     ) {
-        self.choose_file(
-            action,
-            nori_sys::FileDialog::new()
-                .set_title(title)
-                .add_filter("Shrimply", &["shrimp"]),
-            nori_sys::Selection::Save,
-            Some(path),
-        );
+        use shrimply_project_document::project::DATABASE_EXTENSION;
+        let extension = match action {
+            PathAction::SaveAs(ext) => ext,
+            _ => DATABASE_EXTENSION,
+        };
+        let dialog = nori_sys::FileDialog::new()
+            .set_title(title)
+            .add_filter("Shrimply", &[extension]);
+        self.choose_file(action, dialog, nori_sys::Selection::Save, Some(path));
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -1168,8 +1169,15 @@ impl App {
         };
         // A native overwrite prompt covers only the exact path it returned.
         let destination = match action {
-            PathAction::New(_) | PathAction::SaveAs | PathAction::ImportProject(_) => {
-                shrimply_project_document::project::with_project_extension(path.clone())
+            PathAction::SaveAs("shrimp") => {
+                shrimply_export_core::output::ensure_extension(path.clone(), "shrimp")
+            }
+            PathAction::New(_) | PathAction::ImportProject(_) | PathAction::SaveAs(_) => {
+                let path = shrimply_export_core::output::ensure_extension(
+                    path,
+                    shrimply_project_document::project::DATABASE_EXTENSION,
+                );
+                return self.path_action(action, path, event_loop);
             }
             PathAction::ShortcutFile(shortcuts::FileAction::Export) => {
                 shrimply_export_core::output::ensure_extension(path.clone(), "toml")
@@ -1240,11 +1248,7 @@ impl App {
                 } else {
                     "open"
                 };
-                self.pending_launcher = Some(target);
-                self.close(event_loop)?;
-                if !self.pending_file_op {
-                    self.pending_launcher = None;
-                }
+                self.return_to_launcher(target.to_string(), event_loop)?;
             }
             #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
             Project::NewProject | Project::OpenProject => launcher::launch_project_dialog(action)?,
@@ -1254,7 +1258,27 @@ impl App {
             Project::OpenProject => self.open_path(PathAction::Open),
             Project::MissingMedia => self.show_missing_media(true),
             Project::Save => self.run_pending(Self::save_project)?,
-            Project::SaveAs => self.open_path(PathAction::SaveAs),
+            #[cfg(target_arch = "wasm32")]
+            Project::SaveAs => self.open_path(PathAction::SaveAs("shrimp")),
+            #[cfg(not(target_arch = "wasm32"))]
+            Project::SaveAs => {
+                use shrimply_project_document::project::DATABASE_EXTENSION;
+                // Several native pickers only return the filename, not the selected filter.
+                self.ui.push_modal(
+                    Dialog::new(
+                        Project::SaveAs.label().trim_end_matches('…'),
+                        vec![
+                            Choice::new(
+                                "Project (.shrimplydb)",
+                                Command::SaveAs(DATABASE_EXTENSION),
+                            )
+                            .primary(),
+                            Choice::new("Snapshot (.shrimp)", Command::SaveAs("shrimp")),
+                        ],
+                    )
+                    .cancel(),
+                );
+            }
             Project::Preferences => self.activate_checked(Action::Settings, event_loop)?,
             #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
             Project::RestartService => {
@@ -1378,8 +1402,40 @@ impl App {
                     .ok_or("The media approval has expired")?;
                 let _ = request.response.send(request.review.approve(kind));
             }
-            Command::History(_)
-            | Command::Spin(..)
+            #[cfg(not(target_arch = "wasm32"))]
+            Command::History(op) => return self.history_command(event_loop, op),
+            #[cfg(not(target_arch = "wasm32"))]
+            Command::PromptReloadBranch => {
+                self.ui.dialog = Some(Dialog::single("Discard your local edits?", "Reload Branch", Command::ReloadBranch)
+                    .warning().message("Reloading replaces your unsaved work with the current shared branch. This cannot be undone."));
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            action @ (Command::ReloadBranch | Command::SaveConflictBranch) => {
+                use shrimply_project_document::project;
+                let editor = self.active_editor()?;
+                let save = matches!(action, Command::SaveConflictBranch);
+                let draft = save.then(|| editor.session.project.borrow().clone());
+                let path = project::active_project_path();
+                let revision = project::history_revision();
+                self.begin_file_op(
+                    if save {
+                        "Saving branch…"
+                    } else {
+                        "Reloading branch…"
+                    },
+                    async move {
+                        Event::BranchResolved(
+                            nori_signals::run_blocking(move || {
+                                shrimply_editing_runtime::attached::resolve_branch(
+                                    &path, revision, draft,
+                                )
+                            })
+                            .await,
+                        )
+                    },
+                );
+            }
+            Command::Spin(..)
             | Command::CreateProject
             | Command::Options(_)
             | Command::ProjectSetting(_)
@@ -1594,7 +1650,17 @@ impl App {
             }
             Command::EditProject(entry) => {
                 #[cfg(not(target_arch = "wasm32"))]
-                self.launch_editor(entry.destination()?);
+                if let Some(link) = &entry.remote {
+                    let link = link.clone();
+                    self.begin_file_op(
+                        "Opening project…",
+                        nori_signals::run_blocking(move || {
+                            Event::DefaultBranch(link.default_branch().map(|b| b.session_path()))
+                        }),
+                    );
+                } else {
+                    self.launch_editor(entry.destination()?);
+                }
                 #[cfg(target_arch = "wasm32")]
                 self.open_listed(&entry, false)?;
             }
@@ -1641,6 +1707,8 @@ impl App {
             }
             Command::SettingsApply(command) => self.apply_settings_command(command, None)?,
             Command::UseShortcuts(map) => self.use_shortcuts(map)?,
+            #[cfg(not(target_arch = "wasm32"))]
+            Command::SaveAs(extension) => self.open_path(PathAction::SaveAs(extension)),
             Command::ShortcutFile(action) => self.open_path(PathAction::ShortcutFile(action)),
             Command::ExportSet(key, value) => self.export_set(&key, &value),
             Command::ApplyColor(request) => self.apply_color(request, input)?,
@@ -1671,6 +1739,29 @@ impl App {
                     self.timeline_result(result);
                 }
             }
+            Command::Add(action @ (TrackAddAction::Browser | TrackAddAction::WebAnimation))
+                if input.is_none() =>
+            {
+                #[cfg(not(target_arch = "wasm32"))]
+                if shrimply_browser_core::binary().is_none() {
+                    return Err("Choose a browser in Preferences → Integrations".into());
+                }
+                let (title, message) = match action {
+                    TrackAddAction::Browser => (
+                        "Browser",
+                        "Enter a webpage URL. The page runs live, even when playback is paused.",
+                    ),
+                    _ => (
+                        "Web Animation",
+                        "Enter a Shrimply plugin URL. Start the development server first.",
+                    ),
+                };
+                self.ui.dialog = Some(
+                    Dialog::single(title, "Add", Command::Add(action))
+                        .message(message)
+                        .input(String::new()),
+                );
+            }
             Command::Add(action) => {
                 let request = self
                     .pending_add
@@ -1680,7 +1771,7 @@ impl App {
                 if self
                     .active_editor()?
                     .timeline
-                    .activate_track_add_at(key, action, position)?
+                    .activate_track_add_at(key, action, position, input)?
                     == TrackAddOutcome::Import
                 {
                     self.open_path(PathAction::ImportTrack);
@@ -1722,7 +1813,7 @@ impl App {
                 self.create_launcher_project(launcher::ProjectLocation::Local(path), request)
             }
             PathAction::Open => self.launch_editor(path),
-            PathAction::SaveAs => {
+            PathAction::SaveAs(_) => {
                 self.start_save_as(path)?;
             }
             PathAction::ImportBin => {
@@ -2469,20 +2560,26 @@ register! { Playback {
 impl App {
     fn step_frames(&self, frames: i32) {
         if let Some(transport) = self.transport(Player::Main) {
-            player_state::step_frames(transport.state, frames);
+            player_state::step_frames(transport.state, frames, transport.range);
         }
     }
 
     fn step_second(&self, forward: bool) {
         if let Some(transport) = self.transport(Player::Main) {
-            let time = player_state::current_time(transport.state);
+            let state = player_state::snapshot(transport.state);
             let step = shrimply_project_document::project::Time::from_seconds(1);
             player_state::seek_time(
                 transport.state,
                 if forward {
-                    time.saturating_add(step)
+                    state
+                        .position
+                        .saturating_add(step)
+                        .min(player_state::last_frame_time(
+                            state.duration,
+                            state.frame_rate,
+                        ))
                 } else {
-                    time.saturating_sub(step)
+                    state.position.saturating_sub(step)
                 },
             );
         }
@@ -2491,7 +2588,8 @@ impl App {
     fn seek_boundary(&self, end: bool) {
         if let Some(transport) = self.transport(Player::Main) {
             let target = if end {
-                player_state::snapshot(transport.state).duration
+                let state = player_state::snapshot(transport.state);
+                player_state::last_frame_time(state.duration, state.frame_rate)
             } else {
                 shrimply_project_document::project::Time::ZERO
             };

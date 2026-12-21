@@ -78,17 +78,36 @@ impl MenuSections {
     fn media_for_kind(
         &mut self,
         kind: TrackKind,
-        beat: Option<ContextMenuAction>,
+        project: &Project,
+        selected: Option<&[ItemAddress]>,
         remove_silences: bool,
     ) {
         use ContextMenuAction as A;
         match kind {
             TrackKind::Comment => {}
-            TrackKind::Caption => self.actions(&[A::GenerateSpeech]),
+            TrackKind::Caption => {
+                let convert = if selected.is_some() {
+                    A::ConvertCaptions
+                } else {
+                    A::ConvertCaptionTrack
+                };
+                self.actions(&[convert, A::GenerateSpeech]);
+            }
             TrackKind::Video => self.actions(&[A::CopyFrame, A::SaveFrame]),
             TrackKind::Audio => {
                 let mut items = Vec::with_capacity(4);
-                items.extend(beat);
+                if let Some(selected) = selected {
+                    items.push(
+                        if selected
+                            .iter()
+                            .any(|a| project.audio_item(a).is_some_and(|i| !i.beat_detection))
+                        {
+                            A::EnableBeatDetection
+                        } else {
+                            A::DisableBeatDetection
+                        },
+                    );
+                }
                 items.extend([A::ExportAudio, A::Transcribe]);
                 if remove_silences {
                     items.push(A::RemoveSilences);
@@ -422,15 +441,7 @@ impl Scene {
                     }
                     sections.enabled(&speed);
                 }
-                let beat = if selected
-                    .iter()
-                    .any(|a| project.audio_item(a).is_some_and(|i| !i.beat_detection))
-                {
-                    A::EnableBeatDetection
-                } else {
-                    A::DisableBeatDetection
-                };
-                sections.media_for_kind(kind, Some(beat), kind == ItemKind::Audio);
+                sections.media_for_kind(kind, &project, Some(&selected), kind == ItemKind::Audio);
             }
             TimelineContextTarget::Track { address, key } => {
                 if !selection_state::selected_track_addresses(&self.selection, &project)
@@ -450,7 +461,7 @@ impl Scene {
                                     .get(k.track_index)
                                     .is_some_and(|t| !t.items.is_empty())
                         });
-                sections.media_for_kind(key.kind, None, can_remove);
+                sections.media_for_kind(key.kind, &project, None, can_remove);
                 if key.kind == TrackKind::Audio {
                     let db = project.audio_tracks[key.track_index].gain_db;
                     sections.0.push(vec![ContextMenuEntry::Control(

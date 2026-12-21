@@ -1,3 +1,4 @@
+use shrimply_property_model::{InlineStyle, timeline_value::TimelineBase};
 use uuid::Uuid;
 
 use super::lifecycle::replace_preserving_readers;
@@ -492,12 +493,16 @@ impl<'a> TrackMut<'a> {
         match self {
             Self::Comment(t) => *t = serde_json::from_value(value)?,
             Self::Caption(t) => *t = serde_json::from_value(value)?,
-            Self::Video(t) => replace_preserving_readers(t, value, |t, v| {
-                t.items.iter_mut().for_each(|i| i.visit_assets_mut(v));
-            })?,
-            Self::Audio(t) => replace_preserving_readers(t, value, |t, v| {
-                t.items.iter_mut().for_each(|i| i.visit_assets_mut(v));
-            })?,
+            Self::Video(t) => {
+                replace_preserving_readers(t, value, |t, v| {
+                    t.items.iter_mut().for_each(|i| i.visit_assets_mut(v));
+                })?;
+            }
+            Self::Audio(t) => {
+                replace_preserving_readers(t, value, |t, v| {
+                    t.items.iter_mut().for_each(|i| i.visit_assets_mut(v));
+                })?;
+            }
         }
         Ok(())
     }
@@ -528,10 +533,21 @@ impl ItemMut<'_> {
             Self::Comment(item) => *item = serde_json::from_value(value)?,
             Self::Caption(item) => *item = serde_json::from_value(value)?,
             Self::Video(item) => {
-                replace_preserving_readers(item, value, VideoItem::visit_assets_mut)?
+                let previous =
+                    replace_preserving_readers(item, value, VideoItem::visit_assets_mut)?;
+                if let (VideoItemContent::Text(old), VideoItemContent::Text(new)) =
+                    (&previous.content, &mut item.content)
+                    && !old.inline_styles.is_empty()
+                    && old.inline_styles == new.inline_styles
+                    && let (TimelineBase::Const(before), TimelineBase::Const(after)) =
+                        (&old.text.base, &new.text.base)
+                    && before != after
+                {
+                    InlineStyle::rebase(&mut new.inline_styles, before, after);
+                }
             }
             Self::Audio(item) => {
-                replace_preserving_readers(item, value, AudioItem::visit_assets_mut)?
+                replace_preserving_readers(item, value, AudioItem::visit_assets_mut)?;
             }
         }
         Ok(())

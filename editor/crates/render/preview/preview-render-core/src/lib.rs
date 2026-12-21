@@ -80,6 +80,8 @@ mod native {
     };
 
     pub struct Layer {
+        // Grouping hint only. Retention always uses the evaluated drawing and opacity.
+        pub(crate) animated: bool,
         pub scope_source: Option<ScopeSource>,
         pub parameters: Nv12LayerParams,
         pub transform: Mat3,
@@ -110,6 +112,7 @@ mod native {
             render_size: (u32, u32),
         ) -> Self {
             Self {
+                animated: false,
                 scope_source: None,
                 parameters,
                 transform,
@@ -170,6 +173,7 @@ mod native {
     pub enum Source {
         Generated(Box<shrimply_visual_core::generated::GeneratedFrame>),
         Group(Vec<Layer>),
+        CanvasStack(Vec<Layer>),
         Image(Raster),
         LivePreview(Arc<LivePreviewFrame>),
         Video(Arc<shrimply_visual_frame::VideoFrame>),
@@ -251,7 +255,7 @@ mod native {
 
     #[derive(Default)]
     struct DependencyTraversal<'a> {
-        stack: Vec<ItemAddress>,
+        stack: Vec<(ItemAddress, Option<uuid::Uuid>)>,
         records: Vec<PreparedDependency<'a>>,
     }
 
@@ -294,7 +298,7 @@ mod native {
             HashMap<uuid::Uuid, Rc<RefCell<shrimply_paint_render::PaintCache>>>,
         pub(crate) media: media::Media,
         pub(crate) screens: MediaScreens,
-        pub(crate) unavailable_masks:
+        pub(crate) unavailable_inputs:
             HashMap<shrimply_visual_core::raster_modifiers::ExternalDependency, MediaScreen>,
         loading_delay: shrimply_components_nori::LoadingDelay,
         pub expressions: TransformExpressionCache,
@@ -319,9 +323,8 @@ mod native {
         pub(crate) manim_updates: Vec<shrimply_manim_state::Update>,
         loading: bool,
         pub(crate) blender: HashMap<uuid::Uuid, shrimply_visual_core::blender::Source>,
-        pub(crate) motion_canvas: HashMap<uuid::Uuid, shrimply_visual_core::motion_canvas::Source>,
-        pub(crate) blender_images:
-            HashMap<uuid::Uuid, (Arc<shrimply_visual_core::blender::Frame>, Raster)>,
+        pub(crate) web: HashMap<uuid::Uuid, shrimply_visual_core::web::Source>,
+        pub(crate) web_active: HashSet<uuid::Uuid>,
         pub(crate) gaussians: HashMap<uuid::Uuid, shrimply_visual_core::gaussian::Source>,
         pub(crate) objs: HashMap<uuid::Uuid, shrimply_visual_core::obj::State>,
         pub(crate) stabilization_pending: bool,
@@ -468,10 +471,7 @@ mod native {
             if position < start {
                 start
             } else if position >= end {
-                let last_frame = end.as_frame_ceil(project.fps).saturating_sub(1);
-                panko_core::time_from_frame(last_frame, project.fps)
-                    .unwrap_or(start)
-                    .max(start)
+                shrimply_editor_state::player_state::last_frame_time(end, project.fps).max(start)
             } else {
                 position
             }
@@ -562,15 +562,19 @@ mod native {
             );
         }
 
-        fn ebi_needs_update(&self) -> bool {
-            self.ebi
-                .iter()
-                .any(|(id, source)| self.ebi_active.contains(id) && source.needs_update())
+        fn generated_needs_update(&self) -> bool {
+            self.web
+                .values()
+                .any(shrimply_visual_core::web::Source::needs_update)
+                || self
+                    .ebi
+                    .iter()
+                    .any(|(id, source)| self.ebi_active.contains(id) && source.needs_update())
         }
 
         pub fn needs_update(&self) -> bool {
             self.media.needs_update()
-                || self.ebi_needs_update()
+                || self.generated_needs_update()
                 || self.audio_pending
                 || self.loading
                 || self.stabilization_pending
@@ -623,8 +627,7 @@ mod native {
             self.loading = false;
             self.loading_delay = Default::default();
             self.blender.clear();
-            self.motion_canvas.clear();
-            self.blender_images.clear();
+            self.web.clear();
             self.gaussians.clear();
             self.objs.clear();
             self.live_frames.clear();
@@ -652,12 +655,6 @@ mod native {
             });
             retain_items(&mut self.blender, project, |i, _| {
                 matches!(i.content, VideoItemContent::Blender(_))
-            });
-            retain_items(&mut self.motion_canvas, project, |i, _| {
-                matches!(i.content, VideoItemContent::MotionCanvas(_))
-            });
-            self.blender_images.retain(|id, _| {
-                self.blender.contains_key(id) || self.motion_canvas.contains_key(id)
             });
             retain_items(&mut self.gaussians, project, |i, s| s.matches(i));
             retain_items(&mut self.objs, project, |i, _| {
@@ -743,23 +740,25 @@ mod native {
             if self.prepared == Some(key)
                 && !self.audio_pending
                 && !self.loading
-                && !self.ebi_needs_update()
+                && !self.generated_needs_update()
             {
                 return Ok(None);
             }
             self.screens.clear();
             self.loading = false;
             self.stabilization_pending = false;
+            self.web_active.clear();
             self.ebi_active.clear();
             self.ebi_sources = Default::default();
             let mut external_layers = Vec::with_capacity(dependency_records.len());
-            self.unavailable_masks.clear();
+            self.unavailable_inputs.clear();
             // Dependencies are in postorder. Pass failures through the graph instead
-            // of ever sampling a feedback graphic as an alpha or luminance mask.
+            // of ever sampling a feedback graphic as a modifier input.
             for dependency in dependency_records {
                 let layers = self.layers(project, &dependency.audio, dependency.items, None)?;
                 if let Some(screen) = self.screens.values().copied().max() {
-                    self.unavailable_masks.insert(dependency.dependency, screen);
+                    self.unavailable_inputs
+                        .insert(dependency.dependency, screen);
                     self.screens.clear();
                 } else {
                     external_layers.push(ExternalLayers {
@@ -770,6 +769,7 @@ mod native {
             }
             let live_layer = live_recording.and_then(|(track, frame)| frame.map(|f| (track, f)));
             let layers = self.layers(project, &audio, items, live_layer)?;
+            self.web.retain(|id, _| self.web_active.contains(id));
             self.loading = MediaScreen::loading(&self.screens);
             if self.loading_delay.hold(self.loading)
                 || self.stabilization_pending
@@ -824,22 +824,43 @@ mod native {
             if traversal.records.iter().any(|r| r.dependency == dependency) {
                 return Ok(());
             }
-            if traversal.stack.contains(&dependency.address) {
-                return Err("cyclic mask reference".into());
+            // Re-entering the same clip is valid only at an earlier stack boundary.
+            let boundary = (dependency.address.clone(), dependency.before);
+            if traversal.stack.contains(&boundary) {
+                return Err("Cyclic visual modifier input".into());
             }
-            traversal.stack.push(dependency.address.clone());
+            let size = project.canvas_size;
+            shrimply_visual_core::raster_modifiers::check_input_budget(
+                [size.width, size.height],
+                traversal.records.len() + traversal.stack.len() + 1,
+            )?;
+            traversal.stack.push(boundary);
+            let audio = if dependency.before.is_some()
+                && dependency.address.sequence_path().is_empty()
+            {
+                let sample =
+                    self.audio_sampler
+                        .sample(project, dependency.position(), self.audio_revision);
+                self.sampled_audio.push(sample.clone());
+                sample
+            } else {
+                audio
+            };
             let dependency_items = self.items(
                 project,
                 &project.video_tracks,
                 &audio,
                 &items::Scope {
                     time: root_time,
+                    before: dependency.before,
+                    // Concurrent times of the same source must never share a decode slot.
+                    lane: requests.len() + 1,
                     ..Default::default()
                 },
                 Some(items::Target::Item {
                     address: &dependency.address,
                     scope_positions: Some(&dependency.scope_positions),
-                    modifier_input: None,
+                    modifier_input: dependency.before.map(|_| false),
                 }),
                 requests,
             )?;

@@ -18,8 +18,8 @@ pub use sam2::Sam2ProxyFrameSource;
 use gpu::{Buffer, ImportedFrame, Renderer, Submission};
 use panko_core::Time;
 use shrimply_preview_render_core::{
-    CaptureTarget, CompositeAccuracy, FrameAudioAnalysis, FrameContent, FramePlan, MorphCacheKey,
-    Scene, Source, capture::RgbaFrame,
+    CaptureTarget, CompositeAccuracy, FrameAudioAnalysis, FrameContent, FramePlan, Layer,
+    MorphCacheKey, Scene, Source, capture::RgbaFrame,
 };
 use shrimply_project_document::project::Project;
 use shrimply_visual_core::sam2::analysis::AnalysisTarget;
@@ -268,73 +268,12 @@ impl Compositor {
             && shrimply_preview_render_core::math::can_use_layer_buffer(&plan, background);
         let mut submissions = Vec::new();
         self.begin_frame();
-        let viewport_canvases: Option<Vec<bool>> = scaled_preview.then(|| {
-            plan.layers
-                .iter_mut()
-                .map(|layer| {
-                    shrimply_preview_render_core::math::resize_playback_canvas(layer, size, output)
-                })
-                .collect()
-        });
-        let (mut layers, scope) = compositor::render_plan_dag(
-            self,
-            &plan.external_layers,
-            &plan.layers,
-            size,
-            &mut submissions,
-            viewport_canvases.as_deref(),
-        )?;
-        if let Some(viewport_canvases) = viewport_canvases {
-            shrimply_profiling::increment("Vulkan rendering / Viewport-sized compositions");
-            let scale = shrimply_render_core::math::Mat3::from_scale(
-                shrimply_render_core::math::Vec2::new(
-                    size.0 as f32 / output.0 as f32,
-                    size.1 as f32 / output.1 as f32,
-                ),
-            );
-            for ((parameters, _), viewport_canvas) in layers.iter_mut().zip(viewport_canvases) {
-                if !viewport_canvas {
-                    parameters.inverse *= scale;
-                }
-            }
+        for external in &mut plan.external_layers {
+            Layer::share_canvases(&mut external.layers, size, false);
         }
-        let buffer = if direct {
-            shrimply_profiling::increment("Vulkan rendering / Direct layer frames");
-            layers.swap_remove(0).1
-        } else {
-            let _measurement = shrimply_profiling::measure("Vulkan rendering / Final composition");
-            if plan.accuracy.continuous_playback() {
-                self.sources.reuse_still_samples(
-                    &mut self.renderer,
-                    &plan.layers,
-                    &mut layers,
-                    [output.0, output.1],
-                    &mut submissions,
-                )?;
-            }
-            let layer0_exclusive = !layers.is_empty()
-                && plan.layers.first().is_some_and(|layer| {
-                    matches!(
-                        &layer.source,
-                        Source::Generated(frame)
-                            if !frame.canvas_bounds_supported()
-                                && frame
-                                    .canvas_key(shrimply_visual_core::generated::CanvasExtent::Full)
-                                    .is_none()
-                    )
-                })
-                && scope
-                    .as_ref()
-                    .is_none_or(|(_, b)| b.raw_id() != layers[0].1.raw_id());
-            effects::composite_into_in_place(
-                &mut self.renderer,
-                &layers,
-                output,
-                background,
-                layer0_exclusive,
-                &mut submissions,
-            )?
-        };
+        Layer::share_canvases(&mut plan.layers, size, scaled_preview);
+        let (buffer, scope) =
+            self.compose_layers(&mut plan, output, background, direct, &mut submissions)?;
         if let Some(batch_sub) = self.renderer.finish_frame_encoder() {
             submissions.push(batch_sub);
         }
@@ -365,6 +304,110 @@ impl Compositor {
             _submissions: submissions,
             video_producer,
         })
+    }
+
+    fn compose_layers(
+        &mut self,
+        plan: &mut FramePlan,
+        output: (u32, u32),
+        background: u32,
+        direct: bool,
+        submissions: &mut Vec<Submission>,
+    ) -> Result<(Buffer, Option<compositor::RasterLayer>), String> {
+        // A single source-over stack already draws the entire transparent scene.
+        // Render at the output extent and skip the final GPU blend or copy.
+        if background == 0
+            && plan.external_layers.is_empty()
+            && let [
+                Layer {
+                    source: Source::CanvasStack(children),
+                    ..
+                },
+            ] = plan.layers.as_slice()
+        {
+            let (buffer, _, _) = ebi::render_generated(
+                &mut self.renderer,
+                &mut self.ebi_gpu,
+                ebi::Drawing::Stack {
+                    children,
+                    size: output,
+                    sources: &mut self.sources,
+                },
+                shrimply_visual_core::generated::CanvasExtent::Full,
+                submissions,
+            )?;
+            return Ok((buffer, None));
+        }
+        let size = (plan.width, plan.height);
+        let scaled_preview = output != size;
+        let viewport_canvases: Option<Vec<bool>> = scaled_preview.then(|| {
+            plan.layers
+                .iter_mut()
+                .map(|layer| {
+                    shrimply_preview_render_core::math::resize_playback_canvas(layer, size, output)
+                })
+                .collect()
+        });
+        let (mut layers, scope) = compositor::render_plan_dag(
+            self,
+            &plan.external_layers,
+            &plan.layers,
+            size,
+            submissions,
+            viewport_canvases.as_deref(),
+        )?;
+        if let Some(viewport_canvases) = viewport_canvases {
+            shrimply_profiling::increment("Vulkan rendering / Viewport-sized compositions");
+            let scale = shrimply_render_core::math::Mat3::from_scale(
+                shrimply_render_core::math::Vec2::new(
+                    size.0 as f32 / output.0 as f32,
+                    size.1 as f32 / output.1 as f32,
+                ),
+            );
+            for ((parameters, _), viewport_canvas) in layers.iter_mut().zip(viewport_canvases) {
+                if !viewport_canvas {
+                    parameters.inverse *= scale;
+                }
+            }
+        }
+        let buffer = if direct {
+            shrimply_profiling::increment("Vulkan rendering / Direct layer frames");
+            layers.swap_remove(0).1
+        } else {
+            let _measurement = shrimply_profiling::measure("Vulkan rendering / Final composition");
+            if plan.accuracy.continuous_playback() {
+                self.sources.reuse_still_samples(
+                    &mut self.renderer,
+                    &plan.layers,
+                    &mut layers,
+                    [output.0, output.1],
+                    submissions,
+                )?;
+            }
+            let layer0_exclusive = !layers.is_empty()
+                && plan.layers.first().is_some_and(|layer| {
+                    matches!(
+                        &layer.source,
+                        Source::Generated(frame)
+                            if !frame.canvas_bounds_supported()
+                                && frame
+                                    .canvas_key(shrimply_visual_core::generated::CanvasExtent::Full)
+                                    .is_none()
+                    )
+                })
+                && scope
+                    .as_ref()
+                    .is_none_or(|(_, b)| b.raw_id() != layers[0].1.raw_id());
+            effects::composite_into_in_place(
+                &mut self.renderer,
+                &layers,
+                output,
+                background,
+                layer0_exclusive,
+                submissions,
+            )?
+        };
+        Ok((buffer, scope))
     }
 
     fn begin_frame(&mut self) {

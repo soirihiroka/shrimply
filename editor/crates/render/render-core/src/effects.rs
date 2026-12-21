@@ -11,13 +11,28 @@ pub struct CornerPin {
 pub use ika_compositing::native::TransitionMask;
 
 #[derive(Clone, Copy)]
+pub struct FocusBand {
+    pub center: panko::Vec2,
+    pub width: f32,
+    pub feather: f32,
+}
+
+#[derive(Clone, Copy)]
 pub enum PixelEffect {
     CornerPin(CornerPin),
     DropShadow(crate::DropShadowParams),
     GlowBloom {
+        halation_tint: Option<u32>,
         threshold: f32,
         radius: u32,
         intensity: f32,
+    },
+    TurbulentDisplacement {
+        amount: f32,
+        scale: f32,
+        detail: u32,
+        evolution: f32,
+        seed: u32,
     },
     ChromaKey(crate::ChromaKeyParams),
     BulgePinch {
@@ -91,11 +106,60 @@ pub enum PixelEffect {
         radius: u32,
         angle: f32,
     },
+    LensFlare {
+        center: panko::Vec2,
+        scale: f32,
+        intensity: f32,
+        ghosts: f32,
+        tint: u32,
+    },
+    Diffraction {
+        threshold: f32,
+        radius: f32,
+        angle: f32,
+        axes: u32,
+        intensity: f32,
+        tint: u32,
+    },
+    LightRays {
+        center: panko::Vec2,
+        threshold: f32,
+        distance: f32,
+        intensity: f32,
+        samples: u32,
+        tint: u32,
+    },
+    LightLeaks {
+        center: panko::Vec2,
+        scale: f32,
+        angle: f32,
+        phase: f32,
+        intensity: f32,
+        tint: u32,
+    },
+    LightSweep {
+        center: panko::Vec2,
+        width: f32,
+        angle: f32,
+        intensity: f32,
+        tint: u32,
+    },
+    ApertureBlur {
+        radius: f32,
+        blades: u32,
+        roundness: f32,
+        angle: f32,
+        gain: f32,
+        samples: u32,
+        focus: Option<FocusBand>,
+    },
     ZoomBlur(crate::ZoomBlurParams),
     RadialBlur(crate::RadialBlurParams),
     TransitionMask(TransitionMask),
-    TransitionGlitch {
+    Glitch {
         strength: f32,
+        color_split: f32,
+        blocks: f32,
         seed: u32,
     },
     TransitionBlur(u32),
@@ -166,12 +230,20 @@ impl PackedBytes {
     }
 }
 
+#[derive(Clone)]
+pub struct ColorCurves {
+    pub mix: f32,
+    pub channels: u32,
+    pub samples: std::sync::Arc<[f32]>,
+}
+
 /// Single-pixel (non-neighbor) operations fused into one zero-copy 32-bit float
 /// `point_pipeline` GPU dispatch (no intermediate copies, no 8-bit quantization, no
 /// premature `[0, 1]` clipping between consecutive stages).
 #[derive(Clone)]
 pub enum PointOp {
     Cst(crate::ColorSpaceTransformSpec),
+    ColorCurves(ColorCurves),
     ColorGrading(crate::ColorGradingSpec),
     Lut(crate::LutSpec),
     Pixel(PixelEffect),
@@ -199,6 +271,7 @@ impl PointOp {
     pub fn is_identity(&self) -> bool {
         match self {
             Self::Cst(e) => e.is_identity(),
+            Self::ColorCurves(e) => e.channels == 0 || e.mix == 0.0,
             Self::ColorGrading(e) => e.is_identity(),
             Self::Lut(e) => e.is_identity(),
             Self::Pixel(e) => e.is_identity(),
@@ -225,6 +298,7 @@ const POINT_OP_CHROMA_KEY: u32 = 10;
 const POINT_OP_LUMA_KEY: u32 = 11;
 const POINT_OP_VIGNETTE: u32 = 12;
 const POINT_OP_FILM_GRAIN: u32 = 13;
+const POINT_OP_COLOR_CURVES: u32 = 14;
 
 /// Pack a sequence of point-wise operations for the `point_pipeline` Slang kernel.
 /// Returns `None` when every operation in `ops` is an identity no-op.
@@ -251,6 +325,16 @@ pub fn encode_point_pipeline(ops: &[PointOp]) -> Option<EncodedPointPipeline> {
                     e.output_transfer as u32,
                     e.output_gamut as u32,
                 ]);
+            }
+            PointOp::ColorCurves(e) => {
+                words.extend([
+                    POINT_OP_COLOR_CURVES,
+                    3 + e.samples.len() as u32,
+                    e.mix.to_bits(),
+                    e.channels,
+                    panko_media::CURVE_INTERVALS as u32,
+                ]);
+                words.extend(e.samples.iter().map(|v| v.to_bits()));
             }
             PointOp::ColorGrading(e) => {
                 let wb = e.wb_gains();
@@ -620,7 +704,9 @@ impl PixelEffect {
         match self {
             Self::Kuwahara { .. } => 8,
             Self::GlowBloom { .. } => 4,
-            Self::DropShadow(_)
+            Self::Diffraction { .. }
+            | Self::LightRays { .. }
+            | Self::DropShadow(_)
             | Self::GaussianBlur { .. }
             | Self::TransitionBlur(_)
             | Self::Sharpen { .. }
@@ -636,10 +722,10 @@ impl PixelEffect {
         use Value::Buffer;
 
         let count = u64::from(width) * u64::from(height);
-        let io = |o, l| {
+        let io = |slot, o, l| {
             vec![
                 ("input", Buffer(Input)),
-                (o, Buffer(Output)),
+                (o, Buffer(slot)),
                 (l, vu64(count)),
             ]
         };
@@ -660,8 +746,8 @@ impl PixelEffect {
                 (ln, vu64(count)),
             ]
         };
-        let io_s = || io("out", "out_len");
-        let io_l = || io("output", "output_count");
+        let io_s = || io(Output, "out", "out_len");
+        let io_l = || io(Output, "output", "output_count");
         let iwh_s = |w, h, o| iwh(Input, w, h, o, "out", "out_len");
         let iwh_l = || iwh(Input, "width", "height", Output, "output", "output_count");
         let iw_l = |i, o| iw(i, o, "output", "output_count");
@@ -685,14 +771,24 @@ impl PixelEffect {
                 ),
             ]
         };
-        let sampled_blur = |k, c: panko::Vec2, amt, samples| {
+        let scatter = |kernel, threshold, args: [Arg; 5]| {
+            vec![
+                pass(
+                    "lens_highlights",
+                    io(Scratch, "out", "out_len"),
+                    [("threshold", vf(threshold))],
+                ),
+                pass(kernel, vert("input", "highlights", "out", "out_len"), args),
+            ]
+        };
+        let sampled_blur = |k, c: panko::Vec2, amounts: &[f32], samples| {
             one(
                 k,
                 iwh_l(),
                 [(
                     "params",
                     pack(|b| {
-                        b.f32s(&[c.x, c.y, amt]).u32(samples);
+                        b.f32s(&[c.x, c.y]).f32s(amounts).u32(samples);
                     }),
                 )],
             )
@@ -740,6 +836,7 @@ impl PixelEffect {
                 ]
             }
             Self::GlowBloom {
+                halation_tint,
                 threshold,
                 radius,
                 intensity,
@@ -747,14 +844,40 @@ impl PixelEffect {
                 pass(
                     "glow_bloom_horizontal",
                     iw_l(Input, Scratch),
-                    [("threshold", vf(threshold)), ("radius_u", vu(radius))],
+                    [
+                        ("threshold", vf(threshold)),
+                        ("radius_u", vu(radius)),
+                        ("halation", vu(u32::from(halation_tint.is_some()))),
+                    ],
                 ),
                 pass(
                     "glow_bloom_vertical",
                     vert("input", "horizontal", "output", "output_count"),
-                    [("radius_u", vu(radius)), ("intensity", vf(intensity))],
+                    [
+                        ("radius_u", vu(radius)),
+                        ("intensity", vf(intensity)),
+                        ("halation", vu(u32::from(halation_tint.is_some()))),
+                        ("tint", vu(halation_tint.unwrap_or_default())),
+                    ],
                 ),
             ],
+            Self::TurbulentDisplacement {
+                amount,
+                scale,
+                detail,
+                evolution,
+                seed,
+            } => one(
+                "turbulent_displacement",
+                iwh_s("w", "h", Output),
+                [
+                    ("amount", vf(amount)),
+                    ("scale", vf(scale)),
+                    ("detail", vu(detail)),
+                    ("evolution", vf(evolution)),
+                    ("seed", vu(seed)),
+                ],
+            ),
             Self::ChromaKey(p) => one(
                 "chroma_key",
                 io_l(),
@@ -1007,8 +1130,129 @@ impl PixelEffect {
                 iwh_l(),
                 [("radius", vu(radius)), ("angle", vf(angle))],
             ),
-            Self::ZoomBlur(p) => sampled_blur("zoom_blur", p.center, p.strength, p.samples),
-            Self::RadialBlur(p) => sampled_blur("radial_blur", p.center, p.angle, p.samples),
+            Self::LensFlare {
+                center,
+                scale,
+                intensity,
+                ghosts,
+                tint,
+            } => one(
+                "lens_flare",
+                iwh_s("w", "h", Output),
+                [
+                    ("center", vfs(&center.to_array())),
+                    ("scale", vf(scale)),
+                    ("intensity", vf(intensity)),
+                    ("ghosts", vf(ghosts)),
+                    ("tint", vu(tint)),
+                ],
+            ),
+            Self::Diffraction {
+                threshold,
+                radius,
+                angle,
+                axes,
+                intensity,
+                tint,
+            } => scatter(
+                "diffraction",
+                threshold,
+                [
+                    ("radius", vf(radius)),
+                    ("angle", vf(angle)),
+                    ("axes", vu(axes)),
+                    ("intensity", vf(intensity)),
+                    ("tint", vu(tint)),
+                ],
+            ),
+            Self::LightRays {
+                center,
+                threshold,
+                distance,
+                intensity,
+                samples,
+                tint,
+            } => scatter(
+                "light_rays",
+                threshold,
+                [
+                    ("center", vfs(&center.to_array())),
+                    ("reach", vf(distance)),
+                    ("intensity", vf(intensity)),
+                    ("samples", vu(samples)),
+                    ("tint", vu(tint)),
+                ],
+            ),
+            Self::LightLeaks {
+                center,
+                scale,
+                angle,
+                phase,
+                intensity,
+                tint,
+            } => one(
+                "light_leaks",
+                iwh_s("w", "h", Output),
+                [
+                    ("center", vfs(&center.to_array())),
+                    ("scale", vf(scale)),
+                    ("angle", vf(angle)),
+                    ("phase", vf(phase)),
+                    ("intensity", vf(intensity)),
+                    ("tint", vu(tint)),
+                ],
+            ),
+            Self::LightSweep {
+                center,
+                width: band,
+                angle,
+                intensity,
+                tint,
+            } => one(
+                "light_sweep",
+                iwh_s("w", "h", Output),
+                [
+                    ("center", vfs(&center.to_array())),
+                    ("band", vf(band)),
+                    ("angle", vf(angle)),
+                    ("intensity", vf(intensity)),
+                    ("tint", vu(tint)),
+                ],
+            ),
+            Self::ApertureBlur {
+                radius,
+                blades,
+                roundness,
+                angle,
+                gain,
+                samples,
+                focus,
+            } => one(
+                "aperture_blur",
+                iwh_s("w", "h", Output),
+                [
+                    ("radius", vf(radius)),
+                    ("blades", vu(blades)),
+                    ("roundness", vf(roundness)),
+                    ("angle", vf(angle)),
+                    ("gain", vf(gain)),
+                    ("samples", vu(samples)),
+                    ("tilt", vu(u32::from(focus.is_some()))),
+                    (
+                        "center",
+                        vfs(&focus.map_or(panko::Vec2::ZERO, |f| f.center).to_array()),
+                    ),
+                    ("band", vf(focus.map_or(0.0, |f| f.width))),
+                    ("feather", vf(focus.map_or(0.0, |f| f.feather))),
+                ],
+            ),
+            Self::ZoomBlur(p) => sampled_blur(
+                "zoom_blur",
+                p.center,
+                &[p.strength, p.color_split],
+                p.samples,
+            ),
+            Self::RadialBlur(p) => sampled_blur("radial_blur", p.center, &[p.angle], p.samples),
             Self::Sharpen { amount, radius } => {
                 let mut passes = blur_pair(Input, Output, Scratch, radius);
                 passes.push(pass(
@@ -1024,10 +1268,20 @@ impl PixelEffect {
                 ));
                 passes
             }
-            Self::TransitionGlitch { strength, seed } => one(
-                "transition_glitch",
+            Self::Glitch {
+                strength,
+                color_split,
+                blocks,
+                seed,
+            } => one(
+                "glitch",
                 iwh_s("w", "h", Output),
-                [("strength", vf(strength)), ("seed", vu(seed))],
+                [
+                    ("strength", vf(strength)),
+                    ("color_split", vf(color_split)),
+                    ("blocks", vf(blocks)),
+                    ("seed", vu(seed)),
+                ],
             ),
             Self::TransitionBlur(radius) => blur_pair(Input, Scratch, Output, radius),
             Self::TransitionMask(m) => {

@@ -280,6 +280,20 @@ impl Sources {
             .clone())
     }
 
+    pub(super) fn raster(
+        &mut self,
+        renderer: &mut Renderer,
+        source: &Source,
+        submissions: &mut Vec<Submission>,
+    ) -> Result<Buffer, String> {
+        match source {
+            Source::Image(image) => self.image(renderer, image),
+            Source::Video(video) => self.video(renderer, video),
+            Source::Background(uniforms) => self.background(renderer, uniforms, submissions),
+            _ => unreachable!("expected a raster input"),
+        }
+    }
+
     pub(super) fn background(
         &mut self,
         renderer: &mut Renderer,

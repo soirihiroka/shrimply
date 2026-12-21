@@ -70,14 +70,18 @@ pub fn resize_playback_canvas(
     {
         return false;
     }
-    let crate::Source::Generated(frame) = &mut layer.source else {
-        return false;
-    };
-    if !frame.viewport_raster || (frame.render_size.width, frame.render_size.height) != authored {
-        return false;
+    match &mut layer.source {
+        crate::Source::Generated(frame)
+            if frame.viewport_raster
+                && (frame.render_size.width, frame.render_size.height) == authored =>
+        {
+            frame.render_size.width = preview.0;
+            frame.render_size.height = preview.1;
+        }
+        // Scaled stacks contain only viewport-rasterized vectors.
+        crate::Source::CanvasStack(_) => {}
+        _ => return false,
     }
-    frame.render_size.width = preview.0;
-    frame.render_size.height = preview.1;
     layer.render_size = preview;
     layer.parameters.source_width = preview.0;
     layer.parameters.source_height = preview.1;
@@ -219,8 +223,12 @@ mod tests {
         let Source::Generated(frame) = &focused.source else {
             panic!("expected a native Ika canvas");
         };
-        let (_, waveform) = frame.record_canvas(extent).unwrap().unwrap();
-        let (_, padded) = frame.record_canvas(CanvasExtent::Tiled).unwrap().unwrap();
+        use shrimply_visual_core::generated::canvas_region;
+        let canvas =
+            ika::gpu::canvas::Canvas::new([frame.render_size.width, frame.render_size.height]);
+        frame.draw_on(&canvas, 1.).unwrap();
+        let waveform = canvas_region(&canvas, extent).unwrap();
+        let padded = canvas_region(&canvas, CanvasExtent::Tiled).unwrap();
         assert!((0..2).all(|axis| waveform.size[axis] < padded.size[axis]));
     }
 }

@@ -10,6 +10,7 @@ use crate::args::Args;
 use crate::{
     Element, Fraction, Geometry, Number, Paint, Type, Unit, Value, Vec2, code::values::NativeCost,
 };
+use ika::scene_3d::View;
 use imbl::{OrdMap, Vector};
 use panko::{DVec2, DVec3};
 use serde::{Deserialize, Serialize};
@@ -367,17 +368,13 @@ impl Camera {
     }
 
     fn view(self) -> View {
-        let [azimuth, elevation, roll] = self.angles.map(f64::to_radians);
-        let ((sin_a, cos_a), (sin_e, cos_e), (sin_r, cos_r)) =
-            (azimuth.sin_cos(), elevation.sin_cos(), roll.sin_cos());
-        let right = DVec3::new(-sin_a, cos_a, 0.);
-        let up = DVec3::new(-sin_e * cos_a, -sin_e * sin_a, cos_e);
-        View {
-            camera: self,
-            right: right * cos_r + up * sin_r,
-            up: up * cos_r - right * sin_r,
-            depth: right.cross(up),
-        }
+        View::orbit(
+            self.angles,
+            self.target,
+            self.zoom,
+            self.focal_distance,
+            self.perspective,
+        )
     }
 
     pub fn project(self, world: [f64; 3]) -> Result<[f64; 2], String> {
@@ -387,117 +384,6 @@ impl Camera {
             return Err("point lies behind the camera's near plane".into());
         }
         Ok(checked_projection(view.project(view_point))?)
-    }
-}
-
-struct View {
-    camera: Camera,
-    right: DVec3,
-    up: DVec3,
-    depth: DVec3,
-}
-
-impl View {
-    fn transform(&self, point: [f64; 3]) -> DVec3 {
-        self.rotate(DVec3::from_array(point) - DVec3::from_array(self.camera.target))
-    }
-
-    fn rotate(&self, p: DVec3) -> DVec3 {
-        DVec3::new(p.dot(self.right), p.dot(self.up), p.dot(self.depth))
-    }
-
-    fn near(&self) -> f64 {
-        self.camera.focal_distance * 0.98
-    }
-
-    // Perspective raster depth is affine in reciprocal camera distance
-    // after projection. Orthographic depth is linear in camera-space z.
-    fn closeness(&self, z: f64) -> f64 {
-        if self.camera.perspective {
-            self.camera.focal_distance / (self.camera.focal_distance - z)
-        } else {
-            z
-        }
-    }
-
-    fn project(&self, p: DVec3) -> [f64; 2] {
-        let scale = if self.camera.perspective {
-            self.closeness(p.z)
-        } else {
-            1.
-        } * self.camera.zoom;
-        [p.x * scale, -p.y * scale]
-    }
-
-    fn retained_stroke(
-        &self,
-        series: &Series,
-        depth_scale: f64,
-        origin: DVec3,
-        depth: [f64; 2],
-    ) -> Option<Arc<super::spatial::Stroke>> {
-        let first = DVec3::from_array(*series.points.first()?);
-        let extent = series.points.iter().fold(DVec3::ZERO, |b, &p| {
-            b.max((DVec3::from_array(p) - first).abs())
-        });
-        if !extent.as_vec3().is_finite() {
-            return None;
-        }
-        // Keep screen error subpixel even when the world-to-camera transform cancels out.
-        let row = |basis: DVec3, scale: f64, offset: f64, error: f64| {
-            let axis = basis * DVec3::new(1., 1., depth_scale) * scale;
-            let bound = axis.abs().dot(extent) + offset.abs();
-            let [x, y, z] = axis.to_array();
-            let packed = [x, y, z, offset].map(|v| v as f32);
-            (bound * f64::from(f32::EPSILON) < error && packed.iter().all(|v| v.is_finite()))
-                .then_some(packed)
-        };
-        let zoom = self.camera.zoom;
-        Some(Arc::new(super::spatial::Stroke {
-            points: series.points.clone(),
-            camera: [
-                row(self.right, zoom, origin.x * zoom, 1. / 64.)?,
-                row(self.up, -zoom, -origin.y * zoom, 1. / 64.)?,
-                row(self.depth, depth[0], depth[1], 1e-5)?,
-            ],
-        }))
-    }
-
-    fn clip<T: Copy>(
-        &self,
-        points: &mut Vec<T>,
-        closed: bool,
-        depth: impl Fn(T) -> f64,
-        mix: impl Fn(T, T, f64) -> T,
-    ) {
-        if !self.camera.perspective {
-            return;
-        }
-        let near = self.near();
-        let inside = |p| depth(p) <= near;
-        let cross = |a, b| mix(a, b, (near - depth(a)) / (depth(b) - depth(a)));
-        let original = std::mem::take(points);
-        if closed {
-            let mut a = *original.last().expect("face has at least three vertices");
-            for b in original {
-                if inside(a) != inside(b) {
-                    points.push(cross(a, b));
-                }
-                if inside(b) {
-                    points.push(b);
-                }
-                a = b;
-            }
-        } else if let [a, b] = original.as_slice() {
-            match (inside(*a), inside(*b)) {
-                (true, true) => points.extend([*a, *b]),
-                (true, false) => points.extend([*a, cross(*a, *b)]),
-                (false, true) => points.extend([cross(*a, *b), *b]),
-                (false, false) => {}
-            }
-        } else if inside(original[0]) {
-            points.extend(original);
-        }
     }
 }
 
@@ -891,112 +777,79 @@ impl Scene {
         Some((far, near))
     }
 
-    fn clip_depth(&self, far: f64, near: f64) -> (f64, [f64; 2]) {
-        let weight_z = if self.camera.perspective {
-            -1. / self.camera.focal_distance
-        } else {
-            0.
-        };
-        let depth = if near == far {
-            [0.5 * weight_z, 0.5]
-        } else if self.camera.perspective {
-            [near * weight_z / (near - far), (near - 1.) / (near - far)]
-        } else {
-            [-1. / (near - far), near / (near - far)]
-        };
-        (weight_z, depth)
-    }
-
-    pub fn shader_meshes(&self) -> Result<Vec<mesh_shader::Mesh>, String> {
+    pub fn shader_meshes(
+        &self,
+    ) -> Result<Option<ika::scene_3d::Scene<mesh_shader::Material>>, String> {
         if !self.series.iter().any(Series::programmable) {
-            return Ok(Vec::new());
+            return Ok(None);
         }
         let view = self.camera.view();
         let Some((far, near)) = self.depth_range(&view) else {
-            return Ok(Vec::new());
+            return Ok(None);
         };
-        let (weight_z, clip_depth) = self.clip_depth(far, near);
-        self.series
-            .iter()
-            .filter(|s| s.programmable())
-            .map(|series| {
-                let base = series.view_point([0.; 3], &view, self.depth);
-                let axes: [DVec3; 3] = std::array::from_fn(|i| {
-                    let [x, y, z] = series.model[i];
-                    view.rotate(DVec3::new(x, y, z * self.depth))
-                });
-                let camera = std::array::from_fn(|a| {
-                    [
-                        axes[0][a] as f32,
-                        axes[1][a] as f32,
-                        axes[2][a] as f32,
-                        base[a] as f32,
-                    ]
-                });
-                let (vertices, normals, indices) = if series.normals.is_empty() {
-                    let mut vertices = Vec::with_capacity(series.triangles.len() * 3);
-                    let mut normals = Vec::with_capacity(vertices.capacity());
-                    for tri in &series.triangles {
-                        let [a, b, c] = tri.map(|i| DVec3::from_array(series.points[i]));
-                        vertices.extend([a, b, c].map(|p| p.as_vec3().to_array()));
-                        normals.extend([face_normal(a, b, c).unwrap_or_default(); 3]);
-                    }
-                    let indices = (0..vertices.len() as u32).collect();
-                    (vertices, normals, indices)
-                } else {
-                    (
-                        series.points.iter().map(|p| p.map(|v| v as f32)).collect(),
-                        series
-                            .normals
-                            .iter()
-                            .map(|&n| {
-                                DVec3::from_array(n)
-                                    .try_normalize()
-                                    .unwrap_or_default()
-                                    .as_vec3()
-                                    .to_array()
-                            })
-                            .collect(),
-                        series
-                            .triangles
-                            .iter()
-                            .flatten()
-                            .map(|&i| i as u32)
-                            .collect(),
-                    )
-                };
-                let (clip_depth, weight_z, zoom) = (
-                    clip_depth.map(|v| v as f32),
-                    weight_z as f32,
-                    self.camera.zoom as f32,
-                );
-                if vertices
-                    .iter()
-                    .flatten()
-                    .chain(camera.iter().flatten())
-                    .chain(&clip_depth)
-                    .chain([&zoom, &weight_z])
-                    .any(|v| !v.is_finite())
-                {
-                    return Err("shader mesh exceeds the WebGPU numeric range".into());
+        let mut scene = ika::scene_3d::Scene::new(view.projection(far, near))?;
+        for series in self.series.iter().filter(|s| s.programmable()) {
+            let base = series.view_point([0.; 3], &view, self.depth);
+            let axes: [DVec3; 3] = std::array::from_fn(|i| {
+                let [x, y, z] = series.model[i];
+                view.rotate(DVec3::new(x, y, z * self.depth))
+            });
+            let camera = std::array::from_fn(|a| {
+                [
+                    axes[0][a] as f32,
+                    axes[1][a] as f32,
+                    axes[2][a] as f32,
+                    base[a] as f32,
+                ]
+            });
+            let (vertices, normals, indices) = if series.normals.is_empty() {
+                let mut vertices = Vec::with_capacity(series.triangles.len() * 3);
+                let mut normals = Vec::with_capacity(vertices.capacity());
+                for tri in &series.triangles {
+                    let [a, b, c] = tri.map(|i| DVec3::from_array(series.points[i]));
+                    vertices.extend([a, b, c].map(|p| p.as_vec3().to_array()));
+                    normals.extend([face_normal(a, b, c).unwrap_or_default(); 3]);
                 }
-                Ok(mesh_shader::Mesh {
-                    vertices,
-                    normals,
-                    indices,
-                    camera,
-                    zoom,
-                    weight_z,
-                    clip_depth,
+                let indices = (0..vertices.len() as u32).collect();
+                (vertices, normals, indices)
+            } else {
+                (
+                    series.points.iter().map(|p| p.map(|v| v as f32)).collect(),
+                    series
+                        .normals
+                        .iter()
+                        .map(|&n| {
+                            DVec3::from_array(n)
+                                .try_normalize()
+                                .unwrap_or_default()
+                                .as_vec3()
+                                .to_array()
+                        })
+                        .collect(),
+                    series
+                        .triangles
+                        .iter()
+                        .flatten()
+                        .map(|&i| i as u32)
+                        .collect(),
+                )
+            };
+            scene.push(ika::scene_3d::Mesh {
+                vertices,
+                normals,
+                indices,
+                camera,
+                material: mesh_shader::Material {
                     vertex: series.vertex_shader.clone(),
                     fragment: series.fragment_shader.clone(),
                     fill: series.paint.clone(),
                     lit: series.lit,
                     opaque: series.opaque,
                     generator: series.generator.clone(),
-                })
-            })
-            .collect()
+                },
+            })?;
+        }
+        Ok(Some(scene))
     }
 
     pub fn children(&self, root: &Element) -> Result<Vector<Element>, String> {
@@ -1012,7 +865,7 @@ impl Scene {
         let Some((far, near)) = self.depth_range(&view) else {
             return Ok(Vector::new());
         };
-        let (weight_z, clip_depth) = self.clip_depth(far, near);
+        let projection_3d = view.projection(far, near);
         let depth = |z| {
             if near == far {
                 0.5
@@ -1075,13 +928,16 @@ impl Scene {
                     Vec::with_capacity(points.len()),
                     Vec::with_capacity(points.len()),
                 );
-                let stroke = (!self.camera.perspective && matches!(series.paint, Paint::Solid(_)))
+                let stroke = matches!(series.paint, Paint::Solid(_))
                     .then(|| {
                         view.retained_stroke(
-                            series,
+                            &series.points,
                             self.depth,
                             points[0],
-                            [clip_depth[0], depth(points[0].z)],
+                            [
+                                if near == far { 0. } else { -1. / (near - far) },
+                                depth(points[0].z),
+                            ],
                         )
                     })
                     .flatten();
@@ -1250,9 +1106,9 @@ impl Scene {
                             } else {
                                 Vec::new()
                             },
-                            zoom: self.camera.zoom as f32,
-                            weight_z: weight_z as f32,
-                            clip_depth: clip_depth.map(|v| v as f32),
+                            zoom: projection_3d.zoom,
+                            weight_z: projection_3d.weight[0],
+                            clip_depth: projection_3d.depth,
                         };
                         if face
                             .positions

@@ -63,17 +63,17 @@ pub use audio_generator::{
     DEFAULT_AUDIO_GENERATOR_PULSE_WIDTH,
 };
 pub use changes::{ChangeError, ProjectChanges};
-pub use codec::{decode_shrimp, encode_shrimp, is_project_path, with_project_extension};
+pub use codec::*;
 pub use comment::{ClipMarker, CommentColor, CommentItem, CommentTrack};
 pub use conversion::from_shared_document as decode_shared_document;
 pub use generated::VisualSource as VideoItemContent;
 pub use generated::{
     AsciinemaCursorStyle, AsciinemaItem, AsciinemaTheme, BlenderItem, BlenderPreviewDownsample,
-    BlenderRenderMethod, DEFAULT_TEXT_FONT_FAMILY, DynamicControl, EbiItem, FontFamily,
+    BlenderRenderMethod, BrowserUrl, DEFAULT_TEXT_FONT_FAMILY, DynamicControl, EbiItem, FontFamily,
     FontVariation, KritaMode, LayerVisibility, LayeredImageItem, MANIM_ANTI_ALIASING_KEY,
-    ManimItem, ManimParameter, ManimParameterValue, MotionCanvasItem, PdfItem, ShapeItem,
-    ShapeKind, ShapeRoundingStrategy, TextDirection, TextFontStyle, TextHorizontalAlign, TextItem,
-    VisualSource,
+    ManimItem, ManimParameter, ManimParameterValue, PdfItem, ShapeItem, ShapeKind,
+    ShapeRoundingStrategy, TextDirection, TextFontStyle, TextHorizontalAlign, TextItem,
+    VisualSource, WebAnimationItem,
 };
 #[cfg(feature = "editor")]
 pub use gesture::{
@@ -183,6 +183,9 @@ default_struct! {
         pub asset_import_sources: std::collections::BTreeMap<uuid::Uuid, std::path::PathBuf>,
         #[serde(skip)]
         pub asset_source_revision: u64,
+        // Shared by local undo snapshots and the asynchronous publication worker.
+        #[serde(skip)]
+        pub shared_revision: Option<std::sync::Arc<std::sync::atomic::AtomicU64>>,
         #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
         pub captured_http_assets: std::collections::BTreeMap<String, Asset>,
         #[serde(skip)]
@@ -474,6 +477,16 @@ pub struct VisualModifier {
     #[serde(default)]
     pub alpha_mask: Option<VisualAlphaMask>,
     pub effect: ModifierEffect,
+}
+
+impl VisualModifier {
+    pub fn contract(&self) -> shrimply_visual_modifiers::ModifierContract {
+        if self.effect.shared().is_some() && self.alpha_mask.as_ref().is_some_and(|m| m.enabled) {
+            shrimply_visual_modifiers::ModifierContract::RASTER
+        } else {
+            self.effect.contract()
+        }
+    }
 }
 
 timeline_struct! {
@@ -1193,6 +1206,18 @@ impl VideoItem {
         &self,
         modifiers: &[VisualModifier],
     ) -> Result<shrimply_visual_modifiers::ModifierState, String> {
+        self.visit_modifier_stages(modifiers, |_, _, _| {})
+    }
+
+    pub fn visit_modifier_stages(
+        &self,
+        modifiers: &[VisualModifier],
+        mut visit: impl FnMut(
+            usize,
+            shrimply_visual_modifiers::VisualKind,
+            shrimply_visual_modifiers::VisualKind,
+        ),
+    ) -> Result<shrimply_visual_modifiers::ModifierState, String> {
         if matches!(self.content, VideoItemContent::Ebi(_))
             && modifiers.iter().any(|m| {
                 m.enabled
@@ -1213,14 +1238,18 @@ impl VideoItem {
             VideoItemContent::Obj(_) => MS::Obj,
             _ => MS::Other,
         };
-        shrimply_visual_modifiers::chain_output(
-            shrimply_visual_modifiers::ModifierState {
-                source,
-                kind: self.source_visual_kind(),
-                pristine: true,
-            },
-            modifiers.iter().map(|m| (m.enabled, &m.effect)),
-        )
+        use shrimply_visual_modifiers::{ModifierLifecycle, ModifierState};
+        let mut lifecycle = ModifierLifecycle::new(ModifierState {
+            source,
+            kind: self.source_visual_kind(),
+            pristine: true,
+        });
+        for (index, modifier) in modifiers.iter().enumerate().filter(|(_, m)| m.enabled) {
+            let before = lifecycle.state().kind;
+            lifecycle.apply(index, modifier.contract())?;
+            visit(index, before, lifecycle.state().kind);
+        }
+        Ok(lifecycle.state())
     }
 
     pub fn rendered_canvas_size(&self, native: CanvasSize) -> CanvasSize {
@@ -1236,7 +1265,9 @@ impl VideoItem {
     pub fn natural_transform(&self, canvas_size: CanvasSize) -> Transform {
         if matches!(
             self.content,
-            VideoItemContent::Background(_) | VideoItemContent::FoldedSequence(_)
+            VideoItemContent::Background(_)
+                | VideoItemContent::Browser { .. }
+                | VideoItemContent::FoldedSequence(_)
         ) {
             return Transform::fill(canvas_size);
         }

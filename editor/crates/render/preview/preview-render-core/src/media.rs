@@ -77,6 +77,19 @@ fn decode_equivalent(a: CompositeAccuracy, b: CompositeAccuracy) -> bool {
 }
 
 impl Request {
+    // Distinct upstream stacks can consume the same decoded frame.
+    pub fn shared_content_lane(&self, requests: &[Self]) -> Option<usize> {
+        requests.iter().find_map(|r| {
+            let Plane::Content(lane) = r.id.plane else {
+                return None;
+            };
+            (r.id.address == self.id.address
+                && self.matches_sample(r)
+                && self.source.matches(&r.source))
+            .then_some(lane)
+        })
+    }
+
     fn matches_source(&self, other: &Self) -> bool {
         self.id == other.id && self.source.matches(&other.source)
     }
@@ -115,7 +128,7 @@ impl Request {
                 width: item.source_width,
                 height: item.source_height,
                 svg_color_overrides: item.svg_color_overrides.clone(),
-                vectorize: (plane == Plane::Content)
+                vectorize: matches!(plane, Plane::Content(_))
                     .then(|| shrimply_visual_core::vectorize::Plan::modifier_for_item(item).cloned())
                     .flatten(),
                 native_pixels: item.stabilize_video || item.modifiers.iter().any(|m| {
@@ -132,8 +145,8 @@ impl Request {
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Plane {
-    Content,
-    Alpha,
+    Content(usize),
+    Alpha(usize),
 }
 
 #[derive(Clone, PartialEq, Eq, Hash)]
@@ -600,10 +613,14 @@ impl Media {
     pub fn screen(
         &self,
         address: &ItemAddress,
+        lane: usize,
         strict: bool,
     ) -> Result<Option<crate::MediaScreen>, String> {
         let mut loading = false;
-        for req in self.requested.iter().filter(|r| &r.id.address == address) {
+        for req in self.requested.iter().filter(|r| {
+            &r.id.address == address
+                && matches!(r.id.plane, Plane::Content(n) | Plane::Alpha(n) if n == lane)
+        }) {
             match self.frames.get(&req.id) {
                 Some((_, Frame::Offline(error))) => {
                     return if strict {
@@ -778,6 +795,22 @@ fn worker(shared: Arc<Shared>) {
         if let Some(wake) = wake {
             wake();
         }
+        if continuous {
+            prefetch_playback(&mut cache, &shared);
+        }
+    }
+}
+
+// The compositor can upload the previous frame while we read the next raw packet.
+fn prefetch_playback(cache: &mut HashMap<Key, Cached>, shared: &Shared) {
+    for entry in cache.values_mut() {
+        if let Some(decoder) = &mut entry.decoder
+            && let Err(error) = decoder.prefetch(shared.generation.load(Ordering::Relaxed))
+        {
+            // Retry from a clean cursor on demand. Keep the published frame.
+            tracing::debug!(%error, "Reopen decoder after read-ahead failed");
+            entry.decoder = None;
+        }
     }
 }
 
@@ -816,6 +849,7 @@ impl DecodeLane {
                 while let Ok(batch) = receive.recv() {
                     let result = match batch {
                         Some((decode, req)) => {
+                            reuse_split_decoder(&mut cache, &req, |_| false);
                             cache.retain(|k, _| k == &req.id);
                             decode_request(&req, &mut cache, &shared, decode, 1)
                                 .map(|f| Some((req, f)))
@@ -828,6 +862,7 @@ impl DecodeLane {
                     if send.send(result).is_err() {
                         return;
                     }
+                    prefetch_playback(&mut cache, &shared);
                 }
             })
             .expect("start second preview decoder");
@@ -979,6 +1014,41 @@ fn format_render_error(source: &Source, error: String) -> String {
     format!("Could not render {}: {error}", source.file.path().display())
 }
 
+// Splitting a clip changes its item key. Keep the decoder and lookahead
+// when the next clip continues the same stream, even if playback skipped a frame.
+fn reuse_split_decoder(
+    cache: &mut HashMap<Key, Cached>,
+    req: &Request,
+    active: impl Fn(&Key) -> bool,
+) {
+    if req.source.kind != Kind::Video
+        || cache
+            .get(&req.id)
+            .is_some_and(|entry| entry.frame.is_some())
+        || req.source.is_raw_video()
+    {
+        return;
+    }
+    let previous = cache.iter().find_map(|(key, entry)| {
+        let (time, _, Ok(Frame::Image(_))) = entry.frame.as_ref()? else {
+            return None;
+        };
+        (entry.decoder.is_some()
+            && !active(key)
+            && key.plane == req.id.plane
+            && *time <= req.time
+            && req.time.saturating_sub(*time)
+                <= Time::from_seconds(shrimply_video_decoder::LOCAL_FORWARD_DECODE_SECONDS)
+            && entry.source.matches(&req.source))
+        .then(|| key.clone())
+    });
+    if let Some(key) = previous {
+        let entry = cache.remove(&key).expect("matching decoder");
+        cache.insert(req.id.clone(), entry);
+        shrimply_profiling::increment("Video media / Reused split decoder");
+    }
+}
+
 fn decode_batch(
     batch: &Batch,
     cache: &mut HashMap<Key, Cached>,
@@ -986,6 +1056,9 @@ fn decode_batch(
     decoder_limit: usize,
 ) -> Result<Frames, String> {
     let active: HashSet<_> = batch.requests.iter().map(|r| &r.id).collect();
+    for req in &batch.requests {
+        reuse_split_decoder(cache, req, |id| active.contains(id));
+    }
     let warm_raw = cache
         .iter()
         .filter(|(id, e)| !active.contains(*id) && e.decoder.is_some() && e.source.is_raw_video())
@@ -995,18 +1068,8 @@ fn decode_batch(
         if active.contains(id) || entry.source.is_still() {
             return true;
         }
-        if Some(id) == warm_raw.as_ref() {
-            entry.frame = None;
-            entry
-                .decoder
-                .as_mut()
-                .expect("warm RAW decoder")
-                .discard_frames();
-            return true;
-        }
-        if entry.source.kind == Kind::Video
-            && !entry.source.is_raw_video()
-            && let Some(decoder) = entry.decoder.as_mut()
+        if let Some(decoder) = entry.decoder.as_mut()
+            && (!entry.source.is_raw_video() || Some(id) == warm_raw.as_ref())
         {
             entry.frame = None;
             decoder.discard_frames();
@@ -1125,7 +1188,7 @@ fn load(
             let reduced_raw = decode.reduced_raw
                 && source.is_raw_video()
                 && !source.native_pixels
-                && request.id.plane == Plane::Content;
+                && matches!(request.id.plane, Plane::Content(_));
             if entry.decoder.is_none() {
                 entry.decoder = Some(decode::Decoder::new(
                     &entry.snapshot,
@@ -1143,7 +1206,7 @@ fn load(
             )?;
             let (presentation_time, image, decode_progress) = match image {
                 Some((pts, img, progress)) => (Some(pts), img, progress),
-                None if request.id.plane == Plane::Alpha => (
+                None if matches!(request.id.plane, Plane::Alpha(_)) => (
                     None,
                     decode::DecodedImage::Raster(Raster::from_rgba8([1, 1], [0; 4])?),
                     false,
@@ -1262,7 +1325,7 @@ mod playback_tests {
                     track_id: uuid::Uuid::nil(),
                     item_id: uuid::Uuid::from_u128(1),
                 },
-                plane: Plane::Content,
+                plane: Plane::Content(0),
             },
             source: Source {
                 file: Asset::new(path),

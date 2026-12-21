@@ -9,10 +9,9 @@ use crate::{
     },
 };
 use imbl::OrdMap;
-use panko::{DQuat, DVec3, EulerRot, Vec2, Vec3, Vec4};
+use panko::{DQuat, DVec3, EulerRot};
 use serde::{Deserialize, Serialize};
 use std::f64::consts::{PI, TAU};
-use std::sync::Arc;
 
 /// Camera-space vertices and the coefficients consumed by the GPU projection.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -25,40 +24,7 @@ pub struct Face {
     pub clip_depth: [f32; 2],
 }
 
-/// An orthographic stroke's fixed world positions and per-frame camera rows.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Stroke {
-    pub points: Arc<Vec<[f64; 3]>>,
-    pub camera: [[f32; 4]; 3],
-}
-
-impl Stroke {
-    pub fn depth_at(&self, point: Vec2, radius: f32) -> Option<f32> {
-        let origin = DVec3::from_array(*self.points.first()?);
-        let rows = self.camera.map(Vec4::from_array);
-        let project = |p| {
-            let rel = (DVec3::from_array(p) - origin).as_vec3().extend(1.);
-            Vec3::from_array(rows.map(|r| r.dot(rel)))
-        };
-        let mut a = project(origin.to_array());
-        let max_d2 = radius * radius;
-        let mut depth = (point.distance_squared(a.truncate()) <= max_d2).then_some(a.z);
-        for &next in &self.points[1..] {
-            let b = project(next);
-            let (start, edge) = (a.truncate(), b.truncate() - a.truncate());
-            let t = (point - start).dot(edge) / edge.length_squared();
-            if point.distance_squared(b.truncate()) <= max_d2 {
-                depth = Some(depth.map_or(b.z, |d| d.min(b.z)));
-            }
-            if (0. ..=1.).contains(&t) && point.distance_squared(start + edge * t) <= max_d2 {
-                let z = a.z + (b.z - a.z) * t;
-                depth = Some(depth.map_or(z, |d| d.min(z)));
-            }
-            a = b;
-        }
-        depth
-    }
-}
+pub use ika::scene_3d::Stroke;
 
 define_native_ops! {
     #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

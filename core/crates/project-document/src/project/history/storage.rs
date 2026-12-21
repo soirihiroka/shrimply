@@ -3,7 +3,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use super::{Project, atomic_file, decode_shrimp, encode_shrimp, is_project_path};
+use super::{Project, atomic_file, decode_shrimp, encode_shrimp, is_snapshot_path};
 
 const SNAPSHOT_LIMIT: usize = 20;
 
@@ -40,7 +40,7 @@ pub(super) fn write_project(path: &Path, project: &Project) -> Result<String, St
 }
 
 pub(super) fn encode_project(path: &Path, project: &Project) -> Result<Vec<u8>, String> {
-    if !is_project_path(path) {
+    if !is_snapshot_path(path) {
         return Err("projects can only be saved as .shrimp files".into());
     }
     encode_shrimp(&project_for_storage(path, project)?)
@@ -79,7 +79,7 @@ pub(super) fn write_snapshot(path: &Path, project: &Project) -> Result<PathBuf, 
     Ok(snapshot)
 }
 
-fn project_for_storage(path: &Path, project: &Project) -> Result<Project, String> {
+pub fn project_for_storage(path: &Path, project: &Project) -> Result<Project, String> {
     let mut project = project.clone();
     project.ensure_ids();
     project.index_assets()?;

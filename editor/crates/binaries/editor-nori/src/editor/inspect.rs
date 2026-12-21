@@ -8,7 +8,7 @@ use shrimply_inspector_core::InspectorTarget;
 use shrimply_inspector_core::preview;
 #[cfg(not(target_arch = "wasm32"))]
 use shrimply_preview_render_core::CaptureTarget;
-use shrimply_project_document::project::{self, ItemRef, Project};
+use shrimply_project_document::project::{ItemRef, Project};
 
 #[cfg(not(target_arch = "wasm32"))]
 use shrimply_preview_render_vulkan::worker::{spawn_inspection_worker, spawn_snapshot_worker};
@@ -174,13 +174,6 @@ impl Inspection {
         let mut redraw = player_state::snapshot(&self.state).playing;
         if redraw {
             player_state::tick(&self.state);
-            let state = player_state::snapshot(&self.state);
-            if !project::playback_speed_is_negative(state.playback_speed)
-                && state.position >= state.duration
-            {
-                player_state::set_playing(&self.state, false);
-                player_state::seek_step(&self.state, state.duration);
-            }
         }
         #[cfg(not(target_arch = "wasm32"))]
         let error = {
@@ -478,10 +471,9 @@ impl Transport<'_> {
     pub fn seek_frame(&self, frame: u64) {
         let state = player_state::snapshot(self.state);
         if let Some(time) = panko_core::time_from_frame(frame, state.frame_rate) {
-            let time = self
-                .range
-                .map_or(time, |[start, end]| start.saturating_add(time).min(end));
-            player_state::seek_time(self.state, time);
+            let [start, end] = self.range.unwrap_or([Time::ZERO, state.duration]);
+            let last = player_state::last_frame_time(end, state.frame_rate).max(start);
+            player_state::seek_time(self.state, start.saturating_add(time).min(last));
         }
     }
 }

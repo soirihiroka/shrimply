@@ -279,6 +279,8 @@ fn start_session(
 
     let (actor_peers, presence_project, presence_remote) =
         (peers.clone(), project.clone(), remote.clone());
+    let local_head = project.borrow().shared_revision.clone();
+    let presence_head = local_head.clone();
     let presence_task = context.spawn_local(async move {
         let epoch = Uuid::new_v4();
         while let Ok(work) = presence_receiver.recv().await {
@@ -291,13 +293,14 @@ fn start_session(
                 let SessionUpdates {
                     version: known_version,
                     presence,
+                    applied_seek,
                     performance,
                     device_inventory,
                     recording_requests,
                 } = *request;
                 let caller = presence.id;
                 let mut peers = actor_peers.borrow_mut();
-                peers.update(presence, performance);
+                let seek = peers.update(presence, performance, applied_seek);
                 let mut participants = peers.active();
                 let remote = presence_remote.as_ref().map(|r| {
                     r.borrow_mut()
@@ -315,6 +318,12 @@ fn start_session(
                     revision: document::history_revision(),
                 };
                 to_json(&SessionState {
+                    seek,
+                    shared_revision: remote
+                        .as_ref()
+                        .map(|r| r.revision)
+                        .or_else(|| presence_head.as_ref().map(|r| r.load(Ordering::Acquire))),
+                    branch_name: remote.as_ref().and_then(|r| r.branch_name.clone()),
                     version,
                     project: (known_version != Some(version))
                         .then(|| presence_project.borrow().clone()),
@@ -401,6 +410,10 @@ fn start_session(
                     )?;
                     if let Some(remote) = &remote_actor {
                         remote.borrow().annotate(&mut value);
+                    } else if let Some(head) = &local_head
+                        && let Some(obj) = value.as_object_mut()
+                    {
+                        obj.insert("local_revision".into(), json!(head.load(Ordering::Acquire)));
                     }
                     Ok(value)
                 })
@@ -776,8 +789,19 @@ async fn apply_attached_changes(
         return Err("project edit was canceled".into());
     }
     let original = content_revision(&before)?;
+    let receipt = |rewrites| {
+        to_json(&(
+            rewrites,
+            remote.map(|r| r.borrow().revision).or_else(|| {
+                before
+                    .shared_revision
+                    .as_ref()
+                    .map(|head| head.load(Ordering::Acquire))
+            }),
+        ))
+    };
     if original == content_revision(&candidate)? {
-        return Ok(json!({}));
+        return receipt(shrimply_editing_api::protocol::MediaRewrites::new());
     }
     let (candidate, rewrites) = commit_candidate(
         live,
@@ -791,7 +815,7 @@ async fn apply_attached_changes(
     )
     .await?;
     replace_live_project(live, player, selection, candidate, None);
-    to_json(&rewrites)
+    receipt(rewrites)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -827,11 +851,8 @@ pub(crate) async fn commit_candidate(
         document::commit_edit_checked(&published.0, label)?;
         return Ok(published);
     }
-    if operation_id.is_some() && !cfg!(target_os = "android") {
-        document::commit_edit_checked(&candidate, label)?;
-    } else {
-        document::commit_edit_saved(&candidate, label)?;
-    }
+    candidate.shared_revision = before.shared_revision;
+    document::commit_edit_saved(&candidate, label)?;
     Ok((candidate, MediaRewrites::new()))
 }
 
@@ -989,20 +1010,25 @@ fn serve_until(path: &Path, stop: &AtomicBool, ready: impl FnOnce()) -> Result<(
         document::activate_remote_project(path, &project);
         (Some(remote), project)
     } else {
-        let prepared = document::prepare_project(path)
-            .map_err(|error| format!("could not acquire project: {error:?}"))?;
-        (None, document::activate_project(prepared))
+        if document::database_path(path).is_none() {
+            return Err(
+                "Open the .shrimp snapshot and choose a .shrimplydb destination before editing."
+                    .into(),
+            );
+        }
+        document::acquire_project_lock(path)
+            .map_err(|e| format!("Could not acquire local project: {e:?}"))?;
+        let project = shrimply_project_service::local::activate(path)
+            .inspect_err(|_| document::release_project_lock(path))?;
+        (None, project)
     };
     let result = (|| {
         let preferences = preferences::open_with_defaults();
         let preference = preferences::snapshot(&preferences);
         shrimply_blender_core::set_binary(preference.blender_binary);
-        shrimply_motion_canvas_core::set_binary(preference.chrome_binary);
+        shrimply_browser_core::set_binary(preference.chrome_binary);
         shrimply_audio_engine::pneuma::set_server_urls(&preference.compute_server_urls);
-        let player = player_state::new(project.duration(), project.fps);
-        if let Some(position) = project.cursor_position {
-            player_state::seek_time(&player, position);
-        }
+        let player = player_state::from_project(&project);
         let server = start_session(
             Rc::new(RefCell::new(project)),
             player,
@@ -1026,7 +1052,8 @@ fn serve_until(path: &Path, stop: &AtomicBool, ready: impl FnOnce()) -> Result<(
             });
         Ok(())
     })();
-    let saved = document::shutdown_history();
+    let saved =
+        document::shutdown_history().and_then(|()| shrimply_project_service::local::flush(path));
     document::release_project_lock(path);
     result.and(saved)
 }

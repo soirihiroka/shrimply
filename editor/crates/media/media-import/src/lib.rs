@@ -32,8 +32,7 @@ use shrimply_resource_pipeline::process::ProcessTask;
 
 use shrimply_project_document::project::{
     Asset, AssetSnapshot, AudioItem, CaptionItem, KritaMode, LayerVisibility, LayeredImageItem,
-    Project, RepeatStrategy, ResolvedTransform, Time, Transform, VideoItem, VideoItemContent,
-    VisualModifier,
+    Project, RepeatStrategy, ResolvedTransform, Time, VideoItem, VideoItemContent, VisualModifier,
 };
 use shrimply_project_document::timeline_search;
 use shrimply_property_model::timeline_value::*;
@@ -75,7 +74,6 @@ pub enum VisualMediaKind {
     Manim,
     Ebi,
     Blender,
-    MotionCanvas,
     LayeredImage,
     Obj,
     Gaussian,
@@ -155,7 +153,7 @@ pub fn approve_inspection(path: &Path) -> Result<(), String> {
     if matches!(
         file_kind(path),
         Some(FileKind::Visual(
-            VisualMediaKind::Manim | VisualMediaKind::Blender | VisualMediaKind::MotionCanvas
+            VisualMediaKind::Manim | VisualMediaKind::Blender
         ))
     ) {
         shrimply_trust_core::approve_import(vec![path.to_owned()])?;
@@ -256,9 +254,21 @@ pub fn file_kind(path: &Path) -> Option<FileKind> {
     if ebi_lang::is_source_extension(extension) {
         return Some(FileKind::Visual(Ebi));
     }
+    // .ts and .mts can also be TypeScript. Only offer binary streams as video.
     #[cfg(not(target_arch = "wasm32"))]
-    if shrimply_motion_canvas_core::is_project_file(path) {
-        return Some(FileKind::Visual(MotionCanvas));
+    if (extension.eq_ignore_ascii_case("ts") || extension.eq_ignore_ascii_case("mts"))
+        && path.is_file()
+    {
+        use std::io::Read;
+        let mut bytes = [0; 512];
+        if let Ok(n) = fs::File::open(path).and_then(|mut file| file.read(&mut bytes))
+            && !bytes[..n].contains(&0)
+            && std::str::from_utf8(&bytes[..n])
+                .err()
+                .is_none_or(|error| error.error_len().is_none())
+        {
+            return None;
+        }
     }
     Some(match extension.to_ascii_lowercase().as_str() {
         "mp4" | "m4v" | "mov" | "mkv" | "webm" | "mxf" | "avi" | "mpg" | "mpeg" | "ts" | "m2ts"
@@ -569,18 +579,11 @@ pub fn inspect_asset(
             info.caption_cues = caption_cues;
             Ok(info)
         }
-        FileKind::Visual(
-            kind @ (VisualMediaKind::Manim
-            | VisualMediaKind::Blender
-            | VisualMediaKind::MotionCanvas),
-        ) => {
+        FileKind::Visual(kind @ (VisualMediaKind::Manim | VisualMediaKind::Blender)) => {
             shrimply_trust_core::require(path)?;
             let duration = match kind {
                 VisualMediaKind::Blender => Time {
                     seconds: shrimply_blender_core::file_duration(path)?,
-                },
-                VisualMediaKind::MotionCanvas => Time {
-                    seconds: shrimply_motion_canvas_core::file_duration(path)?,
                 },
                 _ => default_visual_duration,
             };
@@ -730,6 +733,16 @@ pub fn inspect_asset(
     }
 }
 
+pub fn import_range(project: &Project, start: Time, duration: Time) -> (Time, Time) {
+    let step = project.frame_step();
+    let start = start.max(Time::ZERO).snapped(step);
+    let end = start
+        .saturating_add(duration)
+        .snapped(step)
+        .max(start.saturating_add(step));
+    (start, end)
+}
+
 pub fn apply_media_to_tracks(
     project: &mut Project,
     info: &MediaInfo,
@@ -737,12 +750,7 @@ pub fn apply_media_to_tracks(
     track_indices: &[usize],
     start: Time,
 ) -> Result<ImportResult, String> {
-    let step = project.frame_step();
-    let start = start.max(Time::ZERO).snapped(step);
-    let end = start
-        .saturating_add(info.duration)
-        .snapped(step)
-        .max(start.saturating_add(step));
+    let (start, end) = import_range(project, start, info.duration);
     match kind {
         TrackKind::Caption if !info.caption_cues.is_empty() => {
             apply_vtt_cues_to_tracks(project, &info.caption_cues, track_indices, start)
@@ -829,34 +837,62 @@ pub fn vtt_ranges(cues: &[VttCue]) -> Vec<(Time, Time)> {
     cues.iter().map(|cue| (cue.start, cue.end)).collect()
 }
 
-pub(crate) fn configure_video_item(
-    item: &mut VideoItem,
-    canvas: CanvasSize,
-    source_size: Option<UVec2>,
-    identity: bool,
-    content: VideoItemContent,
-    track_id: u32,
-    file: Asset,
-) {
-    let source_size = source_size.filter(|s| s.x > 0 && s.y > 0);
-    let transform = if identity {
-        Transform::from_resolved(ResolvedTransform::IDENTITY)
-    } else {
-        source_size
-            .map(|s| Transform::natural_size(canvas, s.x, s.y))
-            .unwrap_or_else(|| Transform::fill(canvas))
-    };
-    let size = source_size.unwrap_or_default();
-    item.transform = transform.clone();
-    item.default_transform = Some(transform);
-    if matches!(&content, VideoItemContent::LayeredImage(_)) {
+impl MediaInfo {
+    pub fn video_item(
+        &self,
+        canvas: CanvasSize,
+        stream: usize,
+        range: std::ops::Range<Time>,
+        group_id: Option<u64>,
+    ) -> VideoItem {
+        let mut item = VideoItem {
+            start: range.start,
+            end: range.end,
+            source_duration: self.duration,
+            repeat_strategy: repeat_strategy_for_import(self),
+            modifiers: modifiers_for_import(self),
+            content: video_content_for_import(self),
+            group_id,
+            track_id: stream as u32,
+            file: self.source.clone(),
+            ..Default::default()
+        };
+        configure_video_item(&mut item, canvas, self.video_sizes.get(stream).copied());
+        item
+    }
+
+    pub fn audio_item(
+        &self,
+        stream: usize,
+        range: std::ops::Range<Time>,
+        group_id: Option<u64>,
+    ) -> AudioItem {
+        AudioItem::builder(range.start, range.end)
+            .gain_db(0.0)
+            .source_duration(self.duration)
+            .repeat_strategy(repeat_strategy_for_import(self))
+            .group_id(group_id)
+            .track_id(stream as u32)
+            .file(self.source.clone())
+            .build()
+    }
+}
+
+fn configure_video_item(item: &mut VideoItem, canvas: CanvasSize, size: Option<UVec2>) {
+    let size = size.filter(|s| s.x > 0 && s.y > 0);
+    item.set_initial_transform(match (&item.content, size) {
+        (VideoItemContent::Obj(_) | VideoItemContent::Gaussian(_), _) => {
+            ResolvedTransform::IDENTITY
+        }
+        (_, Some(s)) => ResolvedTransform::natural_size(canvas, s.x, s.y),
+        (_, None) => ResolvedTransform::fill(canvas),
+    });
+    if matches!(item.content, VideoItemContent::LayeredImage(_)) {
         item.sample_method =
             TimelineValue::new_const(shrimply_property_model::VideoSampleMethod::Nearest);
     }
+    let size = size.unwrap_or_default();
     (item.source_width, item.source_height) = (size.x, size.y);
-    item.content = content;
-    item.track_id = track_id;
-    item.file = file;
 }
 
 fn check_media_tracks<T, I: timeline_search::TimeSlice>(
@@ -906,27 +942,11 @@ fn apply_video_to_tracks(
         start..end,
     )?;
     let group_id = (track_indices.len() > 1).then(|| next_group_id(project));
-    let identity = matches!(
-        info.visual_kind,
-        Some(VisualMediaKind::Obj | VisualMediaKind::Gaussian)
-    );
     let selection = track_indices
         .iter()
         .enumerate()
         .map(|(stream, &track_index)| {
-            let mut item = VideoItem::background_item(project.canvas_size, start, end);
-            item.source_duration = info.duration;
-            item.modifiers = modifiers_for_import(info);
-            item.group_id = group_id;
-            configure_video_item(
-                &mut item,
-                project.canvas_size,
-                info.video_sizes.get(stream).copied(),
-                identity,
-                video_content_for_import(info),
-                stream as u32,
-                info.source.clone(),
-            );
+            let item = info.video_item(project.canvas_size, stream, start..end, group_id);
             let item_index = insert_sorted(&mut project.video_tracks[track_index].items, item);
             ItemKey {
                 kind: TrackKind::Video,
@@ -963,13 +983,7 @@ fn apply_audio_to_tracks(
         .iter()
         .enumerate()
         .map(|(stream, &track_index)| {
-            let item = AudioItem::builder(start, end)
-                .gain_db(0.0)
-                .source_duration(info.duration)
-                .group_id(group_id)
-                .track_id(stream as u32)
-                .file(info.source.clone())
-                .build();
+            let item = info.audio_item(stream, start..end, group_id);
             let item_index = insert_sorted(&mut project.audio_tracks[track_index].items, item);
             ItemKey {
                 kind: TrackKind::Audio,
@@ -1016,7 +1030,6 @@ impl VisualMediaKind {
             VisualMediaKind::Manim => VideoItemContent::Manim(Box::default()),
             VisualMediaKind::Ebi => VideoItemContent::Ebi(Box::default()),
             VisualMediaKind::Blender => VideoItemContent::Blender(Box::default()),
-            VisualMediaKind::MotionCanvas => VideoItemContent::MotionCanvas(Box::default()),
             VisualMediaKind::LayeredImage => {
                 VideoItemContent::LayeredImage(Box::new(LayeredImageItem {
                     layers: layers.to_vec(),
@@ -1029,7 +1042,7 @@ impl VisualMediaKind {
     }
 }
 
-pub fn modifiers_for_import(info: &MediaInfo) -> Vec<VisualModifier> {
+fn modifiers_for_import(info: &MediaInfo) -> Vec<VisualModifier> {
     #[cfg(not(target_arch = "wasm32"))]
     if info.visual_kind == Some(VisualMediaKind::Video)
         && let Some(extension) = media_extension(info.source.path())
@@ -1092,7 +1105,7 @@ pub fn modifiers_for_import(info: &MediaInfo) -> Vec<VisualModifier> {
     .into()
 }
 
-pub fn repeat_strategy_for_import(info: &MediaInfo) -> RepeatStrategy {
+fn repeat_strategy_for_import(info: &MediaInfo) -> RepeatStrategy {
     if matches!(
         info.visual_kind,
         Some(VisualMediaKind::Gif | VisualMediaKind::AnimatedImage)

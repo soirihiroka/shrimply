@@ -167,26 +167,24 @@ gaussian_blur_horizontal(uint3 id : SV_DispatchThreadID, StructuredBuffer<uint> 
                                         RWStructuredBuffer<Color> output,
                                         uniform BufferIndex output_count,
                                         uniform float threshold,
-                                        uniform uint radius_u) {
+                                        uniform uint radius_u, uniform uint halation) {
   uint i = id.x;
   if (i >= output_count)
     return;
   uint x = i % width, row = i - x;
   int radius = int(radius_u);
-  Color glow = color(0.0f, 0.0f, 0.0f, 0.0f);
+  float4 glow = float4(0.0f);
+  float total = 0.0f;
   for (int dx = -radius; dx <= radius; ++dx) {
     uint sx = uint(clamp(int(x) + dx, 0, int(width) - 1));
     Color p = color_from_rgba(input[row + sx]);
-    if ((p.r + p.g + p.b) / 3.0f * p.a >= threshold) {
-      glow.r += p.r * p.a;
-      glow.g += p.g * p.a;
-      glow.b += p.b * p.a;
-      glow.a += p.a;
-    }
+    float weight = halation != 0u ? gaussian_weight(dx, radius_u) : 1.0f;
+    float bright = halation != 0u ? highlight_weight(p, threshold)
+        : ((p.r + p.g + p.b) / 3.0f * p.a >= threshold ? 1.0f : 0.0f);
+    glow += float4(color_rgb(p), 1.0f) * (p.a * bright * weight);
+    total += weight;
   }
-  float scale = 1.0f / float(radius * 2 + 1);
-  output[i] =
-      color(glow.r * scale, glow.g * scale, glow.b * scale, glow.a * scale);
+  output[i] = color_from_rgb(glow.xyz / total, glow.w / total);
 }[shader("compute")][numthreads(COMPUTE_GROUP_SIZE, 1, 1)] void glow_bloom_vertical(uint3 id : SV_DispatchThreadID,
                                        StructuredBuffer<uint> input,
                                        StructuredBuffer<Color> horizontal,
@@ -194,23 +192,31 @@ gaussian_blur_horizontal(uint3 id : SV_DispatchThreadID, StructuredBuffer<uint> 
                                        RWStructuredBuffer<uint> output,
                                        uniform BufferIndex output_count,
                                        uniform uint radius_u,
-                                       uniform float intensity) {
+                                       uniform float intensity, uniform uint halation,
+                                       uniform uint tint) {
   uint i = id.x;
   if (i >= output_count)
     return;
   uint x = i % width, y = i / width;
   int radius = int(radius_u);
-  Color glow = color(0.0f, 0.0f, 0.0f, 0.0f);
+  float4 sum = float4(0.0f);
+  float total = 0.0f;
   for (int dy = -radius; dy <= radius; ++dy) {
-    Color sample =
-        horizontal[uint(clamp(int(y) + dy, 0, int(height) - 1)) * width + x];
-    glow.r += sample.r;
-    glow.g += sample.g;
-    glow.b += sample.b;
-    glow.a += sample.a;
+    Color p = horizontal[uint(clamp(int(y) + dy, 0, int(height) - 1)) * width + x];
+    float weight = halation != 0u ? gaussian_weight(dy, radius_u) : 1.0f;
+    sum += float4(color_rgb(p), p.a) * weight;
+    total += weight;
   }
-  float scale = intensity / float(radius * 2 + 1);
   Color base = color_from_rgba(input[i]);
+  if (halation != 0u) {
+    // Only expose the darker side of a bright edge, leaving flat highlights neutral.
+    float scattered = rec709_luma(color_from_rgb(sum.xyz / total, 1.0f));
+    float spill = max(scattered - base.a * rec709_luma(base), 0.0f);
+    output[i] = optical_light(base, float3(spill), tint, intensity);
+    return;
+  }
+  Color glow = color_from_rgb(sum.xyz, sum.w);
+  float scale = intensity / total;
   float ga = clamp(glow.a * scale, 0.0f, 1.0f),
         alpha = base.a + ga * (1.0f - base.a),
         inverse = alpha > 0.0f ? 1.0f / alpha : 0.0f;
@@ -348,7 +354,12 @@ kuwahara_vertical(uint3 id : SV_DispatchThreadID, StructuredBuffer<uint> input,
           scale = params.strength * fraction;
     Color c = sample_premultiplied(input, width, height, x + (cx - x) * scale,
                                    y + (cy - y) * scale);
-    sum += float4(c.r, c.g, c.b, c.a);
+    // Split the streak into equal RGB thirds, sharing boundary samples so
+    // each channel keeps the same total weight for any sample count.
+    float red = clamp(float(count) - 3.0f * float(sample), 0.0f, 3.0f);
+    float blue = clamp(float(count) - 3.0f * float(count - 1u - sample), 0.0f, 3.0f);
+    float3 weights = lerp(float3(1.0f), float3(red, 3.0f - red - blue, blue), params.color_split);
+    sum += float4(color_rgb(c) * weights, c.a);
   }
   float alpha = sum.w / float(count), divisor = max(sum.w, 0.00001f);
   output[i] = color_to_rgba(

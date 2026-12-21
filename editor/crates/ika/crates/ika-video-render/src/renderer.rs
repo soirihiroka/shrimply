@@ -42,7 +42,7 @@ include!(concat!(env!("OUT_DIR"), "/kernels.rs"));
 const INITIAL_UNIFORM_ARENA_BYTES: u64 = 64 * 1024;
 pub(crate) const MAX_CACHED_BIND_BUFFERS: usize = 8;
 const BIND_GROUP_CACHE_LIMIT: usize = 256;
-const UNPACK_POOL_SLOTS: usize = 3;
+pub const UNPACK_POOL_SLOTS: usize = 3;
 const UNPACK_POOL_MAX_KEYS: usize = 6;
 const UNPACK_BG_CACHE_LIMIT: usize = 32;
 
@@ -435,6 +435,7 @@ pub struct Renderer {
     pub(crate) device: Arc<Device>,
     pub(crate) gaussian: Option<gaussian::State>,
     pub(crate) obj: Option<obj::State>,
+    raster_3d: Option<ika::gpu::scene::GpuRenderer>,
     pub(crate) background: Option<Arc<Stage<wgpu::ComputePipeline>>>,
     pub(crate) linear_sampler: wgpu::Sampler,
     pub(crate) export_staging: Option<wgpu::Buffer>,
@@ -482,6 +483,7 @@ impl Renderer {
             device,
             gaussian: None,
             obj: None,
+            raster_3d: None,
             background: None,
             linear_sampler,
             export_staging: None,

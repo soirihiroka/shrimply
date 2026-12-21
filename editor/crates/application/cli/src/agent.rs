@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 use shrimply_editing_api::{bridge::Bridge, commands, preview, protocol::*};
 use shrimply_editing_runtime::attached::{self, OpenError};
 use shrimply_project_document::project;
-use shrimply_project_service::{ProjectLink, SharedWorkspace, catalog as projects};
+use shrimply_project_service::{ProjectLink, SharedWorkspace, catalog as projects, local};
 use std::{
     ffi::{OsStr, OsString},
     fmt::Display,
@@ -288,12 +288,7 @@ fn execute(path: &str, leaf: &ArgMatches, root: &ArgMatches) -> Result<Value, St
         }
         "create_project" => {
             let req: CreateProjectRequest = validated(def, args)?;
-            let mut doc = project::Project {
-                caption_tracks: vec![Default::default()],
-                video_tracks: vec![Default::default()],
-                audio_tracks: vec![Default::default()],
-                ..Default::default()
-            };
+            let mut doc = project::Project::with_default_tracks();
             shrimply_editing_api::extra::settings(
                 &mut doc,
                 &ProjectSettingsRequest {
@@ -313,23 +308,18 @@ fn execute(path: &str, leaf: &ArgMatches, root: &ArgMatches) -> Result<Value, St
                 let link = ws.link();
                 (
                     std::sync::Arc::unwrap_or_clone(ver.project),
-                    json!({"kind":"remote","server":link.server,"id":link.project_id,"target":link.argument()}),
+                    json!({"kind":"remote","server":link.server,"id":link.target.project_id,"target":link.argument()}),
                 )
             } else {
                 let path = project_target(explicit_project.or(req.project_path.as_deref()))?
                     .ok_or(PROJECT_REQUIRED)?;
-                if !project::is_project_path(&path) || SharedWorkspace::open(&path)?.is_some() {
-                    return Err("new local projects require a local .shrimp path".into());
-                }
-                if path.try_exists().map_err(err_str)? {
-                    return Err("project already exists; creation never overwrites a file".into());
-                }
+                local::check_destination(&path)?;
                 if dry_run {
                     return Ok(
                         json!({"success":true,"project":path,"dry_run":true,"planned":{"create":doc}}),
                     );
                 }
-                project::create_new_project_file(&path, &doc)?;
+                local::create(&path, &doc)?;
                 if let Err(e) = projects::register(&path, &doc) {
                     eprintln!("Could not register project: {e}");
                 }
@@ -344,6 +334,7 @@ fn execute(path: &str, leaf: &ArgMatches, root: &ArgMatches) -> Result<Value, St
             let path = match (req.server, req.remote_project_id) {
                 (Some(server), Some(id)) => {
                     ProjectLink::new(&server, id.parse::<uuid::Uuid>().map_err(err_str)?)?
+                        .default_branch()?
                         .session_path()
                 }
                 (None, None) => project_target(explicit_project.or(req.project_path.as_deref()))?
@@ -354,6 +345,28 @@ fn execute(path: &str, leaf: &ArgMatches, root: &ArgMatches) -> Result<Value, St
                     ));
                 }
             };
+            let path = if project::is_snapshot_path(&path)
+                && SharedWorkspace::open(&path)?.is_none()
+            {
+                let doc = project::load_project_snapshot(&path)?;
+                let destination = match req.destination {
+                    Some(dest) => std::path::absolute(dest).map_err(err_str)?,
+                    None => local::suggest_destination(&path)?,
+                };
+                local::check_destination(&destination)?;
+                if dry_run {
+                    return Ok(
+                        json!({"success":true,"project":destination,"dry_run":true,"planned":{"import":path}}),
+                    );
+                }
+                local::create(&destination, &doc)?;
+                local::session_path(&destination)?
+            } else {
+                if req.destination.is_some() {
+                    return Err("--destination applies to .shrimp imports only".into());
+                }
+                path
+            };
             let (shared, target) = resolve_target(&path)?;
             if dry_run {
                 attached::load_saved_snapshot(&path)?;
@@ -361,7 +374,7 @@ fn execute(path: &str, leaf: &ArgMatches, root: &ArgMatches) -> Result<Value, St
                     json!({"success":true,"project":target,"dry_run":true,"planned":{"open":if shared.is_some(){"shared"}else{"headless"}}}),
                 );
             }
-            if !path.is_file() && shared.is_none() {
+            if !project::database_path(&path).unwrap_or(&path).is_file() && shared.is_none() {
                 return Err("project does not exist".into());
             }
             let mode = open_bridge(&path, force_version)?
@@ -380,7 +393,15 @@ fn execute(path: &str, leaf: &ArgMatches, root: &ArgMatches) -> Result<Value, St
         )?
         .ok_or(PROJECT_REQUIRED)?,
     );
+    if project::is_snapshot_path(&path) && SharedWorkspace::open(&path)?.is_none() {
+        return Err("Import this snapshot with project open --destination FILE.shrimplydb and use the returned project target.".into());
+    }
     match def.name {
+        "export_snapshot" => {
+            let req: ExportSnapshotRequest = validated(def, args)?;
+            let destination = std::path::absolute(req.destination).map_err(err_str)?;
+            args = json!({"destination":destination});
+        }
         "render_project" => {
             return render::execute(
                 path,

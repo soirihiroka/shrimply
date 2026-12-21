@@ -8,21 +8,19 @@ use ika::{
     },
 };
 use panko::{Color, Vec2, vec2};
-use parley::{
-    Alignment, AlignmentOptions, FontStyle, FontWeight, OverflowWrap, PositionedLayoutItem,
-    StyleProperty,
+use parley::{Alignment, AlignmentOptions, OverflowWrap};
+use shrimply_preview_provider_nori::{PreviewCanvas, Rect, drawing::path_rect};
+use shrimply_project_document::caption::{
+    self, Style,
+    markup::{self, Span},
+    math, resolve_style,
 };
-use shrimply_preview_provider_nori::{PreviewCanvas, Rect, drawing::path_rect, math};
-use shrimply_project_document::caption::markup::{self, Span};
 use shrimply_project_document::project::{
-    CaptionEdgeStyle, CaptionFont, CaptionItem, CaptionWritingDirection, HorizontalAlign, Project,
-    Time, VerticalAlign,
+    CaptionEdgeStyle, CaptionFont, CaptionWritingDirection, HorizontalAlign, Project, Time,
+    VerticalAlign,
 };
 
 const SAFE_MARGIN: f32 = 24.0;
-const BOTTOM_PADDING: f32 = 24.0;
-const PADDING_X: f32 = 8.0;
-const PADDING_Y: f32 = 3.0;
 const LAYOUT_EPSILON: f32 = 1.0;
 const TEXT_BUDGET: usize = 8 * 1024 * 1024;
 const CACHE_LIMIT: usize = 32;
@@ -33,47 +31,6 @@ pub struct CaptionAppearance {
     pub font_size: f32,
     pub background_color: Color<u8>,
     pub bottom_inset: f32,
-}
-
-#[derive(Clone, Copy)]
-struct Style {
-    text_color: Color<u8>,
-    bg_color: Color<u8>,
-    edge_color: Color<u8>,
-    edge_style: CaptionEdgeStyle,
-    font: CaptionFont,
-    font_scale: u16,
-    h_align: HorizontalAlign,
-    v_align: VerticalAlign,
-    pos: (u8, u8),
-}
-
-fn resolve_style(item: &CaptionItem, default_bg: Color<u8>) -> Style {
-    let mut s = Style {
-        text_color: Color::WHITE,
-        bg_color: default_bg,
-        edge_color: Color::from_rgb(34, 34, 34),
-        edge_style: CaptionEdgeStyle::None,
-        font: CaptionFont::Roboto,
-        font_scale: 100,
-        h_align: HorizontalAlign::Center,
-        v_align: VerticalAlign::Bottom,
-        pos: (50, 90),
-    };
-    if item.styling_enabled {
-        s.text_color = item.text_color;
-        s.bg_color = item.background_color;
-        s.edge_color = item.edge_color;
-        s.edge_style = item.edge_style;
-        s.font = item.font;
-        s.font_scale = item.font_scale;
-    }
-    if item.layout_enabled {
-        s.h_align = item.h_align;
-        s.v_align = item.v_align;
-        s.pos = (item.position_x, item.position_y);
-    }
-    s
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -103,32 +60,20 @@ thread_local! {
 
 fn shape_caption(text: &str, elapsed: u32, key: ShapeKey) -> CachedShape {
     let (mut min_step, mut next_step, mut spans) = (0u32, None::<u32>, Vec::<Span>::new());
-    for mut span in markup::parse(text) {
+    for span in markup::parse(text) {
         if span.start_millis <= elapsed {
             min_step = min_step.max(span.start_millis);
-            if let Some(ruby) = span.ruby.take() {
-                span.text = format!("{}({})", ruby.base, ruby.annotation);
-            }
             spans.push(span);
         } else {
             next_step = Some(next_step.map_or(span.start_millis, |cur| cur.min(span.start_millis)));
         }
     }
-    let mut rendered = markup::plain_text_from_spans(&spans);
+    let (mut rendered, styles) = markup::styled_text(&spans);
     if key.vertical {
         rendered = rendered.chars().flat_map(|c| [c, '\n']).collect();
     }
-    let family = match key.font {
-        CaptionFont::Roboto => "Roboto",
-        CaptionFont::MonospaceSerif => "Courier New",
-        CaptionFont::Serif => "Times New Roman",
-        CaptionFont::MonospaceSans => "Lucida Console",
-        CaptionFont::Casual => "Comic Sans MS",
-        CaptionFont::Cursive => "Monotype Corsiva",
-        CaptionFont::SmallCapitals => "Arial",
-    };
+    let family = caption::font_name(key.font);
     let font = Font::family(family, Font::DEFAULT_FAMILY).expect("load caption font");
-    let style_spans: &[Span] = if key.vertical { &[] } else { &spans };
     let mut paragraph = portable::layout(
         &font,
         &rendered,
@@ -139,19 +84,8 @@ fn shape_caption(text: &str, elapsed: u32, key: ShapeKey) -> CachedShape {
             max_bytes: TEXT_BUDGET,
         },
         |builder| {
-            let mut start = 0;
-            for span in style_spans {
-                let end = start + span.text.len();
-                if span.bold {
-                    builder.push(StyleProperty::FontWeight(FontWeight::BOLD), start..end);
-                }
-                if span.italic {
-                    builder.push(StyleProperty::FontStyle(FontStyle::Italic), start..end);
-                }
-                if span.underline {
-                    builder.push(StyleProperty::Underline(true), start..end);
-                }
-                start = end;
+            if !key.vertical {
+                portable::shaping::apply_styles(builder, &rendered, &styles);
             }
         },
     )
@@ -173,23 +107,8 @@ fn shape_caption(text: &str, elapsed: u32, key: ShapeKey) -> CachedShape {
             .outline,
     );
     let baseline = portable::first_baseline(&paragraph);
-    let underlines = paragraph
-        .lines()
-        .flat_map(|l| l.items())
-        .filter_map(|item| {
-            let PositionedLayoutItem::GlyphRun(run) = item else {
-                return None;
-            };
-            let u = run.style().underline.as_ref()?;
-            let m = run.run().font_metrics();
-            Some(Rect::from_min_size(
-                vec2(
-                    run.offset(),
-                    run.baseline() + u.offset.unwrap_or(-m.underline_offset),
-                ),
-                vec2(run.advance(), u.size.unwrap_or(m.underline_size).max(1.0)),
-            ))
-        })
+    let underlines = portable::underlines(&paragraph)
+        .map(|[x0, y0, x1, y1]| Rect::from_min_max(vec2(x0, y0), vec2(x1, y1)))
         .collect();
     CachedShape {
         key,
@@ -226,10 +145,10 @@ pub fn draw_captions(
         return;
     }
     active.sort_by_key(|(item, s)| (s.pos.1, item.start));
-    let scale = math::caption_preview_scale(rect.size());
+    let scale = math::caption_preview_scale(project.canvas_size, rect.size());
     let margin = SAFE_MARGIN * scale;
     let wrap_width = (rect.width() - margin * 2.0).max(1.0);
-    let pad = vec2(PADDING_X, PADDING_Y) * scale;
+    let pad = math::PADDING * scale;
     let mut bottom_stack = appearance.bottom_inset;
     CAPTION_CACHE.with(|cache| {
         let mut cache = cache.borrow_mut();
@@ -242,8 +161,7 @@ pub fn draw_captions(
                 .min(i128::from(u32::MAX)) as u32;
             let key = ShapeKey {
                 font: style.font,
-                font_size: (appearance.font_size * scale * f32::from(style.font_scale) / 100.0)
-                    .to_bits(),
+                font_size: math::font_size(style, appearance.font_size, scale).to_bits(),
                 wrap_width: wrap_width.to_bits(),
                 align: style.h_align,
                 vertical: item.writing_direction != CaptionWritingDirection::Horizontal,
@@ -267,19 +185,9 @@ pub fn draw_captions(
             if shape.text_size.min_element() <= 0.0 {
                 continue;
             }
-            let auto_bottom = style.h_align == HorizontalAlign::Center
-                && style.v_align == VerticalAlign::Bottom
-                && style.pos == (50, 90);
+            let auto_bottom = math::auto_bottom(style);
             let inset = if auto_bottom { bottom_stack } else { 0.0 };
-            let text_pos = caption_position(
-                style,
-                rect,
-                margin,
-                shape.text_size,
-                auto_bottom,
-                inset,
-                scale,
-            );
+            let text_pos = caption_position(style, rect, margin, shape.text_size, inset, scale);
             let bg_rect = Rect::from_min_max(text_pos - pad, text_pos + shape.text_size + pad);
             if auto_bottom {
                 bottom_stack += bg_rect.height();
@@ -321,7 +229,6 @@ fn caption_position(
     rect: Rect,
     margin: f32,
     size: Vec2,
-    auto_bottom: bool,
     inset: f32,
     scale: f32,
 ) -> Vec2 {
@@ -330,18 +237,14 @@ fn caption_position(
         HorizontalAlign::Center => 0.5,
         HorizontalAlign::Right => 1.0,
     };
-    let x = rect.left() + rect.width() * f32::from(style.pos.0) / 100.0 - size.x * ax;
-    let y = if auto_bottom {
-        rect.bottom() - (BOTTOM_PADDING + PADDING_Y) * scale - size.y - inset.max(0.0)
-    } else {
-        let ay = match style.v_align {
-            VerticalAlign::Top => 0.0,
-            VerticalAlign::Middle => 0.5,
-            VerticalAlign::Bottom => 1.0,
-        };
-        rect.top() + rect.height() * f32::from(style.pos.1) / 100.0 - size.y * ay
+    let ay = match style.v_align {
+        VerticalAlign::Top => 0.0,
+        VerticalAlign::Middle => 0.5,
+        VerticalAlign::Bottom => 1.0,
     };
+    let inset = vec2(0.0, inset.max(0.0));
+    let pos = rect.min + math::anchor(style, rect.size(), scale) - size * vec2(ax, ay) - inset;
     let min = rect.min + Vec2::splat(margin);
-    let max = (rect.max - Vec2::splat(margin) - vec2(0.0, inset.max(0.0)) - size).max(min);
-    vec2(x, y).clamp(min, max)
+    let max = (rect.max - Vec2::splat(margin) - inset - size).max(min);
+    pos.clamp(min, max)
 }

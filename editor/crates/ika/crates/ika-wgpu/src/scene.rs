@@ -198,7 +198,7 @@ struct Pass {
     size: [u32; 2],
     draws: Vec<Draw>,
     target: wgpu::TextureView,
-    filter: Option<(LayerEffect, wgpu::TextureView)>,
+    filter: Option<(LayerEffect, wgpu::TextureView, Vec<wgpu::TextureView>)>,
 }
 
 const SCENE_BINDINGS: [u32; 4] = [
@@ -1016,7 +1016,7 @@ impl GpuRenderer {
     }
 
     fn apply_filter(&self, encoder: &mut wgpu::CommandEncoder, pass: &Pass) {
-        if let Some((effect, output)) = &pass.filter {
+        if let Some((effect, output, references)) = &pass.filter {
             match effect {
                 LayerEffect::Pixel(pixel) => self
                     .pixel_pipeline
@@ -1027,7 +1027,14 @@ impl GpuRenderer {
                     .get_or_init(|| {
                         ika_compositing::compute::Pipeline::new(&self.device, self.format)
                     })
-                    .apply(&self.device, encoder, filter, &pass.target, output),
+                    .apply(
+                        &self.device,
+                        encoder,
+                        filter,
+                        &pass.target,
+                        output,
+                        references,
+                    ),
                 _ => unreachable!("expected a resolved layer filter"),
             }
         }
@@ -1039,13 +1046,32 @@ impl GpuRenderer {
         commands: &[impl DrawCommand],
         clear: wgpu::Color,
     ) -> Result<(RgbaReadback, Option<wgpu::SubmissionIndex>), String> {
+        self.copy_frame_region(size, commands, clear, Region::full(size))
+    }
+
+    fn copy_frame_region(
+        &mut self,
+        size: [u32; 2],
+        commands: &[impl DrawCommand],
+        clear: wgpu::Color,
+        region: Region,
+    ) -> Result<(RgbaReadback, Option<wgpu::SubmissionIndex>), String> {
+        if !region.fits(size) {
+            return Err("Readback region must be nonempty and inside the frame".into());
+        }
         if self.format != RGBA {
             return Err("RGBA readback requires an RGBA8 WebGPU renderer".into());
         }
         crate::check_dimensions(&self.device, size)?;
         let target = self.scratch_target(scratch::Kind::Readback, size, 0);
         let mut encoder = self.encode(Region::full(size), commands, &target.view, clear)?;
-        let readback = match RgbaReadback::copy(&self.device, &mut encoder, &target.texture) {
+        let readback = match RgbaReadback::copy_rect(
+            &self.device,
+            &mut encoder,
+            &target.texture,
+            region.origin,
+            region.size,
+        ) {
             Ok(readback) => readback,
             Err(error) => {
                 self.discard_encoded_resources();
@@ -1358,17 +1384,49 @@ impl GpuRenderer {
                     let draw = frame.push_paint(geometry, Some(&mesh.projection), region, 0);
                     let paint = &mut frame.paints[draw as usize];
                     [paint.radial[0], paint.radial[1], paint.depth] = mesh.camera;
+                    if let Some(surface) = mesh.surface {
+                        if surface.colors.len() != mesh.projection.positions.len()
+                            || (!mesh.textures.is_empty()
+                                && surface.uvs.len() != surface.colors.len())
+                        {
+                            return Err("Mesh surface attributes do not match its vertices".into());
+                        }
+                        // Imported surfaces use the gradient and normal slots for atlas metadata.
+                        paint.image = [
+                            1,
+                            if mesh.textures.is_empty() {
+                                0
+                            } else if surface.nearest {
+                                2
+                            } else {
+                                1
+                            },
+                            surface.wrap[0],
+                            surface.wrap[1],
+                        ];
+                        paint.normal = surface.atlas;
+                        paint.axis_opacity[0] = surface.alpha_cutoff.unwrap_or(-1.);
+                    }
                     let vertices = mesh
                         .projection
                         .positions
                         .iter()
                         .zip(mesh.projection.normals)
-                        .map(|(&position, &normal)| Vertex {
-                            position,
-                            local: [0.; 2],
-                            uv: [0.; 2],
-                            draw,
-                            normal: pack_normal(normal),
+                        .enumerate()
+                        .map(|(i, (&position, &normal))| {
+                            // Two exact u16 values reuse the otherwise unused local coordinates.
+                            let color = mesh.surface.map_or(0, |s| s.colors[i]);
+                            Vertex {
+                                position,
+                                local: [(color & 0xffff) as f32, (color >> 16) as f32],
+                                uv: mesh
+                                    .surface
+                                    .and_then(|s| s.uvs.get(i))
+                                    .copied()
+                                    .unwrap_or_default(),
+                                draw,
+                                normal: pack_normal(normal),
+                            }
                         });
                     let indices = frame.mesh(vertices, mesh.indices)?;
                     if mesh.textures.len() > mesh::TEXTURE_BINDINGS.len() {
@@ -1640,9 +1698,35 @@ impl GpuRenderer {
                     } else {
                         child_region
                     };
+                    let mut references = Vec::new();
+                    let mut commands = commands;
                     let source_region = if let LayerEffect::Compute(filter) = &effect {
                         filter.validate(&self.device, child_target.size)?;
                         crate::check_dimensions(&self.device, filter.input_size)?;
+                        // save_sampled_layer reserves one leading child per reference.
+                        // Resolve each in isolation, excluding it from the main draw.
+                        let (samples, content) = commands
+                            .split_at_checked(filter.reference_count())
+                            .ok_or("Missing compute reference layers")?;
+                        for sample in samples {
+                            let Command::Layer {
+                                commands: input,
+                                effect: LayerEffect::Normal,
+                                ..
+                            } = sample.draw_command()
+                            else {
+                                return Err("Invalid compute reference layer".into());
+                            };
+                            let (_, view, _) = self.collect_layer(
+                                input,
+                                child_target,
+                                LayerOptions::default(),
+                                frame,
+                                encoder,
+                            )?;
+                            references.push(view);
+                        }
+                        commands = content;
                         Region::full(filter.input_size)
                     } else {
                         child_target
@@ -1674,7 +1758,7 @@ impl GpuRenderer {
                         );
                         view = filtered.view.clone();
                         scratch = Some(filtered);
-                        frame.passes[pass].filter = Some((effect, view.clone()));
+                        frame.passes[pass].filter = Some((effect, view.clone(), references));
                     } else if !effect.is_normal() {
                         let prepared = self.materials.prepare_layer(
                             &self.device,
@@ -2562,10 +2646,20 @@ impl FrameData {
             let y = transform.matrix2.y_axis * scale * -face.zoom;
             let offset = (transform.translation - origin) * scale + Vec2::new(-1., 1.);
             [
-                [x.x, y.x, offset.x * face.weight_z, offset.x],
-                [x.y, y.y, offset.y * face.weight_z, offset.y],
+                [
+                    x.x,
+                    y.x,
+                    offset.x * face.weight[0],
+                    offset.x * face.weight[1],
+                ],
+                [
+                    x.y,
+                    y.y,
+                    offset.y * face.weight[0],
+                    offset.y * face.weight[1],
+                ],
                 [0., 0., face.clip_depth[0], face.clip_depth[1]],
-                [0., 0., face.weight_z, 1.],
+                [0., 0., face.weight[0], face.weight[1]],
             ]
         });
         let draw = self.paints.len() as u32;

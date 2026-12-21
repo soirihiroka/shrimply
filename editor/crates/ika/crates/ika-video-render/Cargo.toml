@@ -13,6 +13,7 @@ preview = ["renderer"]
 [dependencies]
 ffmpeg-next.workspace = true
 half.workspace = true
+ika = { workspace = true, features = ["scene"] }
 ika-compositing = { workspace = true, features = ["gpu", "native"] }
 ika-video.workspace = true
 panko-geometry.workspace = true
@@ -23,7 +24,7 @@ shrimply-3dgs-core.workspace = true
 shrimply-3dgs-shaders.workspace = true
 shrimply-asset.workspace = true
 shrimply-profiling.workspace = true
-shrimply-render-3d-core.workspace = true
+ika-3d.workspace = true
 shrimply-render-core = { workspace = true, features = ["shaders", "background"] }
 shrimply-scene-3d.workspace = true
 shrimply-visual-frame.workspace = true

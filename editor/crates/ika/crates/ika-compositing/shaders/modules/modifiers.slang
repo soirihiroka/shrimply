@@ -395,6 +395,57 @@ static const uint POINT_OP_CHROMA_KEY = 10u;
 static const uint POINT_OP_LUMA_KEY = 11u;
 static const uint POINT_OP_VIGNETTE = 12u;
 static const uint POINT_OP_FILM_GRAIN = 13u;
+static const uint POINT_OP_COLOR_CURVES = 14u;
+
+// Extend the correction at either endpoint into the HDR range.
+[ForceInline]
+float curve_lookup(StructuredBuffer<uint> words, uint start, uint intervals, float value) {
+  float x = saturate(value) * float(intervals);
+  uint j = min(uint(x), intervals - 1u);
+  return lerp(asfloat(words[start + j]), asfloat(words[start + j + 1u]), x - float(j))
+       + (value - saturate(value));
+}
+
+[ForceInline]
+Color apply_color_curves(Color source, StructuredBuffer<uint> words, uint p) {
+  float mix_value = asfloat(words[p]);
+  uint channels = words[p + 1u], intervals = words[p + 2u];
+  uint row = p + 3u;
+  float3 rgb = color_rgb(source);
+  if ((channels & 1u) != 0u) {
+    rgb = float3(curve_lookup(words, row, intervals, rgb.r),
+                 curve_lookup(words, row, intervals, rgb.g),
+                 curve_lookup(words, row, intervals, rgb.b));
+    row += intervals + 1u;
+  }
+  for (uint k = 0u; k < 3u; ++k) {
+    if ((channels & (2u << k)) != 0u) {
+      rgb[k] = curve_lookup(words, row, intervals, rgb[k]);
+      row += intervals + 1u;
+    }
+  }
+  if ((channels >> 4u) != 0u) {
+    float3 positive = max(rgb, float3(0.0f));
+    float3 hsv = rgb_to_hsv(positive);
+    // Evaluate all three corrections against the original hue. Protect
+    // neutral tones whose hue is unstable near zero saturation.
+    float hue = rem_euclid(hsv.x, 1.0f);
+    float chroma = smoothstep_exact(0.0f, 0.1f, hsv.y);
+    float3 delta = float3(0.0f);
+    for (uint k = 0u; k < 3u; ++k) {
+      if ((channels & (16u << k)) != 0u) {
+        delta[k] = curve_lookup(words, row, intervals, hue) * chroma;
+        row += intervals + 1u;
+      }
+    }
+    hsv.x += delta.x * 0.5f;
+    hsv.y = saturate(hsv.y * (1.0f + delta.y));
+    hsv.z *= 1.0f + delta.z;
+    rgb += hsv_to_rgb(hsv) - positive;
+  }
+  return color_from_rgb(lerp(color_rgb(source), rgb, mix_value), source.a);
+}
+
 
 Color apply_lut_f32(Color source, StructuredBuffer<uint> op_words,
                     StructuredBuffer<float4> lut_data, uint p) {
@@ -462,6 +513,9 @@ void point_pipeline(StructuredBuffer<uint> input, RWStructuredBuffer<uint> out,
                         ColorGradingGamut(op_words[p + 1u]),
                         ColorGradingTransfer(op_words[p + 2u]),
                         ColorGradingGamut(op_words[p + 3u]));
+      break;
+    case POINT_OP_COLOR_CURVES:
+      c = apply_color_curves(c, op_words, p);
       break;
     case POINT_OP_COLOR_GRADING:
       c = apply_color_grading_f32(c, op_words, p);

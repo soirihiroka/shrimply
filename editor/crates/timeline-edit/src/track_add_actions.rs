@@ -17,6 +17,8 @@ pub enum TrackAddAction {
     Scene3d,
     VideoGeneration,
     LiveVideo,
+    Browser,
+    WebAnimation,
     TextToSpeech,
     AudioGenerator,
     AudioGeneration,
@@ -36,6 +38,8 @@ impl TrackAddAction {
             Self::Scene3d => "3D Scene",
             Self::VideoGeneration => "Video Generation",
             Self::LiveVideo => "Live Video",
+            Self::Browser => "Browser…",
+            Self::WebAnimation => "Web Animation…",
             Self::TextToSpeech => "Text to Speech",
             Self::AudioGenerator => "Audio Generator",
             Self::AudioGeneration => "Audio Generation",
@@ -54,6 +58,8 @@ impl TrackAddAction {
             Self::Scene3d => "3d-box-symbolic",
             Self::VideoGeneration => "magic-wand-symbolic",
             Self::LiveVideo => "video-camera-symbolic",
+            Self::Browser => "network-server-symbolic",
+            Self::WebAnimation => "code-symbolic",
             Self::TextToSpeech => "font-x-generic-symbolic",
             Self::AudioGenerator => "sound-symbolic",
             Self::AudioGeneration => "magic-wand-symbolic",
@@ -78,6 +84,10 @@ pub const fn track_add_menu(kind: TrackKind) -> &'static [TrackAddMenuEntry] {
             Action(Import),
             Separator,
             Action(LiveVideo),
+            #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+            Action(Browser),
+            #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+            Action(WebAnimation),
             Separator,
             Action(Text),
             Action(Shape),
@@ -101,6 +111,7 @@ pub const fn track_add_menu(kind: TrackKind) -> &'static [TrackAddMenuEntry] {
 pub struct TrackAddSettings<'a> {
     pub default_visual_duration: Time,
     pub default_text_font_family: &'a FontFamily,
+    pub input: Option<&'a str>,
 }
 
 pub fn prepare_track_add(
@@ -147,9 +158,13 @@ pub fn prepare_track_add(
     let audio = |item| ProjectItem::Audio(Box::new(item));
     let canvas = project.canvas_size;
     let item = match action {
-        TrackAddAction::Comment => ProjectItem::Comment(
-            shrimply_project_document::CommentItem::new(start, end, String::new()),
-        ),
+        TrackAddAction::Comment => {
+            ProjectItem::Comment(shrimply_project_document::CommentItem::new(
+                start,
+                end,
+                settings.input.unwrap_or_default().to_owned(),
+            ))
+        }
         TrackAddAction::Text => {
             let mut item = VideoItem::text_item(canvas, start, end);
             if let VideoItemContent::Text(text) = &mut item.content {
@@ -163,6 +178,20 @@ pub fn prepare_track_add(
         TrackAddAction::Scene3d => video(VideoItem::obj_scene_item(canvas, start, end)),
         TrackAddAction::VideoGeneration => {
             video(VideoItem::video_generation_item(canvas, start, end))
+        }
+        TrackAddAction::Browser | TrackAddAction::WebAnimation => {
+            let url = settings
+                .input
+                .ok_or("Enter a webpage URL")?
+                .to_owned()
+                .try_into()?;
+            video(VideoItem::web_item(
+                canvas,
+                start,
+                end,
+                url,
+                action == TrackAddAction::Browser,
+            ))
         }
         TrackAddAction::LiveVideo => video(VideoItem::live_video_item(
             canvas,
@@ -198,15 +227,10 @@ pub fn insert_track_add(
     action: TrackAddAction,
     position: Time,
     settings: TrackAddSettings<'_>,
-    comment: Option<&str>,
 ) -> Result<Option<shrimply_project_document::ItemAddress>, String> {
-    let Some((track, mut item)) = prepare_track_add(project, key, action, position, settings)?
-    else {
+    let Some((track, item)) = prepare_track_add(project, key, action, position, settings)? else {
         return Ok(None);
     };
-    if let (ProjectItem::Comment(item), Some(text)) = (&mut item, comment) {
-        text.clone_into(&mut item.text);
-    }
     Ok(project.insert_item(&track, item))
 }
 
@@ -256,6 +280,7 @@ mod tests {
                     *action,
                     Time::ZERO,
                     TrackAddSettings {
+                        input: Some("http://localhost:5173/"),
                         default_visual_duration: Time::from_seconds(3),
                         default_text_font_family: &FontFamily::Local {
                             name: shrimply_project_document::DEFAULT_TEXT_FONT_FAMILY.into(),
@@ -280,6 +305,7 @@ mod tests {
                         *action,
                         Time::ZERO,
                         TrackAddSettings {
+                            input: Some("http://localhost:5173/"),
                             default_visual_duration: Time::from_seconds(3),
                             default_text_font_family: &FontFamily::Local {
                                 name: shrimply_project_document::DEFAULT_TEXT_FONT_FAMILY.into()

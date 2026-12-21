@@ -121,6 +121,13 @@ pub fn acquire_project_lock(path: &Path) -> Result<(), ProjectLockError> {
     if locks.contains(&canonical_path) {
         return Err(ProjectLockError::AlreadyLockedByThisInstance);
     }
+    if let Some(file) = super::database_path(&canonical_path)
+        && locks.iter().any(|other| {
+            other == file || (file == canonical_path && super::database_path(other) == Some(file))
+        })
+    {
+        return Err(ProjectLockError::AlreadyLockedByThisInstance);
+    }
     if !cfg!(target_os = "android") {
         acquire_disk_lock(&canonical_path)?;
     }
@@ -145,6 +152,34 @@ fn acquire_disk_lock(path: &Path) -> Result<(), ProjectLockError> {
     lock_project_gate(&gate)
         .map_err(|error| ProjectLockError::CouldNotCreate(error.to_string()))?;
 
+    // The physical file lock excludes every branch during deletion. Distinct
+    // branch locks may coexist. Check both directions under the ownership gate.
+    if let Some(file) = super::database_path(path) {
+        let check = |session: &Path| -> Result<(), ProjectLockError> {
+            if let Some(owner) =
+                project_lock_owner(session).map_err(ProjectLockError::CouldNotInspect)?
+            {
+                return Err(ProjectLockError::AlreadyLockedByOtherInstance { owner });
+            }
+            Ok(())
+        };
+        if file != path {
+            check(file)?;
+        } else {
+            let inspect = |e: std::io::Error| ProjectLockError::CouldNotInspect(e.to_string());
+            for entry in
+                fs::read_dir(file.parent().expect("absolute project path")).map_err(inspect)?
+            {
+                let lock = entry.map_err(inspect)?.path();
+                if lock.extension() == Some(OsStr::new("lock")) {
+                    let session = lock.with_extension("");
+                    if session != file && super::database_path(&session) == Some(file) {
+                        check(&session)?;
+                    }
+                }
+            }
+        }
+    }
     let owner = current_project_lock_owner().map_err(ProjectLockError::CouldNotCreate)?;
     let contents = serde_json::to_vec(&owner)
         .map_err(|error| ProjectLockError::CouldNotCreate(error.to_string()))?;

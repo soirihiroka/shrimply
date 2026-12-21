@@ -1,8 +1,11 @@
 //! Ebi's WebGPU output sharing the exact same wgpu::Device as ika-video-render.
 use super::{Buffer, Renderer, Scene, Submission};
+use ika::gpu::{canvas::Canvas, scene::ImageSampling};
+use shrimply_preview_render_core::{Layer, Source as LayerSource};
+use shrimply_render_core::RetainedLayers;
 use shrimply_visual_core::{
     ebi::gpu::Renderer as EbiGpuRenderer,
-    generated::{CanvasCache, CanvasExtent, GeneratedFrame, Region, Source},
+    generated::{self, CanvasExtent, CanvasKey, GeneratedFrame, Region, Source},
 };
 use shrimply_visual_frame::GpuFrame;
 
@@ -12,21 +15,125 @@ pub(super) fn scene() -> Scene {
     scene
 }
 
+pub(super) enum Drawing<'a> {
+    Frame(&'a GeneratedFrame),
+    Stack {
+        children: &'a [Layer],
+        size: (u32, u32),
+        sources: &'a mut crate::sources::Sources,
+    },
+}
+
+#[derive(Clone, Hash, Eq, PartialEq)]
+enum Key {
+    Frame(CanvasKey),
+    Stack((u32, u32), Box<[(StackSource, u32)]>),
+}
+
+#[derive(Clone, Hash, Eq, PartialEq)]
+enum StackSource {
+    Canvas(CanvasKey),
+    Image(u64),
+    Background(Box<[u8]>),
+}
+
+impl Drawing<'_> {
+    pub fn bounded(&self) -> bool {
+        match self {
+            Self::Frame(frame) => frame.canvas_bounds_supported(),
+            Self::Stack { .. } => true,
+        }
+    }
+
+    fn key(&self, extent: CanvasExtent) -> Option<Key> {
+        match self {
+            Self::Frame(frame) => frame.canvas_key(extent).map(Key::Frame),
+            Self::Stack { children, size, .. } => {
+                let keys = children
+                    .iter()
+                    .map(|layer| {
+                        let source = match &layer.source {
+                            LayerSource::Generated(frame) => {
+                                StackSource::Canvas(frame.canvas_key(extent)?)
+                            }
+                            LayerSource::Image(image) => StackSource::Image(image.identity()),
+                            LayerSource::Background(uniforms) => {
+                                StackSource::Background(uniforms.as_bytes().into())
+                            }
+                            _ => return None,
+                        };
+                        Some((source, layer.parameters.opacity.to_bits()))
+                    })
+                    .collect::<Option<_>>()?;
+                Some(Key::Stack(*size, keys))
+            }
+        }
+    }
+
+    fn record(
+        self,
+        canvas: &mut Canvas,
+        renderer: &mut Renderer,
+        submissions: &mut Vec<Submission>,
+    ) -> Result<(), String> {
+        match self {
+            Self::Frame(frame) => {
+                canvas.reset([frame.render_size.width, frame.render_size.height]);
+                generated::scale_canvas(canvas, frame.canvas_size);
+                frame.draw_on(canvas, 1.)
+            }
+            Self::Stack {
+                children,
+                size,
+                sources,
+            } => {
+                canvas.reset([size.0, size.1]);
+                let (width, height) = children[0].render_size;
+                generated::scale_canvas(
+                    canvas,
+                    shrimply_project_document::project::CanvasSize { width, height },
+                );
+                let bounds = ika::draw::rect([0., 0., width as f32, height as f32]);
+                let mut textures = 0;
+                for layer in children {
+                    let opacity = layer.parameters.opacity;
+                    if let LayerSource::Generated(frame) = &layer.source {
+                        frame.draw_on(canvas, opacity)?;
+                    } else {
+                        let pixels = sources.raster(renderer, &layer.source, submissions)?;
+                        // All textures in this display list must survive until encoding.
+                        let view = if textures < super::gpu::UNPACK_POOL_SLOTS {
+                            renderer.unpack_to_texture(&pixels, [width, height], false)
+                        } else {
+                            renderer.unpack_to_owned_texture(&pixels, [width, height], false)
+                        };
+                        textures += 1;
+                        canvas.image_view(bounds, &view, opacity, ImageSampling::Nearest);
+                    }
+                }
+                Ok(())
+            }
+        }
+    }
+}
+
 pub(super) fn render_generated(
     renderer: &mut Renderer,
     output: &mut Option<Output>,
-    frame: &GeneratedFrame,
+    drawing: Drawing<'_>,
     extent: CanvasExtent,
     submissions: &mut Vec<Submission>,
 ) -> Result<(Buffer, Region, bool), String> {
     let state = output.get_or_insert_with(|| Output {
         ebi: EbiGpuRenderer::new(renderer.device().clone(), renderer.queue().clone()),
-        canvases: CanvasCache::default(),
+        canvases: RetainedLayers::default(),
         batch_gen: u64::MAX,
         uses_in_batch: 0,
     });
-    let key = frame.canvas_key(extent);
-    if let Some((buffer, region)) = state.canvases.get(key.as_ref()) {
+    let key = drawing.key(extent);
+    if let Some(((buffer, ready), region)) = state.canvases.get(key.as_ref()) {
+        // A retained canvas can be the final output even while its producer is in flight.
+        submissions.push(ready);
         return Ok((buffer, region, false));
     }
     let batch_gen = renderer.batch_generation();
@@ -41,17 +148,15 @@ pub(super) fn render_generated(
         state.uses_in_batch = 0;
     }
     state.uses_in_batch += 1;
-    let (view, region, opaque) = match &frame.visual {
-        Source::Canvas(_) => {
-            let (canvas, region) = frame.record_canvas(extent)?.expect("generated canvas");
-            let view = renderer.encode_with_batch("Ika canvas frame", |encoder| {
-                state.ebi.encode_canvas_region(encoder, &canvas, region)
-            })?;
-            (view, region, false)
-        }
-        Source::Ebi(visual) => {
+    let (view, region, opaque) = match drawing {
+        Drawing::Frame(
+            frame @ GeneratedFrame {
+                visual: Source::Ebi(visual),
+                ..
+            },
+        ) => {
             let frames = visual.video_frames();
-            let owned = frames.len() > 3;
+            let owned = frames.len() > super::gpu::UNPACK_POOL_SLOTS;
             let mut inputs = Vec::with_capacity(frames.len());
             for input in frames {
                 let imported = super::gpu::ImportedFrame::import(renderer, input.frame.clone())?;
@@ -83,20 +188,31 @@ pub(super) fn render_generated(
                 opaque,
             )
         }
+        drawing => {
+            drawing.record(&mut state.ebi.canvas, renderer, submissions)?;
+            let region = generated::canvas_region(&state.ebi.canvas, extent)?;
+            let view = renderer.encode_with_batch("Ika canvas frame", |encoder| {
+                state.ebi.encode_canvas_region(encoder, region)
+            })?;
+            state.ebi.canvas.reset(state.ebi.canvas.size());
+            (view, region, false)
+        }
     };
     let (buffer, submission) = {
         let _m = shrimply_profiling::measure("Vulkan rendering / Ebi pack_texture_view");
         renderer.pack_texture_view_opaque(&view, opaque)?
     };
+    let bytes = buffer.len();
+    let result = ((buffer, submission), region);
+    state.canvases.insert(key, &result, bytes);
+    let ((buffer, submission), region) = result;
     submissions.push(submission);
-    let result = (buffer.clone(), region);
-    state.canvases.insert(key, &result, result.0.len());
     Ok((buffer, region, opaque))
 }
 
 pub(super) struct Output {
     ebi: EbiGpuRenderer,
-    canvases: CanvasCache<Buffer>,
+    canvases: RetainedLayers<Key, (Buffer, Submission)>,
     batch_gen: u64,
     uses_in_batch: usize,
 }

@@ -15,6 +15,7 @@ impl Scene {
         key: TrackKey,
         action: TrackAddAction,
         position: Time,
+        input: Option<&str>,
     ) -> Result<TrackAddOutcome, String> {
         if action == TrackAddAction::Import {
             return Ok(TrackAddOutcome::Import);
@@ -27,10 +28,10 @@ impl Scene {
                 action,
                 position,
                 TrackAddSettings {
+                    input,
                     default_visual_duration: prefs.default_visual_duration,
                     default_text_font_family: &prefs.default_text_font_family,
                 },
-                None,
             )
         })?
         else {

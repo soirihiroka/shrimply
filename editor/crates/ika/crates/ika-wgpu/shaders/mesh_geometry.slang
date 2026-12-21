@@ -1,3 +1,4 @@
+import mesh_material;
 import material_noise;
 import scene_geometry;
 
@@ -43,6 +44,8 @@ float3 ika_simplex_noise(float2 position) {
 
 struct MeshInput {
     [[vk::location(0)]] float3 position : POSITION0;
+    [[vk::location(1)]] float2 color_pairs : TEXCOORD1;
+    [[vk::location(2)]] float2 uv : TEXCOORD2;
     [[vk::location(3)]] uint draw : TEXCOORD3;
     [[vk::location(4)]] float4 normal : TEXCOORD4;
 };
@@ -85,12 +88,17 @@ float4 ika_mesh_fragment(float3 position, float3 normal, bool front, float4 base
 [shader("vertex")]
 MeshVaryings mesh_vertex(MeshInput input) {
     let paint = draws[input.draw];
-    let output = ika_mesh_vertex(input.position, input.normal.xyz);
+    IkaMeshOutput output = ika_mesh_vertex(input.position, input.normal.xyz);
     let v = float4(output.position, 1.0);
     // These three rows contain the object-to-camera transform for mesh draws.
     let view = float4(dot(paint.radial[0], v), dot(paint.radial[1], v), dot(paint.depth, v), 1.0);
     let position = float4(dot(paint.projection[0], view), dot(paint.projection[1], view),
                            dot(paint.projection[2], view), dot(paint.projection[3], view));
+    if (paint.image.x != 0u) {
+        let pairs = uint2(input.color_pairs);
+        output.smooth0 = float4(pairs.x & 255u, pairs.x >> 8u, pairs.y & 255u, pairs.y >> 8u) / 255.0;
+        output.smooth1.xy = input.uv;
+    }
     MeshVaryings result = {position, output.position, input.normal.xyz, input.draw, output.smooth0, output.smooth1, output.flat0, output.flat1};
     return result;
 }
@@ -98,6 +106,26 @@ MeshVaryings mesh_vertex(MeshInput input) {
 float4 mesh_color(MeshVaryings input, bool front) {
     let normal = dot(input.normal, input.normal) > 0.0 ? normalize(input.normal) : float3(0.0);
     let paint = draws[input.draw];
+    if (paint.image.x != 0u) {
+        float4 surface = input.smooth0;
+        if (paint.image.y != 0u) {
+            let uv = float2(wrap_texture_coordinate(input.smooth1.x, paint.image.z),
+                            wrap_texture_coordinate(input.smooth1.y, paint.image.w));
+            let atlas_uv = paint.normal.xy + uv * paint.normal.zw;
+            if (paint.image.y == 2u) {
+                uint width, height;
+                mesh_texture0.GetDimensions(width, height);
+                let size = int2(width, height);
+                surface *= mesh_texture0.Load(int3(clamp(int2(atlas_uv * float2(size)), int2(0), size - 1), 0));
+            } else {
+                surface *= ika_mesh_sample(0u, atlas_uv, false);
+            }
+        }
+        if (paint.axis_opacity.x >= 0.0)
+            surface.a = step(paint.axis_opacity.x, surface.a);
+        let alpha = surface.a * geometry_opacity(input.position.xy, input.draw);
+        return float4(linear_to_srgb_rgb(saturate(surface.rgb)) * alpha, alpha);
+    }
     let base = stops[paint.stops.x].color;
     let color = saturate(ika_mesh_fragment(input.object_position, normal, front, base, input.smooth0, input.smooth1, input.flat0, input.flat1, paint.normal.w != 0.0));
     let alpha = color.a * geometry_opacity(input.position.xy, input.draw);

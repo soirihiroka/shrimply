@@ -18,7 +18,7 @@ use shrimply_project_protocol::{
 pub use shrimply_timeline_edit::edit::CollisionBehavior;
 use uuid::Uuid;
 
-const EDITING_PROTOCOL: u32 = 2;
+const EDITING_PROTOCOL: u32 = 3;
 pub type MediaRewrites = BTreeMap<PathBuf, PathBuf>;
 
 fn empty_arguments() -> Value {
@@ -193,6 +193,7 @@ def_structs! { [derive(Clone, Debug, Serialize, Deserialize)];
     SessionVersion { epoch: Uuid, revision: u64 }
     SessionUpdates {
         version: Option<SessionVersion>, presence: Presence,
+        #[serde(default, skip_serializing_if = "Option::is_none")] applied_seek: Option<Uuid>,
         #[serde(default, skip_serializing_if = "Option::is_none")] performance: Option<Value>,
         #[serde(default, skip_serializing_if = "Option::is_none")] device_inventory: Option<MeshHostDevices>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")] recording_requests: Vec<LiveRecordingRequest>,
@@ -205,6 +206,9 @@ def_structs! { [derive(Clone, Debug, Serialize, Deserialize)];
     }
     SessionState {
         version: SessionVersion, project: Option<Project>, participants: Vec<Presence>,
+        #[serde(default, skip_serializing_if = "Option::is_none")] seek: Option<(Uuid, Time)>,
+        #[serde(default)] shared_revision: Option<u64>,
+        #[serde(default)] branch_name: Option<String>,
         sync_error: Option<String>, server_connected: Option<bool>,
         #[serde(default, skip_serializing_if = "Option::is_none")] mesh: Option<SessionMesh>,
         #[serde(default, skip_serializing_if = "Option::is_none")] server_version: Option<ServerVersion>,
@@ -278,7 +282,13 @@ def_structs! { [derive(Clone, Debug, Serialize, Deserialize, JsonSchema), serde(
         /// Case-insensitive substring, matched using the launcher search.
         query: Option<String>,
     }
+    ExportSnapshotRequest {
+        /// A new .shrimp snapshot file. History stays in the database.
+        destination: String,
+    }
     ConnectProjectRequest {
+        /// Fresh .shrimplydb destination when importing a .shrimp snapshot.
+        destination: Option<String>,
         /// Local project path or a shared project target.
         project_path: Option<String>,
         /// Project server URL when joining a shared project.
@@ -352,7 +362,11 @@ def_structs! { [derive(Clone, Debug, Serialize, Deserialize, JsonSchema), serde(
         address: Option<ClipAddress>, source_contains: Option<String>,
         offset: Option<usize>, limit: Option<usize>,
     }
-    SeekPlayheadRequest { frame: u64 }
+    SeekPlayheadRequest {
+        frame: u64,
+        /// Editor UUID from player performance. Required when several local windows are attached.
+        editor_id: Option<Uuid>,
+    }
     ViewFrameRequest { frame: u64 }
     AnalyzeTransparentFillRequest { address: ClipAddress, modifier_id: String }
     #[derive(Default)]
@@ -407,19 +421,23 @@ def_structs! { [derive(Clone, Debug, Serialize, Deserialize, JsonSchema), serde(
     ListVersionsRequest {
         /// Return only revisions older than this cursor.
         before: Option<u64>, limit: Option<u32>,
+        /// Collapse edits between successive tags.
+        #[serde(default)] grouped: bool,
     }
+    HistoryBranchRequest { branch: Uuid }
+    RenameBranchRequest { branch: Uuid, name: String }
     ShowVersionRequest { revision: u64 }
     DiffVersionsRequest {
         from: u64, to: u64,
         /// Compare the contents of just this project text file when supplied.
         path: Option<String>,
     }
-    NameVersionRequest { revision: u64, name: String }
+    NameVersionRequest { revision: u64, name: String, description: Option<String> }
     RestoreVersionRequest {
         revision: u64,
-        /// Shared server revision observed before deciding to restore.
+        /// Branch revision observed before deciding to restore.
         expected_head: u64,
-        /// Reuse this ID when retrying after an interrupted request.
+        /// Shared projects only. Reuse this ID when retrying after an interrupted request.
         operation_id: Option<Uuid>,
     }
     CaptionCueInput {

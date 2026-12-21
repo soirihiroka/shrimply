@@ -2,6 +2,7 @@ preview
 modifiers
 modifiers_blur
 modifiers_geometry
+optics
 modifiers_matte
 stabilization
 export

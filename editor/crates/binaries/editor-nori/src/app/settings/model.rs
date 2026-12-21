@@ -16,6 +16,47 @@ pub struct Category {
     pub color: Color,
 }
 
+#[derive(Default)]
+pub(crate) struct HistoryGraph {
+    pub scroll: nori_ui::VirtualList,
+    pub lanes: Vec<HistoryLane>,
+    pub rows: Vec<HistoryRow>,
+    pub columns: usize,
+    pub references: Vec<HistoryRef>,
+    pub reveal: bool,
+    pub subject: String,
+    pub metadata: String,
+    pub description: String,
+    pub buttons: Vec<(usize, &'static str)>,
+    pub status: String,
+    pub changes: Vec<HistoryChange>,
+}
+
+pub(crate) type HistoryChange = (String, Option<String>, Option<String>);
+
+pub(crate) enum HistoryRef {
+    Heading(String),
+    Link { choice: usize, icon: &'static str },
+}
+
+pub(crate) struct HistoryLane {
+    pub column: usize,
+    pub head: u64,
+    pub fork: Option<u64>,
+}
+
+pub(crate) struct HistoryRow {
+    pub revision: u64,
+    pub lane: usize,
+    pub choice: usize,
+    pub toggle: Option<usize>,
+    pub subject: String,
+    pub subtitle: String,
+    pub branch: Option<String>,
+    pub checkpoint: Option<String>,
+    pub more: bool,
+}
+
 pub struct PageLayout {
     pub width: f32,
     pub text: nori_ui::canvas::TextEnvironment,
@@ -150,12 +191,6 @@ pub enum Row {
         layout: nori_ui::PropertyLayout,
     },
     Artwork(ika::gpu::canvas::Bitmap),
-    Action {
-        choice: usize,
-        subtitle: String,
-        icon: &'static str,
-        tooltip: &'static str,
-    },
     Footer(usize),
     Add(usize),
     Item {

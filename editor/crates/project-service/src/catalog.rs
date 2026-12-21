@@ -32,16 +32,23 @@ impl ProjectEntry {
     pub fn delete(&self) -> Result<(), String> {
         if let Some(link) = &self.remote {
             return ProjectClient::new(&link.server)?
-                .delete(link.project_id)
+                .delete(link.target.project_id)
                 .map_err(text);
         }
         let path = self.path.as_deref().ok_or("Project file is missing")?;
         if !is_project_path(path) {
-            return Err("Only .shrimp project files can be deleted here".into());
+            return Err("Only project files can be deleted here".into());
         }
         acquire_project_lock(path)
             .map_err(|e| format!("Could not acquire the project for deletion: {e:?}"))?;
-        let result = std::fs::remove_file(path).map_err(text);
+        let result = std::fs::remove_file(path).map_err(text).and_then(|()| {
+            if shrimply_project_document::project::is_database_file(path) {
+                for sidecar in crate::local::sidecars(path) {
+                    crate::remove_if_exists(&sidecar).map_err(text)?;
+                }
+            }
+            Ok(())
+        });
         release_project_lock(path);
         result
     }
@@ -86,7 +93,11 @@ pub fn register_metadata(path: &Path, name: &str, tags: &[String]) -> Result<(),
     {
         return Ok(());
     }
-    shrimply_recent_projects::touch(path, name, tags)
+    let file = shrimply_project_document::project::database_path(path).unwrap_or(path);
+    if file != path && crate::local::session_path(file)? != path {
+        return Ok(());
+    }
+    shrimply_recent_projects::touch(file, name, tags)
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -189,7 +200,11 @@ mod desktop {
                                         path: None,
                                         remote: Some(ProjectLink {
                                             server: source.url.clone(),
-                                            project_id: entry.id,
+                                            target: crate::ProjectTarget {
+                                                project_id: entry.id,
+                                                branch_id: entry.branch_id,
+                                                fork: entry.fork,
+                                            },
                                         }),
                                         opened_at: entry.opened_at,
                                     })

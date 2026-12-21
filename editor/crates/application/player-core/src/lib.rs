@@ -9,7 +9,8 @@ use web_time::{Duration, Instant};
 
 use panko_core::{Fraction, frame_index, time_from_frame, time_from_signed_frame};
 use shrimply_project_document::project::{
-    ItemAddress, SequenceScopeId, Time, TrackAddress, default_playback_speed, scaled_time_delta,
+    ItemAddress, Project, SequenceScopeId, Time, TrackAddress, default_playback_speed,
+    playback_speed_is_negative, scaled_time_delta,
 };
 
 pub type SharedPlayerState = Rc<RefCell<PlayerState>>;
@@ -108,6 +109,20 @@ pub fn new(duration: Time, frame_rate: Fraction) -> SharedPlayerState {
     }))
 }
 
+pub fn from_project(project: &Project) -> SharedPlayerState {
+    let duration = project.duration();
+    let player = new(duration, project.fps);
+    if let Some(position) = project.cursor_position {
+        let position = if duration > Time::ZERO {
+            position.min(last_frame_time(duration, project.fps))
+        } else {
+            position
+        };
+        seek_time(&player, position);
+    }
+    player
+}
+
 pub fn connect_named(
     state: &SharedPlayerState,
     label: &'static str,
@@ -180,13 +195,27 @@ pub fn seek_step(state: &SharedPlayerState, requested: Time) {
     seek(state, requested, PositionChange::Step);
 }
 
-pub fn step_frames(state: &SharedPlayerState, delta: i32) {
+/// The duration is exclusive, including when it ends partway through a frame.
+pub fn last_frame_time(end: Time, rate: Fraction) -> Time {
+    time_from_frame(end.as_frame_ceil(rate).saturating_sub(1), rate)
+        .expect("validated playback frame rate")
+}
+
+pub fn step_frames(state: &SharedPlayerState, delta: i32, range: Option<[Time; 2]>) {
+    set_playing(state, false);
     let snap = snapshot(state);
-    let target = frame_index(snap.position, snap.frame_rate)
-        .unwrap_or(0)
-        .saturating_add(i64::from(delta))
-        .max(0);
-    if let Some(pos) = time_from_signed_frame(target, snap.frame_rate) {
+    let [start, end] = range.unwrap_or([Time::ZERO, snap.duration]);
+    let first = start.as_frame_ceil(snap.frame_rate);
+    let last = end
+        .as_frame_ceil(snap.frame_rate)
+        .saturating_sub(1)
+        .max(first);
+    let target = snap
+        .position
+        .as_frame(snap.frame_rate)
+        .saturating_add_signed(i64::from(delta))
+        .clamp(first, last);
+    if let Some(pos) = time_from_frame(target, snap.frame_rate) {
         seek_step(state, pos);
     }
 }
@@ -212,9 +241,15 @@ pub fn set_playing(state: &SharedPlayerState, playing: bool) {
     set_transport(state, playing, None);
 }
 
-pub fn toggle_playing(state: &SharedPlayerState) {
-    let playing = state.borrow().state.playing;
-    set_playing(state, !playing);
+pub fn toggle_playing(state: &SharedPlayerState, range: Option<[Time; 2]>) {
+    let snap = snapshot(state);
+    let [start, end] = range.unwrap_or([Time::ZERO, snap.duration]);
+    if !snap.playing
+        && (snap.position < start || snap.position >= last_frame_time(end, snap.frame_rate))
+    {
+        seek_time(state, start);
+    }
+    set_playing(state, !snap.playing);
 }
 
 pub fn step_playback_speed_forward(state: &SharedPlayerState) {
@@ -255,25 +290,19 @@ pub fn step_playback_speed_reverse(state: &SharedPlayerState) {
 
 pub fn tick(state: &SharedPlayerState) {
     update(state, |s| {
-        let moved = advance_to(s, Instant::now(), false);
-        let reverse_stopped = s.state.playing
-            && shrimply_project_document::project::playback_speed_is_negative(
-                s.state.playback_speed,
-            )
-            && s.state.position <= Time::ZERO;
-        if reverse_stopped {
+        let previous = s.state.position;
+        let stopped = advance_to(s, Instant::now(), false);
+        let speed_changed = stopped && s.state.playback_speed != default_playback_speed();
+        if stopped {
             s.state.playing = false;
             s.state.playback_speed = default_playback_speed();
             s.clock = None;
-            return Some(PlayerEvent::State(StateChange {
-                position: moved.then_some(PositionChange::Playback),
-                playing: true,
-                playback_speed: true,
-                ..Default::default()
-            }));
         }
-        moved.then_some(PlayerEvent::State(StateChange {
-            position: Some(PositionChange::Playback),
+        let moved = previous != s.state.position;
+        (moved || stopped).then_some(PlayerEvent::State(StateChange {
+            position: moved.then_some(PositionChange::Playback),
+            playing: stopped,
+            playback_speed: speed_changed,
             ..Default::default()
         }))
     });
@@ -331,7 +360,9 @@ fn set_transport(state: &SharedPlayerState, playing: bool, speed: Option<Fractio
         if playing {
             s.state.scrubbing = false;
         }
-        let moved = advance_to(s, now, !playing);
+        let previous = s.state.position;
+        advance_to(s, now, !playing);
+        let moved = previous != s.state.position;
         let playing_changed = s.state.playing != playing;
         let next_speed = speed.unwrap_or_else(|| {
             if playing_changed {
@@ -395,20 +426,28 @@ fn seek(state: &SharedPlayerState, requested: Time, change: PositionChange) {
     });
 }
 
+/// Advance the clock and report whether playback reached its boundary.
 fn advance_to(s: &mut PlayerState, now: Instant, stopping: bool) -> bool {
     let Some(anchor) = s.clock else { return false };
     let pos = playback_time_at(s, anchor, now)
         .max(Time::ZERO)
         .snapped(frame_step(s.state.frame_rate));
-    let pos = if stopping {
+    let reverse = playback_speed_is_negative(s.state.playback_speed);
+    s.state.position = if stopping {
         pos
-    } else if shrimply_project_document::project::playback_speed_is_negative(s.state.playback_speed)
-    {
+    } else if reverse {
         pos.min(s.state.position)
     } else {
         pos.max(s.state.position)
     };
-    std::mem::replace(&mut s.state.position, pos) != pos
+    if reverse {
+        return s.state.position == Time::ZERO;
+    }
+    if s.state.position < s.state.duration {
+        return false;
+    }
+    s.state.position = last_frame_time(s.state.duration, s.state.frame_rate);
+    true
 }
 
 fn playback_time_at(s: &PlayerState, (origin, started_at): (Time, Instant), now: Instant) -> Time {

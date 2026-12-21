@@ -133,6 +133,22 @@ impl RgbaReadback {
         encoder: &mut wgpu::CommandEncoder,
         texture: &wgpu::Texture,
     ) -> Result<Self, String> {
+        Self::copy_rect(
+            device,
+            encoder,
+            texture,
+            [0; 2],
+            [texture.width(), texture.height()],
+        )
+    }
+
+    fn copy_rect(
+        device: &wgpu::Device,
+        encoder: &mut wgpu::CommandEncoder,
+        texture: &wgpu::Texture,
+        [x, y]: [u32; 2],
+        [width, height]: [u32; 2],
+    ) -> Result<Self, String> {
         if texture.format() != wgpu::TextureFormat::Rgba8Unorm
             || texture.dimension() != wgpu::TextureDimension::D2
             || texture.depth_or_array_layers() != 1
@@ -141,9 +157,7 @@ impl RgbaReadback {
         {
             return Err("RGBA readback requires a single-sampled RGBA8Unorm 2D copy source".into());
         }
-        let height = texture.height();
-        let row_bytes = texture
-            .width()
+        let row_bytes = width
             .checked_mul(4)
             .ok_or("WebGPU readback row size overflow")?;
         let align = wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
@@ -162,7 +176,10 @@ impl RgbaReadback {
             mapped_at_creation: false,
         });
         encoder.copy_texture_to_buffer(
-            texture.as_image_copy(),
+            wgpu::TexelCopyTextureInfo {
+                origin: wgpu::Origin3d { x, y, z: 0 },
+                ..texture.as_image_copy()
+            },
             wgpu::TexelCopyBufferInfo {
                 buffer: &buffer,
                 layout: wgpu::TexelCopyBufferLayout {
@@ -171,7 +188,11 @@ impl RgbaReadback {
                     rows_per_image: Some(height),
                 },
             },
-            texture.size(),
+            wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
         );
         Ok(Self {
             buffer,

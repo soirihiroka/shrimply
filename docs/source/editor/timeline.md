@@ -15,6 +15,15 @@ media at the playhead. When multiple tracks of the same type are selected, the
 file is added to each of them. Newly created items stop before the next clip on
 that track.
 
+To turn subtitles into editable text, select one or more captions, right-click
+one of them, and choose **Convert to Text Clips**. Each selected caption moves
+to a new video track for its source track and keeps its start and end times.
+Unselected captions stay in place.
+
+To replace a whole caption track, right-click its header and choose
+**Convert to Video Track**. Converted text appears in the video and is no
+longer included in subtitle exports. Undo restores the original captions.
+
 ## Tool rail and drag collision modes
 
 The vertical rail on the far-left edge of the timeline controls snapping,

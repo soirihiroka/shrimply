@@ -169,6 +169,12 @@ impl VisualEvaluation {
         self.local_time
     }
 
+    /// Procedural animation follows the clip clock even when unrelated
+    /// keyframes have reached the end of their repeat span.
+    pub fn expression_time(&self) -> Time {
+        self.expression_time
+    }
+
     pub fn at_local_time(&self, local_time: Time) -> Self {
         let mut evaluation = self.clone();
         if let Some(context) = &mut evaluation.signals {
@@ -264,6 +270,7 @@ pub fn resolve_obj_scene(
 
     let toon = &scene.material.toon;
     ResolvedObjScene {
+        renderer: scene.renderer,
         model: resolve_struct!(ResolvedTransform3d, &scene.model, eval, cache;
             val: [position, anchor, rotation_degrees, rotation_order, scale],
         ),

@@ -279,9 +279,9 @@ open class NoriActivity : NativeActivity() {
                     "save" -> saveDocument(uri, extension(options))
                     "folder" -> requireNotNull(ProjectDocumentsProvider.sourceFile(this, uri)) {
                         "Choose a folder in Shrimply for local file access"
-                    }.path
+                    }
                     else -> importDocument(uri)
-                }
+                }.path
             }
         }
         return null
@@ -387,10 +387,9 @@ open class NoriActivity : NativeActivity() {
         return File(noBackupFilesDir, folder.name)
     }
 
-    private fun saveDocument(uri: Uri, ext: String?): String {
-        val name = displayName(uri)
+    private fun saveDocument(uri: Uri, ext: String?, name: String = displayName(uri)): File {
         require(ext == null || name.endsWith(".$ext", true)) { "Choose a file ending in .$ext" }
-        val persistent = ext == null || ext == "shrimp"
+        val persistent = ext == null || ext == "shrimplydb"
         if (persistent) {
             contentResolver.takePersistableUriPermission(uri,
                 Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
@@ -406,7 +405,7 @@ open class NoriActivity : NativeActivity() {
         } else {
             outputs[file] = uri
         }
-        return file.path
+        return file
     }
 
     private fun digest(stream: java.io.InputStream): String = stream.use { input ->
@@ -469,31 +468,42 @@ open class NoriActivity : NativeActivity() {
         return name
     }
 
-    private fun importDocument(uri: Uri): String {
-        ProjectDocumentsProvider.sourceFile(this, uri)?.let { return it.path }
+    private fun importDocument(uri: Uri): File {
+        ProjectDocumentsProvider.sourceFile(this, uri)?.let { return it }
         val name = displayName(uri)
-        if (name.endsWith(".shrimp", true)) {
+        val database = name.endsWith(".shrimplydb", true)
+        if (database) {
             val link = File(noBackupFilesDir, documentId(uri))
             if (link.isFile) {
                 val record = JSONObject(link.readText())
                 val project = File(File(projects, link.name), record.getString("name"))
                 if (project.isFile && record.getString("uri") == uri.toString() &&
                     record.optString("digest") == digest(requireNotNull(contentResolver.openInputStream(uri)))) {
-                    return project.path
+                    return project
                 }
             }
         }
-        val target = File(java.nio.file.Files.createTempDirectory(projects.toPath(), "import-").toFile(), name)
+        // Keep the original binding and its unsynced edits intact.
+        val independentCopy = database && File(projects, documentId(uri)).exists()
+        val target = if (database && !independentCopy) saveDocument(uri, "shrimplydb", name)
+            else File(java.nio.file.Files.createTempDirectory(projects.toPath(), "import-").toFile(), name)
         try {
             requireNotNull(contentResolver.openInputStream(uri)).use { input ->
                 target.outputStream().use { output -> input.copyTo(output) }
             }
+            binding(target)?.let { link ->
+                link.writeText(JSONObject(link.readText()).put("digest", digest(target.inputStream())).toString())
+            }
         } catch (e: Exception) {
+            binding(target)?.delete()
             target.delete()
             target.parentFile?.delete()
             throw e
         }
-        return target.path
+        if (independentCopy) {
+            nori("error", "Opened a separate local copy. Use Save As to save it elsewhere.")
+        }
+        return target
     }
 
     companion object {

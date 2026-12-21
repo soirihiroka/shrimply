@@ -90,6 +90,31 @@ pub fn plain_text_from_spans(spans: &[Span]) -> String {
     spans.iter().map(Span::plain_str).collect()
 }
 
+/// Emit plain text and style ranges together so ruby expansion and Unicode
+/// use exactly the same byte offsets for overlays and editable text.
+pub fn styled_text(spans: &[Span]) -> (String, Vec<shrimply_property_model::InlineStyle>) {
+    let mut text = String::new();
+    let mut styles = Vec::new();
+    for span in spans {
+        let start = text.len();
+        if let Some(ruby) = &span.ruby {
+            use std::fmt::Write;
+            write!(text, "{}({})", ruby.base, ruby.annotation).unwrap();
+        } else {
+            text.push_str(&span.text);
+        }
+        if span.bold || span.italic || span.underline {
+            styles.push(shrimply_property_model::InlineStyle {
+                range: start..text.len(),
+                bold: span.bold,
+                italic: span.italic,
+                underline: span.underline,
+            });
+        }
+    }
+    (text, styles)
+}
+
 pub fn plain_text_byte_at_visible_byte(
     source: &str,
     millis: u32,

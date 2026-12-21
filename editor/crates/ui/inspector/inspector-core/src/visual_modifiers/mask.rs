@@ -22,17 +22,27 @@ pub(super) fn presentation(
         format!("/modifiers/{index}/effect/effect/config"),
         runtime,
     );
-    let mut source = InspectorControl::new(ControlKind::Action, b.path("item_id"), "Source")
-        .value(source_label(project, address, value.item_id))
-        .tooltip("Drag onto a visual clip in the timeline")
-        .mask_source(modifier_id);
-    if value.item_id.is_some() {
-        source = source.action(InspectorControlAction::ClearMaskSource { modifier_id });
-    }
-    b.add(source)
-        .step("mode", "Mode", &value.mode, MODE_COMMIT, false)
+    source_control(&mut b, project, address, value.item_id, modifier_id);
+    b.step("mode", "Mode", &value.mode, MODE_COMMIT, false)
         .toggle("invert", "Invert", value.invert, "edit-mask");
     b.finish(Some(modifier_id))
+}
+
+pub(super) fn source_control(
+    b: &mut crate::present::SectionBuilder,
+    project: &Project,
+    address: &ItemAddress,
+    item_id: Option<Uuid>,
+    modifier_id: Uuid,
+) {
+    let mut source = InspectorControl::new(ControlKind::Action, b.path("item_id"), "Source")
+        .value(source_label(project, address, item_id))
+        .tooltip("Drag onto a visual clip in the timeline")
+        .mask_source(modifier_id);
+    if item_id.is_some() {
+        source = source.action(InspectorControlAction::ClearMaskSource { modifier_id });
+    }
+    b.add(source);
 }
 
 fn source_label(project: &Project, address: &ItemAddress, id: Option<Uuid>) -> String {
@@ -57,20 +67,23 @@ fn source_label(project: &Project, address: &ItemAddress, id: Option<Uuid>) -> S
         .unwrap_or_else(|| shrimply_i18n::text("Missing item").into_owned())
 }
 
-fn mask(modifier: &VisualModifier) -> Option<&MaskModifier> {
-    if let ModifierEffect::Raster(effect) = &modifier.effect
-        && let RasterModifierEffect::Mask(mask) = &**effect
-    {
-        return Some(mask);
+fn source_slot(modifier: &VisualModifier) -> Option<&Option<Uuid>> {
+    let ModifierEffect::Raster(effect) = &modifier.effect else {
+        return None;
+    };
+    match &**effect {
+        RasterModifierEffect::Mask(m) => Some(&m.item_id),
+        RasterModifierEffect::DisplacementMap(m) => Some(&m.item_id),
+        _ => None,
     }
-    None
 }
 
 fn dependencies(item: &VideoItem) -> impl Iterator<Item = Uuid> + '_ {
     item.modifiers
         .iter()
-        .filter_map(mask)
-        .filter_map(|m| m.item_id)
+        .filter_map(source_slot)
+        .flatten()
+        .copied()
 }
 
 impl InspectorController {
@@ -95,7 +108,7 @@ impl InspectorController {
         if !owner
             .modifiers
             .iter()
-            .any(|m| m.id == modifier_id && mask(m).is_some())
+            .any(|m| m.id == modifier_id && source_slot(m).is_some())
         {
             return false;
         }
@@ -106,7 +119,7 @@ impl InspectorController {
             return true;
         }
 
-        // Even a disabled mask can be re-enabled later. Visit every source in this sequence.
+        // Even a disabled modifier can be re-enabled later. Visit every source in this sequence.
         let Some(tracks) = project.video_tracks_for_path(address.sequence_path()) else {
             return false;
         };
@@ -166,9 +179,18 @@ impl InspectorController {
             target,
             modifier_id,
             "edit-mask",
-            "mask modifier is no longer available",
-            super::extract_raster!(Mask),
-            |mask| Ok(std::mem::replace(&mut mask.item_id, source) != source),
+            "Source modifier is no longer available",
+            |effect| {
+                let ModifierEffect::Raster(effect) = effect else {
+                    return None;
+                };
+                match &mut **effect {
+                    RasterModifierEffect::Mask(m) => Some(&mut m.item_id),
+                    RasterModifierEffect::DisplacementMap(m) => Some(&mut m.item_id),
+                    _ => None,
+                }
+            },
+            |slot| Ok(std::mem::replace(slot, source) != source),
         )
     }
 }

@@ -1,7 +1,7 @@
 # Import
 
 On desktop, choose **Open Project**, select a project or timeline file from
-another video editor, and choose where to save the converted `.shrimp` project.
+another video editor, and choose where to save the converted `.shrimplydb` project.
 Review any conversion warnings and check the timeline against the original edit
 before continuing.
 
@@ -24,10 +24,10 @@ inside it.
 Keep referenced media at the paths recorded in the source timeline (or in the
 same relative folders when moving a project between machines). Saving the
 converted project losslessly remuxes referenced MKV and WebM sources to MP4 next
-to the new `.shrimp` file, sharing one MP4 across clips that reference the same
+to the new `.shrimplydb` file, sharing one MP4 across clips that reference the same
 source. Relink missing MKV or WebM files in the original editor before
 converting; other offline files keep their saved paths so you can relink them in
 Shrimply.
 
-To render an imported timeline from the terminal, open and save it as `.shrimp`
+To render an imported timeline from the terminal, open and save it as `.shrimplydb`
 in the editor first; see [CLI](cli.md#render-a-project).

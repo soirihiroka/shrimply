@@ -4,8 +4,8 @@ use shrimply_scene_3d::{
     AntiAliasing, BackgroundAddressMode, Camera3d, CameraProjection, DenoisingMethod,
     Environment3d, EnvironmentSource, LightSamplingQuality, MAX_EXPOSURE_EV, MAX_F_STOP,
     MIN_EXPOSURE_EV, MIN_F_STOP, MIN_TOON_SHADOW_TONE, ObjScene, PathTracingMode, PbrMaterial,
-    ShadingModel, ToonOutlineMethod, ToonOutlineMode, ToonOutlineQuality, ToonShadowKind,
-    ToonTextureFilter,
+    SceneRenderer, ShadingModel, ToonOutlineMethod, ToonOutlineMode, ToonOutlineQuality,
+    ToonShadowKind, ToonTextureFilter,
 };
 
 use crate::present::{
@@ -40,6 +40,7 @@ pub(crate) struct CameraControls<'a> {
     pub orthographic_height: &'a TimelineValue<f32>,
     pub exposure_ev: &'a TimelineValue<f32>,
     pub constrained: bool,
+    pub raster: bool,
 }
 
 pub(crate) fn populate_camera_controls(
@@ -54,12 +55,28 @@ pub(crate) fn populate_camera_controls(
     let source = crate::camera_source::presentation(project, address, cam.source, camera_models);
     b.section = source.section;
     if source.custom {
-        ec!(b, "projection", "Projection", cam.projection, cam.projection_commit, [
-            CameraProjection::Perspective => "Perspective", CameraProjection::Orthographic => "Orthographic",
-            CameraProjection::Equirectangular => "Equirectangular", CameraProjection::Cylindrical => "Cylindrical",
-            CameraProjection::Fisheye => "Fisheye",
-        ]);
-        after_projection(b, source.custom);
+        let options = [
+            (CameraProjection::Perspective, "Perspective"),
+            (CameraProjection::Orthographic, "Orthographic"),
+            (CameraProjection::Equirectangular, "Equirectangular"),
+            (CameraProjection::Cylindrical, "Cylindrical"),
+            (CameraProjection::Fisheye, "Fisheye"),
+        ];
+        let options = if cam.raster {
+            &options[..2]
+        } else {
+            &options[..]
+        };
+        b.enum_choice(
+            "projection",
+            "Projection",
+            cam.projection,
+            options,
+            cam.projection_commit,
+        );
+        if !cam.raster {
+            after_projection(b, source.custom);
+        }
     }
     b.vec3("position", "Position", cam.position, POS_3D).vec3(
         "rotation_degrees",
@@ -90,20 +107,22 @@ pub(crate) fn populate_camera_controls(
                 (NumberMapping::FocalLengthMillimeters, cam.constrained),
                 false,
             );
-            lin(
-                b,
-                "focus_distance",
-                "Focus distance (0 = off)",
-                cam.focus_distance,
-                num(0.0, DEF_MAX, 0.1, 2, ""),
-            );
-            lin(
-                b,
-                "f_stop",
-                "Aperture",
-                cam.f_stop,
-                num(f64::from(MIN_F_STOP), f64::from(MAX_F_STOP), 0.1, 2, ""),
-            );
+            if !cam.raster {
+                lin(
+                    b,
+                    "focus_distance",
+                    "Focus distance (0 = off)",
+                    cam.focus_distance,
+                    num(0.0, DEF_MAX, 0.1, 2, ""),
+                );
+                lin(
+                    b,
+                    "f_stop",
+                    "Aperture",
+                    cam.f_stop,
+                    num(f64::from(MIN_F_STOP), f64::from(MAX_F_STOP), 0.1, 2, ""),
+                );
+            }
         }
         CameraProjection::Orthographic => {
             lin(
@@ -134,7 +153,9 @@ pub(crate) fn populate_camera_controls(
             );
         }
     }
-    before_exposure(b);
+    if !cam.raster {
+        before_exposure(b);
+    }
     lin(
         b,
         "exposure_ev",
@@ -156,12 +177,27 @@ pub fn cards(
     scene: &ObjScene,
     runtime: InspectorRuntime,
     camera_models: Option<&crate::camera_source::TrackingModels>,
-) -> [InspectorItem; 3] {
+) -> impl Iterator<Item = InspectorItem> {
+    let projection = match &scene.camera.source {
+        shrimply_3dgs_core::CameraSource::Custom => Some(scene.camera.projection),
+        #[cfg(not(target_arch = "wasm32"))]
+        shrimply_3dgs_core::CameraSource::Tracking(source) => runtime.local_time.and_then(|time| {
+            let item = project.video_item(address)?;
+            shrimply_visual_core::camera_reconstruction::sample(item.id, source, time)
+                .map(|sample| sample.projection)
+        }),
+        #[cfg(target_arch = "wasm32")]
+        shrimply_3dgs_core::CameraSource::Tracking(_) => None,
+    };
     [
-        camera_card(project, address, &scene.camera, runtime, camera_models),
-        render_card(&scene.material, runtime),
-        environment_card(&scene.environment, runtime),
+        camera_card(project, address, scene, runtime, camera_models),
+        render_card(scene, runtime, projection),
     ]
+    .into_iter()
+    .chain(
+        (scene.renderer == SceneRenderer::RayTracing)
+            .then(|| environment_card(&scene.environment, runtime)),
+    )
 }
 
 fn builder(base: &str, runtime: InspectorRuntime) -> SectionBuilder {
@@ -171,13 +207,14 @@ fn builder(base: &str, runtime: InspectorRuntime) -> SectionBuilder {
         .scalar_width(9)
 }
 
-pub fn camera_card(
+fn camera_card(
     project: &Project,
     address: &ItemAddress,
-    camera: &Camera3d,
+    scene: &ObjScene,
     rt: InspectorRuntime,
     camera_models: Option<&crate::camera_source::TrackingModels>,
 ) -> InspectorItem {
+    let camera = &scene.camera;
     let mut b = builder("/content/camera", rt);
     populate_camera_controls(
         &mut b,
@@ -196,6 +233,7 @@ pub fn camera_card(
             orthographic_height: &camera.orthographic_height,
             exposure_ev: &camera.exposure_ev,
             constrained: true,
+            raster: scene.renderer == SceneRenderer::Rasterization,
         },
         |b, _| {
             ec!(b, "anti_aliasing", "Anti-aliasing", camera.anti_aliasing, "edit-scene-3d-anti-aliasing", [
@@ -226,8 +264,30 @@ pub fn camera_card(
     )
 }
 
-pub fn render_card(material: &PbrMaterial, rt: InspectorRuntime) -> InspectorItem {
+fn render_card(
+    scene: &ObjScene,
+    rt: InspectorRuntime,
+    projection: Option<CameraProjection>,
+) -> InspectorItem {
+    let material = &scene.material;
     let mut b = builder("/content/material", rt);
+    if scene.renderer == SceneRenderer::Rasterization
+        || projection.is_some_and(shrimply_scene_3d::supports_rasterization)
+    {
+        b.add(enum_choice(
+            "/content/renderer",
+            "Scene Renderer",
+            scene.renderer,
+            &[
+                (SceneRenderer::RayTracing, "Ray tracing"),
+                (SceneRenderer::Rasterization, "Rasterization"),
+            ],
+            "edit-scene-3d-renderer",
+        ));
+    }
+    if scene.renderer == SceneRenderer::Rasterization {
+        return InspectorItem::new("scene-3d-render", "Render Style", b.finish(None));
+    }
     ec!(b, "shading_model", "Shader", material.shading_model, "edit-scene-3d-shading-model", [
         ShadingModel::Pbr => "PBR", ShadingModel::Toon => "Toon", ShadingModel::Depth => "Depth",
     ]);
@@ -488,7 +548,7 @@ impl InspectorController {
         target: &InspectorTarget,
         path: &std::path::Path,
     ) -> Result<(), String> {
-        shrimply_render_3d_core::load_environment(path).map_err(|e| e.to_string())?;
+        ika_3d::load_environment(path).map_err(|e| e.to_string())?;
         self.edit_scene_3d(target, "edit-scene-3d-environment-file", |scene| {
             if scene.environment.file.as_deref() == Some(path)
                 && scene.environment.source == Some(EnvironmentSource::Image)

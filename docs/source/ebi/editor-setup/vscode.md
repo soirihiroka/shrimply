@@ -23,5 +23,5 @@ Install the [Shrimply CLI](../../editor/cli.md) or place standalone `ebi-lsp` on
   annotation.
 - Set `ebi.server.path` to override the executable path, or
   `ebi.server.arguments` (such as
-  `["ebi", "lsp", "--project", "/path/to/project.shrimp"]`) to pin a project
+  `["ebi", "lsp", "--project", "/path/to/project.shrimplydb"]`) to pin a project
   context, then reload the VS Code window.

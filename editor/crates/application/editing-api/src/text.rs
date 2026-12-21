@@ -3,7 +3,7 @@ use std::collections::HashSet;
 use regex::{Captures, Regex, RegexBuilder};
 use serde_json::json;
 use shrimply_project_document::project::{ItemMut, Project, VideoItemContent};
-use shrimply_property_model::timeline_value::TimelineBase;
+use shrimply_property_model::{InlineStyle, timeline_value::TimelineBase};
 
 use crate::{edit::MutationResult, protocol::*, query, text};
 
@@ -66,46 +66,69 @@ pub(crate) fn apply(
         }
         let before = diffs.len();
         {
-            let mut apply_text = |value: &mut String, addr: &ClipAddress, property: String| {
-                let mut count = 0;
-                let sub = |caps: &Captures<'_>| {
-                    count += 1;
-                    expand(&parts, caps)
+            let mut apply_text =
+                |value: &mut String,
+                 property: String,
+                 mut styles: Option<&mut Vec<InlineStyle>>| {
+                    let mut delta = 0isize;
+                    let mut count = 0;
+                    let sub = |caps: &Captures<'_>| {
+                        count += 1;
+                        let replacement = expand(&parts, caps);
+                        if let Some(styles) = styles.as_deref_mut()
+                            && !styles.is_empty()
+                            && replacement != caps[0]
+                        {
+                            let matched = caps.get(0).expect("regex match");
+                            let start = matched
+                                .start()
+                                .checked_add_signed(delta)
+                                .expect("replacement offset");
+                            InlineStyle::replace_range(
+                                styles,
+                                start..start + matched.len(),
+                                replacement.len(),
+                            );
+                            delta += replacement.len() as isize - matched.len() as isize;
+                        }
+                        replacement
+                    };
+                    let after = if global {
+                        regex.replace_all(value, sub)
+                    } else {
+                        regex.replace(value, sub)
+                    };
+                    if count == 0 {
+                        return;
+                    }
+                    matched_values += 1;
+                    replacements += count;
+                    if after.as_ref() != value.as_str() {
+                        let after = after.into_owned();
+                        diffs.push(json!({"address": address, "property": property, "before": value, "after": after, "replacements": count}));
+                        *value = after;
+                    }
                 };
-                let after = if global {
-                    regex.replace_all(value, sub)
-                } else {
-                    regex.replace(value, sub)
-                };
-                if count == 0 {
-                    return;
-                }
-                matched_values += 1;
-                replacements += count;
-                if after.as_ref() != value.as_str() {
-                    let after = after.into_owned();
-                    diffs.push(json!({"address": addr, "property": property, "before": value, "after": after, "replacements": count}));
-                    *value = after;
-                }
-            };
             match project
                 .item_mut(&address)
                 .ok_or("text target was not found")?
             {
-                ItemMut::Comment(i) => apply_text(&mut i.text, &address, "/text".into()),
-                ItemMut::Caption(i) => apply_text(&mut i.text, &address, "/text".into()),
+                ItemMut::Comment(i) => apply_text(&mut i.text, "/text".into(), None),
+                ItemMut::Caption(i) => apply_text(&mut i.text, "/text".into(), None),
                 ItemMut::Video(i) => {
                     if let VideoItemContent::Text(text) = &mut i.content {
                         match &mut text.text.base {
-                            TimelineBase::Const(v) => {
-                                apply_text(v, &address, "/content/text/base/const".into())
-                            }
+                            TimelineBase::Const(v) => apply_text(
+                                v,
+                                "/content/text/base/const".into(),
+                                Some(&mut text.inline_styles),
+                            ),
                             TimelineBase::Keyframes(keys) => {
                                 for (idx, k) in keys.iter_mut().enumerate() {
                                     apply_text(
                                         &mut k.value,
-                                        &address,
                                         format!("/content/text/base/keyframes/{idx}/value"),
+                                        None,
                                     );
                                 }
                             }

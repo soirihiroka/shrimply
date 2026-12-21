@@ -1,5 +1,8 @@
 //! Ordered raster state changes surrounding the shared pixel kernels.
-use std::sync::Arc;
+use std::{borrow::Cow, sync::Arc};
+
+mod samples;
+pub use samples::{FrameSample, SamplePass};
 
 use crate::vector_modifiers::Eval;
 use shrimply_project_document::project::{Asset, AssetSnapshot};
@@ -85,11 +88,13 @@ pub enum Operation {
     Pixel(PixelEffect),
     Dithering(Dithering),
     ColorSpaceTransform(shrimply_render_core::ColorSpaceTransformSpec),
+    ColorCurves(shrimply_render_core::effects::ColorCurves),
     ColorGrading(shrimply_render_core::ColorGradingSpec),
     Lut(shrimply_render_core::LutSpec),
     Sam2Mask(crate::masks::Sam2Mask),
     TransparentFillMask(crate::masks::FillMask),
     Mask(ExternalMask),
+    Sampled(Box<[FrameSample]>),
     Transform(panko_geometry::ComposedTransform2D),
     Opacity(f32),
     Sampling(VideoSampleMethod),
@@ -99,6 +104,7 @@ pub enum Operation {
     },
     CropPercentage([f32; 4]),
     CropPixels([f32; 4]),
+    Resample([u32; 2], VideoSampleMethod),
     RasterBoundary,
 }
 
@@ -111,10 +117,21 @@ pub struct Dithering {
 }
 
 impl Operation {
+    pub fn dependencies(&self) -> impl Iterator<Item = &ExternalDependency> {
+        let (mask, samples): (_, &[FrameSample]) = match self {
+            Self::Mask(m) => (m.source.as_ref(), &[]),
+            Self::Sampled(samples) => (None, samples),
+            _ => (None, &[]),
+        };
+        mask.into_iter()
+            .chain(samples.iter().filter_map(|s| s.source.as_ref()))
+    }
+
     /// Convert this operation into a fused [`PointOp`] if it only reads pixel `(x, y)`.
     pub fn point_op(&self, pixel_scale: Option<panko::Vec2>) -> Option<PointOp> {
         match self {
             Self::ColorSpaceTransform(e) => Some(PointOp::Cst(*e)),
+            Self::ColorCurves(e) => Some(PointOp::ColorCurves(e.clone())),
             Self::ColorGrading(e) => Some(PointOp::ColorGrading(*e)),
             Self::Lut(e) => Some(PointOp::Lut(e.clone())),
             Self::Pixel(effect) => {
@@ -124,13 +141,19 @@ impl Operation {
             _ => None,
         }
     }
+}
 
-    pub fn apply_spatial(&self, state: &mut shrimply_render_core::effects::SpatialState) -> bool {
-        match self {
-            Self::Transform(transform) => state.transform = transform.matrix * state.transform,
-            Self::Opacity(opacity) => state.parameters.opacity *= opacity,
-            Self::Sampling(method) => state.parameters.sample_method = *method,
-            Self::TextureBounds {
+impl Modifier {
+    pub fn apply_spatial(&self, state: &mut SpatialState) -> bool {
+        match &self.operation {
+            Operation::Transform(transform) => state.transform = transform.matrix * state.transform,
+            // Masked opacity uses the two spatial branches. Ordinary opacity
+            // must be resolved here, before any following alpha-dependent filter.
+            Operation::Opacity(opacity) if self.alpha_mask.is_some() => {
+                state.parameters.opacity *= opacity
+            }
+            Operation::Sampling(method) => state.parameters.sample_method = *method,
+            Operation::TextureBounds {
                 edges,
                 address_mode,
             } => {
@@ -139,7 +162,7 @@ impl Operation {
                 }
                 state.parameters.address_mode = *address_mode;
             }
-            Self::CropPercentage(crop) => {
+            Operation::CropPercentage(crop) => {
                 (state.modifier_crop, state.modifier_crop_pixels) =
                     shrimply_render_core::math::compose_fractional_crop(
                         state.modifier_crop,
@@ -147,16 +170,72 @@ impl Operation {
                         *crop,
                     );
             }
-            Self::CropPixels(crop) => {
+            Operation::CropPixels(crop) => {
                 for (current, added) in state.modifier_crop_pixels.iter_mut().zip(crop) {
                     *current += added.max(0.0);
                 }
             }
-            Self::RasterBoundary => {}
+            Operation::RasterBoundary => {}
             _ => return false,
         }
         true
     }
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum CaptureBranch {
+    #[default]
+    Normal,
+    Item,
+    Host,
+}
+
+pub fn capture_branch(target: &ItemAddress, address: &ItemAddress) -> CaptureBranch {
+    if target == address {
+        CaptureBranch::Item
+    } else if target.sequence_path().starts_with(address.sequence_path())
+        && target.sequence_path().get(address.sequence_path().len()) == Some(&address.item_id())
+    {
+        CaptureBranch::Host
+    } else {
+        CaptureBranch::Normal
+    }
+}
+
+/// Modifier inputs include the source transform and preceding modifiers, but
+/// exclude clip compositing and transitions. Ancestor hosts only carry timing.
+pub fn capture_item(mut item: Cow<'_, VideoItem>, branch: CaptureBranch) -> Cow<'_, VideoItem> {
+    if branch == CaptureBranch::Normal {
+        return item;
+    }
+    use shrimply_property_model::timeline_value::TimelineBase;
+    let value = item.to_mut();
+    value.compositing.opacity.base = TimelineBase::Const(1.0);
+    value.compositing.opacity.expression = None;
+    value.compositing.blend_mode.base = TimelineBase::Const(Default::default());
+    value.compositing.blend_mode.expression = None;
+    value.compositing.alpha_mask = None;
+    value.motion_blur.enabled = false;
+    value.transitions = Default::default();
+    if branch == CaptureBranch::Host {
+        value.modifiers.clear();
+        value.alpha_mask_video = None;
+    }
+    item
+}
+
+pub fn capture_before(
+    item: Cow<'_, VideoItem>,
+    before: uuid::Uuid,
+) -> Result<Cow<'_, VideoItem>, String> {
+    let mut item = capture_item(item, CaptureBranch::Item);
+    let index = item
+        .modifiers
+        .iter()
+        .position(|m| m.id == before)
+        .ok_or("Temporal modifier no longer exists")?;
+    item.to_mut().modifiers.truncate(index);
+    Ok(item)
 }
 
 pub struct ExternalMask {
@@ -167,8 +246,23 @@ pub struct ExternalMask {
 
 #[derive(Clone, Debug, Eq, PartialEq, Hash)]
 pub struct ExternalDependency {
+    /// For a temporal input, stop immediately before this modifier.
+    pub before: Option<uuid::Uuid>,
     pub address: ItemAddress,
     pub scope_positions: Vec<Time>,
+}
+
+/// Bound the number of retained RGBA frames before dispatching any more
+/// decoders or recursively recording a nested modifier stack.
+pub fn check_input_budget([width, height]: [u32; 2], count: usize) -> Result<(), String> {
+    let budget = ika::gpu::wgpu_util::gpu_cache_budget();
+    let bytes = (u64::from(width) * u64::from(height)).saturating_mul(4);
+    if count > budget.buffer_pool_count
+        || bytes.saturating_mul(count as u64) > budget.buffer_pool_bytes
+    {
+        return Err("Modifier inputs exceed the GPU buffer budget. Reduce Frames or Copies, or cache an earlier modifier.".into());
+    }
+    Ok(())
 }
 
 impl ExternalDependency {
@@ -185,16 +279,7 @@ pub struct Modifier {
     pub alpha_mask: Option<crate::alpha_mask::ResolvedShapeAlphaMask>,
 }
 
-pub struct ModifierRequest<'a> {
-    pub project: &'a Project,
-    pub address: &'a ItemAddress,
-    pub item: &'a VideoItem,
-    pub position: Time,
-    pub scope_positions: &'a [Time],
-    pub modifier_index: usize,
-    pub require_complete_assets: bool,
-}
-
+#[derive(Clone, Copy)]
 pub struct ChainRequest<'a> {
     pub project: &'a Project,
     pub address: &'a ItemAddress,
@@ -204,91 +289,60 @@ pub struct ChainRequest<'a> {
     pub require_complete_assets: bool,
 }
 
-/// Rasterization can override the sampling method for the entire source.
-pub fn source_sampling(
-    item: &VideoItem,
-    evaluation: &VisualEvaluation,
-    expressions: &mut TransformExpressionCache,
-) -> VideoSampleMethod {
-    let method = item.modifiers.iter().find_map(|modifier| {
-        if modifier.enabled
-            && let ModifierEffect::Rasterize(effect) = &modifier.effect
-        {
-            Some(&effect.sample_method)
-        } else {
-            None
-        }
-    });
-    shrimply_project_evaluation::resolve(
-        method.unwrap_or(&item.sample_method),
-        evaluation,
-        expressions,
-    )
-}
-
-pub struct ModifierPlan {
-    pub source: Vec<usize>,
-    pub raster: Vec<usize>,
-}
-
-pub fn plan(item: &VideoItem) -> Result<ModifierPlan, String> {
-    item.modifier_output_state()?;
-    let (mut source, mut raster) = (Vec::new(), Vec::new());
-    for (index, modifier) in item.modifiers.iter().enumerate() {
-        if modifier.enabled {
-            match &modifier.effect {
-                ModifierEffect::Raster(_) => raster.push(index),
-                _ => source.push(index),
-            }
-        }
-    }
-    Ok(ModifierPlan { source, raster })
-}
-
 pub fn after_source(
     r: ChainRequest<'_>,
     evaluation: &VisualEvaluation,
     expressions: &mut TransformExpressionCache,
     content_accurate: bool,
 ) -> Result<Vec<Modifier>, String> {
-    let mut resolved = Vec::new();
-    for modifier_index in plan(r.item)?.raster {
-        let req = ModifierRequest {
-            project: r.project,
-            address: r.address,
-            item: r.item,
-            position: r.position,
-            scope_positions: r.scope_positions,
-            modifier_index,
-            require_complete_assets: r.require_complete_assets,
-        };
-        if let Some(m) = modifier(req, evaluation, expressions, content_accurate)? {
+    resolve_stack(
+        r,
+        &crate::modifiers::plan(r.item)?.pixels,
+        evaluation,
+        expressions,
+        content_accurate,
+    )
+}
+
+pub fn resolve_stack(
+    request: ChainRequest<'_>,
+    indices: &[usize],
+    evaluation: &VisualEvaluation,
+    expressions: &mut TransformExpressionCache,
+    content_accurate: bool,
+) -> Result<Vec<Modifier>, String> {
+    let mut resolved = Vec::with_capacity(indices.len());
+    for &index in indices {
+        if let Some(m) = modifier(request, index, evaluation, expressions, content_accurate)? {
             resolved.push(m);
         }
     }
     Ok(resolved)
 }
 
-pub fn external_dependencies(request: ChainRequest<'_>) -> Result<Vec<ExternalDependency>, String> {
+pub fn external_dependencies(
+    request: ChainRequest<'_>,
+    evaluation: &VisualEvaluation,
+    expressions: &mut TransformExpressionCache,
+) -> Result<Vec<ExternalDependency>, String> {
     let mut dependencies = Vec::new();
-    for index in plan(request.item)?.raster {
-        if let ModifierEffect::Raster(effect) = &request.item.modifiers[index].effect
-            && let RasterModifierEffect::Mask(mask) = &**effect
-            && let Some(source) = external_mask_source(
-                request.project,
-                request.address,
-                request.scope_positions,
-                mask.item_id,
-            )
-            && !dependencies.contains(&source)
+    let mut e = Eval::new(evaluation, expressions);
+    for index in crate::modifiers::plan(request.item)?.pixels {
+        let modifier = &request.item.modifiers[index];
+        if let ModifierEffect::Raster(effect) = &modifier.effect
+            && let Some(op) = request.inputs(modifier.id, effect, &mut e)?
         {
-            dependencies.push(source);
+            for source in op.dependencies() {
+                if !dependencies.contains(source) {
+                    dependencies.push(source.clone());
+                }
+            }
         }
     }
     Ok(dependencies)
 }
 
-fn external_mask_source(
+fn external_clip_source(
     project: &Project,
     address: &ItemAddress,
     scope_positions: &[Time],
@@ -302,6 +356,7 @@ fn external_mask_source(
             .into_iter()
             .find(|active| active.item.id == item_id)?;
     Some(ExternalDependency {
+        before: None,
         address: ItemAddress::Video {
             sequence_path: address.sequence_path().to_vec(),
             track_id: active.track_id,
@@ -311,8 +366,9 @@ fn external_mask_source(
     })
 }
 
-pub fn modifier(
-    request: ModifierRequest<'_>,
+fn modifier(
+    request: ChainRequest<'_>,
+    modifier_index: usize,
     evaluation: &VisualEvaluation,
     expressions: &mut TransformExpressionCache,
     content_accurate: bool,
@@ -320,28 +376,59 @@ pub fn modifier(
     let modifier = request
         .item
         .modifiers
-        .get(request.modifier_index)
+        .get(modifier_index)
         .ok_or("visual modifier no longer exists")?;
-    let effect = match &modifier.effect {
-        ModifierEffect::Raster(effect) => effect,
-        ModifierEffect::Rasterize(_) => {
-            return Ok(Some(Modifier {
-                operation: Operation::RasterBoundary,
-                alpha_mask: None,
-            }));
-        }
-        _ => return Ok(None),
-    };
     let alpha_mask = modifier
         .alpha_mask
         .as_ref()
         .filter(|mask| mask.enabled)
         .map(|mask| crate::alpha_mask::resolve(mask, evaluation, expressions));
     let mut e = Eval::new(evaluation, expressions);
+    if let Some(effect) = modifier.effect.shared() {
+        use crate::modifiers::Resolved;
+        let operation = match e.shared(effect) {
+            Resolved::Transform(t) => Operation::Transform(t),
+            Resolved::Opacity(a) => Operation::Opacity(a),
+        };
+        return Ok(Some(Modifier {
+            operation,
+            alpha_mask,
+        }));
+    }
+    let effect = match &modifier.effect {
+        ModifierEffect::Raster(effect) => effect,
+        ModifierEffect::Rasterize(effect) => {
+            let size = crate::modifiers::sample_grid(
+                effect,
+                request.project.canvas_size,
+                evaluation,
+                e.expressions,
+            );
+            let method =
+                crate::generated::sampling(e.resolve(&effect.sample_method), content_accurate);
+            return Ok(Some(Modifier {
+                operation: Operation::Resample([size.width, size.height], method),
+                alpha_mask,
+            }));
+        }
+        _ => return Err("Expected a pixel operation".into()),
+    };
     macro_rules! map_enum {
         ($v:expr, $s:path => $d:path { $($k:ident),+ }) => {
             match $v { $(<$s>::$k => <$d>::$k,)+ }
         };
+    }
+    if let Some(operation) = request.inputs(modifier.id, effect, &mut e)? {
+        if matches!(&operation, Operation::Sampled(samples) if samples.is_empty()) {
+            return Ok(Some(Modifier {
+                operation: Operation::RasterBoundary,
+                alpha_mask: None,
+            }));
+        }
+        return Ok(Some(Modifier {
+            operation,
+            alpha_mask,
+        }));
     }
     let operation = match &**effect {
         RasterModifierEffect::Sam2(_) => crate::masks::sam2(
@@ -350,7 +437,7 @@ pub fn modifier(
             request.item,
             request.position,
             modifier.id,
-            request.modifier_index,
+            modifier_index,
             request.require_complete_assets,
         )?
         .map(Operation::Sam2Mask),
@@ -359,37 +446,36 @@ pub fn modifier(
             request.address,
             request.item,
             modifier.id,
-            request.modifier_index,
+            modifier_index,
             request.position,
             request.require_complete_assets,
         )?
         .map(Operation::TransparentFillMask),
-        RasterModifierEffect::Mask(mask) => Some(Operation::Mask(ExternalMask {
-            source: external_mask_source(
-                request.project,
-                request.address,
-                request.scope_positions,
-                mask.item_id,
-            ),
-            luminance: e.resolve(&mask.mode)
-                == shrimply_visual_modifiers::mask::MaskMode::Luminance,
-            invert: mask.invert,
-        })),
         RasterModifierEffect::Cache(_) => Some(Operation::RasterBoundary),
         RasterModifierEffect::CornerPin(m) => Some(Operation::Pixel(crate::modifiers::corner_pin(
             m,
             e.evaluation,
             e.expressions,
         )?)),
-        RasterModifierEffect::Transform(m) => Some(Operation::Transform(
-            shrimply_project_evaluation::resolve_transform(
-                &m.transform,
-                e.evaluation,
-                e.expressions,
-            )
-            .composed(),
-        )),
-        RasterModifierEffect::Opacity(m) => Some(Operation::Opacity(e.s01(&m.opacity))),
+        RasterModifierEffect::CameraShake(m) => {
+            let size = request.project.canvas_size;
+            let phase = f64::from(e.phase(&m.speed));
+            let seed = e.u(&m.seed, 0.0, u32::MAX as f32);
+            let noise = |stream| panko_core::motion_noise::shake_sample(seed, phase, stream) as f32;
+            let strength = e.s01(&m.strength);
+            let amplitude = e.resolve(&m.amplitude).abs() * strength;
+            let rotation = e.sc(&m.rotation, 0.0, 45.0).to_radians() * strength;
+            Some(Operation::Transform(panko_media::camera_shake(
+                panko::Vec2::new(size.width as f32, size.height as f32),
+                amplitude,
+                rotation,
+                [noise(0), noise(1), noise(2)],
+                m.auto_zoom,
+            )))
+        }
+        RasterModifierEffect::Transform(_) | RasterModifierEffect::Opacity(_) => {
+            unreachable!("shared operation")
+        }
         RasterModifierEffect::Sampling(m) => Some(Operation::Sampling(crate::generated::sampling(
             e.resolve(&m.method),
             content_accurate,
@@ -465,6 +551,33 @@ pub fn modifier(
                 intensity: e.s01(&m.intensity),
             }))
         }
+        RasterModifierEffect::ColorCurves(m) => {
+            use shrimply_visual_modifiers::color_curves::{CurveChannel, IDENTITY};
+            let mix = e.s01(&m.mix);
+            let mut channels = 0;
+            let mut samples = Vec::new();
+            for &(channel, _) in CurveChannel::CHOICES {
+                let cyclic = channel.cyclic();
+                let mut values = [0.0; 6];
+                let points = m.points(channel);
+                let values = &mut values[..points.len()];
+                for (value, point) in values.iter_mut().zip(points) {
+                    *value = e.sc(point, if cyclic { -1.0 } else { 0.0 }, 1.0);
+                }
+                let identity: &[f32] = if cyclic { &[0.0; 6] } else { &IDENTITY };
+                if values != identity {
+                    channels |= 1 << (channel as u32);
+                    samples.extend(panko_media::color_curve(values, cyclic)?);
+                }
+            }
+            Some(Operation::ColorCurves(
+                shrimply_render_core::effects::ColorCurves {
+                    mix,
+                    channels,
+                    samples: samples.into(),
+                },
+            ))
+        }
         RasterModifierEffect::ColorGrading(m) => {
             let lift = m.lift.each_ref().map(|v| e.sc(v, -1.0, 1.0));
             let gamma = m.gamma.each_ref().map(|v| e.sc(v, 0.1, 4.0));
@@ -498,8 +611,10 @@ pub fn modifier(
                 },
             ))
         }
-        _ => crate::modifiers::pixel_effect(effect, e.evaluation, e.expressions)
-            .map(Operation::Pixel),
+        _ => Some(Operation::Pixel(
+            crate::modifiers::pixel_effect(effect, e.evaluation, e.expressions)
+                .ok_or("Unsupported raster modifier")?,
+        )),
     };
     Ok(operation.map(|operation| Modifier {
         operation,
@@ -599,7 +714,7 @@ pub fn scaled(mut effect: PixelEffect, scale: panko::Vec2) -> PixelEffect {
             p.amplitude *= factor;
             p.wavelength *= factor;
         }
-        DisplacementMap { amount, scale, .. } => {
+        TurbulentDisplacement { amount, scale, .. } | DisplacementMap { amount, scale, .. } => {
             *amount *= factor;
             *scale *= factor;
         }
@@ -613,6 +728,8 @@ pub fn scaled(mut effect: PixelEffect, scale: panko::Vec2) -> PixelEffect {
             p.size *= factor;
             p.channel_offset *= factor;
         }
+        Diffraction { radius, .. } | ApertureBlur { radius, .. } => *radius *= factor,
+        LightSweep { width, .. } => *width *= factor,
         FilmGrain { size, .. } => *size *= factor,
         _ => {}
     }
@@ -625,4 +742,149 @@ pub fn affine_matrix(transform: panko::Affine2) -> panko::Mat3 {
         transform.matrix2.y_axis.extend(0.),
         transform.translation.extend(1.),
     )
+}
+
+pub fn resample_passes(
+    size: [u32; 2],
+    grid: [u32; 2],
+    method: VideoSampleMethod,
+) -> [Nv12LayerParams; 2] {
+    let pass = |input: [u32; 2], output: [u32; 2], sampling| {
+        let mut params = rgba_params(
+            input[0],
+            input[1],
+            output[0],
+            crate::modifiers::math::sample_transform(input, output),
+            1.,
+            LayerBlendMode::Normal,
+            sampling,
+        );
+        params.address_mode = TextureAddressMode::ClampToEdge;
+        params
+    };
+    [
+        pass(size, grid, VideoSampleMethod::Bilinear),
+        pass(grid, size, method),
+    ]
+}
+
+pub fn resample_filter(
+    size: [u32; 2],
+    grid: [u32; 2],
+    method: VideoSampleMethod,
+) -> ika::compositing::compute::Filter {
+    use ika::compositing::compute::Input;
+    let [down, up] = resample_passes(size, grid, method);
+    let mut filter = filters::spatial(grid, size, down);
+    filter.size = size;
+    filter.scratch_words =
+        (grid[0] as usize * grid[1] as usize).div_ceil(size[0] as usize * size[1] as usize);
+    let mut restore = filters::spatial(size, grid, up);
+    for (steps, slot) in [
+        (&mut filter.passes, Input::Target),
+        (&mut restore.passes, Input::Source),
+    ] {
+        for input in steps.iter_mut().flat_map(|p| &mut p.inputs) {
+            if *input == slot {
+                *input = Input::Scratch;
+            }
+        }
+    }
+    filter.passes.extend(restore.passes);
+    filter
+}
+
+fn pixel(effect: PixelEffect) -> Option<ika::compositing::PixelEffect> {
+    use ika::compositing::PixelEffect;
+    use shrimply_render_core::effects::PixelEffect as Effect;
+    Some(match effect {
+        Effect::TransitionPixelate(block) => PixelEffect::Mosaic([block; 2]),
+        Effect::TransitionMask(mask) => PixelEffect::Transition(mask),
+        Effect::PixelateMosaic {
+            block_width,
+            block_height,
+        } => PixelEffect::Mosaic([block_width, block_height]),
+        Effect::Mirror {
+            horizontal,
+            vertical,
+        } => PixelEffect::Mirror {
+            horizontal: horizontal != 0,
+            vertical: vertical != 0,
+        },
+        Effect::LumaKey {
+            threshold,
+            softness,
+            invert,
+        } => PixelEffect::LumaKey {
+            threshold,
+            softness,
+            invert,
+        },
+        Effect::ChromaKey(key) => PixelEffect::ChromaKey {
+            key: key.key,
+            similarity: key.similarity,
+            softness: key.softness,
+            spill: key.spill,
+        },
+        Effect::Vignette {
+            amount,
+            midpoint,
+            softness,
+        } => PixelEffect::Vignette {
+            amount,
+            midpoint,
+            softness,
+        },
+        Effect::ColorCorrection(params) => PixelEffect::ColorCorrection(params),
+        Effect::Invert(amount) => PixelEffect::Invert { amount },
+        Effect::Posterize(levels) => PixelEffect::Posterize {
+            levels: levels.round() as u32,
+        },
+        Effect::ChannelMixer(matrix) => {
+            let matrix = matrix.transpose();
+            PixelEffect::ChannelMixer {
+                red: matrix.x_axis.to_array(),
+                green: matrix.y_axis.to_array(),
+                blue: matrix.z_axis.to_array(),
+            }
+        }
+        Effect::ColorizeDuotone(colors) => PixelEffect::Duotone {
+            shadow: colors.shadow,
+            highlight: colors.highlight,
+        },
+        Effect::Threshold(params) => PixelEffect::Threshold {
+            low: params.low,
+            high: params.high,
+            amount: params.threshold,
+        },
+        _ => return None,
+    })
+}
+
+/// Enter a filter around a drawing. Restoring applies it to the resolved group,
+/// so overlapping glyphs and paths share one filter input.
+pub fn save_pixel_filter(
+    canvas: &ika::gpu::canvas::Canvas,
+    effect: PixelEffect,
+    bounds: ika::draw::Rect,
+) -> bool {
+    use ika::{compositing::PixelEffect, gpu::scene::LayerEffect};
+    if effect.is_identity() {
+        return false;
+    }
+    let effect = scaled(effect, canvas.pixel_scale());
+    match pixel(effect) {
+        Some(
+            p @ (PixelEffect::Transition(_)
+            | PixelEffect::Mosaic(_)
+            | PixelEffect::Mirror { .. }
+            | PixelEffect::Vignette { .. }),
+        ) => canvas.save_layer_in(bounds, LayerEffect::Pixel(p)),
+        Some(p) => canvas.save_layer_with(1., LayerEffect::Pixel(p)),
+        None => canvas.save_layer_with(
+            1.,
+            LayerEffect::Compute(filters::pixels(effect, canvas.size()).into()),
+        ),
+    }
+    true
 }

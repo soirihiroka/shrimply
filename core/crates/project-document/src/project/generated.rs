@@ -32,7 +32,11 @@ pub enum VisualSource {
     #[serde(rename = "sanim", alias = "ebi")]
     Ebi(Box<EbiItem>),
     Blender(Box<BlenderItem>),
-    MotionCanvas(Box<MotionCanvasItem>),
+    #[serde(alias = "motion_canvas")]
+    WebAnimation(Box<WebAnimationItem>),
+    Browser {
+        url: BrowserUrl,
+    },
     #[serde(alias = "psd")]
     LayeredImage(Box<LayeredImageItem>),
     Text(Box<TextItem>),
@@ -143,9 +147,36 @@ impl BlenderPreviewDownsample {
 
 default_struct! {
     #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-    pub struct MotionCanvasItem {
+    pub struct WebAnimationItem {
+        pub url: Option<BrowserUrl>,
         pub scene: String,
         pub preview_downsample: BlenderPreviewDownsample = BlenderPreviewDownsample::X2,
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(try_from = "String")]
+pub struct BrowserUrl(Box<str>);
+
+impl TryFrom<String> for BrowserUrl {
+    type Error = &'static str;
+
+    fn try_from(value: String) -> Result<Self, Self::Error> {
+        let url = url::Url::parse(value.trim()).map_err(|_| "Enter a valid webpage URL")?;
+        if !matches!(url.scheme(), "http" | "https")
+            || !url.has_host()
+            || !url.username().is_empty()
+            || url.password().is_some()
+        {
+            return Err("Use an HTTP or HTTPS URL without embedded credentials");
+        }
+        Ok(Self(url.as_str().into()))
+    }
+}
+
+impl BrowserUrl {
+    pub fn as_str(&self) -> &str {
+        &self.0
     }
 }
 
@@ -234,6 +265,8 @@ timeline_struct! {
         tl text: String = "Text".to_string(),
         #[serde(skip_serializing_if = "Vec::is_empty")]
         plain font_families: Vec<FontFamily> = Vec::new(),
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        plain inline_styles: Vec<shrimply_property_model::InlineStyle> = Vec::new(),
         #[serde(deserialize_with = "deserialize_timeline_value")]
         tl font_style: TextFontStyle = TextFontStyle::Normal,
         plain font_variations: Vec<FontVariation> = Vec::new(),
@@ -438,6 +471,12 @@ impl VisualItem {
         }
     }
 
+    /// The editable transform and reset values must have independent property IDs.
+    pub fn set_initial_transform(&mut self, transform: ResolvedTransform) {
+        self.transform = Transform::from_resolved(transform);
+        self.default_transform = Some(Transform::from_resolved(transform));
+    }
+
     fn centered_transform(canvas_size: CanvasSize, anchor: panko::Vec2) -> Transform {
         Transform::from_resolved(ResolvedTransform {
             position: panko::Vec2::new(
@@ -463,6 +502,29 @@ impl VisualItem {
             end,
             VisualSource::Paint(Box::new(PaintItem::new(canvas_size))),
         )
+    }
+
+    pub fn web_item(
+        canvas_size: CanvasSize,
+        start: Time,
+        end: Time,
+        url: BrowserUrl,
+        live: bool,
+    ) -> Self {
+        let content = if live {
+            VisualSource::Browser { url }
+        } else {
+            VisualSource::WebAnimation(Box::new(WebAnimationItem {
+                url: Some(url),
+                ..Default::default()
+            }))
+        };
+        Self::canvas_item(canvas_size, start, end, content)
+    }
+
+    pub fn uses_live_input(&self) -> bool {
+        matches!(self.content, VisualSource::Browser { .. })
+            || (self.is_live() && !self.has_recorded_live_media())
     }
 
     pub fn background_item(canvas_size: CanvasSize, start: Time, end: Time) -> Self {
@@ -523,7 +585,6 @@ impl VisualItem {
                 | VisualSource::Asciinema(_)
                 | VisualSource::Pdf(_)
                 | VisualSource::Blender(_)
-                | VisualSource::MotionCanvas(_)
                 | VisualSource::LayeredImage(_)
                 | VisualSource::Obj(_)
                 | VisualSource::Gaussian(_)
@@ -571,6 +632,7 @@ impl VisualItem {
                 | VisualSource::Shape(_)
                 | VisualSource::Paint(_)
                 | VisualSource::Background(_)
+                | VisualSource::Browser { .. }
         )
     }
 

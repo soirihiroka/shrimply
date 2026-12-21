@@ -2,6 +2,58 @@
 use crate::{Font, validate_family};
 use std::sync::Arc;
 
+/// Inline emphasis, indexed by UTF-8 byte offsets in the plain text.
+#[derive(Clone, Debug, Eq, PartialEq, Hash, serde::Serialize, serde::Deserialize)]
+pub struct InlineStyle {
+    pub range: std::ops::Range<usize>,
+    pub bold: bool,
+    pub italic: bool,
+    pub underline: bool,
+}
+
+impl InlineStyle {
+    /// Recover a single edit from an inspector field that supplies only the final string.
+    pub fn rebase(styles: &mut Vec<Self>, before: &str, after: &str) {
+        let prefix = before
+            .bytes()
+            .zip(after.bytes())
+            .take_while(|(a, b)| a == b)
+            .count();
+        let start = before.floor_char_boundary(prefix);
+        let suffix = before[start..]
+            .bytes()
+            .rev()
+            .zip(after[start..].bytes().rev())
+            .take_while(|(a, b)| a == b)
+            .count();
+        let end = before.ceil_char_boundary(before.len() - suffix);
+        let new_len = after.len() - (before.len() - end) - start;
+        Self::replace_range(styles, start..end, new_len);
+    }
+
+    /// Preserve unaffected ranges and inherit emphasis when replacing a styled word.
+    pub fn replace_range(styles: &mut Vec<Self>, old: std::ops::Range<usize>, new_len: usize) {
+        let end = old.start + new_len;
+        styles.retain_mut(|style| {
+            let range = &mut style.range;
+            if range.end <= old.start {
+                return true;
+            }
+            if range.start >= old.end {
+                range.start = end.saturating_add(range.start - old.end);
+            } else if range.start > old.start {
+                range.start = end;
+            }
+            range.end = if range.end >= old.end {
+                end.saturating_add(range.end - old.end)
+            } else {
+                old.start
+            };
+            range.start < range.end
+        });
+    }
+}
+
 /// Ordered family preferences. The shaper uses the first face covering each glyph.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[must_use]

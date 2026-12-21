@@ -51,18 +51,24 @@ commands! {
     ("check_project_ebi", "ebi check-file", ProjectFileRequest, true, "Check a project-owned Ebi file and its dependencies"),
     ("insert_project_ebi", "ebi insert", InsertProjectEbiRequest, false, "Insert a project-owned Ebi file as a timeline clip"),
     ("replace_project_ebi", "ebi replace-source", ReplaceProjectEbiRequest, false, "Set an existing clip's source to a project-owned Ebi file"),
-    ("list_project_versions", "project history list", ListVersionsRequest, true, "List published versions of a shared project"),
-    ("show_project_version", "project history show", ShowVersionRequest, true, "Read the complete shared project at a revision"),
-    ("diff_project_versions", "project history diff", DiffVersionsRequest, true, "Compare two versions of a shared project"),
-    ("name_project_version", "project history name", NameVersionRequest, false, "Name a published version of a shared project"),
-    ("restore_project_version", "project history restore", RestoreVersionRequest, false, "Restore a shared project revision as a new version"),
+    ("list_project_versions", "project history list", ListVersionsRequest, true, "List published versions of a project"),
+    ("show_project_version", "project history show", ShowVersionRequest, true, "Read the complete project at a revision"),
+    ("diff_project_versions", "project history diff", DiffVersionsRequest, true, "Compare two versions of a project"),
+    ("list_project_branches", "project history branches", EmptyRequest, true, "List project branches, their fork points and explicit project targets"),
+    ("checkout_project_version", "project history checkout", ShowVersionRequest, true, "Return an editable project target pinned to this revision, branching on its first edit"),
+    ("rename_project_branch", "project history rename-branch", RenameBranchRequest, false, "Rename a branch"),
+    ("default_project_branch", "project history make-default", HistoryBranchRequest, false, "Set the default branch for future project opens"),
+    ("untag_project_version", "project history remove-checkpoint", ShowVersionRequest, false, "Remove a checkpoint and recombine its history group"),
+    ("tag_project_version", "project history checkpoint", NameVersionRequest, false, "Create or edit a checkpoint at any revision with a title and optional description"),
+    ("name_project_version", "project history name", NameVersionRequest, false, "Name a published version of a project"),
+    ("restore_project_version", "project history restore", RestoreVersionRequest, false, "Restore a project revision as a new version"),
     ("project_serve", "project serve", EmptyRequest, false, "Own a project in a foreground headless session until project close"),
-    ("render_project", "render", RenderProjectRequest, false, "Render a .shrimp project to video or GIF without opening an editor"),
-    ("create_project", "project create", CreateProjectRequest, false, "Create a native .shrimp project without overwriting an existing file"),
+    ("render_project", "render", RenderProjectRequest, false, "Render a local or shared project to video or GIF without opening an editor"),
+    ("create_project", "project create", CreateProjectRequest, false, "Create a native .shrimplydb project without overwriting an existing file"),
     ("project_login", "project login", ProjectLoginRequest, false, "Sign in to a project server with a username and password"),
     ("list_projects", "project list", ListProjectsRequest, true, "List and find recent local and shared remote projects by name using the launcher catalog"),
     ("list_sessions", "project sessions list", EmptyRequest, true, "List active editing sessions on this machine, including sessions for shared remote projects"),
-    ("connect_project", "project open", ConnectProjectRequest, false, "Connect to the local project session, starting the editing service if needed"),
+    ("connect_project", "project open", ConnectProjectRequest, false, "Open a database or shared project, or import a .shrimp snapshot into a fresh local database"),
     ("get_editor_state", "editor get", EmptyRequest, true, "Return project, playhead, selection, active scope, and track state from the editing service"),
     ("get_version", "version", EmptyRequest, true, "Return this CLI's version and full Git commit hash; optionally query --project's active owner. editor_error reports connection errors"),
     ("list_scopes", "scopes list", EmptyRequest, true, "List root and concrete folded-sequence presentation scopes with tracks"),
@@ -74,7 +80,7 @@ commands! {
     ("get_manim_clip", "manim get", GetManimClipRequest, true, "Inspect a Manim clip's discovered scenes, reflected parameter controls and values, and current render error"),
     ("get_track", "tracks get", GetTrackRequest, true, "Return one fully addressed track and up to 500 of its clips in projected timeline order"),
     ("query_expressions", "expressions list", QueryExpressionsRequest, true, "Query expression IDs, property paths, enabled state, and source across clip metadata from the editing service"),
-    ("seek_playhead", "player seek", SeekPlayheadRequest, false, "Seek the visible editor playhead to a project frame"),
+    ("seek_playhead", "player seek", SeekPlayheadRequest, false, "Seek the attached editor or headless playhead to a project frame. Use --editor-id from player performance when multiple editors are attached"),
     ("view_frame", "frames render", ViewFrameRequest, false, "Render a project frame with Shrimply's native compositor and return it as a PNG without changing the playhead"),
     ("analyze_transparent_fill", "transparent-fill analyze", AnalyzeTransparentFillRequest, false, "Analyze a Transparent Fill modifier and wait until all frame masks are cached"),
     ("create_track", "tracks create", CreateTrackRequest, false, "Create one caption, video, or audio track as an explicit undoable edit"),
@@ -105,6 +111,7 @@ commands! {
     ("run_edit_script", "edit apply", RunEditScriptRequest, false, "Run an ordered typed edit program atomically as one editing edit script history action"),
     ("project_get", "project get", EmptyRequest, true, "Get project name, canvas, frame rate, duration, and content revision"),
     ("set_project_settings", "project set", ProjectSettingsRequest, false, "Update project name, canvas size, or an empty timeline frame rate"),
+    ("export_snapshot", "project export", ExportSnapshotRequest, false, "Export the active revision to a compatible .shrimp snapshot without history"),
     ("project_save", "project save", EmptyRequest, false, "Persist the current project"),
     ("project_close", "project close", EmptyRequest, false, "Save and stop a managed headless owner, waiting until it releases the project. Already closed succeeds; GUI owners must be closed through their window"),
     ("history_undo", "history undo", EmptyRequest, false, "Undo one project edit and save"),
@@ -119,10 +126,20 @@ commands! {
     ("player_benchmark", "player benchmark", PlayerBenchmarkRequest, true, "Measure playback performance and GPU frame completion on a saved project"),
 }
 
+impl Command {
+    pub fn legacy_path(&self) -> Option<&'static str> {
+        match self.name {
+            "tag_project_version" => Some("project history tag"),
+            "untag_project_version" => Some("project history untag"),
+            _ => None,
+        }
+    }
+}
+
 pub fn get(name: &str) -> Result<&'static Command, String> {
     COMMANDS
         .iter()
-        .find(|c| c.name == name || c.path == name)
+        .find(|c| c.name == name || c.path == name || c.legacy_path() == Some(name))
         .ok_or_else(|| {
             format!("unknown command {name:?}; use shrimply cli search to find an operation")
         })

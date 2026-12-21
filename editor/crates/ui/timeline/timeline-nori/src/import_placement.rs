@@ -1,9 +1,6 @@
 use super::import::*;
 use super::items::{self, ItemKey, TrackKind};
-use crate::project::{
-    AudioItem, AudioTrack, Project, ResolvedTransform, Time, Transform, VideoItem, VideoTrack,
-};
-use shrimply_property_model::timeline_value::TimelineValue;
+use crate::project::{AudioTrack, Project, Time, VideoTrack};
 
 #[derive(Clone)]
 pub struct ImportPreview {
@@ -15,16 +12,6 @@ pub struct ImportPreview {
     pub audio_base: usize,
     pub virtual_tracks: Vec<(TrackKind, usize)>,
     pub collision_mode: items::DragCollisionMode,
-}
-
-pub(crate) fn import_range(project: &Project, start: Time, duration: Time) -> (Time, Time) {
-    let step = project.frame_step();
-    let start = start.max(Time::ZERO).snapped(step);
-    let end = start
-        .saturating_add(duration)
-        .snapped(step)
-        .max(start.saturating_add(step));
-    (start, end)
 }
 
 pub fn preview(
@@ -149,47 +136,14 @@ pub fn apply(project: &mut Project, info: &MediaInfo, preview: &ImportPreview) -
     prepare_tracks(project, preview);
     let mut selection = Vec::with_capacity(preview.video_streams + preview.audio_streams);
     let group_id = Some(items::next_group_id(project));
-    let repeat_strategy = repeat_strategy_for_import(info);
     for stream_index in 0..preview.video_streams {
         let track_index = preview.video_base + stream_index;
-        let source_size = info
-            .video_sizes
-            .get(stream_index)
-            .copied()
-            .filter(|s| s.x > 0 && s.y > 0);
-        let transform = if matches!(
-            info.visual_kind,
-            Some(VisualMediaKind::Obj | VisualMediaKind::Gaussian)
-        ) {
-            Transform::from_resolved(ResolvedTransform::IDENTITY)
-        } else {
-            source_size
-                .map(|s| Transform::natural_size(project.canvas_size, s.x, s.y))
-                .unwrap_or_else(|| Transform::fill(project.canvas_size))
-        };
-        let source_size = source_size.unwrap_or_default();
-        let sample_method = if matches!(info.visual_kind, Some(VisualMediaKind::LayeredImage)) {
-            TimelineValue::new_const(shrimply_property_model::VideoSampleMethod::Nearest)
-        } else {
-            Default::default()
-        };
-        let item = VideoItem {
-            start: preview.start,
-            end: preview.end,
-            source_duration: info.duration,
-            repeat_strategy,
-            transform: transform.clone(),
-            default_transform: Some(transform),
-            modifiers: modifiers_for_import(info),
-            sample_method,
-            source_width: source_size.x,
-            source_height: source_size.y,
-            content: video_content_for_import(info),
+        let item = info.video_item(
+            project.canvas_size,
+            stream_index,
+            preview.start..preview.end,
             group_id,
-            track_id: stream_index as u32,
-            file: info.source.clone(),
-            ..VideoItem::default()
-        };
+        );
         selection.push(insert_imported(
             &mut project.video_tracks,
             track_index,
@@ -200,14 +154,7 @@ pub fn apply(project: &mut Project, info: &MediaInfo, preview: &ImportPreview) -
 
     for stream_index in 0..preview.audio_streams {
         let track_index = preview.audio_base + stream_index;
-        let item = AudioItem::builder(preview.start, preview.end)
-            .gain_db(0.0)
-            .source_duration(info.duration)
-            .repeat_strategy(repeat_strategy)
-            .group_id(group_id)
-            .track_id(stream_index as u32)
-            .file(info.source.clone())
-            .build();
+        let item = info.audio_item(stream_index, preview.start..preview.end, group_id);
         selection.push(insert_imported(
             &mut project.audio_tracks,
             track_index,

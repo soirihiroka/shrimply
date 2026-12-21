@@ -30,7 +30,7 @@ members = [
     "editor/crates/media/audio/transcription",
     "editor/crates/diagnostics/profiling",
     "editor/crates/media/visual/blender/blender-core",
-    "editor/crates/media/visual/motion-canvas/motion-canvas-core",
+    "editor/crates/media/visual/browser-core",
     "editor/crates/project-evaluation",
     "editor/crates/render/export/export-core",
     "editor/crates/media/visual/manim/manim-bridge",
@@ -90,13 +90,13 @@ members = [
     "vendor/libcodec/shrimply-prores",
     "vendor/libcodec/shrimply-video-codec",
     "vendor/rhubarb-lip-sync",
-    "editor/crates/media/visual/3d/render-3d-core",
+    "editor/crates/ika/crates/ika-3d",
 ]
 default-members = ["editor/crates/binaries/editor-nori"]
 exclude = ["external/winit", "target/winit", "external/wgpu", "target/wgpu", "core", "project-server", "external/vtracer", "editor/crates/ebi", "vendor/libcodec/shrimply-aac", "vendor/ogg", "vendor/nonfree-codec/codec-ipc", "vendor/nonfree-codec/worker"]
 
 [workspace.package]
-version = "0.3.2"
+version = "0.3.3"
 
 [workspace.dependencies]
 shrimply-3dgs-shaders = { path = "editor/crates/media/visual/3d/3dgs/3dgs-shaders" }
@@ -149,7 +149,7 @@ shrimply-audio-engine = { path = "editor/crates/media/audio/audio-engine" }
 shrimply-audio-modifiers = { path = "core/crates/media/audio/audio-modifiers" }
 shrimply-background = { path = "core/crates/media/visual/background" }
 shrimply-blender-core = { path = "editor/crates/media/visual/blender/blender-core" }
-shrimply-motion-canvas-core = { path = "editor/crates/media/visual/motion-canvas/motion-canvas-core" }
+shrimply-browser-core = { path = "editor/crates/media/visual/browser-core" }
 shrimply-components-nori = { path = "editor/crates/ui/components/components-nori" }
 shrimply-compute-client = { path = "core/crates/integrations/compute-client" }
 shrimply-editor-state = { path = "editor/crates/application/editor-state" }
@@ -204,7 +204,7 @@ shrimply-project-evaluation = { path = "editor/crates/project-evaluation" }
 shrimply-project-types = { path = "core/crates/project-types" }
 shrimply-property-model = { path = "core/crates/property-model" }
 shrimply-property-transfer = { path = "editor/crates/property-transfer" }
-shrimply-render-3d-core = { path = "editor/crates/media/visual/3d/render-3d-core" }
+ika-3d = { path = "editor/crates/ika/crates/ika-3d" }
 shrimply-render-core = { path = "editor/crates/render/render-core" }
 ika-video-render = { path = "editor/crates/ika/crates/ika-video-render", default-features = false }
 shrimply-resource-pipeline = { path = "core/crates/resource-pipeline" }

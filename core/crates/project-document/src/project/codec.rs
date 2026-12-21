@@ -1,4 +1,4 @@
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use super::{Project, conversion};
 
@@ -6,16 +6,37 @@ const SHRIMP_MAGIC: &[u8; 8] = b"SHRIMP\0\x01";
 const SHRIMP_VERSION: u32 = 7;
 const HEADER_LEN: usize = SHRIMP_MAGIC.len() + size_of::<u32>();
 
-pub fn is_project_path(path: &Path) -> bool {
-    path.extension()
-        .is_some_and(|extension| extension.eq_ignore_ascii_case("shrimp"))
+pub const DATABASE_EXTENSION: &str = "shrimplydb";
+
+/// A complete database filename takes precedence over a branch suffix.
+pub fn database_address(path: &Path) -> Option<(&Path, Option<&str>)> {
+    if is_database_file(path) {
+        return Some((path, None));
+    }
+    let (file, target) = path.to_str()?.rsplit_once('#')?;
+    if is_snapshot_path(path) || target.contains(std::path::is_separator) {
+        return None;
+    }
+    let file = Path::new(file);
+    is_database_file(file).then_some((file, Some(target)))
 }
 
-pub fn with_project_extension(mut path: PathBuf) -> PathBuf {
-    if !is_project_path(&path) {
-        path.set_extension("shrimp");
-    }
-    path
+pub fn database_path(path: &Path) -> Option<&Path> {
+    database_address(path).map(|(file, _)| file)
+}
+
+pub fn is_database_file(path: &Path) -> bool {
+    path.extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case(DATABASE_EXTENSION))
+}
+
+pub fn is_project_path(path: &Path) -> bool {
+    is_snapshot_path(path) || (!cfg!(target_arch = "wasm32") && database_path(path).is_some())
+}
+
+pub fn is_snapshot_path(path: &Path) -> bool {
+    path.extension()
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("shrimp"))
 }
 
 /// Encode a .shrimp container with asset paths appropriate to its destination.

@@ -136,19 +136,6 @@ impl GeneratedVisual for PreparedPaint {
         ))
     }
 
-    fn record(
-        &self,
-        render_size: CanvasSize,
-        canvas_size: CanvasSize,
-        operations: &[VectorOperation],
-    ) -> Result<ika::gpu::canvas::Canvas, String> {
-        let canvas = generated::ika_canvas(render_size, canvas_size);
-        generated::VectorDrawing::draw_on(self, &canvas, operations)?;
-        Ok(canvas)
-    }
-}
-
-impl generated::VectorDrawing for PreparedPaint {
     fn draw_on(
         &self,
         canvas: &ika::gpu::canvas::Canvas,

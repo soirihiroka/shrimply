@@ -13,6 +13,9 @@ pub use ika_layout as layout;
 #[cfg(feature = "gpu")]
 pub use ika_wgpu as gpu;
 
+#[cfg(feature = "draw")]
+pub mod scene_3d;
+
 #[cfg(feature = "animation")]
 pub use ika_animation as animation;
 #[cfg(feature = "asciinema")]

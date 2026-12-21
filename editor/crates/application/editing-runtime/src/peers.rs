@@ -1,10 +1,13 @@
 use std::{
+    cell::RefCell,
     collections::BTreeMap,
     time::{Duration, Instant},
 };
 
+use panko_core::Time;
 use serde_json::{Value, json};
 use shrimply_editing_api::protocol::{Presence, ScopeRef};
+use tokio::sync::oneshot;
 use uuid::Uuid;
 
 use super::{Project, SharedPlayerState, SharedSelectionState, player_state, selection_state};
@@ -74,25 +77,79 @@ struct Peer {
     observed: Instant,
     presence: Presence,
     performance: Option<Value>,
+    seek: Option<(Uuid, Time, oneshot::Sender<()>)>,
+}
+
+// Commands run serially. Presence has its own queue and can acknowledge the
+// seek while the command waits, without moving other editors' playheads.
+pub(super) async fn seek(
+    peers: &RefCell<Peers>,
+    editor_id: Option<Uuid>,
+    position: Time,
+) -> Result<Option<Uuid>, String> {
+    let (id, applied) = {
+        let mut peers = peers.borrow_mut();
+        peers.expire();
+        let id = match editor_id {
+            Some(id) => id,
+            None if peers.0.len() > 1 => {
+                return Err(
+                    "Several editors are attached. Choose --editor-id from player performance"
+                        .into(),
+                );
+            }
+            None => {
+                let Some(&id) = peers.0.keys().next() else {
+                    return Ok(None);
+                };
+                id
+            }
+        };
+        let editor = peers
+            .0
+            .get_mut(&id)
+            .ok_or("The requested editor is not attached")?;
+        let (send, receive) = oneshot::channel();
+        editor.seek = Some((Uuid::new_v4(), position, send));
+        (id, receive)
+    };
+    tokio::time::timeout(PEER_TTL, applied)
+        .await
+        .map_err(|_| "Editor did not acknowledge the seek")?
+        .map_err(|_| "Editor disconnected during the seek")?;
+    Ok(Some(id))
 }
 
 impl Peers {
-    pub(super) fn update(&mut self, presence: Presence, mut performance: Option<Value>) {
+    pub(super) fn update(
+        &mut self,
+        presence: Presence,
+        performance: Option<Value>,
+        applied_seek: Option<Uuid>,
+    ) -> Option<(Uuid, Time)> {
         let observed = Instant::now();
-        if performance.is_none()
-            && let Some(peer) = self.0.get_mut(&presence.id)
+        let mut next = Peer {
+            observed,
+            presence,
+            performance,
+            seek: None,
+        };
+        let mut seek = None;
+        if let Some(peer) = self.0.get_mut(&next.presence.id)
             && observed.duration_since(peer.observed) < PEER_TTL
         {
-            performance = peer.performance.take();
+            next.performance = next.performance.or_else(|| peer.performance.take());
+            if let Some((id, position, applied)) = peer.seek.take() {
+                if applied_seek == Some(id) {
+                    let _ = applied.send(());
+                } else if !applied.is_closed() {
+                    next.seek = Some((id, position, applied));
+                    seek = Some((id, position));
+                }
+            }
         }
-        self.0.insert(
-            presence.id,
-            Peer {
-                observed,
-                presence,
-                performance,
-            },
-        );
+        self.0.insert(next.presence.id, next);
+        seek
     }
 
     pub(super) fn active(&mut self) -> Vec<Presence> {

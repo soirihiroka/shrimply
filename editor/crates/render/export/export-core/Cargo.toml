@@ -21,6 +21,7 @@ libc.workspace = true
 shrimply-audio-engine = { workspace = true }
 panko-media = { workspace = true }
 shrimply-dependency-queue.workspace = true
+shrimply-preview-render-core.workspace = true
 shrimply-rpc.workspace = true
 tokio.workspace = true
 shrimply-visual-core = { workspace = true }
@@ -35,7 +36,6 @@ ndk = { version = "0.9", default-features = false }
 
 [target.'cfg(not(any(target_os = "android", target_arch = "wasm32")))'.dependencies]
 ika-video-render = { workspace = true, default-features = true }
-shrimply-preview-render-core.workspace = true
 url.workspace = true
 shrimply-preview-render-vulkan.workspace = true
 

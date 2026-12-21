@@ -151,6 +151,15 @@ macro_rules! catalog_mod_parse {
         }
     };
     (@hdr $h:tt $n:ident $m:tt $s:ident @fields [$($f:tt)*] @params [$($p:expr,)*]
+     @rest plain $fn:ident : $ty:ty = $def:expr, $($rest:tt)*) => {
+        catalog_mod_parse! {
+            @hdr $h $n $m $s
+            @fields [$($f)* plain $fn: $ty = $def,]
+            @params [$($p,)*]
+            @rest $($rest)*
+        }
+    };
+    (@hdr $h:tt $n:ident $m:tt $s:ident @fields [$($f:tt)*] @params [$($p:expr,)*]
      @rest bool $fn:ident = $def:expr => ($lbl:literal, $commit:literal) $(, $($rest:tt)*)?) => {
         catalog_mod_parse! {
             @hdr $h $n $m $s
@@ -257,11 +266,14 @@ catalog_mods! {
     }
 
     pub mod displacement_map {
+        #[serde(default)]
         pub struct DisplacementMapModifier("Displacement map", ["warp", "distortion", "height map", "texture displacement"]) {
+            plain item_id: Option<uuid::Uuid> = None,
             scalar amount = 10.0 => ("Amount", R::PX_F32),
-            scalar scale = 50.0 => ("Scale", R::range(0.0, R::UNBOUNDED_MAX, "px")),
+            scalar scale = DEFAULT_SCALE => ("Scale", R::range(0.0, R::UNBOUNDED_MAX, "px")),
             angle phase = 0.0 => ("Phase", R::DEG),
         }
+        pub const DEFAULT_SCALE: f32 = 50.0;
         scalar_preview!(DisplacementMapModifier => [
             (x_axis amount, PRIMARY_COLOR),
             (y_min_one scale, SECONDARY_COLOR),
@@ -273,6 +285,31 @@ catalog_mods! {
                 |d, _| d.y.atan2(d.x).to_degrees()
             ),
         ]);
+    }
+
+    pub mod echo {
+        pub struct EchoModifier("Echo", ["trails", "ghost", "afterimage", "temporal"]) {
+            int count = 3.0 => ("Copies", R::int_range(1.0, 12.0, "")),
+            int spacing = 2.0 => ("Frame spacing", R::int_range(1.0, 120.0, "")),
+            scalar decay = 0.65 => ("Decay", R::UNIT),
+        }
+    }
+
+    pub mod time_displacement {
+        pub struct TimeDisplacementModifier("Time displacement", ["slit scan", "time warp", "temporal"]) {
+            int frames = 3.0 => ("Frames", R::int_range(1.0, 16.0, "")),
+            angle angle_degrees = 90.0 => ("Angle", R::DEG),
+            scalar amount = 1.0 => ("Amount", R::UNIT),
+        }
+    }
+
+    pub mod video_denoise {
+        pub struct VideoDenoiseModifier("Video denoise", ["noise reduction", "temporal", "spatial", "remove grain"]) {
+            scalar spatial = 0.35 => ("Spatial strength", R::UNIT),
+            scalar temporal = 0.8 => ("Temporal strength", R::UNIT),
+            int frames = 2.0 => ("Frames", R::int_range(1.0, 4.0, "")),
+            scalar threshold = 0.12 => ("Threshold", R::UNIT),
+        }
     }
 
     pub mod drop_shadow {
@@ -501,12 +538,48 @@ catalog_mods! {
     }
 
     pub mod zoom_blur {
-        pub struct ZoomBlurModifier("Zoom blur") {
+        #[serde(default)]
+        pub struct ZoomBlurModifier("Zoom blur", ["color split", "RGB split", "chromatic aberration"]) {
             vec2 center = panko::Vec2::splat(0.5) => ("Center", R::UNIT_X, false),
             scalar strength = 0.2 => ("Strength", R::SIGNED_UNIT),
+            scalar color_split = 0.0 => ("Color split", R::UNIT),
             int samples = 16.0 => ("Samples", R::int_range(2.0, 128.0, "")),
         }
         center_preview!(ZoomBlurModifier);
+    }
+}
+
+catalog_mods! {
+    pub mod camera_shake {
+        pub struct CameraShakeModifier("Camera shake", ["handheld", "wiggle", "impact", "jitter"]) {
+            scalar strength = 0.5 => ("Strength", R::UNIT),
+            vec2 amplitude = panko::Vec2::new(24.0, 16.0) => ("Amplitude", R::range(0.0, 4096.0, "px"), false),
+            angle rotation = 1.0 => ("Rotation", R::range(0.0, 45.0, "deg")),
+            scalar speed = 6.0 => ("Speed", R::range(0.0, 120.0, "Hz")),
+            int seed = 0.0 => ("Seed", R::int_range(0.0, R::UNBOUNDED_MAX, "")),
+            bool auto_zoom = true => ("Auto zoom", "edit-camera-shake"),
+        }
+    }
+
+    pub mod glitch {
+        pub struct GlitchModifier("Glitch", ["digital", "RGB split", "corruption", "tearing"]) {
+            scalar strength = 0.35 => ("Strength", R::UNIT),
+            scalar color_split = 0.5 => ("Color split", R::UNIT),
+            scalar blocks = 0.25 => ("Blocks", R::UNIT),
+            scalar speed = 15.0 => ("Speed", R::range(0.0, 120.0, "Hz")),
+            int seed = 0.0 => ("Seed", R::int_range(0.0, R::UNBOUNDED_MAX, "")),
+        }
+    }
+
+    pub mod turbulent_displacement {
+        pub struct TurbulentDisplacementModifier("Turbulent displacement", ["turbulent displace", "heat haze", "water", "warp", "noise"]) {
+            scalar amount = 30.0 => ("Amount", R::range(-1024.0, 1024.0, "px")),
+            scalar scale = 120.0 => ("Scale", R::range(1.0, 4096.0, "px")),
+            int detail = 4.0 => ("Detail", R::int_range(1.0, 8.0, "")),
+            scalar evolution = 0.0 => ("Evolution", R::range(R::UNBOUNDED_MIN, R::UNBOUNDED_MAX, "")),
+            scalar speed = 0.5 => ("Speed", R::range(-120.0, 120.0, "Hz")),
+            int seed = 0.0 => ("Seed", R::int_range(0.0, R::UNBOUNDED_MAX, "")),
+        }
     }
 }
 
@@ -723,5 +796,111 @@ pub mod text_mask {
                 "edit-text-mask",
             ),
         ];
+    }
+}
+
+catalog_mods! {
+    pub mod lens_flare {
+        pub struct LensFlareModifier("Lens flare", ["glare", "ghosts", "lens reflections"]) {
+            vec2 center = panko::Vec2::new(0.25, 0.3) => ("Center", R::UNIT_X, false),
+            scalar scale = 1.0 => ("Scale", R::range(0.0, 4.0, "")),
+            scalar intensity = 1.0 => ("Intensity", R::range(0.0, 5.0, "")),
+            scalar ghosts = 0.6 => ("Ghosts", R::UNIT),
+            color tint = Color::<u8>::from_rgb(255, 225, 180) => "Tint",
+        }
+        center_preview!(LensFlareModifier);
+    }
+
+    pub mod anamorphic_streaks {
+        pub struct AnamorphicStreaksModifier("Anamorphic streaks", ["flare", "glare", "light streaks"]) {
+            scalar threshold = 0.8 => ("Threshold", R::UNIT),
+            scalar radius = 96.0 => ("Radius", R::range(0.0, 256.0, "px")),
+            angle angle_degrees = 0.0 => ("Angle", R::DEG),
+            scalar intensity = 1.0 => ("Intensity", R::range(0.0, 5.0, "")),
+            color tint = Color::<u8>::from_rgb(80, 156, 255) => "Tint",
+        }
+        ray_preview!(AnamorphicStreaksModifier, 1.0, radius, angle_degrees);
+    }
+
+    pub mod starburst {
+        pub struct StarburstModifier("Starburst", ["glint", "glare", "aperture diffraction"]) {
+            scalar threshold = 0.85 => ("Threshold", R::UNIT),
+            scalar radius = 32.0 => ("Radius", R::range(0.0, 96.0, "px")),
+            int axes = 3.0 => ("Ray pairs", R::int_range(2.0, 8.0, "")),
+            angle angle_degrees = 15.0 => ("Angle", R::DEG),
+            scalar intensity = 1.0 => ("Intensity", R::range(0.0, 5.0, "")),
+            color tint = Color::<u8>::WHITE => "Tint",
+        }
+        ray_preview!(StarburstModifier, 1.0, radius, angle_degrees);
+    }
+
+    pub mod halation {
+        pub struct HalationModifier("Halation", ["film", "halo", "glow", "bloom"]) {
+            scalar threshold = 0.7 => ("Threshold", R::UNIT),
+            int radius = 12.0 => ("Radius", R::int_range(0.0, 64.0, "px")),
+            scalar intensity = 0.8 => ("Intensity", R::range(0.0, 5.0, "")),
+            color tint = Color::<u8>::from_rgb(255, 54, 12) => "Tint",
+        }
+    }
+
+    pub mod light_rays {
+        pub struct LightRaysModifier("Light rays", ["sunbeams", "volumetric", "god rays", "shafts"]) {
+            vec2 center = panko::Vec2::new(0.5, 0.2) => ("Center", R::UNIT_X, false),
+            scalar threshold = 0.65 => ("Threshold", R::UNIT),
+            scalar distance = 0.6 => ("Distance", R::UNIT),
+            scalar intensity = 0.8 => ("Intensity", R::range(0.0, 5.0, "")),
+            int samples = 64.0 => ("Samples", R::int_range(2.0, 256.0, "")),
+            color tint = Color::<u8>::WHITE => "Tint",
+        }
+        center_preview!(LightRaysModifier);
+    }
+
+    pub mod light_leaks {
+        pub struct LightLeaksModifier("Light leaks", ["film", "burn", "exposure"]) {
+            vec2 center = panko::Vec2::new(0.0, 0.5) => ("Center", R::UNIT_X, false),
+            scalar scale = 1.0 => ("Scale", R::range(0.0, 4.0, "")),
+            scalar intensity = 0.75 => ("Intensity", R::range(0.0, 5.0, "")),
+            angle angle_degrees = 0.0 => ("Angle", R::DEG),
+            scalar speed = 1.0 => ("Speed", R::range(-10.0, 10.0, "")),
+            angle phase = 0.0 => ("Phase", R::DEG),
+            color tint = Color::<u8>::from_rgb(255, 93, 25) => "Tint",
+        }
+        center_preview!(LightLeaksModifier);
+    }
+
+    pub mod light_sweep {
+        pub struct LightSweepModifier("Light sweep", ["shine", "reflection", "glint"]) {
+            vec2 center = panko::Vec2::splat(0.5) => ("Center", R::UNIT_X, false),
+            scalar width = 100.0 => ("Width", R::range(0.0, 2048.0, "px")),
+            angle angle_degrees = 20.0 => ("Angle", R::DEG),
+            scalar intensity = 0.8 => ("Intensity", R::range(0.0, 5.0, "")),
+            color tint = Color::<u8>::WHITE => "Tint",
+        }
+        center_preview!(LightSweepModifier);
+    }
+
+    pub mod bokeh_blur {
+        pub struct BokehBlurModifier("Bokeh blur", ["defocus", "lens blur", "aperture"]) {
+            scalar radius = 10.0 => ("Radius", R::range(0.0, 100.0, "px")),
+            int blades = 6.0 => ("Aperture blades", R::int_range(3.0, 16.0, "")),
+            scalar roundness = 0.2 => ("Roundness", R::UNIT),
+            angle rotation = 0.0 => ("Rotation", R::DEG),
+            scalar gain = 2.0 => ("Gain", R::range(0.0, 10.0, "")),
+            int samples = 96.0 => ("Samples", R::int_range(8.0, 256.0, "")),
+        }
+        ray_preview!(BokehBlurModifier, 1.0, radius, rotation);
+    }
+
+    pub mod tilt_shift {
+        pub struct TiltShiftModifier("Tilt-shift", ["miniature", "focus blur", "lens blur"]) {
+            vec2 center = panko::Vec2::splat(0.5) => ("Center", R::UNIT_X, false),
+            angle angle_degrees = 0.0 => ("Angle", R::DEG),
+            scalar band_width = 0.2 => ("Band width", R::UNIT),
+            scalar feather = 0.3 => ("Feather", R::UNIT),
+            scalar radius = 12.0 => ("Radius", R::range(0.0, 100.0, "px")),
+            scalar gain = 1.0 => ("Gain", R::range(0.0, 10.0, "")),
+            int samples = 64.0 => ("Samples", R::int_range(8.0, 256.0, "")),
+        }
+        center_preview!(TiltShiftModifier);
     }
 }

@@ -17,8 +17,9 @@ use http_body_util::Full;
 use ring::hmac;
 use serde::{Serialize, de::DeserializeOwned};
 use shrimply_project_protocol::{
-    DNS_SD_SERVICE, LiveRecordingSessionState, LiveSessionSummary, MeshHostDevices, ProjectVersion,
-    PublishRequest, SERVER_PROTOCOL, ServerVersion, SyncRequest, UPLOAD_CHUNK_BYTES,
+    DNS_SD_SERVICE, LiveRecordingSessionState, LiveSessionSummary, MeshHostDevices, ProjectTarget,
+    ProjectVersion, PublishRequest, SERVER_PROTOCOL, ServerVersion, SyncRequest,
+    UPLOAD_CHUNK_BYTES,
     grpc::{
         CONNECTION_WINDOW_BYTES, MAX_DOCUMENT_BYTES, MAX_RPC_BYTES, REVISION_METADATA,
         STREAM_WINDOW_BYTES, TRANSFER_CHUNK_BYTES, validate_live_frame,
@@ -46,32 +47,12 @@ use crate::{
     live::LiveHub,
     maintenance,
     media::BlobStore,
-    store::{DB_BUSY_TIMEOUT, Document, Failure, PreparedDocument, Presence, Store, query_one},
+    store::{DB_BUSY_TIMEOUT, Document, Failure, PreparedDocument, Presence, Store},
 };
 
 type Outgoing<T> = Pin<Box<dyn Stream<Item = Result<T, Status>> + Send>>;
 type Reply<T> = Result<Response<T>, Status>;
 const UPLOAD_IDLE_TIMEOUT: Duration = Duration::from_secs(30);
-
-impl From<Failure> for Status {
-    fn from(error: Failure) -> Self {
-        match error {
-            Failure::BadRequest(message) => Status::invalid_argument(message),
-            Failure::Conflict(revision) => {
-                let mut status = Status::aborted("project revision conflict");
-                status
-                    .metadata_mut()
-                    .insert(REVISION_METADATA, revision.into());
-                status
-            }
-            Failure::Missing => Status::not_found("project or resource not found"),
-            Failure::Storage(error) => {
-                eprintln!("Project server storage error: {error}");
-                Status::internal("project storage error")
-            }
-        }
-    }
-}
 
 struct Upload {
     project: Uuid,
@@ -312,28 +293,28 @@ impl ProjectRpc {
 
     async fn commit_publish(
         &self,
-        id: Uuid,
+        id: ProjectTarget,
         publication: PublishRequest<PreparedDocument>,
     ) -> Reply<rpc::Revision> {
         let revision = self.0.store.lock().await.publish(id, publication).await?;
         Ok(Response::new(rpc::Revision { revision }))
     }
 
-    async fn project_exists(&self, project: Uuid) -> Result<(), Status> {
-        Ok(self.0.store.lock().await.exists(project).await?)
+    async fn live_exists(&self, project: Uuid) -> Result<(), Status> {
+        Ok(self.0.store.lock().await.live_exists(project).await?)
     }
 
     async fn start_recording(&self, request: rpc::ProjectValue, manual: bool) -> Reply<rpc::Value> {
         let project = uuid(&request.project)?;
         let mut recording: LiveRecordingSessionState = decode_value(&request.msgpack)?;
         recording.manual = manual;
-        self.project_exists(project).await?;
+        self.live_exists(project).await?;
         value_reply(&self.0.live.start_recording(project, recording)?)
     }
 
     async fn live_id(&self, id: rpc::LiveId) -> Result<(Uuid, Uuid), Status> {
         let (project, item) = (uuid(&id.project)?, uuid(&id.item)?);
-        self.project_exists(project).await?;
+        self.live_exists(project).await?;
         Ok((project, item))
     }
 
@@ -354,7 +335,7 @@ impl ProjectRpc {
         bytes: Bytes,
     ) -> Result<rpc::UploadReceipt, Status> {
         let _guard = self.0.media_lifecycle.read().await;
-        self.project_exists(upload.project).await?;
+        self.0.store.lock().await.exists(upload.project).await?;
         if let Some(receipt) = self
             .0
             .store
@@ -413,7 +394,7 @@ impl ProjectRpc {
         let _guard = self.0.media_lifecycle.read().await;
         let (blobs, key) = (self.0.blobs.clone(), digest.clone());
         let partial = blocking(move || blobs.progress(project, &key)).await?;
-        let mut store = self.0.store.lock().await;
+        let store = self.0.store.lock().await;
         store.exists(project).await?;
         Ok(store
             .completed_upload(project, &digest)
@@ -515,6 +496,8 @@ impl rpc::project_service_server::ProjectService for ProjectRpc {
                 project: p.id.to_string(),
                 name: p.name,
                 opened_at: p.opened_at,
+                branch: p.branch_id.to_string(),
+                fork: p.fork,
             })
             .collect();
         Ok(Response::new(rpc::CatalogReply {
@@ -532,7 +515,7 @@ impl rpc::project_service_server::ProjectService for ProjectRpc {
     }
 
     async fn get(&self, request: Request<rpc::ProjectId>) -> Reply<rpc::Document> {
-        let project = uuid(&request.into_inner().project)?;
+        let project = target(&request.into_inner().project)?;
         document_reply(self.0.store.lock().await.get(project).await?)
     }
 
@@ -571,8 +554,10 @@ impl rpc::project_service_server::ProjectService for ProjectRpc {
     async fn delete(&self, request: Request<rpc::ProjectId>) -> Reply<rpc::Empty> {
         let project = uuid(&request.into_inner().project)?;
         let _guard = self.0.media_lifecycle.write().await;
-        let unreferenced = self.0.store.lock().await.delete(project).await?;
-        self.0.live.remove_project(project);
+        let (unreferenced, branches) = self.0.store.lock().await.delete(project).await?;
+        for branch in branches {
+            self.0.live.remove_project(branch);
+        }
         let blobs = self.0.blobs.clone();
         let _ = tokio::task::spawn_blocking(move || {
             for digest in unreferenced {
@@ -595,28 +580,48 @@ impl rpc::project_service_server::ProjectService for ProjectRpc {
                 "Update Shrimply before editing this shared project",
             ));
         }
-        let (project, operation_id) = (uuid(&req.project)?, uuid(&req.operation)?);
+        let (project, operation_id) = (target(&req.project)?, uuid(&req.operation)?);
         validate_payload_size(&req.document)?;
+        validate_payload_size(&req.changes)?;
+        if req.document.is_empty() == req.changes.is_empty() {
+            return Err(Status::invalid_argument(
+                "expected a document or a change set",
+            ));
+        }
         let label = req.label.trim().to_owned();
         if label.len() > 256 || label.chars().any(char::is_control) {
             return Err(Status::invalid_argument("invalid project edit label"));
         }
-        let (previous, root) = self.0.store.lock().await.publication_base(project).await?;
-        let id = project.to_string();
+        let (previous, root) = {
+            let mut store = self.0.store.lock().await;
+            match store.publication_base(project, req.base_revision).await {
+                Ok(base) => base,
+                Err(conflict @ Failure::Conflict(_)) => {
+                    let revision = store
+                        .receipt(project, operation_id, Some(&req.operation_digest))
+                        .await?
+                        .ok_or(conflict)?;
+                    return Ok(Response::new(rpc::Revision { revision }));
+                }
+                Err(error) => return Err(error.into()),
+            }
+        };
+        let id = project.project_id.to_string();
         let next = self
             .read(async |tx| {
-                PreparedDocument::parse(
-                    &req.document,
-                    Some((
-                        history::Reader {
-                            db: tx,
-                            project: &id,
-                        },
-                        &previous,
-                        root,
-                    )),
-                )
-                .await
+                let base = (
+                    history::Reader {
+                        db: tx,
+                        project: &id,
+                    },
+                    previous.as_ref(),
+                    root,
+                );
+                if req.changes.is_empty() {
+                    PreparedDocument::parse(&req.document, Some(base)).await
+                } else {
+                    PreparedDocument::changes(&req.changes, base).await
+                }
             })
             .await?;
         let publication = PublishRequest {
@@ -634,29 +639,35 @@ impl rpc::project_service_server::ProjectService for ProjectRpc {
         self.commit_publish(project, publication).await
     }
 
+    async fn list_branches(&self, request: Request<rpc::ProjectId>) -> Reply<rpc::BranchList> {
+        let project = uuid(&request.into_inner().project)?.to_string();
+        Ok(Response::new(
+            self.read(async |tx| history::branches(tx, &project).await)
+                .await?,
+        ))
+    }
+
+    async fn update_branch(&self, request: Request<rpc::BranchUpdate>) -> Reply<rpc::Empty> {
+        let req = request.into_inner();
+        self.0
+            .store
+            .lock()
+            .await
+            .update_branch(uuid(&req.project)?, uuid(&req.branch)?, req)
+            .await?;
+        empty()
+    }
+
     async fn list_revisions(
         &self,
         request: Request<rpc::RevisionListRequest>,
     ) -> Reply<rpc::RevisionList> {
         let req = request.into_inner();
-        let id = uuid(&req.project)?;
-        let key = id.to_string();
-        let page = self
-            .read(async |tx| {
-                let exists: bool = query_one(
-                    tx,
-                    "SELECT EXISTS(SELECT 1 FROM projects WHERE id = ?1)",
-                    [key.as_str()],
-                )
-                .await?
-                .get(0)?;
-                if !exists {
-                    return Err(Failure::Missing);
-                }
-                history::list(tx, &key, req.before, req.limit).await
-            })
-            .await?;
-        Ok(Response::new(page))
+        let id = target(&req.project)?;
+        Ok(Response::new(
+            self.read(async |tx| history::list(tx, id, &req).await)
+                .await?,
+        ))
     }
 
     async fn get_revision(&self, request: Request<rpc::RevisionId>) -> Reply<rpc::Document> {
@@ -678,7 +689,13 @@ impl rpc::project_service_server::ProjectService for ProjectRpc {
                 .store
                 .lock()
                 .await
-                .name_revision(project, version.revision, &req.name)
+                .name_revision(
+                    project,
+                    version.revision,
+                    &req.name,
+                    req.description.as_deref(),
+                    req.remove,
+                )
                 .await?,
         ))
     }
@@ -689,9 +706,9 @@ impl rpc::project_service_server::ProjectService for ProjectRpc {
     ) -> Reply<rpc::Revision> {
         let req = request.into_inner();
         let version = required(req.version, "missing revision")?;
-        let (id, operation_id) = (uuid(&version.project)?, uuid(&req.operation)?);
+        let (id, operation_id) = (target(&version.project)?, uuid(&req.operation)?);
         let (from, base) = (version.revision, req.expected_head);
-        let project = self.load_history(id, from).await?;
+        let project = self.load_history(id.project_id, from).await?;
         let publication = PublishRequest {
             operation_id,
             operation_digest: shrimply_resource_pipeline::fingerprint::digest(
@@ -707,13 +724,13 @@ impl rpc::project_service_server::ProjectService for ProjectRpc {
 
     async fn operation_receipt(&self, request: Request<rpc::Operation>) -> Reply<rpc::Revision> {
         let req = request.into_inner();
-        let (project, operation) = (uuid(&req.project)?, uuid(&req.operation)?);
+        let (project, operation) = (target(&req.project)?, uuid(&req.operation)?);
         let revision = self
             .0
             .store
             .lock()
             .await
-            .receipt(project, operation)
+            .receipt(project, operation, None)
             .await?
             .ok_or(Failure::Missing)?;
         Ok(Response::new(rpc::Revision { revision }))
@@ -721,7 +738,7 @@ impl rpc::project_service_server::ProjectService for ProjectRpc {
 
     async fn sync(&self, request: Request<rpc::ProjectValue>) -> Reply<rpc::Value> {
         let req = request.into_inner();
-        let project = uuid(&req.project)?;
+        let project = target(&req.project)?;
         let req: SyncRequest<Presence> = decode_value(&req.msgpack)?;
         let mut sync = self
             .0
@@ -731,6 +748,7 @@ impl rpc::project_service_server::ProjectService for ProjectRpc {
             .sync(
                 project,
                 req.revision,
+                req.incremental,
                 req.presence.into_iter().chain(req.participants),
             )
             .await?;
@@ -738,7 +756,7 @@ impl rpc::project_service_server::ProjectService for ProjectRpc {
             sync.mesh_devices,
             sync.active_live_sessions,
             sync.live_recordings,
-        ) = self.0.live.snapshot(project);
+        ) = self.0.live.snapshot(project.branch_id);
         sync.server_version = Some(self.0.version.clone());
         value_reply(&sync)
     }
@@ -747,7 +765,7 @@ impl rpc::project_service_server::ProjectService for ProjectRpc {
         let req = request.into_inner();
         let project = uuid(&req.project)?;
         let node: MeshHostDevices = decode_value(&req.msgpack)?;
-        self.project_exists(project).await?;
+        self.live_exists(project).await?;
         self.0.live.upsert_node(project, node);
         empty()
     }
@@ -755,7 +773,7 @@ impl rpc::project_service_server::ProjectService for ProjectRpc {
     async fn unregister_node(&self, request: Request<rpc::Node>) -> Reply<rpc::Empty> {
         let req = request.into_inner();
         let project = uuid(&req.project)?;
-        self.project_exists(project).await?;
+        self.live_exists(project).await?;
         self.0.live.remove_node(project, &req.host);
         empty()
     }
@@ -817,7 +835,7 @@ impl rpc::project_service_server::ProjectService for ProjectRpc {
     async fn stop_clip_recording(&self, request: Request<rpc::RecordingId>) -> Reply<rpc::Empty> {
         let req = request.into_inner();
         let project = uuid(&req.project)?;
-        self.project_exists(project).await?;
+        self.live_exists(project).await?;
         self.0
             .live
             .stop_recording(project, uuid(&req.recording_id)?, req.finalized);
@@ -1082,6 +1100,10 @@ fn empty() -> Reply<rpc::Empty> {
 
 fn required<T>(value: Option<T>, message: &'static str) -> Result<T, Status> {
     value.ok_or_else(|| Status::invalid_argument(message))
+}
+
+fn target(value: &str) -> Result<ProjectTarget, Status> {
+    value.parse().map_err(Status::invalid_argument)
 }
 
 fn uuid(value: &str) -> Result<Uuid, Status> {

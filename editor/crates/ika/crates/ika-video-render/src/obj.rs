@@ -3,9 +3,9 @@ use crate::{
     device::{Device, checked_pixel_bytes, checked_rgba_bytes, pod_bytes},
 };
 use half::f16;
+use ika_3d::{PreparedFrame, SceneIdentity, obj as shader};
 use ika_compositing::wgpu_util::{self, Stage};
 use shrimply_asset::AssetSnapshot;
-use shrimply_render_3d_core::{PreparedFrame, SceneIdentity, obj as shader};
 use std::{num::NonZeroU64, sync::Arc};
 use wgpu::util::DeviceExt;
 
@@ -185,6 +185,35 @@ impl Renderer {
         background: Option<(&Buffer, (u32, u32))>,
         submissions: &mut Vec<Submission>,
     ) -> Result<Buffer, String> {
+        if plan.is_rasterized() {
+            let scene = plan.raster_scene()?;
+            // A new scene may reuse the previous draw's upload buffers.
+            if let Some(submission) = self.flush_frame_encoder() {
+                submissions.push(submission);
+            }
+            let format = wgpu::TextureFormat::Rgba8Unorm;
+            let size = [plan.width, plan.height];
+            let target = ika::gpu::texture_2d(
+                self.device(),
+                "Ika raster scene",
+                size,
+                format,
+                1,
+                wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+            )
+            .create_view(&Default::default());
+            let renderer = self.raster_3d.get_or_insert_with(|| {
+                ika::gpu::scene::GpuRenderer::new(
+                    self.device.device.clone(),
+                    self.device.queue.clone(),
+                    format,
+                )
+            });
+            scene.render(renderer, size, &target)?;
+            let (buffer, submission) = self.pack_texture_view(&target)?;
+            submissions.push(submission);
+            return Ok(buffer);
+        }
         let width = plan.width.max(1);
         let height = plan.height.max(1);
         let pixel_count = (width as usize)
@@ -208,7 +237,7 @@ impl Renderer {
             .is_none_or(|u| u.identity != *plan.session.identity());
         if need_geo {
             let vertices = plan.session.compute_vertices();
-            let bvh = shrimply_render_3d_core::software_bvh(&plan.session)?;
+            let bvh = ika_3d::software_bvh(&plan.session)?;
             let atlas = plan.session.texture_atlas();
             let mut atlas_bytes = Vec::with_capacity(atlas.pixels.len() * 4);
             for c in &atlas.pixels {
@@ -269,8 +298,7 @@ impl Renderer {
                 .as_ref()
                 .is_none_or(|e| e.identity != *env_id);
             if need_env {
-                let decoded = shrimply_render_3d_core::load_environment(env_id.path())
-                    .map_err(|e| e.to_string())?;
+                let decoded = ika_3d::load_environment(env_id.path()).map_err(|e| e.to_string())?;
                 let mut half_pixels = Vec::with_capacity(decoded.pixels.len() * 4);
                 for p in &decoded.pixels {
                     half_pixels

@@ -44,7 +44,6 @@ impl DecodedImage {
     }
 }
 
-const RGBA_CHANNELS: u64 = 4;
 const SCRUB_CACHE_BYTES_PER_DECODER: u64 = 32 * 1024 * 1024;
 // Retained hardware surfaces also consume slots in the codec's native frame pool.
 const SCRUB_CACHE_FRAME_LIMIT: usize = 4;
@@ -122,6 +121,18 @@ impl Decoder {
         self.playback_target = None;
     }
 
+    pub(super) fn prefetch(&mut self, generation: u64) -> Result<(), String> {
+        if self
+            .playback_target
+            .as_ref()
+            .is_some_and(|p| p.generation == generation && p.advancing)
+            && !self.cancellation.superseded()
+        {
+            self.session.prefetch_raw_packet()?;
+        }
+        Ok(())
+    }
+
     pub fn image(
         &mut self,
         time: Time,
@@ -139,7 +150,7 @@ impl Decoder {
             .take()
             .filter(|prev| prev.generation == generation);
         let advancing = previous.as_ref().is_some_and(|prev| time > prev.time);
-        if accuracy.realtime_playback() {
+        if accuracy.continuous_playback() {
             self.playback_target = Some(PlaybackTarget {
                 time,
                 generation,
@@ -210,12 +221,9 @@ impl Decoder {
             }
             self.history_bytes -= self.history.remove(existing).expect("cached entry").bytes;
         }
-        let [w, h] = image.size();
-        let bytes = u64::from(w) * u64::from(h) * RGBA_CHANNELS;
-        #[cfg(target_os = "android")]
         let bytes = match image {
             DecodedImage::Video(frame) => frame.bytes(),
-            DecodedImage::Raster(_) => bytes,
+            DecodedImage::Raster(raster) => raster.byte_size() as u64,
         };
         if bytes > SCRUB_CACHE_BYTES_PER_DECODER {
             return;
@@ -260,12 +268,13 @@ impl Decoder {
             return self.raster(source);
         }
         shrimply_profiling::increment("Video decode / Software frames for preview");
-        // Keep progressive 4:2:0 at its original size through upload. Negative
-        // strides need swscale's bottom-up handling before exposing byte slices.
-        if frame.format() == Pixel::YUV420P
-            && !frame.is_interlaced()
-            && frame.planes() >= 3
-            && (0..3).all(|i| i32::try_from(frame.stride(i)).is_ok())
+        // Upload supported software planes directly. Negative strides need
+        // swscale's bottom-up handling before exposing byte slices.
+        if matches!(
+            (frame.format(), frame.planes()),
+            (Pixel::YUV420P, 3) | (Pixel::UYVY422, 1)
+        ) && !frame.is_interlaced()
+            && (0..frame.planes()).all(|i| i32::try_from(frame.stride(i)).is_ok())
         {
             return Ok(DecodedImage::Video(source.clone()));
         }
@@ -278,7 +287,7 @@ impl Decoder {
             Some(scaler) => scaler,
             empty @ None => empty.insert(RgbFrameConverter::new(Pixel::RGBA)?),
         };
-        let pixels = scaler.rgba(frame, 0)?;
+        let pixels = scaler.rgba_arc(frame, 0)?;
         Raster::from_rgba8([frame.width(), frame.height()], pixels).map(DecodedImage::Raster)
     }
 }
