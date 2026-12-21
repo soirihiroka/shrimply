@@ -369,6 +369,7 @@ pub struct Dropdown<'a, A> {
     anchor: Rect,
     arrow: Option<Rect>,
     context: bool,
+    fit_field: bool,
     stable_labels: bool,
     elapsed: Duration,
     exit_elapsed: Option<Duration>,
@@ -393,6 +394,7 @@ impl<'a, A: Copy + Eq + Hash> Dropdown<'a, A> {
             anchor,
             arrow: None,
             context: false,
+            fit_field: false,
             stable_labels: false,
             elapsed: Duration::MAX,
             exit_elapsed: None,
@@ -402,6 +404,8 @@ impl<'a, A: Copy + Eq + Hash> Dropdown<'a, A> {
     }
 
     crate::setters!(flag
+        /// Align with the field and use its width, subject to the menu minimum.
+        fit_field,
         /// Reuse measured pages while the labels are stable. Call
         /// DropdownState::reset_results when replacing or filtering the model.
         stable_labels
@@ -470,10 +474,12 @@ impl<'a, A: Copy + Eq + Hash> Dropdown<'a, A> {
         let line = body.line_height();
         style.row_height = style.row_height.max(line + style.row_gap);
         style.search_height = style.search_height.max(line);
-        if self.context {
-            state.command_menu();
+        if self.fit_field || self.context {
             style.placement = DropdownPlacement::BelowStart;
             style.gap = 0.;
+        }
+        if self.context {
+            state.command_menu();
             if matches!(style.indicator, DropdownIndicator::AfterLabel) {
                 style.indicator = DropdownIndicator::Trailing;
             }
@@ -893,17 +899,19 @@ impl<'a, A: Copy + Eq + Hash> Dropdown<'a, A> {
         let capacity = (room - chrome).max(style.row_height);
         self.layout_rows(style, state, list_extent, capacity);
         let metrics = MenuMetrics::new(style, state, font);
-        let start = state.visible.start.saturating_sub(state.rows);
-        let end = (state.visible.end + state.rows).min(self.count);
-        let unseen =
-            (start..end.min(state.measured.start)).chain(start.max(state.measured.end)..end);
-        state.label_width = unseen
-            .map(|index| {
-                let opt = (self.options)(index);
-                metrics.row_width(state, index, opt.label, opt.trailing_icon.is_some())
-            })
-            .fold(state.label_width, f32::max);
-        state.measured = start..end;
+        if !self.fit_field {
+            let start = state.visible.start.saturating_sub(state.rows);
+            let end = (state.visible.end + state.rows).min(self.count);
+            let unseen =
+                (start..end.min(state.measured.start)).chain(start.max(state.measured.end)..end);
+            state.label_width = unseen
+                .map(|index| {
+                    let opt = (self.options)(index);
+                    metrics.row_width(state, index, opt.label, opt.trailing_icon.is_some())
+                })
+                .fold(state.label_width, f32::max);
+            state.measured = start..end;
+        }
         if let Some(slide) = self.slide {
             state.inherit_surface(slide.previous);
         }
@@ -914,7 +922,9 @@ impl<'a, A: Copy + Eq + Hash> Dropdown<'a, A> {
             0.
         };
         let natural_width = state.label_width + pad2 + style.row_padding * 2. + trailing;
-        let width = if (pointing || selected.is_some()) && !style.match_trigger_width {
+        let width = if self.fit_field {
+            anchor.width()
+        } else if (pointing || selected.is_some()) && !style.match_trigger_width {
             natural_width
         } else {
             natural_width.max(anchor.width())

@@ -1169,10 +1169,10 @@ fn draw_value(
     layout: ControlLayout<'_>,
 ) {
     let label = layout.label;
-    let dim = ui.foreground().alpha_multiply(0.55);
+    let dim = ui.foreground().alpha_multiply(ui.colors().dim_opacity);
     if layout.wrapped {
         ui.draw(
-            nori_ui::Label::new(label).color(dim),
+            nori_ui::Label::new(label),
             Rect::from_xywh(
                 row.left(),
                 row.top(),
@@ -1302,7 +1302,7 @@ fn draw_value(
         return;
     }
     if stacked {
-        ui.draw(nori_ui::Label::new(label).color(dim), row);
+        ui.draw(nori_ui::Label::new(label), row);
         if control.kind == ControlKind::LayeredDrawing {
             ui.draw(nori_ui::Label::new(&control.value).color(dim), body);
         } else {
@@ -1382,7 +1382,7 @@ fn draw_value(
                 .unwrap_or_default();
             row.max.x = left - ROW_GAP;
             if row.width() > 0. {
-                ui.draw(nori_ui::Label::new(label).color(dim).subtitle(&name), row);
+                ui.draw(nori_ui::Label::new(label).subtitle(&name), row);
             }
             return;
         }
@@ -1413,16 +1413,9 @@ fn draw_value(
         {
             let width = (control.icons.len() as f32 * BUTTON).min(row.width());
             let left = row.right() - width;
-            ui.label(
-                Rect::from_xywh(
-                    row.left(),
-                    row.top(),
-                    (left - row.left()).max(0.),
-                    row.height(),
-                ),
-                label,
-                13.,
-            );
+            let mut title = row;
+            title.max.x = left;
+            ui.draw(nori_ui::Label::new(label), title);
             let scratch = ui.scratch;
             let items = control.icons.iter().enumerate().map(|(option, icon)| {
                 (
@@ -1459,7 +1452,7 @@ fn draw_value(
                 .min(row.left() + FontId::body().width(label) + 4.);
             field.min.x = title.right() + 6.;
         }
-        ui.draw(nori_ui::Label::new(label).color(dim), title);
+        ui.draw(nori_ui::Label::new(label), title);
         field
     };
     match control.kind {
