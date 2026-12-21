@@ -616,28 +616,21 @@ impl FfmpegSession {
                 .as_ref()
                 .is_some_and(|control| control.lock().expect("video I/O cancellation").superseded())
         };
-        let mut input = if max_pixels.is_some() {
-            shrimply_media_info::demux::open_isolated_asset_with_interrupt(source, cancelled)?
-        } else {
-            shrimply_media_info::demux::open_asset_with_interrupt(source, cancelled)?
-        };
-        let (stream_index, stream_time_base, stream_start_time, frame_rate, parameters) = {
+        let (mut input, stream_index) = shrimply_media_info::demux::open_video_with_interrupt(
+            source,
+            media_track_id,
+            max_pixels.is_some(),
+            cancelled,
+        )?;
+        let (stream_time_base, stream_start_time, frame_rate, parameters) = {
             let stream = input
-                .streams()
-                .filter(|stream| stream.parameters().medium() == ffmpeg::media::Type::Video)
-                .filter(|stream| {
-                    !stream
-                        .disposition()
-                        .contains(ffmpeg::format::stream::Disposition::ATTACHED_PIC)
-                })
-                .nth(media_track_id as usize)
-                .ok_or_else(|| format!("video stream {} not found", media_track_id))?;
+                .stream(stream_index)
+                .ok_or("selected video stream disappeared")?;
             let mut frame_rate = stream.avg_frame_rate();
             if frame_rate.numerator() <= 0 || frame_rate.denominator() <= 0 {
                 frame_rate = stream.rate();
             }
             (
-                stream.index(),
                 stream.time_base(),
                 stream.start_time(),
                 frame_rate,

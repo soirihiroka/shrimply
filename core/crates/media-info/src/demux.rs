@@ -36,14 +36,86 @@ pub fn open_asset_with_interrupt(
     open_reader(reader, cancelled)
 }
 
-pub fn open_isolated_asset_with_interrupt(
+pub fn open_video_with_interrupt(
     asset: &AssetSnapshot,
-    cancelled: impl FnMut() -> bool + Send + 'static,
-) -> Result<Input, String> {
-    open_reader(
-        asset.open_reader().map_err(|error| error.to_string())?,
-        cancelled,
-    )
+    track: u32,
+    isolated: bool,
+    cancelled: impl FnMut() -> bool + Clone + Send + 'static,
+) -> Result<(Input, usize), String> {
+    let input = if isolated {
+        open_reader(
+            asset.open_reader().map_err(|error| error.to_string())?,
+            cancelled.clone(),
+        )?
+    } else {
+        open_asset_with_interrupt(asset, cancelled.clone())?
+    };
+    let stream = input
+        .streams()
+        .filter(|s| stream_kind(s) == StreamKind::Video)
+        .nth(track as usize)
+        .ok_or_else(|| format!("video stream {track} not found"))?;
+    let index = stream.index();
+    // Keep FFmpeg's file handling unless a local raw stream has large indexed packets.
+    #[cfg(unix)]
+    if !isolated
+        && !asset.asset().has_bound_reader()
+        && stream.parameters().id() == ffmpeg::codec::Id::RAWVIDEO
+        && input
+            .format()
+            .name()
+            .split(',')
+            .any(|name| matches!(name, "mov" | "avi"))
+        && unsafe { sys::avformat_index_get_entry(stream.as_ptr().cast_mut(), 0).as_ref() }
+            .is_some_and(|entry| entry.size() > RAW_CHUNK_BYTES as i32)
+    {
+        let file = std::fs::File::open(asset.path()).map_err(|e| e.to_string())?;
+        asset.verify_current()?;
+        return Ok((open_reader(Box::new(RawVideoFile(file)), cancelled)?, index));
+    }
+    Ok((input, index))
+}
+
+#[cfg(unix)]
+const RAW_CHUNK_BYTES: usize = 4 * 1024 * 1024;
+
+#[cfg(unix)]
+struct RawVideoFile(std::fs::File);
+
+#[cfg(unix)]
+impl std::io::Seek for RawVideoFile {
+    fn seek(&mut self, pos: std::io::SeekFrom) -> std::io::Result<u64> {
+        self.0.seek(pos)
+    }
+}
+
+#[cfg(unix)]
+impl std::io::Read for RawVideoFile {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        use rayon::prelude::*;
+        use std::{io::Seek, os::unix::fs::FileExt};
+
+        // A single 4K 4:2:2 frame is nearly 16 MiB. Split large requests into
+        // at most four disjoint reads without changing FFmpeg's packet order.
+        if buf.len() <= RAW_CHUNK_BYTES {
+            return self.0.read(buf);
+        }
+        let start = self.0.stream_position()?;
+        let chunk = RAW_CHUNK_BYTES.max(buf.len().div_ceil(4));
+        let result = buf
+            .par_chunks_mut(chunk)
+            .enumerate()
+            .try_for_each(|(i, part)| self.0.read_exact_at(part, start + (i * chunk) as u64));
+        match result {
+            Ok(()) => {
+                self.0.seek_relative(buf.len() as i64)?;
+                Ok(buf.len())
+            }
+            // Positional reads leave the cursor intact for a final short read.
+            Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => self.0.read(buf),
+            Err(e) => Err(e),
+        }
+    }
 }
 
 struct TrackedReader {
@@ -146,21 +218,21 @@ pub enum StreamKind {
     Other,
 }
 
+fn stream_kind(s: &ffmpeg::Stream<'_>) -> StreamKind {
+    match s.parameters().medium() {
+        Type::Audio => StreamKind::Audio,
+        Type::Video
+            if s.disposition()
+                .contains(ffmpeg::format::stream::Disposition::ATTACHED_PIC) =>
+        {
+            StreamKind::Artwork
+        }
+        Type::Video => StreamKind::Video,
+        _ => StreamKind::Other,
+    }
+}
+
 pub fn stream_kinds(path: &Path) -> Result<Vec<StreamKind>, ffmpeg::Error> {
     ffmpeg::init()?;
-    let input = open(path)?;
-    Ok(input
-        .streams()
-        .map(|s| match s.parameters().medium() {
-            Type::Audio => StreamKind::Audio,
-            Type::Video
-                if s.disposition()
-                    .contains(ffmpeg::format::stream::Disposition::ATTACHED_PIC) =>
-            {
-                StreamKind::Artwork
-            }
-            Type::Video => StreamKind::Video,
-            _ => StreamKind::Other,
-        })
-        .collect())
+    Ok(open(path)?.streams().map(|s| stream_kind(&s)).collect())
 }
