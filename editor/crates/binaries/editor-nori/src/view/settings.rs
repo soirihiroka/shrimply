@@ -23,6 +23,7 @@ use std::ops::Range;
 
 const NAV_GAP: f32 = 2.0;
 const ROW: f32 = 52.;
+const FORM_LABEL_OPACITY: f32 = 0.65;
 const PAGE_SIDE_PADDING: f32 = 12.0;
 const PAGE_VERTICAL_PADDING: f32 = 24.0;
 const GROUP_SPACING: f32 = 24.0;
@@ -1204,7 +1205,7 @@ fn draw_sheet_page(
 fn form_label<'a>(ui: &Ui<'_>, title: &'a str, form: bool) -> Label<'a> {
     let label = Label::new(title);
     if form {
-        label.color(ui.foreground().alpha_multiply(0.65))
+        label.color(ui.foreground().alpha_multiply(FORM_LABEL_OPACITY))
     } else {
         label
     }
@@ -1578,7 +1579,11 @@ fn preference<'a>(
             let row = nori_ui::ComboRow::new(title, value, action)
                 .subtitle(subtitle)
                 .disabled(!option.enabled);
-            return Some(Preference::Combo(if form { row.expanded() } else { row }));
+            return Some(Preference::Combo(if form {
+                row.expanded().label_opacity(FORM_LABEL_OPACITY)
+            } else {
+                row
+            }));
         }
     }
     None

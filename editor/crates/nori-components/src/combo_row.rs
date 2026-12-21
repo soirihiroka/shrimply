@@ -40,6 +40,7 @@ pub struct ComboRow<'a, A> {
     button: Button<'a, A>,
     subtitle: &'a str,
     expanded: bool,
+    label_opacity: f32,
     value: &'a str,
 }
 
@@ -52,10 +53,11 @@ impl<'a, A> ComboRow<'a, A> {
             value,
             subtitle: "",
             expanded: false,
+            label_opacity: 1.,
         }
     }
 
-    crate::setters!(subtitle: &'a str);
+    crate::setters!(subtitle: &'a str, label_opacity: f32);
     crate::setters!(flag
         /// Fill the remaining space after a form label with the selector.
         expanded
@@ -146,12 +148,14 @@ impl<A: Copy + Eq + Hash, T: Theme> Component<A, T> for ComboRow<'_, A> {
         let action = self.button.action;
 
         let [label, trigger, value, arrow] = self.slots(style, slot);
-        let caption = Label::new(self.button.label)
-            .subtitle(self.subtitle)
-            .font(FontId::body());
+        let caption = Label::new(self.button.label).subtitle(self.subtitle);
         let button = if self.expanded {
             if ui.is_visible(label) {
-                caption.paint_row(&ui.painter, label, ui.foreground().alpha_multiply(0.65));
+                caption.paint_row(
+                    &ui.painter,
+                    label,
+                    ui.foreground().alpha_multiply(self.label_opacity),
+                );
             }
             self.button
                 .style(ButtonStyle::SURFACE)
@@ -177,7 +181,7 @@ impl<A: Copy + Eq + Hash, T: Theme> Component<A, T> for ComboRow<'_, A> {
                         );
                     }
                     if !self.expanded {
-                        caption.paint_row(painter, label, color);
+                        caption.paint_row(painter, label, color.alpha_multiply(self.label_opacity));
                     }
                     painter.draw_ellipsized(value, self.value, font, color);
                     if let Some(size) = style.glass_size {
