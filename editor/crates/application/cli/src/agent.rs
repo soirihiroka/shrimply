@@ -288,12 +288,7 @@ fn execute(path: &str, leaf: &ArgMatches, root: &ArgMatches) -> Result<Value, St
         }
         "create_project" => {
             let req: CreateProjectRequest = validated(def, args)?;
-            let mut doc = project::Project {
-                caption_tracks: vec![Default::default()],
-                video_tracks: vec![Default::default()],
-                audio_tracks: vec![Default::default()],
-                ..Default::default()
-            };
+            let mut doc = project::Project::with_default_tracks();
             shrimply_editing_api::extra::settings(
                 &mut doc,
                 &ProjectSettingsRequest {
