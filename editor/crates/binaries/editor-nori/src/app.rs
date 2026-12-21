@@ -1753,7 +1753,14 @@ impl App {
         }
         let recording_time = frame_start.elapsed().saturating_sub(acquire_time);
         let native = self.window_host().surface_handle();
-        let notify = || native.pre_present_notify();
+        let first_or_retry = self.ui.last_frame.is_none() || self.ui.retry_present;
+        let notify = || {
+            // Some Wayland compositors only acknowledge the first buffer after
+            // another commit. Start throttling once the window has presented.
+            if !first_or_retry {
+                native.pre_present_notify();
+            }
+        };
         let presented = if let Some(presenter) = &mut self.ui.presenter {
             presenter.present_with(&mut gpu.renderer, &canvas, clear, notify)
         } else {
@@ -1767,7 +1774,7 @@ impl App {
             gpu.renderer.queue().on_submitted_work_done(move || {
                 submitted.fetch_sub(1, Relaxed);
             });
-            if self.ui.last_frame.is_none() || self.ui.retry_present {
+            if first_or_retry {
                 crate::startup_status().set_attribute("hidden", "").unwrap();
             }
         }
