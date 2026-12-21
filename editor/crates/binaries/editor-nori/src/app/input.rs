@@ -20,8 +20,15 @@ const SCROLL_LINE: f32 = 32.0;
 
 impl Dialog {
     fn sidebar_action(&self, action: Action) -> bool {
-        matches!(action, Action::SettingsSearchResult(_))
-            || matches!(action, Action::Choice(i) if self.panel.as_ref().is_some_and(|p| i < p.pages.len()))
+        match action {
+            Action::SettingsSearchResult(_) => true,
+            Action::Choice(i) => self.panel.as_ref().is_some_and(|p| {
+                i < p.pages.len() || p.history_refs().iter().any(|item| {
+                    matches!(item, settings::model::HistoryRef::Link { choice, .. } if *choice == i)
+                })
+            }),
+            _ => false,
+        }
     }
 
     fn scroll_target(
@@ -760,11 +767,17 @@ impl App {
             && !on_divider
             && (button == MouseButton::Right
                 || (cfg!(target_os = "macos") && primary && native && self.ui.modifiers.ctrl))
-            && let Some(Action::Code(id)) = self.ui.controls.hit(position)
         {
-            self.finish_edit(true);
-            self.code_context_menu(id, Some(position), false);
-            return;
+            match self.ui.controls.hit(position) {
+                Some(Action::Code(id)) => {
+                    self.finish_edit(true);
+                    self.code_context_menu(id, Some(position), false);
+                    return;
+                }
+                #[cfg(not(target_arch = "wasm32"))]
+                Some(Action::Choice(i)) if self.history_context_menu(i, position) => return,
+                _ => {}
+            }
         }
         if primary
             && !on_divider

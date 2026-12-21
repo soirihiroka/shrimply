@@ -59,21 +59,25 @@ in the launcher. The graph shows all branches, newest revision first. Each
 dot is a revision. Follow a colored line down to see where a branch started.
 **HEAD** marks the open branch and a star marks the default branch.
 
-Select a dot or its row to see the edit, tag description and branch actions.
+Select a revision to see its description and changes since its parent below
+the graph. Select a branch or tag in the sidebar to jump to it. Right-click
+a row or open the **⋮** menu to work with that revision. **Compare From Here**
+uses the selected revision as the starting point until you stop comparing.
+
 Use the arrows to expand or collapse edits. A fork point stays visible even
 when its group is collapsed. The graph shows inherited edits once, on the
 branch where they were made.
 
 - **Preview** opens a read-only copy in a separate desktop window.
-- **Check out** opens an editable copy of any revision. The first change you
+- **Check Out** opens an editable copy of any revision. The first change you
   save creates a branch at that revision. Closing without editing
   leaves no new branch.
-- Select a revision to open its branch, rename it or **Make default**.
+- Select a revision to open its branch, rename it or **Make Default**.
   Changing the default affects
   future opens. Editors already working on a branch stay there.
-- **Tag** gives a revision a title and optional description. Each tag groups
+- **Create Tag…** gives a revision a title and optional description. Each tag groups
   every edit since the previous tag, including collaborators’ work. Edits
-  after the newest tag appear in **Recent changes**. Expand any group to
+  after the newest tag form a group at the branch tip. Expand any group to
   compare, check out or tag individual edits. Expansion is local to your view.
 - A tag belongs to a revision and appears on every branch that includes it.
   For example, inserting a tag at revision 20 between tags at 10 and 30 splits

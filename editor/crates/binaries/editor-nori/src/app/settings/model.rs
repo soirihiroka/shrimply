@@ -22,6 +22,21 @@ pub(crate) struct HistoryGraph {
     pub lanes: Vec<HistoryLane>,
     pub rows: Vec<HistoryRow>,
     pub columns: usize,
+    pub references: Vec<HistoryRef>,
+    pub reveal: bool,
+    pub subject: String,
+    pub metadata: String,
+    pub description: String,
+    pub buttons: Vec<(usize, &'static str)>,
+    pub status: String,
+    pub changes: Vec<HistoryChange>,
+}
+
+pub(crate) type HistoryChange = (String, Option<String>, Option<String>);
+
+pub(crate) enum HistoryRef {
+    Heading(String),
+    Link { choice: usize, icon: &'static str },
 }
 
 pub(crate) struct HistoryLane {
@@ -37,7 +52,7 @@ pub(crate) struct HistoryRow {
     pub toggle: Option<usize>,
     pub subtitle: String,
     pub branch: Option<String>,
-    pub tagged: bool,
+    pub tag: Option<String>,
     pub more: bool,
 }
 

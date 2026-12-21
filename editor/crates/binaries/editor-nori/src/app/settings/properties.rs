@@ -43,6 +43,16 @@ pub(crate) struct Properties {
 }
 
 impl Panel {
+    pub(crate) fn history_refs(&self) -> &[model::HistoryRef] {
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.category == Page::Properties("history")
+            && let Some(history) = self.properties.as_ref().and_then(|p| p.history.as_ref())
+        {
+            return &history.graph.references;
+        }
+        &[]
+    }
+
     pub(crate) fn history_graph(&mut self) -> Option<&mut model::HistoryGraph> {
         #[cfg(not(target_arch = "wasm32"))]
         if self.category == Page::Properties("history") {

@@ -10,31 +10,25 @@ use nori_ui::{
     canvas::{Color, Stroke},
 };
 
-const ROW_HEIGHT: f32 = 50.;
+const ROW_HEIGHT: f32 = 30.;
 const LANE_WIDTH: f32 = 15.;
 
 pub(super) fn draw(
     ui: &mut Ui<'_>,
     content: Rect,
-    mut insets: [f32; 2],
+    insets: [f32; 2],
     graph: &mut HistoryGraph,
     choices: &[Choice],
     order: &mut Vec<FocusTarget>,
-) -> (Rect, [f32; 2]) {
+    details: &mut nori_ui::VirtualList,
+) {
     let mut list = nori_ui::ScrollView::new(content)
         .edge_insets(insets[0], insets[1])
         .safe_viewport();
-    let mut details = content;
-    let divider = if content.width() >= 700. {
-        list.max.x = list.min.x + (list.width() * 0.49).floor();
-        details.min.x = list.right() + 1.;
-        Rect::from_xywh(list.right(), list.top(), 1., list.height())
-    } else {
-        list.max.y = list.min.y + (list.height() * 0.46).floor();
-        details.min.y = list.bottom() + 1.;
-        insets[0] = 0.;
-        Rect::from_xywh(list.left(), list.bottom(), list.width(), 1.)
-    };
+    let mut lower = list;
+    list.max.y = list.top() + (list.height() * 0.48).floor();
+    lower.min.y = list.bottom() + 1.;
+    let divider = Rect::from_xywh(list.left(), list.bottom(), list.width(), 1.);
     let colors = ui.colors();
     ui.painter.rect_filled(list, 0., colors.list_surface);
     ui.painter.rect_filled(divider, 0., colors.border);
@@ -43,7 +37,16 @@ pub(super) fn draw(
         lanes,
         scroll,
         columns,
+        ..
     } = graph;
+    if ui.is_interactive()
+        && std::mem::take(&mut graph.reveal)
+        && let Some(index) = rows.iter().position(|r| choices[r.choice].selected)
+    {
+        let top = ROW_HEIGHT * index as f32;
+        scroll.set_extent(ROW_HEIGHT * rows.len() as f32, list.height());
+        scroll.reveal(top..top + ROW_HEIGHT);
+    }
     if ui.is_interactive() {
         for (i, row) in rows.iter().enumerate() {
             let top = i as f32 * ROW_HEIGHT;
@@ -79,52 +82,152 @@ pub(super) fn draw(
                 );
                 area.min.x += spacing * *columns as f32 + 8.;
                 area.max.x = (area.right() - 6.).max(area.left());
-                let title = FontId::proportional(13.).semibold();
-                let small = FontId::proportional(11.);
                 let fg = state.foreground;
+                let font = FontId::body();
+                let small = FontId::supporting();
                 if entry.more {
-                    ui.painter.text_ellipsized(area, &choice.label, title, fg);
+                    ui.painter.text_ellipsized(area, &choice.label, font, fg);
                     return;
                 }
-                let center = area.center().y;
-                let mut label = Rect::from_xywh(area.left(), center - 19., area.width(), 20.);
-                if let Some(branch) = &entry.branch {
-                    let width = (small.semibold().width(branch) + 12.).min(label.width() * 0.55);
-                    let badge =
-                        Rect::from_xywh(label.right() - width, label.top() + 1., width, 18.);
-                    ui.painter.rect_filled(badge, 5., ink.alpha_multiply(0.16));
+                let meta = if area.width() >= 490. {
+                    entry.subtitle.as_str()
+                } else {
+                    entry.subtitle.split("   ·   ").next().unwrap_or_default()
+                };
+                let width = (small.width(meta) + 2.).min(area.width() * 0.42);
+                let end = Rect::from_xywh(area.right() - width, area.top(), width, area.height());
+                ui.painter
+                    .text_ellipsized(end, meta, small, fg.alpha_multiply(0.74));
+                area.max.x = (end.left() - 8.).max(area.left());
+                for (label, color) in [
+                    (entry.branch.as_deref(), ink),
+                    (
+                        entry.tag.as_deref(),
+                        ui.theme.colors.accent_orange_standalone,
+                    ),
+                ] {
+                    let Some(label) = label else {
+                        continue;
+                    };
+                    let width = (small.semibold().width(label) + 12.).min(area.width() * 0.52);
+                    if width < 26. {
+                        break;
+                    }
+                    let badge = Rect::from_xywh(area.left(), area.center().y - 10., width, 20.);
+                    ui.painter
+                        .rect_filled(badge, 5., color.alpha_multiply(0.22));
                     ui.painter.text_ellipsized(
                         badge.outset(vec2(-6., 0.)),
-                        branch,
+                        label,
                         small.semibold(),
                         fg,
                     );
-                    label.max.x = (badge.left() - 6.).max(label.left());
+                    area.min.x += width + 6.;
                 }
-                if entry.tagged && label.width() > 18. {
-                    nori_ui::icon(
-                        &ui.painter,
-                        "tag-symbolic",
-                        Rect::from_xywh(label.left(), center - 16., 14., 14.),
-                        fg,
-                    );
-                    label.min.x += 18.;
-                }
-                ui.painter.text_ellipsized(label, &choice.label, title, fg);
-                ui.painter.text_ellipsized(
-                    Rect::from_xywh(area.left(), center + 2., area.width(), 16.),
-                    &entry.subtitle,
-                    small,
-                    fg.alpha_multiply(0.72),
-                );
-                ui.painter.rect_filled(
-                    Rect::from_xywh(area.left(), area.bottom() - 1., area.width(), 1.),
-                    0.,
-                    colors.border.alpha_multiply(0.5),
-                );
+                ui.painter.text_ellipsized(area, &choice.label, font, fg);
             });
         });
-    (details, insets)
+    draw_details(ui, lower, graph, choices, order, details);
+}
+
+fn draw_details(
+    ui: &mut Ui<'_>,
+    mut area: Rect,
+    graph: &HistoryGraph,
+    choices: &[Choice],
+    order: &mut Vec<FocusTarget>,
+    scroll: &mut nori_ui::VirtualList,
+) {
+    let colors = ui.theme.colors;
+    let button = ui.theme.sheet_style().control_height;
+    let height = (button + 12.).max(60.).min(area.height());
+    let header = Rect::from_xywh(area.left(), area.top(), area.width(), height);
+    area.min.y += height;
+    let mut title = header.outset(vec2(-12., 0.));
+    title.max.x -= graph.buttons.len() as f32 * (button + 4.);
+    if title.width() > 0. {
+        Label::new(&graph.subject)
+            .font(FontId::body().semibold())
+            .subtitle(&graph.metadata)
+            .paint(&ui.painter, title, colors.window_fg);
+    }
+    for &(index, icon) in &graph.buttons {
+        let slot = Rect::from_xywh(
+            title.right() + 4.,
+            header.center().y - button * 0.5,
+            button,
+            button,
+        );
+        title.max.x += button + 4.;
+        ui.draw(
+            Button::new(&choices[index].label, Action::Choice(index))
+                .style(ButtonStyle::TEXT)
+                .child(Icon::new(icon)),
+            slot,
+        );
+        if ui.is_interactive() {
+            push_focus(order, Action::Choice(index), None);
+        }
+    }
+    let width = (area.width() - 24.).max(1.);
+    let description =
+        (!graph.description.is_empty()).then(|| Label::new(&graph.description).wrapped(width));
+    let status = (!graph.status.is_empty()).then(|| Label::new(&graph.status).wrapped(width));
+    let intro = description
+        .iter()
+        .chain(status.iter())
+        .map(|label| label.height().ceil() + 12.)
+        .sum::<f32>();
+    let line = FontId::monospace().line_height().ceil() + 6.;
+    let count = graph
+        .changes
+        .iter()
+        .map(|(_, before, after)| 1 + usize::from(before.is_some()) + usize::from(after.is_some()))
+        .sum::<usize>();
+    let extent = intro + count as f32 * line + 12.;
+    nori_ui::ScrollView::new(area).show(ui, scroll, extent, |ui, _, offset| {
+        let mut y = area.top() - offset;
+        for label in description.iter().chain(status.iter()) {
+            let height = label.height().ceil() + 12.;
+            ui.draw(label, Rect::from_xywh(area.left() + 12., y, width, height));
+            y += height;
+        }
+        for (field, before, after) in &graph.changes {
+            if y >= area.bottom() {
+                break;
+            }
+            for (prefix, value, tint) in [
+                ("", Some(field), colors.window_fg.alpha_multiply(0.06)),
+                ("−", before.as_ref(), colors.error.alpha_multiply(0.13)),
+                (
+                    "+",
+                    after.as_ref(),
+                    colors.accent_green_standalone.alpha_multiply(0.13),
+                ),
+            ] {
+                let Some(value) = value else {
+                    continue;
+                };
+                let mut rect = Rect::from_xywh(area.left(), y, area.width(), line);
+                y += line;
+                if y <= area.top() {
+                    continue;
+                }
+                ui.painter.rect_filled(rect, 0., tint);
+                rect = rect.outset(vec2(-12., 0.));
+                let font = if prefix.is_empty() {
+                    FontId::supporting().semibold()
+                } else {
+                    ui.painter
+                        .text_ellipsized(rect, prefix, FontId::monospace(), colors.window_fg);
+                    rect.min.x += 20.;
+                    FontId::monospace()
+                };
+                ui.painter
+                    .text_ellipsized(rect, value, font, colors.window_fg);
+            }
+        }
+    });
 }
 
 fn draw_lanes(
@@ -195,7 +298,7 @@ fn draw_lanes(
         ui.painter
             .circle_filled(center, radius + 1.5, ui.colors().list_surface);
         ui.painter.circle_filled(center, radius, ink);
-        if row.tagged {
+        if row.tag.is_some() {
             ui.painter
                 .circle_filled(center, radius * 0.48, ui.colors().list_surface);
         }

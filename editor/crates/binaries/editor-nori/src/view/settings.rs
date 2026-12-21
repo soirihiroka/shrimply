@@ -5,7 +5,7 @@ use crate::app::{
     Appearance, Choice, Dialog, FocusTarget, TextField,
     settings::{
         Page, RowControl, SettingRow,
-        model::{Group, PageLayout, Panel},
+        model::{Group, HistoryRef, PageLayout, Panel},
     },
 };
 use ika::fonts::typography::HeadingLevel;
@@ -559,10 +559,15 @@ fn draw_sidebar(
         nav.max.y = (nav.bottom() - gutter).max(nav.top());
     }
     let searching = !search_query.is_empty();
+    let refs = if compact || searching {
+        &[][..]
+    } else {
+        panel.history_refs()
+    };
     let count = if searching {
         results.len()
     } else {
-        panel.pages.len()
+        panel.pages.len() + refs.len()
     };
     let (height, gap) = if searching {
         (
@@ -574,7 +579,7 @@ fn draw_sidebar(
     } else {
         nori_ui::Sheet::sidebar_row(&theme)
     };
-    let grouped = grouped && !searching;
+    let grouped = grouped && !searching && refs.is_empty();
     let stride = height + gap;
     let extent = (count as f32 * stride - gap).max(0.);
     let view = if pinned.is_some() {
@@ -645,7 +650,26 @@ fn draw_sidebar(
             );
         } else {
             for (i, slot) in cells {
-                draw_sidebar_page(ui, panel, i, slot, compact, false);
+                if i < panel.pages.len() {
+                    draw_sidebar_page(ui, panel, i, slot, compact, false);
+                } else {
+                    match &refs[i - panel.pages.len()] {
+                        HistoryRef::Heading(label) => {
+                            ui.draw(
+                                Label::new(label).font(FontId::supporting().semibold()),
+                                slot.outset(vec2(-12., 0.)),
+                            );
+                        }
+                        HistoryRef::Link { choice, icon } => {
+                            let c = &dialog.choices[*choice];
+                            ui.draw(
+                                nori_ui::SidebarItem::new(&c.label, Action::Choice(*choice), icon)
+                                    .selected(c.selected),
+                                slot,
+                            );
+                        }
+                    }
+                }
             }
         }
     });
@@ -664,6 +688,11 @@ fn draw_sidebar(
                 &mut dialog.focus_order,
                 if searching {
                     Action::SettingsSearchResult(index)
+                } else if index >= panel.pages.len() {
+                    match refs[index - panel.pages.len()] {
+                        HistoryRef::Heading(_) => continue,
+                        HistoryRef::Link { choice, .. } => Action::Choice(choice),
+                    }
                 } else {
                     Action::Choice(index)
                 },
@@ -935,7 +964,7 @@ fn draw_sheet_page(
     let panel = dialog.panel.as_mut().expect("settings modal");
     let properties = matches!(panel.category, Page::Properties(_));
     let history = panel.category == Page::Properties("history");
-    let (content, edge_insets) = if let Some(graph) = panel.history_graph() {
+    if let Some(graph) = panel.history_graph() {
         if dialog.focus_order.is_empty() && ui.is_interactive() {
             header_focus(&mut dialog.focus_order, ui, 0);
         }
@@ -946,10 +975,10 @@ fn draw_sheet_page(
             graph,
             &dialog.choices,
             &mut dialog.focus_order,
-        )
-    } else {
-        (content, edge_insets)
-    };
+            &mut dialog.scroll,
+        );
+        return;
+    }
     let (page_padding, group_gap, bottom_padding) = if history {
         (4., 12., 16.)
     } else if properties {

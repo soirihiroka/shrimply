@@ -1,4 +1,4 @@
-use super::model::{HistoryGraph, HistoryLane, HistoryRow};
+use super::model::{HistoryChange, HistoryGraph, HistoryLane, HistoryRef, HistoryRow};
 use super::*;
 use crate::cross_ui::history::{Action as Op, Job, Update};
 use shrimply_i18n::{text, text_args};
@@ -14,7 +14,8 @@ pub(super) struct History {
     form: Option<Form>,
     draft: Vec<TextField>,
     compare: Option<u64>,
-    comparison: Option<String>,
+    diff: Option<nori_signals::Task<Result<Vec<HistoryChange>, String>>>,
+    range: Option<(u64, u64)>,
     pending: Option<nori_signals::Task<Result<Update, String>>>,
     error: Option<String>,
     loaded: bool,
@@ -31,6 +32,18 @@ fn action(label: &str, op: Op) -> Choice {
     Choice::new(text(label), Command::History(op))
 }
 
+fn edit_label(label: &str) -> String {
+    if label.contains('-') && !label.contains(' ') {
+        let mut label = label.replace('-', " ");
+        if let Some(first) = label.get_mut(..1) {
+            first.make_ascii_uppercase();
+        }
+        text(&label).into_owned()
+    } else {
+        text(label).into_owned()
+    }
+}
+
 impl History {
     pub(super) fn new(workspace: history::HistoryWorkspace) -> Self {
         Self {
@@ -42,7 +55,8 @@ impl History {
             form: None,
             draft: Vec::new(),
             compare: None,
-            comparison: None,
+            diff: None,
+            range: None,
             pending: None,
             error: None,
             loaded: false,
@@ -81,15 +95,68 @@ impl History {
             .find(|e| e.revision == rev)
     }
 
-    fn title(&self, b: &Branch) -> String {
-        let mut title = b.name.clone();
-        if b.is_default {
-            title.push_str("  ★");
+    fn menu(&self) -> Vec<Choice> {
+        let Some(entry) = self.selected.and_then(|id| self.find(id)) else {
+            return vec![];
+        };
+        let id = entry.revision;
+        let mut actions = vec![
+            action("Preview", Op::Preview(id)).enabled(!cfg!(target_os = "android")),
+            action("Check Out", Op::Checkout(id)),
+            action(
+                if entry.name.is_some() {
+                    "Edit Tag…"
+                } else {
+                    "Create Tag…"
+                },
+                Op::Tag(id),
+            ),
+        ];
+        if entry.name.is_some() {
+            actions.push(action("Remove Tag…", Op::Remove(id)));
         }
-        if b.id == self.workspace.target().branch_id.to_string() {
-            title.push_str("  ·  HEAD");
+        if self.compare.is_none() {
+            actions.push(action("Compare From Here", Op::Compare(id)));
         }
-        title
+        if let Some(b) = self.current() {
+            if b.id != self.workspace.target().branch_id.to_string() {
+                actions.push(action("Open Branch", Op::Open));
+            }
+            actions.push(action("Rename Branch…", Op::Rename));
+            if !b.is_default {
+                actions.push(action("Make Default", Op::Default));
+            }
+        }
+        actions
+    }
+
+    fn update_diff(&mut self, runtime: &Runtime, proxy: winit::event_loop::EventLoopProxy<Event>) {
+        let range = self.selected.and_then(|id| {
+            let entry = self.find(id)?;
+            Some((self.compare.or(entry.parent)?, id))
+        });
+        if self.range == range {
+            return;
+        }
+        self.range = range;
+        self.diff = None;
+        self.graph.status.clear();
+        self.graph.changes.clear();
+        let Some((from, to)) = range else {
+            return;
+        };
+        if from == to {
+            self.graph.status = text("Choose another edit to compare").into_owned();
+            return;
+        }
+        let workspace = self.workspace.clone();
+        self.graph.status = text("Loading changes…").into_owned();
+        self.diff = Some(runtime.task(
+            move || {
+                let _ = proxy.send_event(Event::Wake);
+            },
+            move || history::changes(&workspace, from, to),
+        ));
     }
 
     fn build_graph(&mut self, choices: &mut Vec<Choice>) {
@@ -135,13 +202,49 @@ impl History {
             entries.insert(entry.revision, entry);
         }
         let mut rows = Vec::new();
+        let refs = &mut self.graph.references;
+        refs.push(HistoryRef::Heading(text("Branches").into_owned()));
+        for branch in &self.groups.branches {
+            let current = branch.id == active.branch_id.to_string();
+            let choice = Choice::new(&branch.name, Command::History(Op::Jump(branch.head)))
+                .selected(self.selected == Some(branch.head))
+                .push_to(choices);
+            refs.push(HistoryRef::Link {
+                choice,
+                icon: if current {
+                    "object-select-symbolic"
+                } else {
+                    ""
+                },
+            });
+        }
+        let mut tags = false;
         for (id, entry) in entries.into_iter().rev() {
             let Some(&lane) = indices.get(entry.branch.as_str()) else {
                 self.error = Some(text("Branches changed. Refresh history.").into_owned());
                 continue;
             };
             let b = &self.groups.branches[lane];
-            let mut branch = (id == b.head).then(|| self.title(b));
+            let mut branch = (id == b.head).then(|| {
+                if b.id == active.branch_id.to_string() {
+                    format!("HEAD → {}", b.name)
+                } else {
+                    b.name.clone()
+                }
+            });
+            if let Some(tag) = &entry.name {
+                if !tags {
+                    refs.push(HistoryRef::Heading(text("Tags").into_owned()));
+                    tags = true;
+                }
+                let choice = Choice::new(tag, Command::History(Op::Jump(id)))
+                    .selected(self.selected == Some(id))
+                    .push_to(choices);
+                refs.push(HistoryRef::Link {
+                    choice,
+                    icon: "tag-symbolic",
+                });
+            }
             if checkout == Some(id) {
                 branch = Some(match branch {
                     Some(label) => format!("HEAD  ·  {label}"),
@@ -155,13 +258,22 @@ impl History {
                     .selector(format!("group.{id}"))
                     .push_to(choices)
             });
-            let label = entry.name.clone().unwrap_or_else(|| {
-                if toggle.is_some() && !open {
-                    text("Recent changes").into_owned()
-                } else {
-                    text(&entry.label).into_owned()
+            let label = edit_label(&entry.label);
+            if self.selected == Some(id) {
+                self.graph.subject = entry.name.clone().unwrap_or_else(|| label.clone());
+                self.graph.description = entry.description.clone().unwrap_or_default();
+                let mut metadata = format!("{}   ·   r{id}", b.name);
+                if b.is_default {
+                    metadata.push_str("  ★");
                 }
-            });
+                if let Some(date) = entry.created_at.and_then(crate::editor::format_date) {
+                    metadata.push_str(&format!("   ·   {date}"));
+                }
+                if let Some(from) = self.compare.or(entry.parent) {
+                    metadata.push_str(&format!("   ·   r{from} → r{id}"));
+                }
+                self.graph.metadata = metadata;
+            }
             let mut subtitle = format!("r{id}");
             if toggle.is_some() {
                 subtitle.push_str(&format!(
@@ -183,7 +295,7 @@ impl History {
                 toggle,
                 subtitle,
                 branch,
-                tagged: entry.name.is_some(),
+                tag: entry.name.clone(),
                 more: false,
             });
             if let Some(group) = more.get(&id) {
@@ -194,10 +306,26 @@ impl History {
                     toggle: None,
                     subtitle: String::new(),
                     branch: None,
-                    tagged: false,
+                    tag: None,
                     more: true,
                 });
             }
+        }
+        if self.groups.next_before.is_some()
+            && let Some(last) = rows.last()
+        {
+            rows.push(HistoryRow {
+                revision: last.revision,
+                lane: last.lane,
+                choice: action("Load Older Versions", Op::More)
+                    .selector("history.more")
+                    .push_to(choices),
+                toggle: None,
+                subtitle: String::new(),
+                branch: None,
+                tag: None,
+                more: true,
+            });
         }
         self.graph.lanes = lanes;
         self.graph.columns = ends.len();
@@ -270,63 +398,6 @@ impl History {
         Group::new(title, rows)
     }
 
-    fn details(
-        &self,
-        entry: &RevisionInfo,
-        choices: &mut Vec<Choice>,
-        fields: &mut Vec<TextField>,
-    ) -> Group {
-        let id = entry.revision;
-        let mut rows = vec![Row::Setting {
-            title: text(&entry.label).into_owned(),
-            subtitle: entry
-                .created_at
-                .and_then(crate::editor::format_date)
-                .unwrap_or_default(),
-            controls: vec![],
-        }];
-        if let Some(body) = entry.description.as_deref().filter(|s| !s.is_empty()) {
-            rows.push(Row::detail(
-                fields,
-                text("Description").into_owned(),
-                body.to_owned(),
-                None,
-            ));
-        }
-        rows.push(Row::buttons(
-            choices,
-            [
-                action("Preview", Op::Preview(id)).enabled(!cfg!(target_os = "android")),
-                action("Check out", Op::Checkout(id)),
-                action(
-                    if entry.name.is_some() {
-                        "Edit tag"
-                    } else {
-                        "Tag"
-                    },
-                    Op::Tag(id),
-                ),
-            ],
-        ));
-        let mut actions = vec![action(
-            if self.compare.is_some() {
-                "Compare here"
-            } else {
-                "Compare from here"
-            },
-            Op::Compare(id),
-        )];
-        if entry.name.is_some() {
-            actions.push(action("Remove tag", Op::Remove(id)));
-        }
-        rows.push(Row::buttons(choices, actions));
-        let mut title = history::revision_title(id);
-        if let Some(tag) = &entry.name {
-            title.push_str(&format!("   ·   {tag}"));
-        }
-        Group::new(title, rows)
-    }
-
     pub(super) fn mount(
         &mut self,
         choices: &mut Vec<Choice>,
@@ -334,48 +405,33 @@ impl History {
         fields: &mut Vec<TextField>,
     ) {
         self.graph.rows.clear();
+        self.graph.references.clear();
         if let Some(form) = self.form {
             groups.push(self.edit_form(form, fields, choices));
             for (current, draft) in fields.iter_mut().zip(self.draft.drain(..)) {
                 *current = draft;
             }
-        } else if self.loaded && !self.groups.revisions.is_empty() {
+        } else if self.error.is_none() && self.loaded && !self.groups.revisions.is_empty() {
             self.build_graph(choices);
-            if let Some(entry) = self.selected.and_then(|id| self.find(id)) {
-                groups.push(self.details(entry, choices, fields));
-            }
-            if let Some(from) = self.compare {
-                groups.push(Group::rows(vec![Row::combo(
-                    history::revision_title(from),
-                    text("Choose another edit to compare"),
-                    action("Cancel", Op::Cancel).push_to(choices),
-                )]));
-            }
-            if let Some(diff) = &self.comparison {
-                groups.push(Group::rows(vec![
-                    Row::detail(fields, text("Changes").into_owned(), diff.clone(), None),
-                    Row::buttons(choices, [action("Close comparison", Op::Cancel)]),
-                ]));
-            }
-
-            if let Some(b) = self.current() {
-                let mut actions = vec![
-                    action("Open branch", Op::Open),
-                    action("Rename", Op::Rename),
-                ];
-                if !b.is_default {
-                    actions.push(action("Make default", Op::Default));
-                }
-                groups.push(Group::new(
-                    self.title(b),
-                    vec![Row::buttons(choices, actions)],
+            let buttons = &mut self.graph.buttons;
+            buttons.clear();
+            if self.compare.is_some() {
+                buttons.push((
+                    action("Stop comparing", Op::Cancel).push_to(choices),
+                    "window-close-symbolic",
                 ));
             }
-            let mut actions = vec![action("Refresh", Op::Refresh)];
-            if self.groups.next_before.is_some() {
-                actions.push(action("Load Older Versions", Op::More).selector("history.more"));
-            }
-            groups.push(Group::rows(vec![Row::buttons(choices, actions)]));
+            buttons.push((
+                action("Refresh", Op::Refresh).push_to(choices),
+                "view-refresh-symbolic",
+            ));
+            buttons.push((
+                action("Revision Actions", Op::Menu)
+                    .selector("history.actions")
+                    .push_to(choices),
+                "view-more-symbolic",
+            ));
+            return;
         }
         if let Some(error) = &self.error {
             let mut rows = vec![Row::detail(
@@ -427,6 +483,32 @@ impl Dialog {
 }
 
 impl App {
+    pub(in crate::app) fn history_context_menu(&mut self, index: usize, position: Vec2) -> bool {
+        let Some(dialog) = self.ui.dialog.as_mut() else {
+            return false;
+        };
+        let Some(Command::History(Op::Select(id) | Op::Jump(id))) =
+            dialog.choices.get(index).map(|c| &c.action)
+        else {
+            return false;
+        };
+        let id = *id;
+        let Some(h) = dialog.history() else {
+            return false;
+        };
+        if h.pending.is_some() {
+            return true;
+        }
+        h.selected = Some(id);
+        h.graph.reveal = true;
+        h.update_diff(&self.reactive, self.proxy.clone());
+        let menu = h.menu();
+        dialog.scroll.reset();
+        dialog.remount_history(&mut self.ui.controls);
+        self.context_menu(Action::Choice(index), position, menu, false);
+        true
+    }
+
     pub(in crate::app) fn history_command(
         &mut self,
         event_loop: &ActiveEventLoop,
@@ -444,7 +526,22 @@ impl App {
         }
         h.error = None;
         let job = match op {
-            Op::Refresh => Some(Job::Load),
+            Op::Menu => {
+                let menu = h.menu();
+                let Some(&(index, _)) = h.graph.buttons.last() else {
+                    return Ok(());
+                };
+                self.command_menu(
+                    MenuAnchor::Control(Action::Choice(index)),
+                    menu,
+                    Default::default(),
+                );
+                return Ok(());
+            }
+            Op::Refresh => {
+                h.range = None;
+                Some(Job::Load)
+            }
             Op::Open | Op::Checkout(_) => {
                 let link = if let Op::Checkout(id) = op {
                     h.workspace.checkout(id)
@@ -494,7 +591,8 @@ impl App {
                     after: group.depth - group.group_size,
                 })
             }
-            Op::Select(id) => {
+            Op::Select(id) | Op::Jump(id) => {
+                h.graph.reveal = matches!(op, Op::Jump(_));
                 h.selected = Some(id);
                 None
             }
@@ -507,18 +605,12 @@ impl App {
                 None
             }
             Op::Compare(id) => {
-                h.comparison = None;
-                if let Some(from) = h.compare.take() {
-                    Some(Job::Compare(from, id))
-                } else {
-                    h.compare = Some(id);
-                    None
-                }
+                h.compare = Some(id);
+                None
             }
             Op::Cancel => {
                 h.form = None;
                 h.compare = None;
-                h.comparison = None;
                 None
             }
             Op::Save => {
@@ -545,7 +637,15 @@ impl App {
         if let Some(job) = job {
             h.request(job, &self.reactive, self.proxy.clone());
         }
-        if h.form.is_some() || matches!(op, Op::Select(_) | Op::Cancel | Op::Compare(_)) {
+        if h.pending.is_none() && h.form.is_none() {
+            h.update_diff(&self.reactive, self.proxy.clone());
+        }
+        if h.form.is_some()
+            || matches!(
+                op,
+                Op::Select(_) | Op::Jump(_) | Op::Cancel | Op::Compare(_)
+            )
+        {
             dialog.scroll.offset = 0.;
         }
         if !matches!(op, Op::Save) {
@@ -563,6 +663,17 @@ impl App {
         };
         if !h.loaded && h.pending.is_none() {
             h.request(Job::Load, &self.reactive, self.proxy.clone());
+        }
+        if let Some(result) = take_task(&mut h.diff) {
+            h.graph.status = match result {
+                Ok(changes) if changes.is_empty() => text("No changes").into_owned(),
+                Ok(changes) => {
+                    h.graph.changes = changes;
+                    String::new()
+                }
+                Err(e) => e,
+            };
+            return true;
         }
         let Some(result) = take_task(&mut h.pending) else {
             return false;
@@ -582,6 +693,7 @@ impl App {
                 h.expanded.clear();
                 h.form = None;
                 h.selected = h.selected.filter(|&s| h.find(s).is_some()).or(head);
+                h.graph.reveal = true;
             }
             Ok(Update::More(page)) => {
                 // A tagged branch tip or fork may already be visible.
@@ -599,13 +711,6 @@ impl App {
                 group.revisions.extend(page.revisions);
                 group.next_before = page.next_before;
             }
-            Ok(Update::Comparison(diff)) => {
-                h.comparison = Some(if diff.is_empty() {
-                    text("No changes").into_owned()
-                } else {
-                    diff
-                });
-            }
             Err(e) => {
                 h.error = Some(e);
                 if let Some(panel) = dialog.panel.as_mut()
@@ -615,6 +720,12 @@ impl App {
                     history.preserve_form(&mut panel.fields);
                 }
             }
+        }
+        if let Some(h) = dialog.history()
+            && h.form.is_none()
+            && h.error.is_none()
+        {
+            h.update_diff(&self.reactive, self.proxy.clone());
         }
         dialog.remount_history(&mut self.ui.controls);
         true

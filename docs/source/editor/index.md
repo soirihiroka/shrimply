@@ -13,8 +13,8 @@ Keep the original media. Close all sessions before copying the database so
 pending writes in its journal have reached the project file.
 
 Open **Project Settings → History** to see the [branch graph](../servers/project-server.md#shared-projects-and-version-history).
-**Check out** starts at any revision. The first edit creates a branch.
-**Make default** changes which branch opens next time. Tag any revision to
+**Check Out** starts at any revision. The first edit creates a branch.
+**Make Default** changes which branch opens next time. Tag any revision to
 group the edits since the previous tag. Inserting an earlier tag splits the
 group automatically.
 

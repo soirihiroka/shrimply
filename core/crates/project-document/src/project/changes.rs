@@ -61,20 +61,15 @@ impl ProjectChanges {
         self.changes.is_empty()
     }
 
-    /// Compact field-level comparison for the shared history inspector.
-    pub fn summary(&self) -> String {
-        use std::fmt::Write;
-        let mut out = String::new();
-        for change in &self.changes {
-            let _ = writeln!(
-                out,
-                "{}   {} → {}",
+    /// A missing value distinguishes additions and removals from edits.
+    pub fn previews(&self) -> impl Iterator<Item = (String, Option<String>, Option<String>)> {
+        self.changes.iter().map(|change| {
+            (
                 change.location(),
                 change.before.preview(),
-                change.after.preview()
-            );
-        }
-        out
+                change.after.preview(),
+            )
+        })
     }
 
     /// Apply the changes atomically if their prior values still match.
@@ -214,16 +209,16 @@ impl Change {
 }
 
 impl Field {
-    fn preview(&self) -> String {
-        match self {
-            Self::Missing => "∅".into(),
+    fn preview(&self) -> Option<String> {
+        Some(match self {
+            Self::Missing => return None,
             Self::Present(Value::Array(a)) => format!("[{}]", a.len()),
             Self::Present(Value::Object(o)) => format!("{{{}}}", o.len()),
             Self::Present(Value::String(s)) if s.len() > 96 => {
                 format!("{}…", s.chars().take(72).collect::<String>())
             }
             Self::Present(v) => v.to_string(),
-        }
+        })
     }
     fn matches(&self, value: Option<&Value>) -> bool {
         match self {

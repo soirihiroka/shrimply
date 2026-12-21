@@ -20,6 +20,8 @@ pub enum Action {
     Expand(u64),
     MoreEdits(u64),
     Select(u64),
+    Jump(u64),
+    Menu,
     Preview(u64),
     Checkout(u64),
     Tag(u64),
@@ -47,14 +49,12 @@ pub enum Job {
         name: Option<String>,
         description: String,
     },
-    Compare(u64, u64),
 }
 
 pub enum Update {
     History(RevisionList),
     More(RevisionList),
     Edits(u64, RevisionList),
-    Comparison(String),
 }
 
 pub fn run(client: &HistoryWorkspace, job: Job) -> Result<Update, String> {
@@ -90,19 +90,17 @@ pub fn run(client: &HistoryWorkspace, job: Job) -> Result<Update, String> {
             let make_default = name.is_none();
             client.update_branch(id, name, make_default)?;
         }
-        Job::Compare(from, to) => {
-            let old = client.revision(from)?;
-            let new = client.revision(to)?;
-            let changes =
-                ProjectChanges::between(&old.project, &new.project).map_err(|e| e.to_string())?;
-            if changes.is_empty() {
-                return Ok(Update::Comparison(String::new()));
-            }
-            return Ok(Update::Comparison(format!(
-                "r{from} → r{to}\n{}",
-                changes.summary()
-            )));
-        }
     }
     client.history_graph(None).map(Update::History)
+}
+
+pub fn changes(
+    client: &HistoryWorkspace,
+    from: u64,
+    to: u64,
+) -> Result<Vec<crate::app::settings::model::HistoryChange>, String> {
+    let old = client.revision(from)?;
+    let new = client.revision(to)?;
+    let changes = ProjectChanges::between(&old.project, &new.project).map_err(|e| e.to_string())?;
+    Ok(changes.previews().collect())
 }
