@@ -18,10 +18,11 @@ Open **Project Settings → History** to see the [branch graph](../servers/proje
 group the edits since the previous tag. Inserting an earlier tag splits the
 group automatically.
 
-**Export Project Snapshot** saves the current revision as a compatible
-`.shrimp` file without history. You stay on the open branch. Opening a
-`.shrimp` file asks where to create a fresh database and leaves the original
-snapshot alone.
+Use **Save As…** to choose a format. A new `.shrimplydb` opens a copy
+with all local branches, revisions and tags. Choose a new filename and keep
+the original media available. A `.shrimp` snapshot contains only the current
+revision and leaves you on the open branch. Opening a snapshot imports a
+fresh database and leaves the original file alone.
 
 ## Header controls
 

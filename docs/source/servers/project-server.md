@@ -88,8 +88,9 @@ before replacing your draft with the shared version. Active editing requires
 a server connection. Each revision has at most one parent. There is no
 cross-branch merge.
 
-- Use **Export Project Snapshot** to export a standalone `.shrimp` file and
-  its adjacent `.media` folder (move both together).
+- **Save As…** saves the current shared revision as a new local
+  `.shrimplydb` project or a `.shrimp` snapshot. Server history stays on the
+  server. Keep the adjacent `.media` folder with the saved file.
 - [Blender](../editor/integrations/blender.md) and
   [Manim](../editor/integrations/manim.md) scenes are supported in local desktop
   projects only—they run external local tools and rely on local imports or

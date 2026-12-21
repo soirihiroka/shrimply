@@ -32,13 +32,6 @@ pub fn is_snapshot_path(path: &Path) -> bool {
         .is_some_and(|extension| extension.eq_ignore_ascii_case("shrimp"))
 }
 
-pub fn with_project_extension(mut path: PathBuf) -> PathBuf {
-    if !is_snapshot_path(&path) {
-        path.set_extension("shrimp");
-    }
-    path
-}
-
 /// Encode a .shrimp container with asset paths appropriate to its destination.
 pub fn encode_shrimp(project: &Project) -> Result<Vec<u8>, String> {
     let mut bytes = Vec::new();

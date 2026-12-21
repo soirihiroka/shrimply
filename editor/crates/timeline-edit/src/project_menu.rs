@@ -37,7 +37,7 @@ actions! {
     NewVideoTrack, "new-video-track", "Video Track";
     NewAudioTrack, "new-audio-track", "Audio Track";
     Save, "save", "Save";
-    SaveAs, "save-as", if cfg!(target_arch="wasm32") { "Save As…" } else { "Export Project Snapshot…" };
+    SaveAs, "save-as", "Save As…";
     Import, "import", "Import";
     MissingMedia, "missing-media", "Find Missing Media…";
     Undo, "undo", "Undo";

@@ -258,7 +258,7 @@ pub enum Event {
     #[cfg(not(target_arch = "wasm32"))]
     BranchResolved(Result<shrimply_editing_runtime::attached::BranchResolution, String>),
     #[cfg(not(target_arch = "wasm32"))]
-    SaveAsFinished(Result<(), String>),
+    SaveAsFinished(Result<Option<PathBuf>, String>),
     #[cfg(not(target_arch = "wasm32"))]
     MediaDownloaded(Result<(), String>),
     #[cfg(not(target_arch = "wasm32"))]
@@ -1985,15 +1985,10 @@ impl App {
         else {
             return self.run_pending(Self::save_project);
         };
-        self.begin_file_op("Exporting project snapshot…", async move {
+        self.begin_file_op("Saving project…", async move {
             let result = async {
                 nori_signals::run_blocking(move || flush.wait()).await?;
-                shrimply_editing_runtime::attached::save_copy(
-                    &path,
-                    &source,
-                    shrimply_project_document::project::save_project_copy,
-                )
-                .await
+                shrimply_editing_runtime::attached::save_as(path, source).await
             }
             .await;
             Event::SaveAsFinished(result)
@@ -2737,7 +2732,10 @@ impl ApplicationHandler<Event> for App {
             #[cfg(not(target_arch = "wasm32"))]
             Event::SaveAsFinished(result) => {
                 self.finish_file_op();
-                self.save_result(result);
+                if let Some(Some(path)) = self.save_result(result) {
+                    let result = self.open_branch(path, event_loop);
+                    self.report_err(result);
+                }
             }
             #[cfg(not(target_arch = "wasm32"))]
             Event::MediaRelinked(revision, result) => {

@@ -1064,7 +1064,7 @@ impl App {
         let title = match action {
             PathAction::New(_) => "Create Project",
             PathAction::Open => "Open project file",
-            PathAction::SaveAs => "Export Project Snapshot",
+            PathAction::SaveAs => Project::SaveAs.label().trim_end_matches('…'),
             PathAction::ImportBin | PathAction::ImportTrack => "Import media file",
             _ => unreachable!("opens through its own dialog"),
         };
@@ -1090,19 +1090,14 @@ impl App {
         title: &str,
         path: &Path,
     ) {
-        let extension = if matches!(action, PathAction::SaveAs) {
-            "shrimp"
-        } else {
-            shrimply_project_document::project::DATABASE_EXTENSION
-        };
-        self.choose_file(
-            action,
-            nori_sys::FileDialog::new()
-                .set_title(title)
-                .add_filter("Shrimply", &[extension]),
-            nori_sys::Selection::Save,
-            Some(path),
-        );
+        use shrimply_project_document::project::DATABASE_EXTENSION;
+        let mut dialog = nori_sys::FileDialog::new()
+            .set_title(title)
+            .add_filter("Shrimply Project (.shrimplydb)", &[DATABASE_EXTENSION]);
+        if matches!(action, PathAction::SaveAs) {
+            dialog = dialog.add_filter("Snapshot (.shrimp)", &["shrimp"]);
+        }
+        self.choose_file(action, dialog, nori_sys::Selection::Save, Some(path));
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -1174,15 +1169,17 @@ impl App {
         };
         // A native overwrite prompt covers only the exact path it returned.
         let destination = match action {
-            PathAction::New(_) | PathAction::ImportProject(_) => {
-                return self.path_action(
-                    action,
-                    path.with_extension(shrimply_project_document::project::DATABASE_EXTENSION),
-                    event_loop,
-                );
+            PathAction::SaveAs if shrimply_project_document::project::is_snapshot_path(&path) => {
+                return self.path_action(action, path, event_loop);
             }
-            PathAction::SaveAs => {
-                shrimply_project_document::project::with_project_extension(path.clone())
+            PathAction::New(_) | PathAction::ImportProject(_) | PathAction::SaveAs => {
+                use shrimply_project_document::project;
+                let path = if project::is_database_file(&path) {
+                    path
+                } else {
+                    path.with_extension(project::DATABASE_EXTENSION)
+                };
+                return self.path_action(action, path, event_loop);
             }
             PathAction::ShortcutFile(shortcuts::FileAction::Export) => {
                 shrimply_export_core::output::ensure_extension(path.clone(), "toml")
@@ -1388,7 +1385,7 @@ impl App {
                 let _ = request.response.send(request.review.approve(kind));
             }
             #[cfg(not(target_arch = "wasm32"))]
-            Command::History(_) => unreachable!("in-place history action"),
+            Command::History(op) => return self.history_command(event_loop, op),
             #[cfg(not(target_arch = "wasm32"))]
             Command::PromptReloadBranch => {
                 self.ui.dialog = Some(Dialog::single("Discard your local edits?", "Reload Branch", Command::ReloadBranch)

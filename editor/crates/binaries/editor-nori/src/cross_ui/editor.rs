@@ -432,9 +432,9 @@ impl EditorSession {
 
     #[cfg(not(target_arch = "wasm32"))]
     pub fn prepare_save_as(&self, path: PathBuf) -> Result<Option<PreparedSaveAs>, String> {
-        let path = project::with_project_extension(path);
         let current = project::active_project_path();
-        if project::normalized_project_path(&path) == project::normalized_project_path(&current) {
+        let file = project::database_path(&current).unwrap_or(&current);
+        if project::normalized_project_path(&path) == project::normalized_project_path(file) {
             return Ok(None);
         }
         let flush = project::request_flush()?;
@@ -515,13 +515,14 @@ mod native {
                 |project| project::creation::filename_stem(&project.name),
             );
             let directory = shrimply_path_core::documents_directory();
-            return directory.join(format!("{name} copy.shrimp"));
+            return directory.join(format!("{name} copy.shrimplydb"));
         }
+        let current = project::database_path(&current).unwrap_or(&current);
         let stem = current
             .file_stem()
             .and_then(|name| name.to_str())
             .unwrap_or("project");
-        current.with_file_name(format!("{stem} copy.shrimp"))
+        current.with_file_name(format!("{stem} copy.shrimplydb"))
     }
 
     #[derive(Clone, Copy, Debug, Eq, PartialEq)]

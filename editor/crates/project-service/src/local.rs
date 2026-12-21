@@ -71,18 +71,28 @@ pub fn suggest_destination(source: &Path) -> Result<PathBuf, String> {
     Ok(file)
 }
 
-pub fn create(path: &Path, project: &Project) -> Result<(), String> {
+// A canceled save must never replace another project or expose a partial database.
+fn create_database(
+    path: &Path,
+    build: impl AsyncFnOnce(&Path) -> Result<(), String>,
+) -> Result<(), String> {
     check_destination(path)?;
     let path = std::path::absolute(path).map_err(text)?;
-    let doc = document(&path, project)?;
-    // Publish only a complete, checkpointed database. A canceled import can
-    // neither replace an existing project nor leave a half-created one.
     let parent = path.parent().ok_or("Missing project directory")?;
     std::fs::create_dir_all(parent).map_err(text)?;
     let staging = tempfile::tempdir_in(parent).map_err(text)?;
-    let file = tempfile::NamedTempFile::new_in(staging.path()).map_err(text)?;
-    db::run(async {
-        let mut conn = db::open(file.path()).await?;
+    let file = tempfile::TempPath::try_from_path(staging.path().join("project")).map_err(text)?;
+    db::run(build(&file))?;
+    file.persist_noclobber(&path).map_err(text)?;
+    #[cfg(target_os = "android")]
+    project::publish_document(&path)?;
+    Ok(())
+}
+
+pub fn create(path: &Path, project: &Project) -> Result<(), String> {
+    create_database(path, async |file| {
+        let doc = document(path, project)?;
+        let mut conn = db::open(file).await?;
         conn.execute(
             "CREATE TABLE projects (id TEXT PRIMARY KEY, revision INTEGER NOT NULL,
             name TEXT NOT NULL, opened_at INTEGER, local_format INTEGER NOT NULL DEFAULT 1)",
@@ -109,11 +119,69 @@ pub fn create(path: &Path, project: &Project) -> Result<(), String> {
             return Err("Project already exists".into());
         }
         checkpoint(&conn).await
+    })
+}
+
+/// Save a consistent snapshot including concurrent branches and any committed WAL pages.
+pub fn copy(source: &Path, path: &Path) -> Result<PathBuf, String> {
+    let (source, target) = address(source)?.ok_or("Expected a local database")?;
+    create_database(path, async |file| {
+        let source_db = connect(source).await?;
+        // Turso 0.8 accepts a quoted identifier here, not a bound parameter.
+        let name = file
+            .to_str()
+            .ok_or("Invalid project directory")?
+            .replace('"', "\"\"");
+        source_db
+            .execute(&format!("VACUUM INTO \"{name}\""), ())
+            .await
+            .map_err(text)?;
+        let mut conn = connect(file).await?;
+        history::head(&conn, target).await.map_err(text)?;
+        if source.parent() != path.parent() {
+            // Resolve relative media against the original directory, including
+            // assets referenced only by old revisions on other branches.
+            let key = target.project_id.to_string();
+            let revisions = db::query_all(
+                &conn,
+                "SELECT revision FROM project_revisions WHERE project=?1",
+                [key.as_str()],
+                |row| row.get::<i64>(0).map_err(text),
+            )
+            .await?;
+            db::write_tx(&mut conn, text, async |tx| {
+                for revision in revisions {
+                    let (doc, root) = history::load(tx, &key, revision).await.map_err(text)?;
+                    let project = decode(source, doc.clone())?;
+                    if project.assets().is_empty() {
+                        continue;
+                    }
+                    let relocated = document(path, &project)?;
+                    if doc == relocated {
+                        continue;
+                    }
+                    let reader = Reader {
+                        db: tx,
+                        project: &key,
+                    };
+                    let (next, objects) = Objects::pack(&relocated, Some((reader, &doc, root)))
+                        .await
+                        .map_err(text)?;
+                    objects.write(tx, &key).await.map_err(text)?;
+                    tx.execute(
+                        "UPDATE project_revisions SET root=?1 WHERE project=?2 AND revision=?3",
+                        (&next[..], key.as_str(), revision),
+                    )
+                    .await
+                    .map_err(text)?;
+                }
+                Ok(())
+            })
+            .await?;
+        }
+        checkpoint(&conn).await
     })?;
-    file.persist_noclobber(&path).map_err(text)?;
-    #[cfg(target_os = "android")]
-    project::publish_document(&path)?;
-    Ok(())
+    Ok(pinned(path, target))
 }
 
 async fn checkpoint(conn: &db::Connection) -> Result<(), String> {

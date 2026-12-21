@@ -154,6 +154,22 @@ pub fn load_saved_snapshot(path: &Path) -> Result<Project, String> {
     }
 }
 
+pub async fn save_as(path: PathBuf, snapshot: Project) -> Result<Option<PathBuf>, String> {
+    if project::is_snapshot_path(&path) {
+        save_copy(&path, &snapshot, project::save_project_copy).await?;
+        return Ok(None);
+    }
+    let source = project::active_project_path();
+    if project::database_path(&source).is_some() {
+        return super::run_blocking("Copy project history", move || {
+            local::copy(&source, &path).map(Some)
+        })
+        .await;
+    }
+    save_copy(&path, &snapshot, local::create).await?;
+    Ok(Some(path))
+}
+
 pub async fn save_copy(
     path: &Path,
     project: &Project,

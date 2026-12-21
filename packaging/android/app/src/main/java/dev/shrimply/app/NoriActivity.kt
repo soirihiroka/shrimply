@@ -276,7 +276,14 @@ open class NoriActivity : NativeActivity() {
                 val selected = result.get() ?: return null
                 val uri = Uri.parse(selected)
                 return when (action) {
-                    "save" -> saveDocument(uri, extension(options))
+                    "save" -> {
+                        val name = displayName(uri)
+                        val types = options.getJSONArray("extensions")
+                        val ext = (0 until types.length()).map { types.getString(it) }
+                            .firstOrNull { name.endsWith(".$it", true) }
+                            ?: error("Choose a supported file type")
+                        saveDocument(uri, ext, name)
+                    }
                     "folder" -> requireNotNull(ProjectDocumentsProvider.sourceFile(this, uri)) {
                         "Choose a folder in Shrimply for local file access"
                     }
@@ -387,9 +394,8 @@ open class NoriActivity : NativeActivity() {
         return File(noBackupFilesDir, folder.name)
     }
 
-    private fun saveDocument(uri: Uri, ext: String?, name: String = displayName(uri)): File {
-        require(ext == null || name.endsWith(".$ext", true)) { "Choose a file ending in .$ext" }
-        val persistent = ext == null || ext == "shrimplydb"
+    private fun saveDocument(uri: Uri, ext: String, name: String): File {
+        val persistent = ext == "shrimplydb"
         if (persistent) {
             contentResolver.takePersistableUriPermission(uri,
                 Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
