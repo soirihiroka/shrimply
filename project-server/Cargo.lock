@@ -4064,7 +4064,7 @@ dependencies = [
 
 [[package]]
 name = "shrimply-project-server"
-version = "0.3.2"
+version = "0.3.3"
 dependencies = [
  "base64 0.23.1",
  "branches",
