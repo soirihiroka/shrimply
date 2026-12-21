@@ -80,6 +80,8 @@ mod native {
     };
 
     pub struct Layer {
+        // Grouping hint only. Retention always uses the evaluated drawing and opacity.
+        pub(crate) animated: bool,
         pub scope_source: Option<ScopeSource>,
         pub parameters: Nv12LayerParams,
         pub transform: Mat3,
@@ -110,6 +112,7 @@ mod native {
             render_size: (u32, u32),
         ) -> Self {
             Self {
+                animated: false,
                 scope_source: None,
                 parameters,
                 transform,

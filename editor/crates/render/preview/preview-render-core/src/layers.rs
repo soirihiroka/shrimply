@@ -2,6 +2,7 @@ use super::*;
 use crate::items::PreparedItem;
 use ika::gpu::canvas::Operation;
 use shrimply_project_document::project::{CanvasSize, VideoItem, VisualClipTransitionKind};
+use shrimply_property_model::timeline_value::VisitTimelines;
 use std::collections::hash_map::Entry;
 use std::sync::Arc;
 
@@ -826,6 +827,9 @@ impl Scene {
                 sample_method,
             );
             let layer = Layer {
+                animated: matches!(resolved.source, Source::Video(_))
+                    || item.transform.has_keyframes()
+                    || item.compositing.opacity.has_keyframes(),
                 scope_source: (self.scope_target.as_deref() == Some(&address))
                     .then_some(ScopeSource::Current),
                 stabilization,

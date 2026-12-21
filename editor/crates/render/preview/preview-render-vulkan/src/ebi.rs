@@ -27,7 +27,14 @@ pub(super) enum Drawing<'a> {
 #[derive(Clone, Hash, Eq, PartialEq)]
 enum Key {
     Frame(CanvasKey),
-    Stack((u32, u32), Box<[(CanvasKey, u32)]>),
+    Stack((u32, u32), Box<[(StackSource, u32)]>),
+}
+
+#[derive(Clone, Hash, Eq, PartialEq)]
+enum StackSource {
+    Canvas(CanvasKey),
+    Image(u64),
+    Background(Box<[u8]>),
 }
 
 impl Drawing<'_> {
@@ -45,13 +52,17 @@ impl Drawing<'_> {
                 let keys = children
                     .iter()
                     .map(|layer| {
-                        let LayerSource::Generated(frame) = &layer.source else {
-                            return None;
+                        let source = match &layer.source {
+                            LayerSource::Generated(frame) => {
+                                StackSource::Canvas(frame.canvas_key(extent)?)
+                            }
+                            LayerSource::Image(image) => StackSource::Image(image.identity()),
+                            LayerSource::Background(uniforms) => {
+                                StackSource::Background(uniforms.as_bytes().into())
+                            }
+                            _ => return None,
                         };
-                        Some((
-                            frame.canvas_key(extent)?,
-                            layer.parameters.opacity.to_bits(),
-                        ))
+                        Some((source, layer.parameters.opacity.to_bits()))
                     })
                     .collect::<Option<_>>()?;
                 Some(Key::Stack(*size, keys))
@@ -120,7 +131,9 @@ pub(super) fn render_generated(
         uses_in_batch: 0,
     });
     let key = drawing.key(extent);
-    if let Some((buffer, region)) = state.canvases.get(key.as_ref()) {
+    if let Some(((buffer, ready), region)) = state.canvases.get(key.as_ref()) {
+        // A retained canvas can be the final output even while its producer is in flight.
+        submissions.push(ready);
         return Ok((buffer, region, false));
     }
     let batch_gen = renderer.batch_generation();
@@ -189,15 +202,17 @@ pub(super) fn render_generated(
         let _m = shrimply_profiling::measure("Vulkan rendering / Ebi pack_texture_view");
         renderer.pack_texture_view_opaque(&view, opaque)?
     };
+    let bytes = buffer.len();
+    let result = ((buffer, submission), region);
+    state.canvases.insert(key, &result, bytes);
+    let ((buffer, submission), region) = result;
     submissions.push(submission);
-    let result = (buffer.clone(), region);
-    state.canvases.insert(key, &result, result.0.len());
     Ok((buffer, region, opaque))
 }
 
 pub(super) struct Output {
     ebi: EbiGpuRenderer,
-    canvases: RetainedLayers<Key, Buffer>,
+    canvases: RetainedLayers<Key, (Buffer, Submission)>,
     batch_gen: u64,
     uses_in_batch: usize,
 }

@@ -250,6 +250,9 @@ impl Layer {
                 Self::share_canvases(children, size, false);
             }
         }
+        if layers.len() < 2 {
+            return;
+        }
         let compatible = |layer: &Layer| {
             let p = &layer.parameters;
             layer.scope_source.is_none()
@@ -270,34 +273,28 @@ impl Layer {
                 }
         };
         let vector = |l: &Layer| matches!(l.source, Source::Generated(_));
-        if !layers
-            .windows(2)
-            .any(|pair| pair.iter().any(vector) && pair.iter().all(compatible))
-        {
+        // Keep moving layers from invalidating adjacent retained drawings. A
+        // stack containing only packed raster buffers is cheaper to blend as-is.
+        let adjacent = |a: &Layer, b: &Layer| a.animated == b.animated;
+        if !layers.windows(2).any(|pair| {
+            adjacent(&pair[0], &pair[1]) && pair.iter().any(vector) && pair.iter().all(compatible)
+        }) {
             return;
         }
         let mut input = std::mem::take(layers).into_iter();
-        layers.reserve(input.len());
-        while let Some(first) = input.next() {
-            if !compatible(&first) {
-                layers.push(first);
-                continue;
-            }
+        while let Some(first) = input.as_slice().first() {
             let count = input
                 .as_slice()
                 .iter()
-                .take_while(|l| compatible(l))
+                .take_while(|l| adjacent(first, l) && compatible(l))
                 .count();
-            if count == 0 || !(vector(&first) || input.as_slice()[..count].iter().any(vector)) {
-                layers.push(first);
-                layers.extend(input.by_ref().take(count));
+            if count < 2 || !input.as_slice()[..count].iter().any(vector) {
+                layers.extend(input.by_ref().take(count.max(1)));
                 continue;
             }
             let mut params = first.parameters;
             params.opacity = 1.;
-            let children = std::iter::once(first)
-                .chain(input.by_ref().take(count))
-                .collect();
+            let children = input.by_ref().take(count).collect();
             layers.push(Self::plain(
                 params,
                 panko::Mat3::IDENTITY,
