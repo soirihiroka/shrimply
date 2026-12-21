@@ -100,8 +100,7 @@ pub struct Source {
 
 impl Source {
     pub fn needs_update(&self) -> bool {
-        matches!(&self.capture, SessionHandle::Ready(capture)
-            if matches!(&**capture, Capture::Live { latest, .. } if latest.lock().expect("browser frame").changed))
+        matches!(self.capture.ready(), Some(Capture::Live { latest, .. }) if latest.lock().expect("browser frame").changed)
     }
 
     pub fn poll(
