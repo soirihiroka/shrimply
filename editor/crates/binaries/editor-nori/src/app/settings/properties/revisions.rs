@@ -135,7 +135,7 @@ impl History {
             let entry = self.find(id)?;
             Some((self.compare.or(entry.parent)?, id))
         });
-        if self.range == range {
+        if self.range == range && range.is_some() {
             return;
         }
         self.range = range;
@@ -206,7 +206,7 @@ impl History {
         refs.push(HistoryRef::Heading(text("Branches").into_owned()));
         for branch in &self.groups.branches {
             let current = branch.id == active.branch_id.to_string();
-            let choice = Choice::new(&branch.name, Command::History(Op::Jump(branch.head)))
+            let choice = Choice::new(&branch.name, Command::History(Op::JumpBranch(branch.head)))
                 .selected(self.selected == Some(branch.head))
                 .push_to(choices);
             refs.push(HistoryRef::Link {
@@ -214,7 +214,7 @@ impl History {
                 icon: if current {
                     "object-select-symbolic"
                 } else {
-                    ""
+                    "branch-symbolic"
                 },
             });
         }
@@ -259,18 +259,21 @@ impl History {
                     .push_to(choices)
             });
             let label = edit_label(&entry.label);
+            let date = entry.created_at.and_then(crate::editor::format_date);
             if self.selected == Some(id) {
                 self.graph.subject = entry.name.clone().unwrap_or_else(|| label.clone());
                 self.graph.description = entry.description.clone().unwrap_or_default();
-                let mut metadata = format!("{}   ·   r{id}", b.name);
+                let mut metadata = b.name.clone();
                 if b.is_default {
                     metadata.push_str("  ★");
                 }
-                if let Some(date) = entry.created_at.and_then(crate::editor::format_date) {
-                    metadata.push_str(&format!("   ·   {date}"));
-                }
                 if let Some(from) = self.compare.or(entry.parent) {
                     metadata.push_str(&format!("   ·   r{from} → r{id}"));
+                } else {
+                    metadata.push_str(&format!("   ·   r{id}"));
+                }
+                if let Some(date) = &date {
+                    metadata.push_str(&format!("   ·   {date}"));
                 }
                 self.graph.metadata = metadata;
             }
@@ -281,10 +284,20 @@ impl History {
                     text_args("%{count} edits", &[("count", entry.group_size.to_string())])
                 ));
             }
-            if let Some(date) = entry.created_at.and_then(crate::editor::format_date) {
+            if let Some(date) = &date {
                 subtitle.push_str(&format!("   ·   {date}"));
             }
-            let choice = Choice::new(label, Command::History(Op::Select(id)))
+            let accessible = [
+                branch.as_deref(),
+                entry.name.as_deref(),
+                Some(&label),
+                Some(&subtitle),
+            ]
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>()
+            .join(", ");
+            let choice = Choice::new(accessible, Command::History(Op::Select(id)))
                 .selected(self.selected == Some(id))
                 .selector(format!("revision.{id}"))
                 .push_to(choices);
@@ -293,6 +306,7 @@ impl History {
                 lane,
                 choice,
                 toggle,
+                subject: label,
                 subtitle,
                 branch,
                 tag: entry.name.clone(),
@@ -304,6 +318,7 @@ impl History {
                     lane,
                     choice: action("Load older edits", Op::MoreEdits(*group)).push_to(choices),
                     toggle: None,
+                    subject: String::new(),
                     subtitle: String::new(),
                     branch: None,
                     tag: None,
@@ -321,6 +336,7 @@ impl History {
                     .selector("history.more")
                     .push_to(choices),
                 toggle: None,
+                subject: String::new(),
                 subtitle: String::new(),
                 branch: None,
                 tag: None,
@@ -487,7 +503,7 @@ impl App {
         let Some(dialog) = self.ui.dialog.as_mut() else {
             return false;
         };
-        let Some(Command::History(Op::Select(id) | Op::Jump(id))) =
+        let Some(Command::History(Op::Select(id) | Op::Jump(id) | Op::JumpBranch(id))) =
             dialog.choices.get(index).map(|c| &c.action)
         else {
             return false;
@@ -591,8 +607,8 @@ impl App {
                     after: group.depth - group.group_size,
                 })
             }
-            Op::Select(id) | Op::Jump(id) => {
-                h.graph.reveal = matches!(op, Op::Jump(_));
+            Op::Select(id) | Op::Jump(id) | Op::JumpBranch(id) => {
+                h.graph.reveal = !matches!(op, Op::Select(_));
                 h.selected = Some(id);
                 None
             }
@@ -643,7 +659,7 @@ impl App {
         if h.form.is_some()
             || matches!(
                 op,
-                Op::Select(_) | Op::Jump(_) | Op::Cancel | Op::Compare(_)
+                Op::Select(_) | Op::Jump(_) | Op::JumpBranch(_) | Op::Cancel | Op::Compare(_)
             )
         {
             dialog.scroll.offset = 0.;
@@ -664,7 +680,9 @@ impl App {
         if !h.loaded && h.pending.is_none() {
             h.request(Job::Load, &self.reactive, self.proxy.clone());
         }
-        if let Some(result) = take_task(&mut h.diff) {
+        let comparison = take_task(&mut h.diff);
+        let updated = comparison.is_some();
+        if let Some(result) = comparison {
             h.graph.status = match result {
                 Ok(changes) if changes.is_empty() => text("No changes").into_owned(),
                 Ok(changes) => {
@@ -673,10 +691,9 @@ impl App {
                 }
                 Err(e) => e,
             };
-            return true;
         }
         let Some(result) = take_task(&mut h.pending) else {
-            return false;
+            return updated;
         };
         h.loaded = true;
         match result {

@@ -124,7 +124,7 @@ pub(super) fn draw(
                     );
                     area.min.x += width + 6.;
                 }
-                ui.painter.text_ellipsized(area, &choice.label, font, fg);
+                ui.painter.text_ellipsized(area, &entry.subject, font, fg);
             });
         });
     draw_details(ui, lower, graph, choices, order, details);

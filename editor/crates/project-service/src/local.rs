@@ -83,6 +83,11 @@ fn create_database(
     let staging = tempfile::tempdir_in(parent).map_err(text)?;
     let file = tempfile::TempPath::try_from_path(staging.path().join("project")).map_err(text)?;
     db::run(build(&file))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).map_err(text)?;
+    }
     file.persist_noclobber(&path).map_err(text)?;
     #[cfg(target_os = "android")]
     project::publish_document(&path)?;
@@ -181,6 +186,10 @@ pub fn copy(source: &Path, path: &Path) -> Result<PathBuf, String> {
         }
         checkpoint(&conn).await
     })?;
+    // The editor can reopen a non-default branch, but Recents follows the default.
+    if let Err(error) = load(path).and_then(|v| crate::catalog::register(path, &v.project)) {
+        tracing::warn!(%error, "could not register project copy");
+    }
     Ok(pinned(path, target))
 }
 

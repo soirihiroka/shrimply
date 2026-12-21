@@ -21,6 +21,7 @@ pub enum Action {
     MoreEdits(u64),
     Select(u64),
     Jump(u64),
+    JumpBranch(u64),
     Menu,
     Preview(u64),
     Checkout(u64),

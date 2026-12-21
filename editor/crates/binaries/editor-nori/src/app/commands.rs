@@ -1058,17 +1058,17 @@ impl App {
             PathAction::New(ref request) => {
                 PathBuf::from(launcher::default_project_filename(&request.name))
             }
-            PathAction::SaveAs => crate::cross_ui::editor::suggested_save_as_path(),
+            PathAction::SaveAs(ext) => crate::cross_ui::editor::suggested_save_as_path(ext),
             _ => PathBuf::new(),
         };
         let title = match action {
             PathAction::New(_) => "Create Project",
             PathAction::Open => "Open project file",
-            PathAction::SaveAs => Project::SaveAs.label().trim_end_matches('…'),
+            PathAction::SaveAs(_) => Project::SaveAs.label().trim_end_matches('…'),
             PathAction::ImportBin | PathAction::ImportTrack => "Import media file",
             _ => unreachable!("opens through its own dialog"),
         };
-        if matches!(action, PathAction::New(_) | PathAction::SaveAs) {
+        if matches!(action, PathAction::New(_) | PathAction::SaveAs(_)) {
             return self.choose_project_destination(action, title, &suggested);
         }
         let mut dialog = nori_sys::FileDialog::new().set_title(title);
@@ -1091,12 +1091,13 @@ impl App {
         path: &Path,
     ) {
         use shrimply_project_document::project::DATABASE_EXTENSION;
-        let mut dialog = nori_sys::FileDialog::new()
+        let extension = match action {
+            PathAction::SaveAs(ext) => ext,
+            _ => DATABASE_EXTENSION,
+        };
+        let dialog = nori_sys::FileDialog::new()
             .set_title(title)
-            .add_filter("Shrimply Project (.shrimplydb)", &[DATABASE_EXTENSION]);
-        if matches!(action, PathAction::SaveAs) {
-            dialog = dialog.add_filter("Snapshot (.shrimp)", &["shrimp"]);
-        }
+            .add_filter("Shrimply", &[extension]);
         self.choose_file(action, dialog, nori_sys::Selection::Save, Some(path));
     }
 
@@ -1169,16 +1170,14 @@ impl App {
         };
         // A native overwrite prompt covers only the exact path it returned.
         let destination = match action {
-            PathAction::SaveAs if shrimply_project_document::project::is_snapshot_path(&path) => {
-                return self.path_action(action, path, event_loop);
+            PathAction::SaveAs("shrimp") => {
+                shrimply_export_core::output::ensure_extension(path.clone(), "shrimp")
             }
-            PathAction::New(_) | PathAction::ImportProject(_) | PathAction::SaveAs => {
-                use shrimply_project_document::project;
-                let path = if project::is_database_file(&path) {
-                    path
-                } else {
-                    path.with_extension(project::DATABASE_EXTENSION)
-                };
+            PathAction::New(_) | PathAction::ImportProject(_) | PathAction::SaveAs(_) => {
+                let path = shrimply_export_core::output::ensure_extension(
+                    path,
+                    shrimply_project_document::project::DATABASE_EXTENSION,
+                );
                 return self.path_action(action, path, event_loop);
             }
             PathAction::ShortcutFile(shortcuts::FileAction::Export) => {
@@ -1260,7 +1259,27 @@ impl App {
             Project::OpenProject => self.open_path(PathAction::Open),
             Project::MissingMedia => self.show_missing_media(true),
             Project::Save => self.run_pending(Self::save_project)?,
-            Project::SaveAs => self.open_path(PathAction::SaveAs),
+            #[cfg(target_arch = "wasm32")]
+            Project::SaveAs => self.open_path(PathAction::SaveAs("shrimp")),
+            #[cfg(not(target_arch = "wasm32"))]
+            Project::SaveAs => {
+                use shrimply_project_document::project::DATABASE_EXTENSION;
+                // Several native pickers only return the filename, not the selected filter.
+                self.ui.push_modal(
+                    Dialog::new(
+                        Project::SaveAs.label().trim_end_matches('…'),
+                        vec![
+                            Choice::new(
+                                "Project (.shrimplydb)",
+                                Command::SaveAs(DATABASE_EXTENSION),
+                            )
+                            .primary(),
+                            Choice::new("Snapshot (.shrimp)", Command::SaveAs("shrimp")),
+                        ],
+                    )
+                    .cancel(),
+                );
+            }
             Project::Preferences => self.activate_checked(Action::Settings, event_loop)?,
             #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
             Project::RestartService => {
@@ -1689,6 +1708,8 @@ impl App {
             }
             Command::SettingsApply(command) => self.apply_settings_command(command, None)?,
             Command::UseShortcuts(map) => self.use_shortcuts(map)?,
+            #[cfg(not(target_arch = "wasm32"))]
+            Command::SaveAs(extension) => self.open_path(PathAction::SaveAs(extension)),
             Command::ShortcutFile(action) => self.open_path(PathAction::ShortcutFile(action)),
             Command::ExportSet(key, value) => self.export_set(&key, &value),
             Command::ApplyColor(request) => self.apply_color(request, input)?,
@@ -1770,7 +1791,7 @@ impl App {
                 self.create_launcher_project(launcher::ProjectLocation::Local(path), request)
             }
             PathAction::Open => self.launch_editor(path),
-            PathAction::SaveAs => {
+            PathAction::SaveAs(_) => {
                 self.start_save_as(path)?;
             }
             PathAction::ImportBin => {

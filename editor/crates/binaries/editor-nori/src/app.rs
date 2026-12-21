@@ -285,6 +285,8 @@ enum Command {
     Project(project_menu::Action),
     Submenu(Vec<Choice>),
     MenuBack,
+    #[cfg(not(target_arch = "wasm32"))]
+    SaveAs(&'static str),
     ReplaceFile(PathAction, PathBuf),
     BinAction(shrimply_inspector_core::InspectorControlAction),
     Options(Vec<Choice>),
@@ -389,7 +391,7 @@ enum PathAction {
     ShortcutFile(shortcuts::FileAction),
     New(Box<creation::Request>),
     Open,
-    SaveAs,
+    SaveAs(&'static str),
     #[cfg(not(target_arch = "wasm32"))]
     ImportProject(Option<Box<creation::Request>>),
     #[cfg(not(target_arch = "wasm32"))]

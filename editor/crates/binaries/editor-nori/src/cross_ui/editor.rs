@@ -505,7 +505,7 @@ mod native {
         }
     }
 
-    pub fn suggested_save_as_path() -> PathBuf {
+    pub fn suggested_save_as_path(extension: &str) -> PathBuf {
         let current = project::active_project_path();
         if shrimply_project_service::SharedWorkspace::open(&current)
             .is_ok_and(|workspace| workspace.is_some())
@@ -515,14 +515,14 @@ mod native {
                 |project| project::creation::filename_stem(&project.name),
             );
             let directory = shrimply_path_core::documents_directory();
-            return directory.join(format!("{name} copy.shrimplydb"));
+            return directory.join(format!("{name} copy.{extension}"));
         }
         let current = project::database_path(&current).unwrap_or(&current);
         let stem = current
             .file_stem()
             .and_then(|name| name.to_str())
             .unwrap_or("project");
-        current.with_file_name(format!("{stem} copy.shrimplydb"))
+        current.with_file_name(format!("{stem} copy.{extension}"))
     }
 
     #[derive(Clone, Copy, Debug, Eq, PartialEq)]

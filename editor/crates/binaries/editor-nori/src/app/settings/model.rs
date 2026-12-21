@@ -50,6 +50,7 @@ pub(crate) struct HistoryRow {
     pub lane: usize,
     pub choice: usize,
     pub toggle: Option<usize>,
+    pub subject: String,
     pub subtitle: String,
     pub branch: Option<String>,
     pub tag: Option<String>,

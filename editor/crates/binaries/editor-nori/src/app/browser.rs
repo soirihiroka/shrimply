@@ -508,7 +508,8 @@ impl App {
                 },
                 Self::open_file,
             ),
-            PathAction::SaveAs => {
+            PathAction::SaveAs(ext) => {
+                debug_assert_eq!(ext, "shrimp");
                 let name = self.browser.current.as_ref().unwrap().name();
                 let old = self.browser.key.clone();
                 let current = self.browser.current.clone().unwrap();
