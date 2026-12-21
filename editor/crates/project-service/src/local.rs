@@ -238,45 +238,53 @@ pub fn flush(path: &Path) -> Result<(), String> {
     })
 }
 
-pub(crate) async fn connect(path: &Path) -> Result<DbConnection, String> {
+async fn open_file(path: &Path) -> Result<DbConnection, String> {
     if !path.is_file() {
         return Err(format!("Project does not exist: {}", path.display()));
     }
-    let conn = db::open(path).await?;
+    db::open(path).await
+}
+
+pub(crate) async fn connect(path: &Path) -> Result<DbConnection, String> {
+    let conn = open_file(path).await?;
     history::query_one(&conn, "SELECT 1 FROM projects WHERE local_format=1", ())
         .await
         .map_err(|e| format!("Unsupported local project {}: {e}", path.display()))?;
     Ok(conn)
 }
 
+async fn open_target(
+    file: &Path,
+    suffix: Option<&str>,
+) -> Result<(DbConnection, ProjectTarget), String> {
+    if let Some(target) = suffix {
+        let target = target.parse().map_err(text)?;
+        return Ok((connect(file).await?, target));
+    }
+    let conn = open_file(file).await?;
+    let row = history::query_one(
+        &conn,
+        "SELECT p.id, b.id, b.fork FROM projects p JOIN project_branches b
+         ON b.project=p.id AND b.id=p.default_branch WHERE p.local_format=1",
+        (),
+    )
+    .await
+    .map_err(|e| format!("Unsupported local project {}: {e}", file.display()))?;
+    let target = ProjectTarget {
+        project_id: row.get::<String>(0).map_err(text)?.parse().map_err(text)?,
+        branch_id: row.get::<String>(1).map_err(text)?.parse().map_err(text)?,
+        fork: row.get(2).map_err(text)?,
+    };
+    Ok((conn, target))
+}
+
 pub(crate) fn address(path: &Path) -> Result<Option<(&Path, ProjectTarget)>, String> {
-    let Some(file) = project::database_path(path) else {
+    let Some((file, suffix)) = project::database_address(path) else {
         return Ok(None);
     };
-    let target = if file != path {
-        path.to_str()
-            .and_then(|p| p.rsplit_once('#'))
-            .ok_or("Invalid project session")?
-            .1
-            .parse()
-            .map_err(text)?
-    } else {
-        db::run(async {
-            let conn = connect(file).await?;
-            let row = history::query_one(
-                &conn,
-                "SELECT p.id, b.id, b.fork FROM projects p JOIN project_branches b
-                ON b.project=p.id AND b.id=p.default_branch WHERE p.local_format=1",
-                (),
-            )
-            .await
-            .map_err(|e| format!("Unsupported local project {}: {e}", file.display()))?;
-            Ok(ProjectTarget {
-                project_id: row.get::<String>(0).map_err(text)?.parse().map_err(text)?,
-                branch_id: row.get::<String>(1).map_err(text)?.parse().map_err(text)?,
-                fork: row.get(2).map_err(text)?,
-            })
-        })?
+    let target = match suffix {
+        Some(target) => target.parse().map_err(text)?,
+        None => db::run(open_target(file, None))?.1,
     };
     Ok(Some((file, target)))
 }
@@ -318,8 +326,7 @@ pub(crate) async fn version(
 }
 
 pub fn load(path: &Path) -> Result<ProjectVersion, String> {
-    let (file, target) = address(path)?.ok_or("Expected a local database")?;
-    let writer = Writer::open(file, target)?;
+    let (file, writer) = Writer::open(path, None)?;
     Ok(ProjectVersion {
         revision: writer.head.load(Ordering::Acquire),
         project: Arc::new(decode(file, writer.before)?),
@@ -327,11 +334,11 @@ pub fn load(path: &Path) -> Result<ProjectVersion, String> {
 }
 
 pub fn branch_label(path: &Path) -> Result<Option<String>, String> {
-    let Some((file, target)) = address(path)? else {
+    let Some((file, suffix)) = project::database_address(path) else {
         return Ok(None);
     };
     db::run(async {
-        let conn = connect(file).await?;
+        let (conn, target) = open_target(file, suffix).await?;
         let (head, name) = history::head(&conn, target).await.map_err(text)?;
         Ok(Some(name.unwrap_or_else(|| {
             format!("r{head} · New branch on edit")
@@ -348,9 +355,13 @@ struct Writer {
 }
 
 impl Writer {
-    fn open(file: &Path, target: ProjectTarget) -> Result<Self, String> {
+    fn open(path: &Path, fork: Option<u64>) -> Result<(&Path, Self), String> {
+        let (file, suffix) = project::database_address(path).ok_or("Expected a local database")?;
         db::run(async {
-            let conn = connect(file).await?;
+            let (conn, mut target) = open_target(file, suffix).await?;
+            if let Some(base) = fork {
+                target = target.checkout(base);
+            }
             let revision = history::head(&conn, target).await.map_err(text)?.0;
             let (before, root) = history::load(
                 &conn,
@@ -359,13 +370,16 @@ impl Writer {
             )
             .await
             .map_err(text)?;
-            Ok(Self {
-                conn,
-                target,
-                before,
-                root,
-                head: Arc::new(AtomicU64::new(revision)),
-            })
+            Ok((
+                file,
+                Self {
+                    conn,
+                    target,
+                    before,
+                    root,
+                    head: Arc::new(AtomicU64::new(revision)),
+                },
+            ))
         })
     }
     fn save(&mut self, file: &Path, after: &Project, label: &str) -> Result<bool, String> {
@@ -410,20 +424,17 @@ impl Writer {
 }
 
 pub fn save_fork(path: &Path, base: u64, draft: &Project) -> Result<Option<PathBuf>, String> {
-    let (file, target) = address(path)?.ok_or("Expected a local database")?;
-    let fork = crate::history::checkout(target, base);
-    let mut writer = Writer::open(file, fork)?;
+    let (file, mut writer) = Writer::open(path, Some(base))?;
     if !writer.save(file, draft, "Save conflicting edits")? {
         return Ok(None);
     }
     flush(path)?;
-    Ok(Some(pinned(file, fork)))
+    Ok(Some(pinned(file, writer.target)))
 }
 
 /// Called only by the IPC owner while it holds the branch lock.
 pub fn activate(path: &Path) -> Result<Project, String> {
-    let (file, target) = address(path)?.ok_or("Expected a local database")?;
-    let mut writer = Writer::open(file, target)?;
+    let (file, mut writer) = Writer::open(path, None)?;
     let mut project = decode(file, writer.before.clone())?;
     #[cfg(target_os = "android")]
     flush(path)?;

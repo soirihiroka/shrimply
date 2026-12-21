@@ -182,21 +182,30 @@ impl CaptionItem {
         clip.group_id = self.group_id;
         let style = resolve_style(self, background);
         let size = canvas.size_2d();
-        let scale = math::caption_preview_scale(size);
+        let scale = math::caption_scale(size);
         clip.transform
             .position
             .set_const(math::anchor(style, size, scale));
         let VideoItemContent::Text(text) = &mut clip.content else {
             unreachable!()
         };
-        let spans = markup::parse(&self.text);
-        text.text.set_const(markup::plain_text_from_spans(&spans));
+        let mut spans = markup::parse(&self.text);
+        // Keep uniform emphasis editable through the clip-wide font controls.
         if !spans.is_empty() && spans.iter().all(|s| s.bold) {
             text.font_weight.set_const(700.);
+            for span in &mut spans {
+                span.bold = false;
+            }
         }
         if !spans.is_empty() && spans.iter().all(|s| s.italic) {
             text.font_style.set_const(TextFontStyle::Italic);
+            for span in &mut spans {
+                span.italic = false;
+            }
         }
+        let (content, styles) = markup::styled_text(&spans);
+        text.text.set_const(content);
+        text.inline_styles = styles;
         text.font_families = vec![FontFamily::Local {
             name: font_name(style.font).into(),
         }];

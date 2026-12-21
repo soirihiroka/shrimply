@@ -833,6 +833,7 @@ impl DecodeLane {
                 while let Ok(batch) = receive.recv() {
                     let result = match batch {
                         Some((decode, req)) => {
+                            reuse_split_decoder(&mut cache, &req, |_| false);
                             cache.retain(|k, _| k == &req.id);
                             decode_request(&req, &mut cache, &shared, decode, 1)
                                 .map(|f| Some((req, f)))
@@ -996,6 +997,41 @@ fn format_render_error(source: &Source, error: String) -> String {
     format!("Could not render {}: {error}", source.file.path().display())
 }
 
+// Splitting a clip changes its item key. Keep the decoder and lookahead
+// when the next clip continues the same stream, even if playback skipped a frame.
+fn reuse_split_decoder(
+    cache: &mut HashMap<Key, Cached>,
+    req: &Request,
+    active: impl Fn(&Key) -> bool,
+) {
+    if req.source.kind != Kind::Video
+        || cache
+            .get(&req.id)
+            .is_some_and(|entry| entry.frame.is_some())
+        || req.source.is_raw_video()
+    {
+        return;
+    }
+    let previous = cache.iter().find_map(|(key, entry)| {
+        let (time, _, Ok(Frame::Image(_))) = entry.frame.as_ref()? else {
+            return None;
+        };
+        (entry.decoder.is_some()
+            && !active(key)
+            && key.plane == req.id.plane
+            && *time <= req.time
+            && req.time.saturating_sub(*time)
+                <= Time::from_seconds(shrimply_video_decoder::LOCAL_FORWARD_DECODE_SECONDS)
+            && entry.source.matches(&req.source))
+        .then(|| key.clone())
+    });
+    if let Some(key) = previous {
+        let entry = cache.remove(&key).expect("matching decoder");
+        cache.insert(req.id.clone(), entry);
+        shrimply_profiling::increment("Video media / Reused split decoder");
+    }
+}
+
 fn decode_batch(
     batch: &Batch,
     cache: &mut HashMap<Key, Cached>,
@@ -1003,6 +1039,9 @@ fn decode_batch(
     decoder_limit: usize,
 ) -> Result<Frames, String> {
     let active: HashSet<_> = batch.requests.iter().map(|r| &r.id).collect();
+    for req in &batch.requests {
+        reuse_split_decoder(cache, req, |id| active.contains(id));
+    }
     let warm_raw = cache
         .iter()
         .filter(|(id, e)| !active.contains(*id) && e.decoder.is_some() && e.source.is_raw_video())
@@ -1012,18 +1051,8 @@ fn decode_batch(
         if active.contains(id) || entry.source.is_still() {
             return true;
         }
-        if Some(id) == warm_raw.as_ref() {
-            entry.frame = None;
-            entry
-                .decoder
-                .as_mut()
-                .expect("warm RAW decoder")
-                .discard_frames();
-            return true;
-        }
-        if entry.source.kind == Kind::Video
-            && !entry.source.is_raw_video()
-            && let Some(decoder) = entry.decoder.as_mut()
+        if let Some(decoder) = entry.decoder.as_mut()
+            && (!entry.source.is_raw_video() || Some(id) == warm_raw.as_ref())
         {
             entry.frame = None;
             decoder.discard_frames();

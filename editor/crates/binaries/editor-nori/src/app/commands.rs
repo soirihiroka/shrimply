@@ -708,16 +708,15 @@ impl App {
                 ));
             }
             Action::Play(player) | Action::Previous(player) | Action::Next(player) => {
-                use shrimply_preview_render_core::playback::{step_in_range, toggle_in_range};
                 let Some(transport) = self.transport(player) else {
                     return Ok(());
                 };
                 let range = transport.range;
                 let state = transport.state;
                 if action == Action::Play(player) {
-                    toggle_in_range(state, range);
+                    player_state::toggle_playing(state, range);
                 } else {
-                    step_in_range(
+                    player_state::step_frames(
                         state,
                         if action == Action::Next(player) {
                             1
@@ -2561,20 +2560,26 @@ register! { Playback {
 impl App {
     fn step_frames(&self, frames: i32) {
         if let Some(transport) = self.transport(Player::Main) {
-            player_state::step_frames(transport.state, frames);
+            player_state::step_frames(transport.state, frames, transport.range);
         }
     }
 
     fn step_second(&self, forward: bool) {
         if let Some(transport) = self.transport(Player::Main) {
-            let time = player_state::current_time(transport.state);
+            let state = player_state::snapshot(transport.state);
             let step = shrimply_project_document::project::Time::from_seconds(1);
             player_state::seek_time(
                 transport.state,
                 if forward {
-                    time.saturating_add(step)
+                    state
+                        .position
+                        .saturating_add(step)
+                        .min(player_state::last_frame_time(
+                            state.duration,
+                            state.frame_rate,
+                        ))
                 } else {
-                    time.saturating_sub(step)
+                    state.position.saturating_sub(step)
                 },
             );
         }
@@ -2583,7 +2588,8 @@ impl App {
     fn seek_boundary(&self, end: bool) {
         if let Some(transport) = self.transport(Player::Main) {
             let target = if end {
-                player_state::snapshot(transport.state).duration
+                let state = player_state::snapshot(transport.state);
+                player_state::last_frame_time(state.duration, state.frame_rate)
             } else {
                 shrimply_project_document::project::Time::ZERO
             };

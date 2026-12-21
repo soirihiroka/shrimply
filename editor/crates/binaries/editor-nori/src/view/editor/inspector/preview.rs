@@ -94,11 +94,7 @@ impl Clip<'_> {
                     state.position = if state.position >= end
                         && matches!(self.inspection.target, InspectorTarget::Item(_))
                     {
-                        panko_core::time_from_frame(
-                            end.as_frame_ceil(state.frame_rate).saturating_sub(1),
-                            state.frame_rate,
-                        )
-                        .unwrap_or(start)
+                        player_state::last_frame_time(end, state.frame_rate).max(start)
                     } else {
                         start
                     };

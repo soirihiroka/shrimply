@@ -3,8 +3,8 @@ use std::path::PathBuf;
 use super::*;
 use shrimply_editor_state::player_state::ProjectChange;
 use shrimply_project_document::project::{
-    AudioItem, AudioSource, ItemAddress, ItemKind, ProjectItem, RepeatStrategy, Time, TrackAddress,
-    TrackMut, TrackRef, Transform, VideoItemContent, default_playback_speed,
+    AudioItem, AudioSource, ItemAddress, ItemKind, ProjectItem, RepeatStrategy, ResolvedTransform,
+    Time, TrackAddress, TrackMut, TrackRef, VideoItemContent, default_playback_speed,
 };
 use shrimply_video_generation::GenerationResult;
 
@@ -178,7 +178,8 @@ impl InspectorController {
                 return Err("Could not insert generated audio into its sequence".into());
             }
         }
-        let transform = Transform::natural_size(candidate.canvas_size, result.width, result.height);
+        let transform =
+            ResolvedTransform::natural_size(candidate.canvas_size, result.width, result.height);
         let item = candidate
             .video_item_mut(address)
             .expect("validated generated video item");
@@ -192,8 +193,7 @@ impl InspectorController {
         item.playback_fps = result.frame_rate;
         item.repeat_strategy = RepeatStrategy::Hold;
         if !had_output {
-            item.transform = transform.clone();
-            item.default_transform = Some(transform);
+            item.set_initial_transform(transform);
         }
         item.source_width = result.width;
         item.source_height = result.height;

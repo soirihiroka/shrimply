@@ -91,14 +91,7 @@ pub fn pixels(effect: PixelEffect, size: [u32; 2]) -> Filter {
         }
         passes.push(step);
     }
-    Filter {
-        size,
-        input_size: size,
-        lut: None,
-        lut_bytes: Vec::new(),
-        scratch_words: effect.scratch_words_per_pixel(),
-        passes,
-    }
+    filter(size, passes, effect.scratch_words_per_pixel())
 }
 
 /// Keep the original source for a possible shape mask. Alternate between
@@ -138,24 +131,17 @@ pub fn sampled(
         source = target;
         passes.push(step);
     }
-    Filter {
-        size,
-        input_size: size,
-        lut: None,
-        lut_bytes: Vec::new(),
-        scratch_words: usize::from(len > 1),
-        passes,
-    }
+    filter(size, passes, usize::from(len > 1))
 }
 
-fn single(size: [u32; 2], step: Dispatch) -> Filter {
+fn filter(size: [u32; 2], passes: Vec<Dispatch>, scratch_words: usize) -> Filter {
     Filter {
         size,
         input_size: size,
         lut: None,
         lut_bytes: Vec::new(),
-        scratch_words: 0,
-        passes: vec![step],
+        scratch_words,
+        passes,
     }
 }
 
@@ -173,7 +159,7 @@ pub fn origami(size: [u32; 2], grid: u32, visibility: f32, vertices: &[f32]) -> 
         layout.set(&mut step, name, &value.to_ne_bytes());
     }
     step.data = vertices.iter().flat_map(|v| v.to_ne_bytes()).collect();
-    single(size, step)
+    filter(size, vec![step], 0)
 }
 
 pub fn dithering(
@@ -206,7 +192,7 @@ pub fn dithering(
         data.resize(4, 0);
     }
     step.data = data;
-    single(size, step)
+    filter(size, vec![step], 0)
 }
 
 pub fn point_pipeline(size: [u32; 2], ops: &[crate::effects::PointOp]) -> Option<Filter> {
@@ -231,12 +217,9 @@ pub fn point_pipeline(size: [u32; 2], ops: &[crate::effects::PointOp]) -> Option
         many => (None, crate::effects::pack_luts_bytes(many)),
     };
     Some(Filter {
-        size,
-        input_size: size,
         lut,
         lut_bytes,
-        scratch_words: 0,
-        passes: vec![step],
+        ..filter(size, vec![step], 0)
     })
 }
 
@@ -283,12 +266,8 @@ pub fn spatial(size: [u32; 2], input_size: [u32; 2], p: crate::Nv12LayerParams) 
     layout.set(&mut step, "params", words.as_flattened());
     layout.set(&mut step, "height", &size[1].to_ne_bytes());
     Filter {
-        size,
         input_size,
-        lut: None,
-        lut_bytes: Vec::new(),
-        scratch_words: 0,
-        passes: vec![step],
+        ..filter(size, vec![step], 0)
     }
 }
 
@@ -307,7 +286,7 @@ pub fn matte(entry: &'static str, size: [u32; 2], params: &[u32], mut data: Vec<
     );
     data.resize(data.len().max(8).next_multiple_of(4), 0);
     step.data = data;
-    single(size, step)
+    filter(size, vec![step], 0)
 }
 
 /// Blend the filtered pixels with their original input under a shape mask.

@@ -471,10 +471,7 @@ mod native {
             if position < start {
                 start
             } else if position >= end {
-                let last_frame = end.as_frame_ceil(project.fps).saturating_sub(1);
-                panko_core::time_from_frame(last_frame, project.fps)
-                    .unwrap_or(start)
-                    .max(start)
+                shrimply_editor_state::player_state::last_frame_time(end, project.fps).max(start)
             } else {
                 position
             }

@@ -16,6 +16,24 @@ use std::fmt::Display;
 use tonic::Status;
 use uuid::Uuid;
 
+impl ProjectTarget {
+    pub fn checkout(self, revision: u64) -> Self {
+        Self {
+            branch_id: Uuid::new_v4(),
+            fork: Some(revision),
+            ..self
+        }
+    }
+
+    pub fn branch(self, branch: &Branch) -> Result<Self, String> {
+        Ok(Self {
+            branch_id: branch.id.parse().map_err(|e: uuid::Error| e.to_string())?,
+            fork: branch.fork,
+            ..self
+        })
+    }
+}
+
 pub type Document = BTreeMap<String, Value>;
 
 #[derive(Debug)]
@@ -720,36 +738,37 @@ async fn graph(
         page.next_before = ids.last().copied();
     }
     points.extend(ids);
-    let mut point = db.prepare(
+    if points.is_empty() {
+        return Ok(page);
+    }
+    // Only numeric revision IDs enter this list. Keep the project key bound.
+    let revisions = points
+        .iter()
+        .map(u64::to_string)
+        .collect::<Vec<_>>()
+        .join(",");
+    let mut rows = db.query(&format!(
         "SELECT r.revision, r.created_at, r.label, r.name, r.parent, r.depth, r.branch, r.description,
-                b.head, f.depth
+                b.head, COALESCE((SELECT t.depth FROM project_revisions t
+                    WHERE t.branch=r.branch AND t.name IS NOT NULL AND t.revision<r.revision
+                    ORDER BY t.revision DESC LIMIT 1), f.depth, 0)
          FROM project_revisions r JOIN project_branches b ON b.id=r.branch
          LEFT JOIN project_revisions f ON f.project=r.project AND f.revision=b.fork
-         WHERE r.project=?1 AND r.revision=?2"
-    ).await?;
-    let mut previous = db.prepare(
-        "SELECT (SELECT depth FROM project_revisions WHERE branch=?1 AND name IS NOT NULL AND revision<?2
-         ORDER BY revision DESC LIMIT 1)"
-    ).await?;
-    for revision in points.into_iter().rev() {
-        let id = sql_revision(revision)?;
-        let row = point.query_row((project, id)).await?;
+         WHERE r.project=?1 AND r.revision IN ({revisions}) ORDER BY r.revision DESC"
+    ), [project]).await?;
+    while let Some(row) = rows.next().await? {
         let mut entry = info(&row)?;
-        // In the combined graph, inherited edits already appear on their
-        // original lane. Fork markers inside a group do not split that group.
-        entry.group_size = if entry.name.is_some() || row.get::<u64>(8)? == revision {
-            let lower = previous
-                .query_row((entry.branch.as_str(), id))
-                .await?
-                .get::<Option<u64>>(0)?
-                .or(row.get::<Option<u64>>(9)?)
-                .unwrap_or_default();
-            lineage::group_size(lower, entry.depth)
+        // A fork marker inside a group does not split that group.
+        entry.group_size = if entry.name.is_some() || row.get::<u64>(8)? == entry.revision {
+            lineage::group_size(row.get(9)?, entry.depth)
                 .ok_or_else(|| Failure::storage("invalid graph history group"))?
         } else {
             0
         };
         page.revisions.push(entry);
+    }
+    if page.revisions.len() != points.len() {
+        return Err(Failure::storage("missing history graph revision"));
     }
     Ok(page)
 }

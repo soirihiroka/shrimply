@@ -1,6 +1,6 @@
 use crate::{
-    Branch, BranchList, ProjectClient, ProjectLink, ProjectTarget, ProjectVersion, RevisionInfo,
-    RevisionList, SharedWorkspace, local, text,
+    BranchList, ProjectClient, ProjectTarget, ProjectVersion, RevisionInfo, RevisionList,
+    SharedWorkspace, local, text,
 };
 use shrimply_project_document::project::Project;
 use shrimply_project_protocol::history;
@@ -9,22 +9,6 @@ use std::{
     path::{Path, PathBuf},
     sync::Arc,
 };
-use uuid::Uuid;
-
-pub(crate) fn checkout(target: ProjectTarget, revision: u64) -> ProjectTarget {
-    ProjectTarget {
-        branch_id: Uuid::new_v4(),
-        fork: Some(revision),
-        ..target
-    }
-}
-pub(crate) fn branch(target: ProjectTarget, branch: &Branch) -> Result<ProjectTarget, String> {
-    Ok(ProjectTarget {
-        branch_id: branch.id.parse().map_err(text)?,
-        fork: branch.fork,
-        ..target
-    })
-}
 
 #[derive(Clone)]
 pub enum HistoryWorkspace {
@@ -47,31 +31,16 @@ impl HistoryWorkspace {
         }
     }
 
-    pub fn branch(&self, b: &Branch) -> Result<ProjectTarget, String> {
-        branch(self.target(), b)
-    }
-    pub fn checkout(&self, revision: u64) -> ProjectTarget {
-        checkout(self.target(), revision)
-    }
-
     pub fn session_path(&self, target: ProjectTarget) -> PathBuf {
         match self {
             Self::Local(path, _) => local::pinned(path, target),
-            Self::Shared(ws) => ProjectLink {
-                server: ws.link().server.clone(),
-                target,
-            }
-            .session_path(),
+            Self::Shared(ws) => ws.link().with_target(target).session_path(),
         }
     }
     pub fn argument(&self, target: ProjectTarget) -> String {
         match self {
             Self::Local(..) => self.session_path(target).to_string_lossy().into_owned(),
-            Self::Shared(ws) => ProjectLink {
-                server: ws.link().server.clone(),
-                target,
-            }
-            .argument(),
+            Self::Shared(ws) => ws.link().with_target(target).argument(),
         }
     }
     pub fn checkout_revision(&self, revision: u64) -> Result<Project, String> {

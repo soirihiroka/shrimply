@@ -35,41 +35,6 @@ pub fn visible_times(snapshot: player_state::Snapshot, range: Option<[Time; 2]>)
     })
 }
 
-pub fn toggle_in_range(player: &SharedPlayerState, range: Option<[Time; 2]>) {
-    let snapshot = player_state::snapshot(player);
-    if !snapshot.playing
-        && let Some([start, end]) = range
-        && (snapshot.position < start || snapshot.position >= end)
-    {
-        player_state::seek_time(player, start);
-    }
-    player_state::toggle_playing(player);
-}
-
-pub fn step_in_range(player: &SharedPlayerState, delta: i32, range: Option<[Time; 2]>) {
-    player_state::set_playing(player, false);
-    let Some([start, end]) = range else {
-        player_state::step_frames(player, delta);
-        return;
-    };
-    let snapshot = player_state::snapshot(player);
-    let (first, past_last) = (
-        start.as_frame_ceil(snapshot.frame_rate),
-        end.as_frame_ceil(snapshot.frame_rate),
-    );
-    let time = if first < past_last {
-        let frame = snapshot
-            .position
-            .as_frame(snapshot.frame_rate)
-            .saturating_add_signed(i64::from(delta))
-            .clamp(first, past_last - 1);
-        panko_core::time_from_frame(frame, snapshot.frame_rate).unwrap_or(start)
-    } else {
-        start
-    };
-    player_state::seek_step(player, time);
-}
-
 #[cfg(not(target_arch = "wasm32"))]
 mod pipeline;
 #[cfg(not(target_arch = "wasm32"))]

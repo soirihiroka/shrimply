@@ -1,4 +1,4 @@
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use super::{Project, conversion};
 
@@ -8,14 +8,21 @@ const HEADER_LEN: usize = SHRIMP_MAGIC.len() + size_of::<u32>();
 
 pub const DATABASE_EXTENSION: &str = "shrimplydb";
 
-/// Branch sessions append a ProjectTarget to the physical file path for IPC.
+/// A complete database filename takes precedence over a branch suffix.
+pub fn database_address(path: &Path) -> Option<(&Path, Option<&str>)> {
+    if is_database_file(path) {
+        return Some((path, None));
+    }
+    let (file, target) = path.to_str()?.rsplit_once('#')?;
+    if is_snapshot_path(path) || target.contains(std::path::is_separator) {
+        return None;
+    }
+    let file = Path::new(file);
+    is_database_file(file).then_some((file, Some(target)))
+}
+
 pub fn database_path(path: &Path) -> Option<&Path> {
-    let raw = path.to_str()?;
-    let file = raw
-        .rsplit_once('#')
-        .filter(|(p, _)| is_database_file(Path::new(p)))
-        .map_or(path, |(p, _)| Path::new(p));
-    is_database_file(file).then_some(file)
+    database_address(path).map(|(file, _)| file)
 }
 
 pub fn is_database_file(path: &Path) -> bool {

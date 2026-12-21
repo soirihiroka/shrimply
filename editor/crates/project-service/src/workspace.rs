@@ -40,10 +40,10 @@ impl ProjectLink {
         })
     }
 
-    pub fn checkout(&self, revision: u64) -> Self {
+    pub fn with_target(&self, target: crate::ProjectTarget) -> Self {
         Self {
             server: self.server.clone(),
-            target: crate::history::checkout(self.target, revision),
+            target,
         }
     }
 
@@ -61,10 +61,7 @@ impl ProjectLink {
             .iter()
             .find(|b| b.is_default)
             .ok_or("Missing default branch")?;
-        Ok(Self {
-            server: self.server.clone(),
-            target: crate::history::branch(self.target, branch)?,
-        })
+        Ok(self.with_target(self.target.branch(branch)?))
     }
 
     pub fn session_path(&self) -> PathBuf {

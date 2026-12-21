@@ -193,6 +193,7 @@ def_structs! { [derive(Clone, Debug, Serialize, Deserialize)];
     SessionVersion { epoch: Uuid, revision: u64 }
     SessionUpdates {
         version: Option<SessionVersion>, presence: Presence,
+        #[serde(default, skip_serializing_if = "Option::is_none")] applied_seek: Option<Uuid>,
         #[serde(default, skip_serializing_if = "Option::is_none")] performance: Option<Value>,
         #[serde(default, skip_serializing_if = "Option::is_none")] device_inventory: Option<MeshHostDevices>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")] recording_requests: Vec<LiveRecordingRequest>,
@@ -205,6 +206,7 @@ def_structs! { [derive(Clone, Debug, Serialize, Deserialize)];
     }
     SessionState {
         version: SessionVersion, project: Option<Project>, participants: Vec<Presence>,
+        #[serde(default, skip_serializing_if = "Option::is_none")] seek: Option<(Uuid, Time)>,
         #[serde(default)] shared_revision: Option<u64>,
         #[serde(default)] branch_name: Option<String>,
         sync_error: Option<String>, server_connected: Option<bool>,
@@ -360,7 +362,11 @@ def_structs! { [derive(Clone, Debug, Serialize, Deserialize, JsonSchema), serde(
         address: Option<ClipAddress>, source_contains: Option<String>,
         offset: Option<usize>, limit: Option<usize>,
     }
-    SeekPlayheadRequest { frame: u64 }
+    SeekPlayheadRequest {
+        frame: u64,
+        /// Editor UUID from player performance. Required when several local windows are attached.
+        editor_id: Option<Uuid>,
+    }
     ViewFrameRequest { frame: u64 }
     AnalyzeTransparentFillRequest { address: ClipAddress, modifier_id: String }
     #[derive(Default)]

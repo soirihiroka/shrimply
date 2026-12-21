@@ -730,7 +730,7 @@ pub(super) fn replace_preserving_readers<T: serde::de::DeserializeOwned>(
     current: &mut T,
     value: serde_json::Value,
     visit: impl Fn(&mut T, &mut dyn FnMut(&mut Asset)),
-) -> serde_json::Result<()> {
+) -> serde_json::Result<T> {
     let mut replacement = serde_json::from_value(value)?;
     let mut readers = std::collections::HashMap::new();
     let asset_key = |asset: &Asset| {
@@ -750,8 +750,7 @@ pub(super) fn replace_preserving_readers<T: serde::de::DeserializeOwned>(
             }
         });
     }
-    *current = replacement;
-    Ok(())
+    Ok(std::mem::replace(current, replacement))
 }
 
 macro_rules! visit_generation_assets {

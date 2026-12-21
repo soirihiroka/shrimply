@@ -63,7 +63,7 @@ pub(super) async fn call(
         }
         if !call.dry_run {
             let snapshot = context.project.borrow().clone();
-            attached::save_copy(&destination, &snapshot, document::create_new_project_file).await?;
+            attached::save_copy(&destination, snapshot, document::create_new_project_file).await?;
         }
         return Ok(json!({"destination":destination,"dry_run":call.dry_run}));
     }
@@ -245,18 +245,24 @@ pub(super) async fn call(
             .await
         }
         "seek_playhead" => {
-            let frame = decode!(SeekPlayheadRequest, call.arguments).frame;
+            let SeekPlayheadRequest { frame, editor_id } =
+                decode!(SeekPlayheadRequest, call.arguments);
             let fps = context.project.borrow().fps;
             let position =
                 time_from_frame(frame, fps).ok_or("frame exceeds the supported exact range")?;
+            let editor = peers::seek(context.peers, editor_id, position).await?;
             player_state::seek_time(context.player, position);
-            {
-                let mut current = context.project.borrow_mut();
-                current.cursor_position = Some(position);
-                document::save_view_state(&current);
+            context.project.borrow_mut().cursor_position = Some(position);
+            let mut result = to_json(&shrimply_editing_api::query::frame_time_from_time(
+                position, fps, false,
+            ))?;
+            if let Some(id) = editor {
+                result["editor_id"] = json!(id);
+            } else {
+                document::save_view_state(&context.project.borrow());
+                document::save()?;
             }
-            document::save()?;
-            to_json(&shrimply_editing_api::query::frame_time(frame, fps)?)
+            Ok(result)
         }
         "project_save" | "project_close" => {
             if call.name == "project_close"

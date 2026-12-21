@@ -61,7 +61,7 @@ fn run(path: &Path, call: ApiCall, canceled: &CancelToken) -> Result<Value, Stri
                 .branches
                 .into_iter()
                 .map(|b| {
-                    let target = workspace.argument(workspace.branch(&b)?);
+                    let target = workspace.argument(target.branch(&b)?);
                     Ok(json!({"branch":b,"target":target}))
                 })
                 .collect::<Result<Vec<_>, String>>()?;
@@ -71,7 +71,7 @@ fn run(path: &Path, call: ApiCall, canceled: &CancelToken) -> Result<Value, Stri
             let req = decode!(ShowVersionRequest, call.arguments);
             workspace.revision(req.revision)?;
             Ok(
-                json!({"revision":req.revision,"target":workspace.argument(workspace.checkout(req.revision))}),
+                json!({"revision":req.revision,"target":workspace.argument(target.checkout(req.revision))}),
             )
         }
         "rename_project_branch" | "default_project_branch" => {

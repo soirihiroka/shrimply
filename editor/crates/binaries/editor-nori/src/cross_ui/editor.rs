@@ -66,7 +66,6 @@ pub struct EditorSession {
     pub property_clipboard: shrimply_property_transfer::SharedClipboard,
     #[cfg(not(target_arch = "wasm32"))]
     asset_changes: async_channel::Receiver<shrimply_asset::AssetChange>,
-    pending_cursor: Rc<Cell<Option<project::Time>>>,
     commit_status: Rc<RefCell<project::CommitStatus>>,
     project_metadata: RefCell<(String, Vec<String>)>,
     title_dirty: Rc<Cell<bool>>,
@@ -156,29 +155,9 @@ impl EditorSession {
         preferences: preferences::SharedPreferences,
     ) -> Result<Self, String> {
         let playback_performance = shrimply_playback_performance::open(Arc::new(project.clone()));
-        let (duration, fps, cursor, meta) = (
-            project.duration(),
-            project.fps,
-            project.cursor_position,
-            (project.name.clone(), project.tags.clone()),
-        );
+        let meta = (project.name.clone(), project.tags.clone());
+        let player_state = player_state::from_project(&project);
         let project = Rc::new(RefCell::new(project));
-        let player_state = player_state::new(duration, fps);
-        if let Some(position) = cursor {
-            player_state::seek_time(&player_state, position.max(project::Time::ZERO));
-        }
-
-        let pending_cursor = Rc::new(Cell::new(None));
-        let (cursor_target, cursor_player) = (pending_cursor.clone(), player_state.clone());
-        player_state::connect_named(&player_state, "persist project cursor", move |event| {
-            if matches!(event, player_state::PlayerEvent::State(_)) {
-                cursor_target.set(Some(
-                    player_state::snapshot(&cursor_player)
-                        .position
-                        .max(project::Time::ZERO),
-                ));
-            }
-        });
 
         let commit_status = Rc::new(RefCell::new(project::CommitStatus::Idle));
         let title_dirty = Rc::new(Cell::new(true));
@@ -246,7 +225,6 @@ impl EditorSession {
             property_clipboard: shrimply_property_transfer::new_clipboard(),
             #[cfg(not(target_arch = "wasm32"))]
             asset_changes: shrimply_asset::subscribe(),
-            pending_cursor,
             commit_status,
             project_metadata: RefCell::new(meta),
             title_dirty,
@@ -303,7 +281,7 @@ impl EditorSession {
         };
 
         {
-            let project = self.project.borrow();
+            let mut project = self.project.borrow_mut();
             let mut metadata = self.project_metadata.borrow_mut();
             if metadata.0 != project.name || metadata.1 != project.tags {
                 if metadata.0 != project.name {
@@ -317,10 +295,8 @@ impl EditorSession {
                     metadata.1.clone(),
                 );
             }
-        }
-        if let Some(position) = self.pending_cursor.take() {
-            let mut project = self.project.borrow_mut();
-            if project.cursor_position != Some(position) {
+            let position = player_state::current_time(&self.player_state);
+            if project.cursor_position.unwrap_or(project::Time::ZERO) != position {
                 project.cursor_position = Some(position);
                 project::save_view_state(&project);
             }

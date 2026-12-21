@@ -4,6 +4,7 @@ use std::collections::HashMap;
 use std::ffi::OsString;
 use std::fs::File;
 use std::io::{BufRead, BufReader, PipeWriter, Write};
+use std::num::NonZeroU64;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -131,6 +132,14 @@ fn shared_temp_dir(prefix: &str) -> Result<tempfile::TempDir, String> {
 }
 
 pub fn default_binary() -> Option<PathBuf> {
+    const BROWSERS: &[&str] = &[
+        "google-chrome",
+        "google-chrome-stable",
+        "chromium",
+        "chromium-browser",
+        "brave-browser",
+        "microsoft-edge",
+    ];
     const FLATPAK_BROWSER_APPS: &[&str] = &[
         "com.google.Chrome",
         "org.chromium.Chromium",
@@ -138,14 +147,18 @@ pub fn default_binary() -> Option<PathBuf> {
         "com.microsoft.Edge",
     ];
     if in_flatpak() {
-        let script = concat!(
-            "for name in google-chrome google-chrome-stable chromium chromium-browser brave-browser microsoft-edge; do ",
-            "p=$(command -v \"$name\" 2>/dev/null) && [ -f \"$p\" ] && [ -x \"$p\" ] && printf '%s\\n' \"$p\" && exit 0; ",
-            "done; ",
-            "for dir in /var/lib/flatpak/exports/bin \"$HOME/.local/share/flatpak/exports/bin\"; do ",
-            "for app in com.google.Chrome org.chromium.Chromium com.brave.Browser com.microsoft.Edge; do ",
-            "[ -f \"$dir/$app\" ] && [ -x \"$dir/$app\" ] && printf '%s\\n' \"$dir/$app\" && exit 0; ",
-            "done; done; exit 1",
+        let script = format!(
+            concat!(
+                "for name in {}; do ",
+                "p=$(command -v \"$name\" 2>/dev/null) && [ -f \"$p\" ] && [ -x \"$p\" ] && printf '%s\\n' \"$p\" && exit 0; ",
+                "done; ",
+                "for dir in /var/lib/flatpak/exports/bin \"$HOME/.local/share/flatpak/exports/bin\"; do ",
+                "for app in {}; do ",
+                "[ -f \"$dir/$app\" ] && [ -x \"$dir/$app\" ] && printf '%s\\n' \"$dir/$app\" && exit 0; ",
+                "done; done; exit 1",
+            ),
+            BROWSERS.join(" "),
+            FLATPAK_BROWSER_APPS.join(" ")
         );
         let output = flatpak_host_output("sh", &["-c".into(), script.into()]).ok()?;
         if output.status.success() {
@@ -177,14 +190,7 @@ pub fn default_binary() -> Option<PathBuf> {
             PathBuf::from(r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe"),
         ]);
     } else {
-        candidates.extend([
-            PathBuf::from("/usr/bin/google-chrome"),
-            PathBuf::from("/usr/bin/google-chrome-stable"),
-            PathBuf::from("/usr/bin/chromium"),
-            PathBuf::from("/usr/bin/chromium-browser"),
-            PathBuf::from("/usr/bin/brave-browser"),
-            PathBuf::from("/usr/bin/microsoft-edge"),
-        ]);
+        candidates.extend(BROWSERS.iter().map(|name| Path::new("/usr/bin").join(name)));
         let mut export_dirs = vec![PathBuf::from("/var/lib/flatpak/exports/bin")];
         if let Some(home) = std::env::var_os("HOME") {
             export_dirs.push(PathBuf::from(home).join(".local/share/flatpak/exports/bin"));
@@ -253,26 +259,26 @@ impl Metadata {
 #[derive(Clone, Debug, Deserialize)]
 pub struct SceneMetadata {
     pub name: String,
-    pub frame_count: u64,
-    pub fps_numerator: u64,
-    pub fps_denominator: u64,
+    frame_count: NonZeroU64,
+    fps_numerator: NonZeroU64,
+    fps_denominator: NonZeroU64,
 }
 
 impl SceneMetadata {
     pub fn frame_at(&self, time: Time) -> Result<u64, String> {
         panko_core::nonnegative_frame_index(
             time,
-            Fraction::new(self.fps_numerator, self.fps_denominator),
+            Fraction::new(self.fps_numerator.get(), self.fps_denominator.get()),
         )
-        .map(|frame| frame.min(self.frame_count - 1))
+        .map(|frame| frame.min(self.frame_count.get() - 1))
         .ok_or_else(|| "Invalid web animation frame".into())
     }
 
     pub fn duration(&self) -> Fraction {
-        let frames = self.frame_count.max(1);
+        let frames = self.frame_count.get();
         Fraction::new(
-            frames.saturating_mul(self.fps_denominator.max(1)),
-            self.fps_numerator.max(1),
+            frames.saturating_mul(self.fps_denominator.get()),
+            self.fps_numerator.get(),
         )
     }
 }
@@ -593,12 +599,7 @@ impl Session {
             let metadata: Metadata = serde_json::from_value(page.evaluate(&format!("{INJECT}()"))?)
                 .map_err(|error| format!("Invalid web animation metadata: {error}"))?;
             if metadata.scenes.is_empty()
-                || metadata.scenes.iter().any(|scene| {
-                    scene.name.is_empty()
-                        || scene.frame_count == 0
-                        || scene.fps_numerator == 0
-                        || scene.fps_denominator == 0
-                })
+                || metadata.scenes.iter().any(|scene| scene.name.is_empty())
             {
                 return Err("Invalid web animation scenes".to_string());
             }

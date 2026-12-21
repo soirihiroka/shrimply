@@ -265,6 +265,8 @@ timeline_struct! {
         tl text: String = "Text".to_string(),
         #[serde(skip_serializing_if = "Vec::is_empty")]
         plain font_families: Vec<FontFamily> = Vec::new(),
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        plain inline_styles: Vec<shrimply_property_model::InlineStyle> = Vec::new(),
         #[serde(deserialize_with = "deserialize_timeline_value")]
         tl font_style: TextFontStyle = TextFontStyle::Normal,
         plain font_variations: Vec<FontVariation> = Vec::new(),
@@ -467,6 +469,12 @@ impl VisualItem {
             source_height: canvas_size.height.max(1),
             ..Self::with_content(start, end, Transform::fill(canvas_size), content)
         }
+    }
+
+    /// The editable transform and reset values must have independent property IDs.
+    pub fn set_initial_transform(&mut self, transform: ResolvedTransform) {
+        self.transform = Transform::from_resolved(transform);
+        self.default_transform = Some(Transform::from_resolved(transform));
     }
 
     fn centered_transform(canvas_size: CanvasSize, anchor: panko::Vec2) -> Transform {

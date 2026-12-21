@@ -8,10 +8,7 @@ use ika::{
     },
 };
 use panko::{Color, Vec2, vec2};
-use parley::{
-    Alignment, AlignmentOptions, FontStyle, FontWeight, OverflowWrap, PositionedLayoutItem,
-    StyleProperty,
-};
+use parley::{Alignment, AlignmentOptions, OverflowWrap};
 use shrimply_preview_provider_nori::{PreviewCanvas, Rect, drawing::path_rect};
 use shrimply_project_document::caption::{
     self, Style,
@@ -63,24 +60,20 @@ thread_local! {
 
 fn shape_caption(text: &str, elapsed: u32, key: ShapeKey) -> CachedShape {
     let (mut min_step, mut next_step, mut spans) = (0u32, None::<u32>, Vec::<Span>::new());
-    for mut span in markup::parse(text) {
+    for span in markup::parse(text) {
         if span.start_millis <= elapsed {
             min_step = min_step.max(span.start_millis);
-            if let Some(ruby) = span.ruby.take() {
-                span.text = format!("{}({})", ruby.base, ruby.annotation);
-            }
             spans.push(span);
         } else {
             next_step = Some(next_step.map_or(span.start_millis, |cur| cur.min(span.start_millis)));
         }
     }
-    let mut rendered = markup::plain_text_from_spans(&spans);
+    let (mut rendered, styles) = markup::styled_text(&spans);
     if key.vertical {
         rendered = rendered.chars().flat_map(|c| [c, '\n']).collect();
     }
     let family = caption::font_name(key.font);
     let font = Font::family(family, Font::DEFAULT_FAMILY).expect("load caption font");
-    let style_spans: &[Span] = if key.vertical { &[] } else { &spans };
     let mut paragraph = portable::layout(
         &font,
         &rendered,
@@ -91,19 +84,8 @@ fn shape_caption(text: &str, elapsed: u32, key: ShapeKey) -> CachedShape {
             max_bytes: TEXT_BUDGET,
         },
         |builder| {
-            let mut start = 0;
-            for span in style_spans {
-                let end = start + span.text.len();
-                if span.bold {
-                    builder.push(StyleProperty::FontWeight(FontWeight::BOLD), start..end);
-                }
-                if span.italic {
-                    builder.push(StyleProperty::FontStyle(FontStyle::Italic), start..end);
-                }
-                if span.underline {
-                    builder.push(StyleProperty::Underline(true), start..end);
-                }
-                start = end;
+            if !key.vertical {
+                portable::shaping::apply_styles(builder, &rendered, &styles);
             }
         },
     )
@@ -125,23 +107,8 @@ fn shape_caption(text: &str, elapsed: u32, key: ShapeKey) -> CachedShape {
             .outline,
     );
     let baseline = portable::first_baseline(&paragraph);
-    let underlines = paragraph
-        .lines()
-        .flat_map(|l| l.items())
-        .filter_map(|item| {
-            let PositionedLayoutItem::GlyphRun(run) = item else {
-                return None;
-            };
-            let u = run.style().underline.as_ref()?;
-            let m = run.run().font_metrics();
-            Some(Rect::from_min_size(
-                vec2(
-                    run.offset(),
-                    run.baseline() + u.offset.unwrap_or(-m.underline_offset),
-                ),
-                vec2(run.advance(), u.size.unwrap_or(m.underline_size).max(1.0)),
-            ))
-        })
+    let underlines = portable::underlines(&paragraph)
+        .map(|[x0, y0, x1, y1]| Rect::from_min_max(vec2(x0, y0), vec2(x1, y1)))
         .collect();
     CachedShape {
         key,
@@ -178,7 +145,7 @@ pub fn draw_captions(
         return;
     }
     active.sort_by_key(|(item, s)| (s.pos.1, item.start));
-    let scale = math::caption_preview_scale(rect.size());
+    let scale = math::caption_preview_scale(project.canvas_size, rect.size());
     let margin = SAFE_MARGIN * scale;
     let wrap_width = (rect.width() - margin * 2.0).max(1.0);
     let pad = math::PADDING * scale;

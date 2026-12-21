@@ -478,6 +478,10 @@ impl<'a, A: Copy + Eq + Hash> Dropdown<'a, A> {
             style.placement = DropdownPlacement::BelowStart;
             style.gap = 0.;
         }
+        if self.fit_field && !state.bottom_sheet {
+            // The field inset already includes the menu's outer padding.
+            style.row_padding = (style.row_padding - style.padding).max(0.);
+        }
         if self.context {
             state.command_menu();
             if matches!(style.indicator, DropdownIndicator::AfterLabel) {
@@ -921,7 +925,8 @@ impl<'a, A: Copy + Eq + Hash> Dropdown<'a, A> {
         } else {
             0.
         };
-        let natural_width = state.label_width + pad2 + style.row_padding * 2. + trailing;
+        let natural_width =
+            (state.label_width + pad2 + style.row_padding * 2. + trailing).max(style.minimum_width);
         let width = if self.fit_field {
             anchor.width()
         } else if (pointing || selected.is_some()) && !style.match_trigger_width {
@@ -929,7 +934,6 @@ impl<'a, A: Copy + Eq + Hash> Dropdown<'a, A> {
         } else {
             natural_width.max(anchor.width())
         }
-        .max(style.minimum_width)
         .min(available.width());
         let mut list_height = state.viewport;
         if self.search.is_some() {

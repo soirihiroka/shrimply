@@ -156,7 +156,7 @@ pub fn load_saved_snapshot(path: &Path) -> Result<Project, String> {
 
 pub async fn save_as(path: PathBuf, snapshot: Project) -> Result<Option<PathBuf>, String> {
     if project::is_snapshot_path(&path) {
-        save_copy(&path, &snapshot, project::save_project_copy).await?;
+        save_copy(&path, snapshot, project::save_project_copy).await?;
         return Ok(None);
     }
     let source = project::active_project_path();
@@ -166,18 +166,17 @@ pub async fn save_as(path: PathBuf, snapshot: Project) -> Result<Option<PathBuf>
         })
         .await;
     }
-    save_copy(&path, &snapshot, local::create).await?;
+    save_copy(&path, snapshot, local::create).await?;
     Ok(Some(path))
 }
 
 pub async fn save_copy(
     path: &Path,
-    project: &Project,
+    mut project: Project,
     save: fn(&Path, &Project) -> Result<(), String>,
 ) -> Result<(), String> {
     use shrimply_project_service::{blob_digest, file_sync::stage_copy};
     let source = project::active_project_path();
-    let mut project = project.clone();
     if project::database_path(&source).is_some() {
         let path = path.to_owned();
         return super::run_blocking("Export snapshot", move || save(&path, &project)).await;
@@ -405,7 +404,8 @@ pub fn resolve_branch(
             .ok_or("Missing branch revision")?
             .load(Ordering::Acquire);
         let path = if let Some(media) = media {
-            let fork = SharedWorkspace::new(media.workspace.link().checkout(base));
+            let link = media.workspace.link();
+            let fork = SharedWorkspace::new(link.with_target(link.target.checkout(base)));
             let (saved, _) = fork.publish(
                 &media.client,
                 fork.get(&media.client)?,
@@ -433,6 +433,7 @@ pub fn resolve_branch(
 
 struct PollState {
     version: Option<SessionVersion>,
+    applied_seek: Option<Uuid>,
     branch_name: Option<String>,
     next_update: Instant,
     next_inventory: Instant,
@@ -543,6 +544,7 @@ impl Editor {
             accepted_server_version,
             state: RefCell::new(PollState {
                 version: None,
+                applied_seek: None,
                 branch_name: None,
                 next_update: now,
                 next_inventory: now,
@@ -665,13 +667,17 @@ impl Editor {
             }
         }
         let now = Instant::now();
-        let (version, send_inventory) = {
+        let (version, applied_seek, send_inventory) = {
             let mut s = self.state.borrow_mut();
             if now < s.next_update {
                 return version_notice;
             }
             s.next_update = now + UPDATE_INTERVAL;
-            (s.version, self.media.is_some() && now >= s.next_inventory)
+            (
+                s.version,
+                s.applied_seek,
+                self.media.is_some() && now >= s.next_inventory,
+            )
         };
         let presence = super::peers::capture(
             self.presence_id,
@@ -698,6 +704,7 @@ impl Editor {
         match self.worker.send.try_send(SessionUpdates {
             version,
             presence,
+            applied_seek,
             performance: None,
             device_inventory,
             recording_requests,
@@ -774,7 +781,16 @@ impl Editor {
         {
             self.adopt_snapshot(started, candidate, state.shared_revision)?;
         }
-        self.state.borrow_mut().version = Some(state.version);
+        let mut poll = self.state.borrow_mut();
+        poll.version = Some(state.version);
+        let previous = poll.applied_seek;
+        poll.applied_seek = state.seek.map(|(id, _)| id);
+        drop(poll);
+        if let Some((id, position)) = state.seek
+            && previous != Some(id)
+        {
+            player_state::seek_time(&self.player, position);
+        }
         Ok(())
     }
 

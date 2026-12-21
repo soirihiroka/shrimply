@@ -191,7 +191,7 @@ fn apply_pending(
             let end = if imported.captions {
                 caption_import_end(project, &imported, start)
             } else {
-                crate::import_placement::import_range(project, start, info.duration).1
+                shrimply_media_import::import_range(project, start, info.duration).1
             };
             Ok((imported, end))
         }

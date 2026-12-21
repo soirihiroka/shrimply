@@ -15,7 +15,7 @@ serde-value = { workspace = true, optional = true }
 tonic = { workspace = true, optional = true }
 
 [features]
-history = ["dep:serde-value", "dep:tonic", "shrimply-rpc/db"]
+history = ["uuid/v4", "dep:serde-value", "dep:tonic", "shrimply-rpc/db"]
 
 [lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ['cfg(verus_keep_ghost)'] }

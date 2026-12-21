@@ -421,7 +421,7 @@ impl InspectorController {
                 Ok(())
             }
             FrameGraphAction::TogglePlayback => {
-                shrimply_editor_state::player_state::toggle_playing(&self.player_state);
+                shrimply_editor_state::player_state::toggle_playing(&self.player_state, None);
                 Ok(())
             }
             FrameGraphAction::EditFinished => self.finish_live_inspector_edit(target),

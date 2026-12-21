@@ -293,13 +293,14 @@ fn start_session(
                 let SessionUpdates {
                     version: known_version,
                     presence,
+                    applied_seek,
                     performance,
                     device_inventory,
                     recording_requests,
                 } = *request;
                 let caller = presence.id;
                 let mut peers = actor_peers.borrow_mut();
-                peers.update(presence, performance);
+                let seek = peers.update(presence, performance, applied_seek);
                 let mut participants = peers.active();
                 let remote = presence_remote.as_ref().map(|r| {
                     r.borrow_mut()
@@ -317,6 +318,7 @@ fn start_session(
                     revision: document::history_revision(),
                 };
                 to_json(&SessionState {
+                    seek,
                     shared_revision: remote
                         .as_ref()
                         .map(|r| r.revision)
@@ -1026,10 +1028,7 @@ fn serve_until(path: &Path, stop: &AtomicBool, ready: impl FnOnce()) -> Result<(
         shrimply_blender_core::set_binary(preference.blender_binary);
         shrimply_browser_core::set_binary(preference.chrome_binary);
         shrimply_audio_engine::pneuma::set_server_urls(&preference.compute_server_urls);
-        let player = player_state::new(project.duration(), project.fps);
-        if let Some(position) = project.cursor_position {
-            player_state::seek_time(&player, position);
-        }
+        let player = player_state::from_project(&project);
         let server = start_session(
             Rc::new(RefCell::new(project)),
             player,

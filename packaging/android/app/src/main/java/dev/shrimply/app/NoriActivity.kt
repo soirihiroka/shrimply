@@ -483,14 +483,15 @@ open class NoriActivity : NativeActivity() {
                 }
             }
         }
-        val target = if (database) saveDocument(uri, "shrimplydb", name)
+        // Keep the original binding and its unsynced edits intact.
+        val independentCopy = database && File(projects, documentId(uri)).exists()
+        val target = if (database && !independentCopy) saveDocument(uri, "shrimplydb", name)
             else File(java.nio.file.Files.createTempDirectory(projects.toPath(), "import-").toFile(), name)
         try {
             requireNotNull(contentResolver.openInputStream(uri)).use { input ->
                 target.outputStream().use { output -> input.copyTo(output) }
             }
-            if (database) {
-                val link = requireNotNull(binding(target))
+            binding(target)?.let { link ->
                 link.writeText(JSONObject(link.readText()).put("digest", digest(target.inputStream())).toString())
             }
         } catch (e: Exception) {
@@ -498,6 +499,9 @@ open class NoriActivity : NativeActivity() {
             target.delete()
             target.parentFile?.delete()
             throw e
+        }
+        if (independentCopy) {
+            nori("error", "Opened a separate local copy. Use Save As to save it elsewhere.")
         }
         return target
     }

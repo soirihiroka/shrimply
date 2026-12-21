@@ -3,7 +3,7 @@ use ika::portable_text::{PreparedParagraph, RasterPaint, TextPaint};
 use ika_fonts::{
     FontEpoch,
     portable::{self, Alignment, PositionedGlyph, epoch, shaping},
-    typography::FontStyle,
+    typography::{FontStyle, InlineStyle},
 };
 use panko::{Affine2, Vec2};
 use shrimply_project_document::project::{
@@ -45,6 +45,7 @@ pub struct TextLayout {
     pub mask_units: Vec<Path>,
     shaped: Rc<portable::ShapedParagraph>,
     runs: RefCell<Option<PreparedParagraph>>,
+    underlines: Box<[draw::Rect]>,
     transform: Affine2,
     pub(crate) color_path: Option<Path>,
     pub size: panko::Vec2,
@@ -70,6 +71,7 @@ pub fn layout(
     let mut key = Key {
         font_epoch: epoch(),
         text: content.into(),
+        inline_styles: text.inline_styles.as_slice().into(),
         h_align: e.resolve(&text.h_align),
         v_align: e.resolve(&text.v_align),
         direction: e.resolve(&text.direction),
@@ -91,6 +93,8 @@ pub fn layout(
         let paths_bytes = |paths: &[Path]| paths.iter().map(path_bytes).sum::<usize>();
         let bytes = std::mem::size_of::<TextLayout>()
             + 2 * std::mem::size_of::<Key>()
+            + std::mem::size_of_val(key.inline_styles.as_ref())
+            + std::mem::size_of_val(layout.underlines.as_ref())
             + std::mem::size_of_val(key.font_variations.as_ref())
             + std::mem::size_of_val(key.font_families.as_ref())
             + key
@@ -113,6 +117,7 @@ pub fn layout(
 struct Key {
     font_epoch: FontEpoch,
     text: Arc<str>,
+    inline_styles: Arc<[InlineStyle]>,
     h_align: TextHorizontalAlign,
     v_align: VerticalAlign,
     direction: TextDirection,
@@ -173,6 +178,11 @@ impl TextLayout {
             paint,
             MAX_LAYOUT_CACHE_BYTES,
         );
+        if matches!(paint, TextPaint::All) {
+            for &rect in &self.underlines {
+                canvas.rect(rect, draw::Corners::Round(0.), color);
+            }
+        }
         canvas.restore();
         result
     }
@@ -190,11 +200,14 @@ fn build(key: &Key) -> Result<TextLayout, String> {
         &key.font_families
             .iter()
             .map(|font| font.name().to_owned())
+            // Resolve alternate faces for inline emphasis even if the requested family is missing.
+            .chain(std::iter::once(ika_fonts::Font::DEFAULT_FAMILY.to_owned()))
             .collect::<Vec<_>>()
             .into(),
         shaped_text,
         &shaping::Options {
             weight: key.font_weight,
+            inline_styles: key.inline_styles.clone(),
             style: match key.font_style {
                 TextFontStyle::Normal => FontStyle::Normal,
                 TextFontStyle::Italic => FontStyle::Italic,
@@ -274,6 +287,14 @@ fn build(key: &Key) -> Result<TextLayout, String> {
         }
         Ok(())
     })?;
+    let underlines: Box<[_]> = match &shaped {
+        portable::ShapedParagraph::Horizontal(layout)
+            if key.inline_styles.iter().any(|style| style.underline) =>
+        {
+            portable::underlines(layout).map(draw::rect).collect()
+        }
+        _ => Box::default(),
+    };
     let transform = Affine2::from_translation(-Vec2::new(bounds.min.x, bounds.min.y));
     let size = Vec2::new(bounds.width(), bounds.height());
     let mut path = Path::builder();
@@ -295,10 +316,15 @@ fn build(key: &Key) -> Result<TextLayout, String> {
     }
     word_subpaths.push(word.build());
     word_subpaths.retain(|path| !path.as_slice().is_empty());
+    for &rect in &underlines {
+        let line = draw::transform_path(draw::rounded_rect(rect, 0.), transform);
+        path.extend_from_paths(&[line.as_slice()]);
+    }
     let color_path = color_path.build();
     Ok(TextLayout {
         revision: NEXT_LAYOUT.fetch_add(1, Ordering::Relaxed),
         path: path.build(),
+        underlines,
         mask_units,
         subpaths,
         word_subpaths,

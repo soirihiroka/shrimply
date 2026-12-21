@@ -80,7 +80,7 @@ commands! {
     ("get_manim_clip", "manim get", GetManimClipRequest, true, "Inspect a Manim clip's discovered scenes, reflected parameter controls and values, and current render error"),
     ("get_track", "tracks get", GetTrackRequest, true, "Return one fully addressed track and up to 500 of its clips in projected timeline order"),
     ("query_expressions", "expressions list", QueryExpressionsRequest, true, "Query expression IDs, property paths, enabled state, and source across clip metadata from the editing service"),
-    ("seek_playhead", "player seek", SeekPlayheadRequest, false, "Seek the visible editor playhead to a project frame"),
+    ("seek_playhead", "player seek", SeekPlayheadRequest, false, "Seek the attached editor or headless playhead to a project frame. Use --editor-id from player performance when multiple editors are attached"),
     ("view_frame", "frames render", ViewFrameRequest, false, "Render a project frame with Shrimply's native compositor and return it as a PNG without changing the playhead"),
     ("analyze_transparent_fill", "transparent-fill analyze", AnalyzeTransparentFillRequest, false, "Analyze a Transparent Fill modifier and wait until all frame masks are cached"),
     ("create_track", "tracks create", CreateTrackRequest, false, "Create one caption, video, or audio track as an explicit undoable edit"),

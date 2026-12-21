@@ -794,18 +794,15 @@ pub async fn request_device(
     adapter: &wgpu::Adapter,
     desc: &wgpu::DeviceDescriptor<'_>,
 ) -> Result<(wgpu::Device, wgpu::Queue), String> {
-    let available = adapter.features();
-    let mut features = desc.required_features;
-    #[cfg(any(target_os = "android", windows))]
-    if available.contains(wgpu::Features::TEXTURE_FORMAT_NV12) {
-        features |= wgpu::Features::TEXTURE_FORMAT_NV12;
+    let mut optional = wgpu::Features::empty();
+    if cfg!(any(target_os = "android", windows)) {
+        optional |= wgpu::Features::TEXTURE_FORMAT_NV12;
     }
-    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
-    if available.contains(wgpu::Features::TEXTURE_FORMAT_16BIT_NORM) {
-        features |= wgpu::Features::TEXTURE_FORMAT_16BIT_NORM;
+    if cfg!(any(target_os = "linux", target_os = "macos", windows)) {
+        optional |= wgpu::Features::TEXTURE_FORMAT_16BIT_NORM;
     }
     let enhanced = wgpu::DeviceDescriptor {
-        required_features: features,
+        required_features: desc.required_features | (adapter.features() & optional),
         ..desc.clone()
     };
     #[cfg(any(target_os = "android", target_os = "linux", windows))]

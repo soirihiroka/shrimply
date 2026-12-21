@@ -1288,9 +1288,14 @@ impl FfmpegSession {
         if position.saturating_add(backward_tolerance) < last_decoded_position {
             return false;
         }
-        if let Some(maximum) = maximum_forward_gap
-            && position.saturating_sub(last_decoded_position) > maximum
-        {
+        let gap = position.saturating_sub(last_decoded_position);
+        let long_gap = maximum_forward_gap.is_some_and(|max| gap > max);
+        // Indexed raw frames are independent, and each skipped 4K frame
+        // would otherwise mean reading another 16 MB or more.
+        let raw_jump = self.indexed_catch_up
+            && self.decoder.info().id() == ffmpeg::codec::Id::RAWVIDEO
+            && gap > self.frame_duration;
+        if long_gap || raw_jump {
             // If the demuxer index shows no closer keyframe ahead of our current position,
             // seeking would jump backward and re-decode the same GOP.
             let target_ts = source_time_to_stream_timestamp(
@@ -1304,9 +1309,12 @@ impl FfmpegSession {
                 self.stream_start_time,
             );
             let stream = self.stream();
-            return index_covers_timestamp(&stream, target_ts)
-                && indexed_keyframe_timestamp(&stream, target_ts)
-                    .is_some_and(|keyframe_ts| keyframe_ts <= last_ts);
+            if index_covers_timestamp(&stream, target_ts)
+                && let Some(keyframe_ts) = indexed_keyframe_timestamp(&stream, target_ts)
+            {
+                return keyframe_ts <= last_ts;
+            }
+            return !long_gap;
         }
         true
     }

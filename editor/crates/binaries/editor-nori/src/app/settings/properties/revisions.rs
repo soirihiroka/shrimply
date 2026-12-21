@@ -3,7 +3,7 @@ use super::*;
 use crate::cross_ui::history::{Action as Op, Job, Update};
 use shrimply_i18n::{text, text_args};
 use shrimply_project_service::{Branch, RevisionInfo, RevisionList};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 pub(super) struct History {
     workspace: history::HistoryWorkspace,
@@ -161,20 +161,27 @@ impl History {
 
     fn build_graph(&mut self, choices: &mut Vec<Choice>) {
         let mut lanes = Vec::new();
-        let mut ends = Vec::new();
+        let mut occupied = BTreeSet::new();
+        let mut free = BTreeSet::new();
+        let mut columns = 0;
         let mut indices = BTreeMap::new();
         // Branches arrive in fork order. Reuse columns only after their
         // previous branch ends, leaving a continuous line down to each fork.
         for (i, b) in self.groups.branches.iter().enumerate() {
-            let column = ends
-                .iter()
-                .position(|&end| b.fork.is_some_and(|fork| end < fork))
-                .unwrap_or(ends.len());
-            if column == ends.len() {
-                ends.push(b.head);
-            } else {
-                ends[column] = b.head;
+            if let Some(fork) = b.fork {
+                while let Some(&(end, column)) = occupied.first() {
+                    if end >= fork {
+                        break;
+                    }
+                    occupied.pop_first();
+                    free.insert(column);
+                }
             }
+            let column = free.pop_first().unwrap_or_else(|| {
+                columns += 1;
+                columns - 1
+            });
+            occupied.insert((b.head, column));
             indices.insert(b.id.as_str(), i);
             lanes.push(HistoryLane {
                 column,
@@ -344,7 +351,7 @@ impl History {
             });
         }
         self.graph.lanes = lanes;
-        self.graph.columns = ends.len();
+        self.graph.columns = columns;
         self.graph.rows = rows;
     }
 
@@ -560,9 +567,10 @@ impl App {
             }
             Op::Open | Op::Checkout(_) => {
                 let link = if let Op::Checkout(id) = op {
-                    h.workspace.checkout(id)
+                    h.workspace.target().checkout(id)
                 } else {
                     h.workspace
+                        .target()
                         .branch(h.current().ok_or("Branch unavailable")?)?
                 };
                 let path = h.workspace.session_path(link);
@@ -601,7 +609,7 @@ impl App {
                     .unwrap_or(id);
                 let branch = h.branch(group).ok_or("Branch unavailable")?;
                 Some(Job::Edits {
-                    branch: h.workspace.branch(branch)?,
+                    branch: h.workspace.target().branch(branch)?,
                     group: id,
                     before,
                     after: group.depth - group.group_size,

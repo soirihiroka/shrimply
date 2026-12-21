@@ -1,10 +1,16 @@
 use super::{HorizontalAlign, Style, VerticalAlign};
 use panko::{Vec2, vec2};
+use panko_geometry::Size2D;
 
 pub const PADDING: Vec2 = vec2(8., 3.);
 
-/// Keep desktop caption metrics while fitting the same overlay into compact previews.
-pub fn caption_preview_scale(size: Vec2) -> f32 {
+/// Size the overlay in project pixels, then scale it along with the preview.
+pub fn caption_preview_scale(canvas: crate::CanvasSize, viewport: Vec2) -> f32 {
+    let size = canvas.size_2d();
+    caption_scale(size) * (viewport / size).min_element()
+}
+
+pub fn caption_scale(size: Vec2) -> f32 {
     (size / vec2(640.0, 360.0)).min_element().clamp(0.0, 1.0)
 }
 

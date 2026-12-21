@@ -515,6 +515,21 @@ pub fn glyph_runs<B: Brush>(
         })
 }
 
+/// Underline bounds in paragraph coordinates, including each run's baseline.
+pub fn underlines(layout: &Paragraph) -> impl Iterator<Item = [f32; 4]> + '_ {
+    glyph_runs(layout, None).filter_map(|run| {
+        let u = run.style().underline.as_ref()?;
+        let m = run.run().font_metrics();
+        let y = run.baseline() + u.offset.unwrap_or(-m.underline_offset);
+        Some([
+            run.offset(),
+            y,
+            run.offset() + run.advance(),
+            y + u.size.unwrap_or(m.underline_size).max(1.),
+        ])
+    })
+}
+
 /// Only pass glyph indices to the platform if shaping used its system face.
 /// Fallback runs (including emoji) keep their own glyph indices and outlines.
 #[cfg(target_os = "macos")]
