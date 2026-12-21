@@ -1,5 +1,5 @@
 //! Project history uses the same virtualized tree controls as the inspector.
-//! The graph connects revisions by branch ancestry, independently of tag expansion.
+//! The graph connects revisions by branch ancestry, independently of checkpoint expansion.
 use super::*;
 use crate::app::{
     push_focus,
@@ -9,6 +9,7 @@ use nori_ui::{
     TreeRow, TreeView,
     canvas::{Color, Stroke},
 };
+use shrimply_i18n::text;
 
 const ROW_HEIGHT: f32 = 30.;
 const LANE_WIDTH: f32 = 15.;
@@ -102,7 +103,7 @@ pub(super) fn draw(
                 for (label, color) in [
                     (entry.branch.as_deref(), ink),
                     (
-                        entry.tag.as_deref(),
+                        entry.checkpoint.as_deref(),
                         ui.theme.colors.accent_orange_standalone,
                     ),
                 ] {
@@ -178,13 +179,11 @@ fn draw_details(
         .chain(status.iter())
         .map(|label| label.height().ceil() + 12.)
         .sum::<f32>();
-    let line = FontId::monospace().line_height().ceil() + 6.;
-    let count = graph
-        .changes
-        .iter()
-        .map(|(_, before, after)| 1 + usize::from(before.is_some()) + usize::from(after.is_some()))
-        .sum::<usize>();
-    let extent = intro + count as f32 * line + 12.;
+    let font = FontId::body();
+    let line = font.line_height().ceil();
+    let stacked = width < 420.;
+    let row_height = line + 14. + if stacked { line + 2. } else { 0. };
+    let extent = intro + graph.changes.len() as f32 * row_height;
     nori_ui::ScrollView::new(area).show(ui, scroll, extent, |ui, _, offset| {
         let mut y = area.top() - offset;
         for label in description.iter().chain(status.iter()) {
@@ -192,39 +191,64 @@ fn draw_details(
             ui.draw(label, Rect::from_xywh(area.left() + 12., y, width, height));
             y += height;
         }
-        for (field, before, after) in &graph.changes {
+        let first = ((offset - intro) / row_height) as usize;
+        y += first as f32 * row_height;
+        let fg = colors.window_fg;
+        let dim = fg.alpha_multiply(ui.colors().dim_opacity);
+        for (field, before, after) in graph.changes.iter().skip(first) {
             if y >= area.bottom() {
                 break;
             }
-            for (prefix, value, tint) in [
-                ("", Some(field), colors.window_fg.alpha_multiply(0.06)),
-                ("−", before.as_ref(), colors.error.alpha_multiply(0.13)),
-                (
-                    "+",
-                    after.as_ref(),
-                    colors.accent_green_standalone.alpha_multiply(0.13),
-                ),
-            ] {
-                let Some(value) = value else {
-                    continue;
-                };
-                let mut rect = Rect::from_xywh(area.left(), y, area.width(), line);
-                y += line;
-                if y <= area.top() {
+            let mut values = Rect::from_xywh(area.left() + 12., y + 7., width, line);
+            ui.painter.rect_filled(
+                Rect::from_xywh(values.left(), y, width, 1.),
+                0.,
+                colors.border,
+            );
+            y += row_height;
+            let mut title = values;
+            if stacked {
+                values = Rect::from_xywh(values.left(), values.top() + line + 2., width, line);
+            } else {
+                title.max.x = title.left() + (width * 0.32).min(260.);
+                values.min.x = title.right() + 12.;
+            }
+            ui.painter.text_ellipsized_start(title, field, font, fg);
+            let (prefix, value, color) = match (before, after) {
+                (Some(old), Some(new)) if old != new => {
+                    let arrow = font.width("→").ceil() + 2.;
+                    let gap = 8.;
+                    let space = (values.width() - arrow - 2. * gap).max(0.);
+                    let end = space - (font.semibold().width(new).ceil() + 2.).min(space * 0.5);
+                    let old_width = (font.width(old).ceil() + 2.).min(end);
+                    let [left, middle, right] = row(
+                        values,
+                        gap,
+                        [
+                            Item::fixed(vec2(old_width, line)),
+                            Item::fixed(vec2(arrow, line)),
+                            Item::stretch(vec2(0., line)),
+                        ],
+                    );
+                    ui.painter.text_ellipsized(left, old, font, dim);
+                    ui.painter.text_ellipsized(middle, "→", font, dim);
+                    ui.painter.text_ellipsized(right, new, font.semibold(), fg);
                     continue;
                 }
-                ui.painter.rect_filled(rect, 0., tint);
-                rect = rect.outset(vec2(-12., 0.));
-                let font = if prefix.is_empty() {
-                    FontId::supporting().semibold()
-                } else {
+                (None, Some(value)) => (text("Added"), value, colors.accent_green_standalone),
+                (Some(value), None) => (text("Removed"), value, colors.error),
+                // Different arrays and long strings can have identical previews.
+                _ => {
                     ui.painter
-                        .text_ellipsized(rect, prefix, FontId::monospace(), colors.window_fg);
-                    rect.min.x += 20.;
-                    FontId::monospace()
-                };
-                ui.painter
-                    .text_ellipsized(rect, value, font, colors.window_fg);
+                        .text_ellipsized(values, text("Changed"), font, dim);
+                    continue;
+                }
+            };
+            let badge = font.semibold();
+            ui.painter.text_ellipsized(values, &prefix, badge, color);
+            values.min.x += badge.width(&prefix).ceil() + 10.;
+            if values.width() > 0. {
+                ui.painter.text_ellipsized(values, value, font, fg);
             }
         }
     });
@@ -298,7 +322,7 @@ fn draw_lanes(
         ui.painter
             .circle_filled(center, radius + 1.5, ui.colors().list_surface);
         ui.painter.circle_filled(center, radius, ink);
-        if row.tag.is_some() {
+        if row.checkpoint.is_some() {
             ui.painter
                 .circle_filled(center, radius * 0.48, ui.colors().list_surface);
         }

@@ -1,4 +1,4 @@
-use shrimply_i18n::text_args;
+use shrimply_i18n::{text, text_args};
 use shrimply_project_document::project::ProjectChanges;
 pub use shrimply_project_service::HistoryWorkspace;
 use shrimply_project_service::{ProjectTarget, RevisionList};
@@ -25,7 +25,7 @@ pub enum Action {
     Menu,
     Preview(u64),
     Checkout(u64),
-    Tag(u64),
+    Checkpoint(u64),
     Remove(u64),
     Save,
     Cancel,
@@ -45,7 +45,7 @@ pub enum Job {
         id: String,
         name: Option<String>,
     },
-    Tag {
+    Checkpoint {
         revision: u64,
         name: Option<String>,
         description: String,
@@ -74,7 +74,7 @@ pub fn run(client: &HistoryWorkspace, job: Job) -> Result<Update, String> {
                 .revisions(branch, false, Some(after), Some(before), 30)
                 .map(|p| Update::Edits(group, p));
         }
-        Job::Tag {
+        Job::Checkpoint {
             revision,
             name,
             description,
@@ -103,5 +103,21 @@ pub fn changes(
     let old = client.revision(from)?;
     let new = client.revision(to)?;
     let changes = ProjectChanges::between(&old.project, &new.project).map_err(|e| e.to_string())?;
-    Ok(changes.previews().collect())
+    Ok(changes
+        .previews()
+        .map(|(path, before, after)| {
+            let property = match path.as_str() {
+                "canvas_size/width" => text("Canvas width").into_owned(),
+                "canvas_size/height" => text("Canvas height").into_owned(),
+                "fps" => text("Frame rate").into_owned(),
+                "name" => text("Project name").into_owned(),
+                "tags" => text("Project tags").into_owned(),
+                _ => match path.strip_prefix("text_files/") {
+                    Some(file) => format!("{} › {file}", text("Text files")),
+                    None => path.replace('/', " › "),
+                },
+            };
+            (property, before, after)
+        })
+        .collect())
 }

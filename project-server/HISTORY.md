@@ -42,11 +42,11 @@ changes on one branch through the existing field preconditions in
   A cache miss, restart or full-document publication can require a complete
   snapshot. Presence and live controls use branch IDs. Media belongs to the
   project and file sync uses the pinned session path.
-- A tag is shared metadata on a revision. For consecutive tagged depths
-  `a < b`, the group covers `(a, b]`. A final untagged head forms the recent
-  group. Group queries read indexed tag rows and walk fork points. Raw pages
+- A checkpoint names a revision for everyone. For consecutive checkpoint depths
+  `a < b`, the group covers `(a, b]`. An unnamed branch head forms the recent
+  group. Group queries read indexed checkpoint rows and walk fork points. Raw pages
   use the same branch segments and a lower depth bound. Adding or removing
-  a tag updates one row. Tagging an ancestor affects every descendant path.
+  a checkpoint updates one row. Naming an ancestor affects every descendant path.
 - Existing projects retain revision numbers, object roots and named versions.
   Main starts at the first recorded snapshot even for a partial import.
   A bare CLI project URL resolves the current default. Internal Main sessions
@@ -59,7 +59,7 @@ service and project server both use `core/crates/project-protocol/src/history.rs
 for object storage, revision allocation, branch updates and graph queries.
 `projects` holds the project ID, format, revision counter and default branch.
 `project_branches` holds heads and fork points. `project_revisions` stores
-parent links, edit labels, timestamps, tags and root digests.
+parent links, edit labels, timestamps, checkpoint titles and descriptions, and root digests.
 `project_objects` stores content-addressed MessagePack pages. Local media
 paths resolve from the database directory. The original media stays external.
 

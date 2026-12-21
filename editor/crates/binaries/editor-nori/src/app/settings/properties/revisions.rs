@@ -24,7 +24,7 @@ pub(super) struct History {
 #[derive(Clone, Copy)]
 enum Form {
     Rename,
-    Tag(u64),
+    Checkpoint(u64),
     Remove(u64),
 }
 
@@ -105,15 +105,15 @@ impl History {
             action("Check Out", Op::Checkout(id)),
             action(
                 if entry.name.is_some() {
-                    "Edit Tag…"
+                    "Edit Checkpoint…"
                 } else {
-                    "Create Tag…"
+                    "Create Checkpoint…"
                 },
-                Op::Tag(id),
+                Op::Checkpoint(id),
             ),
         ];
         if entry.name.is_some() {
-            actions.push(action("Remove Tag…", Op::Remove(id)));
+            actions.push(action("Remove Checkpoint…", Op::Remove(id)));
         }
         if self.compare.is_none() {
             actions.push(action("Compare From Here", Op::Compare(id)));
@@ -196,7 +196,7 @@ impl History {
                 more.insert(before, group);
             }
         }
-        // Heads, forks and tags are also real edits. Prefer their group
+        // Heads, forks and checkpoints are also real edits. Prefer their group
         // metadata when the same revision appears in an expanded page.
         for entry in &self.groups.revisions {
             entries.insert(entry.revision, entry);
@@ -218,7 +218,7 @@ impl History {
                 },
             });
         }
-        let mut tags = false;
+        let mut checkpoints = false;
         for (id, entry) in entries.into_iter().rev() {
             let Some(&lane) = indices.get(entry.branch.as_str()) else {
                 self.error = Some(text("Branches changed. Refresh history.").into_owned());
@@ -232,17 +232,17 @@ impl History {
                     b.name.clone()
                 }
             });
-            if let Some(tag) = &entry.name {
-                if !tags {
-                    refs.push(HistoryRef::Heading(text("Tags").into_owned()));
-                    tags = true;
+            if let Some(checkpoint) = &entry.name {
+                if !checkpoints {
+                    refs.push(HistoryRef::Heading(text("Checkpoints").into_owned()));
+                    checkpoints = true;
                 }
-                let choice = Choice::new(tag, Command::History(Op::Jump(id)))
+                let choice = Choice::new(checkpoint, Command::History(Op::Jump(id)))
                     .selected(self.selected == Some(id))
                     .push_to(choices);
                 refs.push(HistoryRef::Link {
                     choice,
-                    icon: "tag-symbolic",
+                    icon: "user-bookmarks-symbolic",
                 });
             }
             if checkout == Some(id) {
@@ -309,7 +309,7 @@ impl History {
                 subject: label,
                 subtitle,
                 branch,
-                tag: entry.name.clone(),
+                checkpoint: entry.name.clone(),
                 more: false,
             });
             if let Some(group) = more.get(&id) {
@@ -321,7 +321,7 @@ impl History {
                     subject: String::new(),
                     subtitle: String::new(),
                     branch: None,
-                    tag: None,
+                    checkpoint: None,
                     more: true,
                 });
             }
@@ -339,7 +339,7 @@ impl History {
                 subject: String::new(),
                 subtitle: String::new(),
                 branch: None,
-                tag: None,
+                checkpoint: None,
                 more: true,
             });
         }
@@ -370,7 +370,7 @@ impl History {
                 rows.push(Row::entry(text("Branch name"), 0));
                 text("Rename branch").into_owned()
             }
-            Form::Tag(id) => {
+            Form::Checkpoint(id) => {
                 let entry = self.find(id);
                 fields.push(TextField::new(
                     entry.and_then(|e| e.name.clone()).unwrap_or_default(),
@@ -383,13 +383,13 @@ impl History {
                     )
                     .multiline(),
                 );
-                rows.push(Row::entry(text("Tag title"), 0));
+                rows.push(Row::entry(text("Checkpoint title"), 0));
                 rows.push(Row::entry(text("Description"), 1));
                 history::revision_title(id)
             }
             Form::Remove(id) => {
                 rows.push(Row::Setting {
-                    title: text("Remove this tag for everyone?").into_owned(),
+                    title: text("Remove this checkpoint for everyone?").into_owned(),
                     subtitle: text("All edits will remain available.").into_owned(),
                     controls: vec![],
                 });
@@ -402,7 +402,7 @@ impl History {
                 action("Cancel", Op::Cancel),
                 action(
                     if matches!(form, Form::Remove(_)) {
-                        "Remove tag"
+                        "Remove checkpoint"
                     } else {
                         "Save"
                     },
@@ -612,8 +612,8 @@ impl App {
                 h.selected = Some(id);
                 None
             }
-            Op::Tag(id) => {
-                h.form = Some(Form::Tag(id));
+            Op::Checkpoint(id) => {
+                h.form = Some(Form::Checkpoint(id));
                 None
             }
             Op::Remove(id) => {
@@ -637,12 +637,12 @@ impl App {
                         id: h.current().ok_or("Branch unavailable")?.id.clone(),
                         name: Some(title),
                     },
-                    Form::Tag(revision) => Job::Tag {
+                    Form::Checkpoint(revision) => Job::Checkpoint {
                         revision,
                         name: Some(title),
                         description: draft.next().unwrap_or_default(),
                     },
-                    Form::Remove(revision) => Job::Tag {
+                    Form::Remove(revision) => Job::Checkpoint {
                         revision,
                         name: None,
                         description: String::new(),
@@ -713,7 +713,7 @@ impl App {
                 h.graph.reveal = true;
             }
             Ok(Update::More(page)) => {
-                // A tagged branch tip or fork may already be visible.
+                // A branch tip with a checkpoint or fork may already be visible.
                 let mut known: std::collections::BTreeSet<_> =
                     h.groups.revisions.iter().map(|e| e.revision).collect();
                 h.groups.revisions.extend(

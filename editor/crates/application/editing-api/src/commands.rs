@@ -58,8 +58,8 @@ commands! {
     ("checkout_project_version", "project history checkout", ShowVersionRequest, true, "Return an editable project target pinned to this revision, branching on its first edit"),
     ("rename_project_branch", "project history rename-branch", RenameBranchRequest, false, "Rename a branch"),
     ("default_project_branch", "project history make-default", HistoryBranchRequest, false, "Set the default branch for future project opens"),
-    ("untag_project_version", "project history untag", ShowVersionRequest, false, "Remove a milestone and recombine its history group"),
-    ("tag_project_version", "project history tag", NameVersionRequest, false, "Tag any revision with a title and optional description"),
+    ("untag_project_version", "project history remove-checkpoint", ShowVersionRequest, false, "Remove a checkpoint and recombine its history group"),
+    ("tag_project_version", "project history checkpoint", NameVersionRequest, false, "Create or edit a checkpoint at any revision with a title and optional description"),
     ("name_project_version", "project history name", NameVersionRequest, false, "Name a published version of a project"),
     ("restore_project_version", "project history restore", RestoreVersionRequest, false, "Restore a project revision as a new version"),
     ("project_serve", "project serve", EmptyRequest, false, "Own a project in a foreground headless session until project close"),
@@ -126,10 +126,20 @@ commands! {
     ("player_benchmark", "player benchmark", PlayerBenchmarkRequest, true, "Measure playback performance and GPU frame completion on a saved project"),
 }
 
+impl Command {
+    pub fn legacy_path(&self) -> Option<&'static str> {
+        match self.name {
+            "tag_project_version" => Some("project history tag"),
+            "untag_project_version" => Some("project history untag"),
+            _ => None,
+        }
+    }
+}
+
 pub fn get(name: &str) -> Result<&'static Command, String> {
     COMMANDS
         .iter()
-        .find(|c| c.name == name || c.path == name)
+        .find(|c| c.name == name || c.path == name || c.legacy_path() == Some(name))
         .ok_or_else(|| {
             format!("unknown command {name:?}; use shrimply cli search to find an operation")
         })

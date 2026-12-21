@@ -87,7 +87,7 @@ pub const DNS_SD_SERVICE: &str = "_shrimply._tcp.local.";
 
 pub fn validate_tag_description(description: Option<&str>) -> Result<(), &'static str> {
     if description.is_some_and(|d| d.len() > 16 * 1024) {
-        return Err("tag description exceeds 16 KiB");
+        return Err("checkpoint description exceeds 16 KiB");
     }
     Ok(())
 }

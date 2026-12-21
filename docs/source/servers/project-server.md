@@ -60,9 +60,11 @@ dot is a revision. Follow a colored line down to see where a branch started.
 **HEAD** marks the open branch and a star marks the default branch.
 
 Select a revision to see its description and changes since its parent below
-the graph. Select a branch or tag in the sidebar to jump to it. Right-click
-a row or open the **⋮** menu to work with that revision. **Compare From Here**
-uses the selected revision as the starting point until you stop comparing.
+the graph. Each edited property shows the old and new values together, for
+example **Canvas width** 1920 → 1080. Select a branch or checkpoint in the
+sidebar to jump to it. Right-click a row or open the **⋮** menu to work with
+that revision. **Compare From Here** uses the selected revision as the
+starting point until you stop comparing.
 
 Use the arrows to expand or collapse edits. A fork point stays visible even
 when its group is collapsed. The graph shows inherited edits once, on the
@@ -75,14 +77,15 @@ branch where they were made.
 - Select a revision to open its branch, rename it or **Make Default**.
   Changing the default affects
   future opens. Editors already working on a branch stay there.
-- **Create Tag…** gives a revision a title and optional description. Each tag groups
-  every edit since the previous tag, including collaborators’ work. Edits
-  after the newest tag form a group at the branch tip. Expand any group to
-  compare, check out or tag individual edits. Expansion is local to your view.
-- A tag belongs to a revision and appears on every branch that includes it.
-  For example, inserting a tag at revision 20 between tags at 10 and 30 splits
-  the group into 11–20 and 21–30 on a linear history. Removing it rejoins the
-  groups. Every original revision stays available.
+- **Create Checkpoint…** gives a revision a title and optional description.
+  A checkpoint groups every edit since the previous checkpoint, including
+  collaborators’ work. Later edits form a group at the branch tip. Expand any
+  group to compare, check out or create a checkpoint on an individual edit.
+  Expansion is local to your view.
+- A checkpoint appears on every branch that includes its revision.
+  For example, adding a checkpoint at revision 20 between checkpoints at
+  revisions 10 and 30 splits the group into 11–20 and 21–30 on a linear
+  history. Removing it rejoins the groups. Every revision stays available.
 
 Collaborators on one branch keep independent playheads and selections.
 Shrimply automatically applies compatible edits to the latest revision.
@@ -114,8 +117,8 @@ shrimply --project "$shared_project" project history branches
 shrimply --project "$shared_project" project history list --grouped
 shrimply --project "$shared_project" project history checkout --revision 8
 shrimply --project "$shared_project" project history diff --from 8 --to 12
-shrimply --project "$shared_project" project history tag --revision 12 --name 'Review cut' --description 'Trimmed the opening scene'
-shrimply --project "$shared_project" --dry-run project history untag --revision 12
+shrimply --project "$shared_project" project history checkpoint --revision 12 --name 'Review cut' --description 'Trimmed the opening scene'
+shrimply --project "$shared_project" --dry-run project history remove-checkpoint --revision 12
 shrimply --project "$shared_project" --dry-run project history restore --revision 8 --expected-head 12
 ```
 
@@ -154,7 +157,7 @@ named volume, make them writable by UID/GID `10001` (for example,
 
 Upgrade the editor and server together for project protocol 7. Back up both
 paths before the first start. The upgrade places existing revisions on
-**Main**, preserves their IDs and turns existing version names into tags.
+**Main**, preserves their IDs and turns existing version names into checkpoints.
 To roll back, restore the pre-upgrade database and blobs together.
 
 ### Environment variables and CLI

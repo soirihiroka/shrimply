@@ -8,18 +8,19 @@ right, and the Timeline along the bottom.
 
 
 On desktop, choose a new `.shrimplydb` file for each project. This database
-holds the timeline, project files, media references, edits, branches and tags.
+holds the timeline, project files, media references, edits, branches and checkpoints.
 Keep the original media. Close all sessions before copying the database so
 pending writes in its journal have reached the project file.
 
 Open **Project Settings → History** to see the [branch graph](../servers/project-server.md#shared-projects-and-version-history).
 **Check Out** starts at any revision. The first edit creates a branch.
-**Make Default** changes which branch opens next time. Tag any revision to
-group the edits since the previous tag. Inserting an earlier tag splits the
-group automatically.
+**Make Default** changes which branch opens next time. Choose **Create Checkpoint…**
+on any revision to group the edits since the previous checkpoint. Adding an
+earlier checkpoint splits the group automatically. Project **Tags** organize
+projects in the launcher.
 
 Use **Save As…** to choose a format. A new `.shrimplydb` opens a copy
-with all local branches, revisions and tags. Choose a new filename and keep
+with all local branches, revisions and checkpoints. Choose a new filename and keep
 the original media available. A `.shrimp` snapshot contains only the current
 revision and leaves you on the open branch. Opening a snapshot imports a
 fresh database and leaves the original file alone.

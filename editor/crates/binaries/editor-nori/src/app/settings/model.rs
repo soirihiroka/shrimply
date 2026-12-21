@@ -53,7 +53,7 @@ pub(crate) struct HistoryRow {
     pub subject: String,
     pub subtitle: String,
     pub branch: Option<String>,
-    pub tag: Option<String>,
+    pub checkpoint: Option<String>,
     pub more: bool,
 }
 
