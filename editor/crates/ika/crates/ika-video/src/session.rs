@@ -412,6 +412,22 @@ impl VideoDecoderSession {
         dispatch_session!(&self.0, d => d.next_frame_time())
     }
 
+    /// Fill the demuxer's existing pending packet slot without advancing
+    /// the decoder. A subsequent seek discards it with the rest of the cursor.
+    pub fn prefetch_raw_packet(&mut self) -> Result<(), String> {
+        if let Session::Ffmpeg(d) = &mut self.0
+            && d.lookahead.is_some()
+            && !d.pending_packet
+            && !d.input_eof
+            && d.decoder.info().id() == ffmpeg::codec::Id::RAWVIDEO
+            && !d.source.asset().has_bound_reader()
+        {
+            let _measurement = shrimply_profiling::measure("Video decode / Prefetch raw packet");
+            d.read_packet()?;
+        }
+        Ok(())
+    }
+
     pub fn duration(&self) -> Option<Time> {
         dispatch_session!(&self.0, d => d.duration())
     }
@@ -1355,15 +1371,19 @@ impl FfmpegSession {
                 ReceiveState::NeedInput => {}
             }
 
-            if !self.pending_packet && !self.input_eof {
+            while !self.pending_packet && !self.input_eof {
                 if self.cancel_if_superseded(controls) {
                     return Ok(NextFrame::Superseded);
                 }
-                self.pending_packet = self.read_video_packet()?;
-                self.input_eof = !self.pending_packet;
+                self.read_packet()?;
             }
-
             if self.pending_packet {
+                if self.scratch_packet.duration() > 0 {
+                    self.frame_duration = ticks_to_time_saturating(
+                        self.scratch_packet.duration(),
+                        self.stream_time_base,
+                    );
+                }
                 if let Some(cutoff_ts) = self.preroll_cutoff_ts {
                     let want_skip = self
                         .scratch_packet
@@ -1493,26 +1513,18 @@ impl FfmpegSession {
         }
     }
 
-    fn read_video_packet(&mut self) -> Result<bool, String> {
-        loop {
-            self.unref_scratch_packet();
-            match self.scratch_packet.read(&mut self.input) {
-                Ok(()) => {}
-                Err(ffmpeg::Error::Eof) => return Ok(false),
-                Err(error) => return Err(format!("read video packet: {error}")),
+    // Read at most one packet during prefetch, even on interleaved audio tails.
+    fn read_packet(&mut self) -> Result<(), String> {
+        self.unref_scratch_packet();
+        match self.scratch_packet.read(&mut self.input) {
+            Ok(()) => {
+                shrimply_profiling::increment("Video decode / Demux packets read");
+                self.pending_packet = self.scratch_packet.stream() == self.stream_index;
             }
-            let stream_index = self.scratch_packet.stream();
-            shrimply_profiling::increment("Video decode / Demux packets read");
-            if stream_index == self.stream_index {
-                if self.scratch_packet.duration() > 0 {
-                    self.frame_duration = ticks_to_time_saturating(
-                        self.scratch_packet.duration(),
-                        self.stream_time_base,
-                    );
-                }
-                return Ok(true);
-            }
+            Err(ffmpeg::Error::Eof) => self.input_eof = true,
+            Err(error) => return Err(format!("read video packet: {error}")),
         }
+        Ok(())
     }
 
     fn eof_frame(

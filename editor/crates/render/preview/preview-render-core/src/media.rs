@@ -795,6 +795,22 @@ fn worker(shared: Arc<Shared>) {
         if let Some(wake) = wake {
             wake();
         }
+        if continuous {
+            prefetch_playback(&mut cache, &shared);
+        }
+    }
+}
+
+// The compositor can upload the previous frame while we read the next raw packet.
+fn prefetch_playback(cache: &mut HashMap<Key, Cached>, shared: &Shared) {
+    for entry in cache.values_mut() {
+        if let Some(decoder) = &mut entry.decoder
+            && let Err(error) = decoder.prefetch(shared.generation.load(Ordering::Relaxed))
+        {
+            // Retry from a clean cursor on demand. Keep the published frame.
+            tracing::debug!(%error, "Reopen decoder after read-ahead failed");
+            entry.decoder = None;
+        }
     }
 }
 
@@ -846,6 +862,7 @@ impl DecodeLane {
                     if send.send(result).is_err() {
                         return;
                     }
+                    prefetch_playback(&mut cache, &shared);
                 }
             })
             .expect("start second preview decoder");

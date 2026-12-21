@@ -121,6 +121,18 @@ impl Decoder {
         self.playback_target = None;
     }
 
+    pub(super) fn prefetch(&mut self, generation: u64) -> Result<(), String> {
+        if self
+            .playback_target
+            .as_ref()
+            .is_some_and(|p| p.generation == generation && p.advancing)
+            && !self.cancellation.superseded()
+        {
+            self.session.prefetch_raw_packet()?;
+        }
+        Ok(())
+    }
+
     pub fn image(
         &mut self,
         time: Time,
@@ -138,7 +150,7 @@ impl Decoder {
             .take()
             .filter(|prev| prev.generation == generation);
         let advancing = previous.as_ref().is_some_and(|prev| time > prev.time);
-        if accuracy.realtime_playback() {
+        if accuracy.continuous_playback() {
             self.playback_target = Some(PlaybackTarget {
                 time,
                 generation,
