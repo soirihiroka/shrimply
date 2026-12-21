@@ -972,13 +972,14 @@ impl FfmpegSession {
         // request takes the exact path and decodes from that keyframe to the requested timestamp.
         let decode_to_target = self.can_decode_forward(
             position,
-            self.frame_duration,
+            Time::ZERO,
             Some(Time::from_seconds(LOCAL_FORWARD_DECODE_SECONDS)),
         );
-        let continuing_active_seek = self
-            .active_request
-            .as_ref()
-            .is_some_and(|request| request.target == position);
+        let continuing_active_seek = self.last_decoded_position.is_none()
+            && self
+                .active_request
+                .as_ref()
+                .is_some_and(|request| request.target == position);
         if !decode_to_target && !continuing_active_seek {
             self.seek(position)?;
         } else {
@@ -1036,18 +1037,13 @@ impl FfmpegSession {
             self.finish_exact(position);
             return Ok(DecodeOutcome::Frame(Some(frame)));
         }
-        let continuing_active_seek = self
+        let active = self
             .active_request
             .as_ref()
-            .is_some_and(|request| request.target == position);
+            .filter(|req| req.target == position);
         let mut candidate = cached.filter(|frame| frame.0 <= position);
         let last_visible_time = candidate.as_ref().map(|frame| frame.0);
-        if let Some(best_before) = self
-            .active_request
-            .as_ref()
-            .filter(|request| request.target == position)
-            .and_then(|request| request.best_before.clone())
-        {
+        if let Some(best_before) = active.and_then(|req| req.best_before.clone()) {
             candidate = Some(best_before);
         }
         if self.decoder_eof
@@ -1091,7 +1087,7 @@ impl FfmpegSession {
             } else {
                 Time::ZERO
             };
-        if !continuing_active_seek {
+        if active.is_none() || (candidate.is_none() && self.last_decoded_position.is_some()) {
             let must_seek =
                 !self.can_decode_forward(position, backward_tolerance, maximum_forward_gap);
             let seeked = if must_seek {
@@ -1301,7 +1297,11 @@ impl FfmpegSession {
         let Some(last_decoded_position) = self.last_decoded_position else {
             return false;
         };
-        if position.saturating_add(backward_tolerance) < last_decoded_position {
+        // Cancellation can consume the requested frame before it reaches the caller.
+        // With no retained lookahead, reading forward would skip that frame.
+        if position.saturating_add(backward_tolerance) < last_decoded_position
+            || (position == last_decoded_position && self.lookahead.is_none())
+        {
             return false;
         }
         let gap = position.saturating_sub(last_decoded_position);
