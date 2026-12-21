@@ -104,23 +104,28 @@ fn flatpak_host_output(program: &str, args: &[OsString]) -> Result<std::process:
 }
 
 fn resolve_portal_origin(path: &Path) -> Option<PathBuf> {
-    let text = path.to_str()?;
-    if !text.starts_with("/run/user/") || !text.contains("/doc/") {
-        return None;
-    }
+    // The picker can return the symlink name while the portal mounts its target
+    // under a different name. Look up the grant by document ID, not filename.
+    let documents = PathBuf::from(std::env::var_os("XDG_RUNTIME_DIR")?).join("doc");
+    let id = path.parent()?.strip_prefix(documents).ok()?.to_str()?;
     let output = flatpak_host_output(
         "flatpak",
-        &["document-info".into(), path.as_os_str().to_owned()],
+        &[
+            "documents".into(),
+            "--columns=id,origin".into(),
+            std::env::var_os("FLATPAK_ID")?,
+        ],
     )
     .ok()?;
     if !output.status.success() {
         return None;
     }
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    stdout.lines().find_map(|line| {
-        let origin = line.trim().strip_prefix("origin:")?.trim();
-        (!origin.is_empty()).then(|| PathBuf::from(origin))
-    })
+    String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .find_map(|line| {
+            let (document, origin) = line.split_once('\t')?;
+            (document == id && Path::new(origin).is_absolute()).then(|| PathBuf::from(origin))
+        })
 }
 
 fn host_binary_exists(path: &Path) -> bool {
