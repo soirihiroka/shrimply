@@ -220,7 +220,7 @@ impl Field {
                 if chars.next().is_some() {
                     preview.push('…');
                 }
-                preview.replace(['\r', '\n', '\u{2028}', '\u{2029}'], "↵")
+                preview
             }
             Self::Present(v) => v.to_string(),
         })

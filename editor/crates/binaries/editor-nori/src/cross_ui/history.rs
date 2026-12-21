@@ -117,7 +117,7 @@ pub fn changes(
             Some(rate(new.project.fps)),
         ));
     }
-    for (path, before, after) in changes.previews() {
+    for (path, mut before, mut after) in changes.previews() {
         let property = match path.as_str() {
             "fps/numerator" | "fps/denominator" => continue,
             "canvas_size/width" => text("Canvas width").into_owned(),
@@ -125,19 +125,28 @@ pub fn changes(
             "name" => text("Project name").into_owned(),
             "tags" => {
                 let tags = |values: &[String]| (!values.is_empty()).then(|| values.join(", "));
-                rows.push((
-                    text("Project tags").into_owned(),
-                    tags(&old.project.tags),
-                    tags(&new.project.tags),
-                ));
-                continue;
+                before = tags(&old.project.tags);
+                after = tags(&new.project.tags);
+                text("Project tags").into_owned()
             }
             _ => match path.strip_prefix("text_files/") {
                 Some(file) => format!("{} › {file}", text("Text files")),
                 None => path.replace('/', " › "),
             },
         };
-        rows.push((property, before, after));
+        let single_line = |s: String| {
+            let breaks = ['\r', '\n', '\u{2028}', '\u{2029}'];
+            if s.contains(breaks) {
+                s.replace(breaks, "↵")
+            } else {
+                s
+            }
+        };
+        rows.push((
+            single_line(property),
+            before.map(single_line),
+            after.map(single_line),
+        ));
     }
     Ok(rows)
 }
