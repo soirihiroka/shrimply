@@ -103,21 +103,41 @@ pub fn changes(
     let old = client.revision(from)?;
     let new = client.revision(to)?;
     let changes = ProjectChanges::between(&old.project, &new.project).map_err(|e| e.to_string())?;
-    Ok(changes
-        .previews()
-        .map(|(path, before, after)| {
-            let property = match path.as_str() {
-                "canvas_size/width" => text("Canvas width").into_owned(),
-                "canvas_size/height" => text("Canvas height").into_owned(),
-                "fps" => text("Frame rate").into_owned(),
-                "name" => text("Project name").into_owned(),
-                "tags" => text("Project tags").into_owned(),
-                _ => match path.strip_prefix("text_files/") {
-                    Some(file) => format!("{} › {file}", text("Text files")),
-                    None => path.replace('/', " › "),
-                },
-            };
-            (property, before, after)
-        })
-        .collect())
+    let mut rows = Vec::new();
+    if old.project.fps != new.project.fps {
+        let rate = |fps: panko_core::Fraction| {
+            shrimply_project_types::COMMON_FRAME_RATES
+                .iter()
+                .find(|r| r.value == fps)
+                .map_or_else(|| fps.to_string(), |r| r.label.to_owned())
+        };
+        rows.push((
+            text("Frame rate").into_owned(),
+            Some(rate(old.project.fps)),
+            Some(rate(new.project.fps)),
+        ));
+    }
+    for (path, before, after) in changes.previews() {
+        let property = match path.as_str() {
+            "fps/numerator" | "fps/denominator" => continue,
+            "canvas_size/width" => text("Canvas width").into_owned(),
+            "canvas_size/height" => text("Canvas height").into_owned(),
+            "name" => text("Project name").into_owned(),
+            "tags" => {
+                let tags = |values: &[String]| (!values.is_empty()).then(|| values.join(", "));
+                rows.push((
+                    text("Project tags").into_owned(),
+                    tags(&old.project.tags),
+                    tags(&new.project.tags),
+                ));
+                continue;
+            }
+            _ => match path.strip_prefix("text_files/") {
+                Some(file) => format!("{} › {file}", text("Text files")),
+                None => path.replace('/', " › "),
+            },
+        };
+        rows.push((property, before, after));
+    }
+    Ok(rows)
 }

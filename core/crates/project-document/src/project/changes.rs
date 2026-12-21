@@ -214,8 +214,13 @@ impl Field {
             Self::Missing => return None,
             Self::Present(Value::Array(a)) => format!("[{}]", a.len()),
             Self::Present(Value::Object(o)) => format!("{{{}}}", o.len()),
-            Self::Present(Value::String(s)) if s.len() > 96 => {
-                format!("{}…", s.chars().take(72).collect::<String>())
+            Self::Present(Value::String(s)) if !s.is_empty() => {
+                let mut chars = s.chars();
+                let mut preview = chars.by_ref().take(96).collect::<String>();
+                if chars.next().is_some() {
+                    preview.push('…');
+                }
+                preview.replace(['\r', '\n', '\u{2028}', '\u{2029}'], "↵")
             }
             Self::Present(v) => v.to_string(),
         })
