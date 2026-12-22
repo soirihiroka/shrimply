@@ -7,7 +7,7 @@ menambahkan pengeditan bersama dan inferensi GPU jarak jauh.
 | Server | Bagian pengaturan | Tujuan | Port default | Masuk |
 | --- | --- | --- | --- | --- |
 | [Server Proyek](project-server.md) | Server Proyek | Proyek bersama, riwayat revisi, media tersinkronisasi, dan relai tangkapan langsung | `27486` | Nama pengguna dan kata sandi |
-| [Server Komputasi](compute-server.md) | Server Inferensi | Ucapan-ke-teks, teks-ke-ucapan, konversi suara, OCR pratinjau, segmentasi SAM 2, pelacakan kamera 3D, dan pembuatan video | `8787` | Tidak ada (jaringan tepercaya atau proksi) |
+| [Server Komputasi](compute-server.md) | Server Inferensi | Ucapan-ke-teks, teks-ke-ucapan, konversi suara, OCR pratinjau, segmentasi SAM 2, pelacakan kamera 3D, dan pembuatan video | `27487` | Tidak ada (jaringan tepercaya atau proksi) |
 
 ## Server mana yang perlu dijalankan
 

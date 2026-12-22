@@ -22,11 +22,13 @@ services:
     image: ghcr.io/soirihiroka/shrimply-compute:${SHRIMPLY_SERVER_TAG:-tumbleweed}
     gpus: all
     network_mode: host
+    environment:
+      SHRIMPLY_SERVER_PORT: ${SHRIMPLY_SERVER_PORT:-27487}
     volumes:
       - ./.docker/huggingface:/root/.cache/huggingface
       - ./.docker/pneuma/models:/app/models
     healthcheck:
-      test: curl -fso /dev/null http://localhost:8787/
+      test: curl -fso /dev/null http://localhost:$${SHRIMPLY_SERVER_PORT}/
       interval: 10s
       timeout: 3s
       retries: 3
@@ -57,11 +59,11 @@ $ SHRIMPLY_SERVER_TAG=tumbleweed-cuda13 docker compose up -d
 
 ## Shrimply 연결
 
-1. **설정 → 서버 → 추론 서버**를 열고 `http://127.0.0.1:8787`(또는 원격 호스트
+1. **설정 → 서버 → 추론 서버**를 열고 `http://127.0.0.1:27487`(또는 원격 호스트
    URL)을 추가합니다.
 2. **컴퓨트(Compute)** 아래에서 활성 장치(`cuda:0`, `cpu` 등)를 선택합니다.
 
-Compose는 호스트 네트워킹을 사용하며 서버에는 내장 인증이 없으므로 `8787`
+Compose는 호스트 네트워킹을 사용하며 서버에는 내장 인증이 없으므로 `27487`
 포트는 신뢰할 수 있는 클라이언트로만 제한하거나 인증된 프록시 뒤에 배치하세요.
 
 ## 지원 워크로드

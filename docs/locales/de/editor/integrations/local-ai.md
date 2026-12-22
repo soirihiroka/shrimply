@@ -9,7 +9,7 @@ Cloud-basierte Video- und Audiogenerierung ohne eigenen GPU-Server siehe
 ## Einen Inferenzserver verbinden
 
 Starte einen [Rechenserver](../../servers/compute-server.md), füge seine URL
-(z. B. `http://127.0.0.1:8787`) unter **Einstellungen → Server →
+(z. B. `http://127.0.0.1:27487`) unter **Einstellungen → Server →
 Inferenzserver** hinzu und wähle dann unter **Compute** das aktive Gerät aus.
 
 ## Sprache und Stimme

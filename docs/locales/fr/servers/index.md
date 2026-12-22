@@ -7,7 +7,7 @@ l’édition partagée et l’inférence GPU distante.
 | Serveur | Section des paramètres | Objectif | Port par défaut | Connexion |
 | --- | --- | --- | --- | --- |
 | [Serveur de projets](project-server.md) | Serveurs de projets | Projets partagés, historique des révisions, médias synchronisés et relais de capture en direct | `27486` | Nom d’utilisateur et mot de passe |
-| [Serveur de calcul](compute-server.md) | Serveurs d’inférence | Reconnaissance vocale, synthèse vocale, conversion de voix, OCR en aperçu, segmentation SAM 2, suivi de caméra 3D et génération vidéo | `8787` | Aucune (réseau de confiance ou proxy) |
+| [Serveur de calcul](compute-server.md) | Serveurs d’inférence | Reconnaissance vocale, synthèse vocale, conversion de voix, OCR en aperçu, segmentation SAM 2, suivi de caméra 3D et génération vidéo | `27487` | Aucune (réseau de confiance ou proxy) |
 
 ## Quel serveur exécuter
 

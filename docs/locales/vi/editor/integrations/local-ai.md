@@ -9,7 +9,7 @@ chọn về giọng nói, tạo nội dung, phân vùng, theo dõi camera và OC
 ## Kết nối Máy chủ suy luận
 
 Chạy một [Máy chủ tính toán](../../servers/compute-server.md) và thêm URL của nó
-(chẳng hạn `http://127.0.0.1:8787`) trong **Cài đặt → Máy chủ → Máy chủ suy
+(chẳng hạn `http://127.0.0.1:27487`) trong **Cài đặt → Máy chủ → Máy chủ suy
 luận**, sau đó chọn thiết bị đang hoạt động trong mục **Tính toán**.
 
 ## Giọng nói và lời thoại

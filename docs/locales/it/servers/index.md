@@ -7,7 +7,7 @@ l’editing condiviso e l’inferenza GPU remota.
 | Server | Sezione impostazioni | Scopo | Porta predefinita | Accesso |
 | --- | --- | --- | --- | --- |
 | [Server di progetti](project-server.md) | Server di progetto | Progetti condivisi, cronologia delle revisioni, file multimediali sincronizzati e relay di acquisizione dal vivo | `27486` | Nome utente e password |
-| [Server di calcolo](compute-server.md) | Server di inferenza | Trascrizione vocale, sintesi vocale, conversione vocale, OCR nell’anteprima, segmentazione SAM 2, tracciamento telecamera 3D e generazione video | `8787` | Nessuno (rete attendibile o proxy) |
+| [Server di calcolo](compute-server.md) | Server di inferenza | Trascrizione vocale, sintesi vocale, conversione vocale, OCR nell’anteprima, segmentazione SAM 2, tracciamento telecamera 3D e generazione video | `27487` | Nessuno (rete attendibile o proxy) |
 
 ## Quale server eseguire
 

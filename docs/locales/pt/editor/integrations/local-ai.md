@@ -9,7 +9,7 @@ de GPU, consulte [Google AI](google-ai.md).
 ## Conectar um Servidor de Inferência
 
 Execute um [Servidor de computação](../../servers/compute-server.md) e adicione
-a URL dele (como `http://127.0.0.1:8787`) em **Configurações → Servidores →
+a URL dele (como `http://127.0.0.1:27487`) em **Configurações → Servidores →
 Servidores de Inferência**; em seguida, selecione o dispositivo ativo em
 **Computação**.
 

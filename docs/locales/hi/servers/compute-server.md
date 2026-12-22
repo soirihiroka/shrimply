@@ -22,11 +22,13 @@ services:
     image: ghcr.io/soirihiroka/shrimply-compute:${SHRIMPLY_SERVER_TAG:-tumbleweed}
     gpus: all
     network_mode: host
+    environment:
+      SHRIMPLY_SERVER_PORT: ${SHRIMPLY_SERVER_PORT:-27487}
     volumes:
       - ./.docker/huggingface:/root/.cache/huggingface
       - ./.docker/pneuma/models:/app/models
     healthcheck:
-      test: curl -fso /dev/null http://localhost:8787/
+      test: curl -fso /dev/null http://localhost:$${SHRIMPLY_SERVER_PORT}/
       interval: 10s
       timeout: 3s
       retries: 3
@@ -57,12 +59,12 @@ $ SHRIMPLY_SERVER_TAG=tumbleweed-cuda13 docker compose up -d
 
 ## Shrimply को कनेक्ट करें
 
-1. **सेटिंग्स → सर्वर → इन्फ़रेंस सर्वर** खोलें और `http://127.0.0.1:8787` (या
+1. **सेटिंग्स → सर्वर → इन्फ़रेंस सर्वर** खोलें और `http://127.0.0.1:27487` (या
    रिमोट होस्ट का URL) जोड़ें।
 2. **कंप्यूट** के अंतर्गत सक्रिय डिवाइस (`cuda:0`, `cpu` आदि) चुनें।
 
 Compose होस्ट नेटवर्किंग का उपयोग करता है और सर्वर में कोई अंतर्निहित प्रमाणीकरण
-नहीं है, इसलिए पोर्ट `8787` को विश्वसनीय क्लाइंट तक सीमित रखें या इसे प्रमाणित
+नहीं है, इसलिए पोर्ट `27487` को विश्वसनीय क्लाइंट तक सीमित रखें या इसे प्रमाणित
 प्रॉक्सी के पीछे रखें।
 
 ## समर्थित वर्कलोड

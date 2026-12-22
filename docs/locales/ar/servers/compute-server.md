@@ -22,11 +22,13 @@ services:
     image: ghcr.io/soirihiroka/shrimply-compute:${SHRIMPLY_SERVER_TAG:-tumbleweed}
     gpus: all
     network_mode: host
+    environment:
+      SHRIMPLY_SERVER_PORT: ${SHRIMPLY_SERVER_PORT:-27487}
     volumes:
       - ./.docker/huggingface:/root/.cache/huggingface
       - ./.docker/pneuma/models:/app/models
     healthcheck:
-      test: curl -fso /dev/null http://localhost:8787/
+      test: curl -fso /dev/null http://localhost:$${SHRIMPLY_SERVER_PORT}/
       interval: 10s
       timeout: 3s
       retries: 3
@@ -59,12 +61,12 @@ $ SHRIMPLY_SERVER_TAG=tumbleweed-cuda13 docker compose up -d
 
 ## ربط Shrimply
 
-1. افتح **الإعدادات ← الخوادم ← خوادم الاستدلال** وأضف `http://127.0.0.1:8787`
+1. افتح **الإعدادات ← الخوادم ← خوادم الاستدلال** وأضف `http://127.0.0.1:27487`
    (أو عنوان URL للمضيف البعيد).
 2. اختر الجهاز النشط (`cuda:0` أو `cpu` وهكذا) ضمن **الحوسبة**.
 
 يستخدم Compose شبكة المضيف ولا يتضمن الخادم مصادقة مدمجة، لذا قيّد المنفذ
-`8787` بالعملاء الموثوقين أو ضعه خلف وكيل مزوّد بالمصادقة.
+`27487` بالعملاء الموثوقين أو ضعه خلف وكيل مزوّد بالمصادقة.
 
 ## أعباء العمل المدعومة
 

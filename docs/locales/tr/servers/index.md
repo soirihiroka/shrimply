@@ -7,7 +7,7 @@ barındırdığınız sunucu, ortak düzenleme ve uzak GPU çıkarımı ekler.
 | Sunucu | Ayarlar bölümü | Amaç | Varsayılan bağlantı noktası | Oturum açma |
 | --- | --- | --- | --- | --- |
 | [Proje Sunucusu](project-server.md) | Proje Sunucuları | Paylaşılan projeler, revizyon geçmişi, eşitlenen medya ve canlı yakalama aktarımı | `27486` | Kullanıcı adı ve parola |
-| [Hesaplama Sunucusu](compute-server.md) | Çıkarım Sunucuları | Konuşmadan metne, metinden konuşmaya, ses dönüştürme, önizleme OCR, SAM 2 bölütleme, 3B kamera takibi ve video oluşturma | `8787` | Yok (güvenilir ağ veya vekil sunucu) |
+| [Hesaplama Sunucusu](compute-server.md) | Çıkarım Sunucuları | Konuşmadan metne, metinden konuşmaya, ses dönüştürme, önizleme OCR, SAM 2 bölütleme, 3B kamera takibi ve video oluşturma | `27487` | Yok (güvenilir ağ veya vekil sunucu) |
 
 ## Hangi sunucu çalıştırılmalı
 

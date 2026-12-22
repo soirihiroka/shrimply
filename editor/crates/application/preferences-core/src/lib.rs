@@ -32,7 +32,7 @@ const KEY_RECENT_COMPUTE_SERVERS: &str = "recent_compute_servers";
 const MAX_RECENT_COMPUTE_ITEMS: usize = 64;
 const MAX_RECENT_COMPUTE_SERVERS: usize = 32;
 const KEY_PREVIEW_IMAGE_FOLDER: &str = "preview_image_folder";
-pub const DEFAULT_COMPUTE_SERVER_PORT: u16 = 8787;
+pub const DEFAULT_COMPUTE_SERVER_PORT: u16 = 27487;
 
 const MIN_CAPTION_FONT_SIZE: f32 = 8.0;
 const MAX_CAPTION_FONT_SIZE: f32 = 240.0;

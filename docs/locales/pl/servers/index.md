@@ -7,7 +7,7 @@ opcjonalne serwery hostowane samodzielnie — oba konfigurowane w
 | Serwer | Sekcja ustawień | Przeznaczenie | Domyślny port | Logowanie |
 | --- | --- | --- | --- | --- |
 | [Serwer projektów](project-server.md) | Serwery projektów | Współdzielone projekty, historia rewizji, synchronizowane multimedia i przekazywanie przechwytywania na żywo | `27486` | Nazwa użytkownika i hasło |
-| [Serwer obliczeniowy](compute-server.md) | Serwery inferencji | Mowa na tekst, tekst na mowę, konwersja głosu, OCR w podglądzie, segmentacja SAM 2, śledzenie kamery 3D i generowanie wideo | `8787` | Brak (zaufana sieć lub proxy) |
+| [Serwer obliczeniowy](compute-server.md) | Serwery inferencji | Mowa na tekst, tekst na mowę, konwersja głosu, OCR w podglądzie, segmentacja SAM 2, śledzenie kamery 3D i generowanie wideo | `27487` | Brak (zaufana sieć lub proxy) |
 
 ## Który serwer uruchomić
 

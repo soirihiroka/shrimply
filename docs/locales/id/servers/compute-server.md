@@ -21,11 +21,13 @@ services:
     image: ghcr.io/soirihiroka/shrimply-compute:${SHRIMPLY_SERVER_TAG:-tumbleweed}
     gpus: all
     network_mode: host
+    environment:
+      SHRIMPLY_SERVER_PORT: ${SHRIMPLY_SERVER_PORT:-27487}
     volumes:
       - ./.docker/huggingface:/root/.cache/huggingface
       - ./.docker/pneuma/models:/app/models
     healthcheck:
-      test: curl -fso /dev/null http://localhost:8787/
+      test: curl -fso /dev/null http://localhost:$${SHRIMPLY_SERVER_PORT}/
       interval: 10s
       timeout: 3s
       retries: 3
@@ -58,11 +60,11 @@ $ SHRIMPLY_SERVER_TAG=tumbleweed-cuda13 docker compose up -d
 ## Menghubungkan Shrimply
 
 1. Buka **Pengaturan → Server → Server Inferensi** dan tambahkan
-   `http://127.0.0.1:8787` (atau URL host jarak jauh).
+   `http://127.0.0.1:27487` (atau URL host jarak jauh).
 2. Pilih perangkat aktif (`cuda:0`, `cpu`, dan sebagainya) di bawah **Komputasi**.
 
 Compose menggunakan jaringan host dan server tidak memiliki autentikasi bawaan,
-jadi batasi port `8787` hanya untuk klien tepercaya atau tempatkan di belakang
+jadi batasi port `27487` hanya untuk klien tepercaya atau tempatkan di belakang
 proksi terautentikasi.
 
 ## Beban kerja yang didukung

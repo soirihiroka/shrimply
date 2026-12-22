@@ -22,11 +22,13 @@ services:
     image: ghcr.io/soirihiroka/shrimply-compute:${SHRIMPLY_SERVER_TAG:-tumbleweed}
     gpus: all
     network_mode: host
+    environment:
+      SHRIMPLY_SERVER_PORT: ${SHRIMPLY_SERVER_PORT:-27487}
     volumes:
       - ./.docker/huggingface:/root/.cache/huggingface
       - ./.docker/pneuma/models:/app/models
     healthcheck:
-      test: curl -fso /dev/null http://localhost:8787/
+      test: curl -fso /dev/null http://localhost:$${SHRIMPLY_SERVER_PORT}/
       interval: 10s
       timeout: 3s
       retries: 3
@@ -57,12 +59,12 @@ $ SHRIMPLY_SERVER_TAG=tumbleweed-cuda13 docker compose up -d
 
 ## Kết nối Shrimply
 
-1. Mở **Cài đặt → Máy chủ → Máy chủ suy luận** và thêm `http://127.0.0.1:8787`
+1. Mở **Cài đặt → Máy chủ → Máy chủ suy luận** và thêm `http://127.0.0.1:27487`
    (hoặc URL của máy chủ từ xa).
 2. Chọn thiết bị đang hoạt động (`cuda:0`, `cpu`, v.v.) trong mục **Tính toán**.
 
 Compose dùng mạng máy chủ (host networking) và máy chủ không có xác thực tích
-hợp, vì vậy hãy giới hạn cổng `8787` cho các máy khách đáng tin cậy hoặc đặt
+hợp, vì vậy hãy giới hạn cổng `27487` cho các máy khách đáng tin cậy hoặc đặt
 phía sau proxy có xác thực.
 
 ## Tác vụ được hỗ trợ

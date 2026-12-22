@@ -7,7 +7,7 @@ khả năng chỉnh sửa cộng tác và suy luận GPU từ xa.
 | Máy chủ | Mục cài đặt | Mục đích | Cổng mặc định | Đăng nhập |
 | --- | --- | --- | --- | --- |
 | [Máy chủ dự án](project-server.md) | Máy chủ dự án | Dự án chia sẻ, lịch sử phiên bản, phương tiện đồng bộ và chuyển tiếp ghi hình trực tiếp | `27486` | Tên người dùng và mật khẩu |
-| [Máy chủ tính toán](compute-server.md) | Máy chủ suy luận | Chuyển giọng nói thành văn bản, chuyển văn bản thành giọng nói, chuyển đổi giọng nói, OCR trong bản xem trước, phân đoạn SAM 2, theo dõi camera 3D và tạo video | `8787` | Không (mạng tin cậy hoặc proxy) |
+| [Máy chủ tính toán](compute-server.md) | Máy chủ suy luận | Chuyển giọng nói thành văn bản, chuyển văn bản thành giọng nói, chuyển đổi giọng nói, OCR trong bản xem trước, phân đoạn SAM 2, theo dõi camera 3D và tạo video | `27487` | Không (mạng tin cậy hoặc proxy) |
 
 ## Nên chạy máy chủ nào
 
