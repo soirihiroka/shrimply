@@ -607,7 +607,6 @@ impl Video {
                     self.request_id = self.request_id.wrapping_add(1);
                     let request_id = self.request_id;
                     let position = state.position;
-                    let project_fps = project.fps;
                     performance::record_render_event(
                         collector,
                         RenderEvent::Requested {
@@ -623,7 +622,6 @@ impl Video {
                                 request_id,
                                 position,
                                 elapsed: started.elapsed(),
-                                project_fps,
                             },
                         );
                     });

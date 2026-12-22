@@ -63,6 +63,7 @@ impl Ranges {
         Box::new(Reader {
             ranges: self.clone(),
             position: 0,
+            prefetched: None,
         })
     }
 
@@ -73,6 +74,10 @@ impl Ranges {
             blocks.insert(start, block.clone(), self.size(start));
             block
         })
+    }
+
+    async fn fill(self: Arc<Self>, start: u64, block: Arc<Block>) -> Result<(), String> {
+        self.load(start, &block).await.map(|_| ())
     }
 
     async fn load<'a>(&self, start: u64, block: &'a Block) -> Result<&'a Bytes, String> {
@@ -132,6 +137,7 @@ impl Ranges {
 struct Reader {
     ranges: Arc<Ranges>,
     position: u64,
+    prefetched: Option<u64>,
 }
 
 impl Read for Reader {
@@ -145,15 +151,23 @@ impl Read for Reader {
         if block.data.get().is_none() {
             block
                 .ready
-                .get_or_start(|| {
-                    let ranges = ranges.clone();
-                    let block = block.clone();
-                    async move { ranges.load(start, &block).await.map(|_| ()) }
-                })
+                .get_or_start(|| ranges.clone().fill(start, block.clone()))
                 .map_err(io::Error::other)?
                 .ok_or(io::ErrorKind::WouldBlock)?;
         }
         let bytes = block.data.get().expect("ready remote block");
+        // FFmpeg can split a packet across blocks. Start the next read while
+        // decoding this block, without marking the current frame as pending.
+        let next = start + bytes.len() as u64;
+        if next < ranges.length && self.prefetched != Some(next) {
+            self.prefetched = Some(next);
+            let block = ranges.block(next);
+            if block.data.get().is_none() {
+                block
+                    .ready
+                    .prefetch(|| ranges.clone().fill(next, block.clone()));
+            }
+        }
         let mut available = &bytes[(self.position - start) as usize..];
         let n = available.read(output)?;
         self.position += n as u64;

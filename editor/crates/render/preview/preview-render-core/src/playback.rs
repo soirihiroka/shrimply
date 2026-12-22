@@ -103,7 +103,6 @@ mod desktop {
         latest_revision: Rc<Cell<u64>>,
         pipeline: RefCell<pipeline::Pipeline>,
         stopped: Cell<bool>,
-        record_performance: bool,
         visible: Cell<bool>,
         scope_target: RefCell<Option<Arc<ItemAddress>>>,
         rgb_scope: Cell<bool>,
@@ -216,7 +215,6 @@ mod desktop {
         ) -> Self {
             let pref = preferences_store::snapshot(&preferences);
             let config = resource_config(&pref);
-            let record_performance = playback_performance.is_some();
             let observer = playback_performance.map(|perf| -> PlaybackRenderObserver {
                 Arc::new(move |event| playback_performance::record_render_event(&perf, event))
             });
@@ -235,7 +233,6 @@ mod desktop {
                     latest_revision: Rc::new(Cell::new(snapshot.revision)),
                     pipeline: RefCell::default(),
                     stopped: Cell::new(false),
-                    record_performance,
                     visible: Cell::new(true),
                     scope_target: RefCell::default(),
                     rgb_scope: Cell::default(),
@@ -426,6 +423,7 @@ mod desktop {
                         position,
                         revision,
                         excluded_item_id,
+                        playback,
                         ..
                     }
                     | VideoEvent::Clear {
@@ -433,6 +431,7 @@ mod desktop {
                         position,
                         revision,
                         excluded_item_id,
+                        playback,
                         ..
                     } => {
                         let ok = surface.presented(
@@ -443,6 +442,16 @@ mod desktop {
                         );
                         if ok {
                             self.inner.displayed_position.set(Some(*position));
+                            // Only the settled picture accepted by the preview counts.
+                            if let Some((request_id, started)) = *playback
+                                && let Some(observer) = &self.inner.video_tx.playback_observer
+                            {
+                                observer(playback_performance::RenderEvent::Completed {
+                                    request_id,
+                                    position: *position,
+                                    elapsed: started.elapsed(),
+                                });
+                            }
                         }
                         ok
                     }
@@ -726,7 +735,7 @@ mod desktop {
                             || project_change.is_some_and(|c| c.video || c.audio))
                     {
                         let prev_pos = last_position.get();
-                        if media.inner.record_performance
+                        if media.inner.video_tx.playback_observer.is_some()
                             && snapshot.playing
                             && natural_playback
                             && pos_changed

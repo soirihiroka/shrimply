@@ -598,6 +598,18 @@ impl Media {
         Ok(ready)
     }
 
+    /// Real-time playback may show progress or a previous batch while decoding.
+    /// These pictures do not satisfy the current frame's deadline.
+    pub(super) fn samples_current(&self) -> bool {
+        self.requested.iter().all(|req| {
+            self.frames.get(&req.id).is_some_and(|(done, frame)| {
+                !matches!(frame, Frame::Loading(_) | Frame::Offline(_))
+                    && !frame.is_decode_progress()
+                    && done.matches_decode(req)
+            })
+        })
+    }
+
     /// Keep the last composite until the worker has polled each source. A new
     /// clip address or a local decode in progress doesn't imply a network wait.
     pub fn awaiting_sample(&self) -> bool {

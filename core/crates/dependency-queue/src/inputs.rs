@@ -137,7 +137,22 @@ impl<T: Clone + Send + 'static> Deferred<T> {
         }
     }
 
+    /// Start speculative work without making it a dependency of this pass.
+    pub fn prefetch<F>(&self, load: impl FnOnce() -> F)
+    where
+        F: Future<Output = Result<T, String>> + Send + 'static,
+    {
+        let _ = self.start(load, false);
+    }
+
     pub fn get_or_start<F>(&self, load: impl FnOnce() -> F) -> Result<Option<T>, String>
+    where
+        F: Future<Output = Result<T, String>> + Send + 'static,
+    {
+        self.start(load, true)
+    }
+
+    fn start<F>(&self, load: impl FnOnce() -> F, required: bool) -> Result<Option<T>, String>
     where
         F: Future<Output = Result<T, String>> + Send + 'static,
     {
@@ -153,14 +168,18 @@ impl<T: Clone + Send + 'static> Deferred<T> {
                     .catch_unwind()
                     .await
                     .unwrap_or_else(|_| Err("A dependency panicked".into()));
-                let previous = std::mem::replace(
-                    &mut *target.lock().expect("dependency state poisoned"),
-                    State::Ready(result),
-                );
-                if let State::Pending(callbacks) = previous {
-                    for wake in callbacks {
-                        let _ = catch_unwind(AssertUnwindSafe(|| wake()));
-                    }
+                let mut state = target.lock().expect("dependency state poisoned");
+                let State::Pending(callbacks) = std::mem::replace(&mut *state, State::Idle) else {
+                    unreachable!("dependency completed without a pending load");
+                };
+                // Retry only unobserved speculative failures. A demand read
+                // that joined the prefetch must see the error on wake.
+                if required || !callbacks.is_empty() || result.is_ok() {
+                    *state = State::Ready(result);
+                }
+                drop(state);
+                for wake in callbacks {
+                    let _ = catch_unwind(AssertUnwindSafe(|| wake()));
                 }
             };
             *state = State::Pending(Vec::new());
@@ -168,6 +187,9 @@ impl<T: Clone + Send + 'static> Deferred<T> {
                 .inputs
                 .try_send(Box::pin(job))
                 .expect("async dependency queue stopped");
+        }
+        if !required {
+            return Ok(None);
         }
         CURRENT.with_borrow_mut(|scope| {
             if let Some(scope) = scope {

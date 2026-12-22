@@ -46,17 +46,17 @@ impl State {
                         ..
                     })
                 );
-                if playing_changed {
-                    if snapshot.playing {
-                        playback_performance::begin_playback(
-                            &listener_collector,
-                            snapshot.position,
-                        );
-                    } else {
-                        playback_performance::end_playback(&listener_collector, snapshot.position);
-                    }
-                } else if position_changed && snapshot.playing && !natural_playback {
-                    playback_performance::seek_playback(&listener_collector, snapshot.position);
+                let speed_changed = matches!(event, player_state::PlayerEvent::State(change) if change.playback_speed);
+                if snapshot.playing
+                    && (playing_changed || speed_changed || position_changed && !natural_playback)
+                {
+                    playback_performance::begin_playback(
+                        &listener_collector,
+                        playing_changed.then_some(snapshot.position),
+                        snapshot.playback_speed,
+                    );
+                } else if playing_changed {
+                    playback_performance::end_playback(&listener_collector, snapshot.position);
                 }
                 if matches!(event, player_state::PlayerEvent::Project(change) if change.video) {
                     playback_performance::set_project(
@@ -69,7 +69,11 @@ impl State {
             },
         );
         if initial.playing {
-            playback_performance::begin_playback(&collector, initial.position);
+            playback_performance::begin_playback(
+                &collector,
+                Some(initial.position),
+                initial.playback_speed,
+            );
         }
         Self {
             updates: playback_performance::subscribe(&collector),

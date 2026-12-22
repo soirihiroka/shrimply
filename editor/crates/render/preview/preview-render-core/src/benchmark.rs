@@ -45,6 +45,12 @@ pub struct Report<F> {
 }
 
 #[derive(Serialize)]
+pub struct DeliveryOverrun {
+    pub frame: u64,
+    pub interval_ns: u128,
+}
+
+#[derive(Serialize)]
 pub struct Pass {
     pub pass: &'static str,
     pub frames: u64,
@@ -56,6 +62,10 @@ pub struct Pass {
     pub p50_ns: u128,
     pub p95_ns: u128,
     pub p95_delivery_interval_ns: u128,
+    pub max_delivery_interval_ns: u128,
+    /// Unpaced delivery gaps longer than a project frame, excluding startup and seeks.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub delivery_overruns: Option<Box<[DeliveryOverrun]>>,
     pub max_ns: u128,
     pub profile: serde_json::Value,
 }
@@ -88,6 +98,7 @@ pub fn run<F: Send + 'static>(
 ) -> Result<Report<F>, String> {
     frame_count(&project, Some(count))?;
     let fps = project.fps;
+    let frame_budget = time_from_frame(1, fps).ok_or("Invalid frame rate")?;
     let (sender, events) = mpsc::channel();
     let submitted_tx = sender.clone();
     let observer = Arc::new(move |event| {
@@ -128,6 +139,7 @@ pub fn run<F: Send + 'static>(
             shrimply_profiling::clear();
             let started = Instant::now();
             let (mut samples, mut intervals) = (Vec::new(), Vec::new());
+            let mut overruns = accuracy.continuous_playback().then(Vec::new);
             let mut last_completed = None;
             let mut first_frame = Duration::ZERO;
             let mut cleared_frames = 0;
@@ -204,7 +216,16 @@ pub fn run<F: Send + 'static>(
                 let completed = Instant::now();
                 if let Some(previous) = last_completed.replace(completed) {
                     samples.push(completed.duration_since(frame_started).as_nanos());
-                    intervals.push(completed.duration_since(previous).as_nanos());
+                    let interval = completed.duration_since(previous);
+                    intervals.push(interval.as_nanos());
+                    if let Some(overruns) = &mut overruns
+                        && Time::from_duration(interval) > frame_budget
+                    {
+                        overruns.push(DeliveryOverrun {
+                            frame: frame_index,
+                            interval_ns: interval.as_nanos(),
+                        });
+                    }
                 } else {
                     first_frame = completed.duration_since(started);
                 }
@@ -239,15 +260,25 @@ pub fn run<F: Send + 'static>(
                 p50_ns: percentile(&samples, 50),
                 p95_ns: percentile(&samples, 95),
                 p95_delivery_interval_ns: percentile(&intervals, 95),
+                max_delivery_interval_ns: *intervals.last().expect("delivery intervals"),
+                delivery_overruns: overruns.map(Vec::into_boxed_slice),
                 max_ns: *samples.last().expect("frame samples"),
                 profile: serde_json::from_str(&profile).expect("serialized profiling report"),
             };
             writeln!(
                 report,
-                "pipeline pass={pass} frames={pass_frames} elapsed_ns={} fps={rate} steady_fps={steady_rate} first_frame_ns={} p50_ns={} p95_ns={} p95_delivery_interval_ns={} max_ns={} cleared_frames={cleared_frames}",
-                m.elapsed_ns, m.first_frame_ns, m.p50_ns, m.p95_ns, m.p95_delivery_interval_ns, m.max_ns
+                "pipeline pass={pass} frames={pass_frames} elapsed_ns={} fps={rate} steady_fps={steady_rate} first_frame_ns={} p50_ns={} p95_ns={} p95_delivery_interval_ns={} max_delivery_interval_ns={} max_ns={} cleared_frames={cleared_frames}",
+                m.elapsed_ns, m.first_frame_ns, m.p50_ns, m.p95_ns, m.p95_delivery_interval_ns, m.max_delivery_interval_ns, m.max_ns
             )
             .expect("write benchmark report");
+            if let Some(overruns) = &m.delivery_overruns {
+                writeln!(
+                    report,
+                    "delivery_overruns pass={pass} {}",
+                    serde_json::to_string(overruns).expect("serialize delivery overruns")
+                )
+                .expect("write benchmark report");
+            }
             writeln!(report, "profile pass={pass} {profile}").expect("write profile");
             passes.push(m);
         }

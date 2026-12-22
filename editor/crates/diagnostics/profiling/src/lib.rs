@@ -3,7 +3,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use web_time::{Duration, Instant};
 
 use hashbrown::HashMap;
-use panko_core::{Fraction, Time};
+use panko_core::Time;
 use serde::Serialize;
 
 pub const SAMPLE_LIMIT: usize = 120;
@@ -23,7 +23,6 @@ pub enum RenderEvent {
         request_id: u64,
         position: Time,
         elapsed: Duration,
-        project_fps: Fraction,
     },
 }
 

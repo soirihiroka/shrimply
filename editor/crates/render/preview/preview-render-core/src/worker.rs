@@ -115,12 +115,7 @@ enum WorkerCommand {
     SetProject,
     ScheduleSam2Analysis,
     Video(VideoCommand),
-    Render {
-        position: Time,
-        accuracy: CompositeAccuracy,
-        request_id: u64,
-        cancel_generation: u64,
-    },
+    Render(GpuRequest),
 }
 
 #[derive(Clone)]
@@ -130,7 +125,7 @@ pub struct VideoCommandSender {
     cancel_generation: Arc<AtomicU64>,
     last_render: Arc<Mutex<Option<(Time, CompositeAccuracy)>>>,
     pending_project: PendingProjectSlot,
-    playback_observer: Option<PlaybackRenderObserver>,
+    pub(crate) playback_observer: Option<PlaybackRenderObserver>,
 }
 
 impl VideoCommandSender {
@@ -211,12 +206,13 @@ impl VideoCommandSender {
                         position,
                     });
                 }
-                WorkerCommand::Render {
+                WorkerCommand::Render(GpuRequest {
                     position,
                     accuracy,
-                    request_id,
-                    cancel_generation,
-                }
+                    id: request_id,
+                    generation: cancel_generation,
+                    started: Instant::now(),
+                })
             }
             cmd @ (VideoCommand::SetPreviewExclusion(_) | VideoCommand::Stop) => {
                 self.cancel_generation.fetch_add(1, Ordering::AcqRel);
@@ -241,6 +237,7 @@ pub enum VideoEvent<F> {
         settled: bool,
         loading: bool,
         render_elapsed: Duration,
+        playback: Option<(u64, Instant)>,
         render_generation: u64,
     },
     Clear {
@@ -250,6 +247,7 @@ pub enum VideoEvent<F> {
         revision: u64,
         excluded_item_id: Option<Uuid>,
         render_elapsed: Duration,
+        playback: Option<(u64, Instant)>,
         render_generation: u64,
     },
     Manim(shrimply_manim_state::Update),
@@ -396,6 +394,7 @@ struct GpuRequest {
 struct PendingSubmission<P> {
     output: PreviewSubmission<P>,
     request: GpuRequest,
+    playback: Option<(u64, Instant)>,
     revision: u64,
     size: CanvasSize,
     exclusion: Option<Uuid>,
@@ -519,20 +518,9 @@ pub fn run_gpu_worker<C, F>(
                     channels.sam2_scheduler.consume_notification();
                     needs_analysis = true;
                 }
-                WorkerCommand::Render {
-                    position,
-                    accuracy,
-                    request_id,
-                    cancel_generation,
-                } => {
+                WorkerCommand::Render(render) => {
                     compositor.scene().request_frame();
-                    request = Some(GpuRequest {
-                        position,
-                        accuracy,
-                        id: request_id,
-                        generation: cancel_generation,
-                        started: Instant::now(),
-                    });
+                    request = Some(render);
                     last_request = request;
                 }
                 WorkerCommand::Video(
@@ -574,8 +562,7 @@ pub fn run_gpu_worker<C, F>(
             {
                 continue;
             }
-            let completed = Instant::now();
-            let render_elapsed = completed.duration_since(sub.render_started);
+            let render_elapsed = sub.render_started.elapsed();
             let (event, loading) = match sub.output {
                 PreviewSubmission::Frame(frame) => {
                     shrimply_profiling::increment("GPU compositor / GPU frames completed");
@@ -596,6 +583,7 @@ pub fn run_gpu_worker<C, F>(
                             settled,
                             loading,
                             render_elapsed,
+                            playback: sub.playback.filter(|_| settled && !loading),
                             render_generation: current.generation,
                         },
                         loading,
@@ -609,21 +597,12 @@ pub fn run_gpu_worker<C, F>(
                         revision: sub.revision,
                         excluded_item_id: exclusion,
                         render_elapsed,
+                        playback: sub.playback,
                         render_generation: current.generation,
                     },
                     false,
                 ),
             };
-            if current.accuracy.continuous_playback()
-                && let Some(observer) = &channels.playback_observer
-            {
-                observer(PlaybackRenderEvent::Completed {
-                    request_id: current.id,
-                    position: current.position,
-                    elapsed: completed.duration_since(current.started),
-                    project_fps: project.fps,
-                });
-            }
             if current.accuracy.realtime_playback() {
                 if channels.event_tx.replace_preview(event) {
                     shrimply_profiling::increment("Preview / Superseded playback frames");
@@ -693,6 +672,10 @@ pub fn run_gpu_worker<C, F>(
                 pending.push_back(PendingSubmission {
                     output,
                     request: current,
+                    playback: (current.accuracy.continuous_playback()
+                        && channels.playback_observer.is_some()
+                        && compositor.scene().media.samples_current())
+                    .then_some((current.id, current.started)),
                     revision,
                     size: project.canvas_size,
                     exclusion,
@@ -893,11 +876,7 @@ mod cancellation_tests {
             playback_observer: None,
         };
         let recv_render = || match receiver.recv().expect("render cmd") {
-            WorkerCommand::Render {
-                request_id,
-                cancel_generation,
-                ..
-            } => (request_id, cancel_generation),
+            WorkerCommand::Render(render) => (render.id, render.generation),
             _ => panic!("expected render command"),
         };
 
