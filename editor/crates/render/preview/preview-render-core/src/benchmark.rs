@@ -41,6 +41,7 @@ fn scrub_schedule(count: u64) -> Vec<u64> {
 pub struct Report<F> {
     pub text: String,
     pub passes: Vec<Pass>,
+    pub first_play: Option<Replay>,
     pub replays: Vec<Replay>,
     pub frame: Option<F>,
 }
@@ -185,11 +186,22 @@ pub fn run<F: Send + 'static>(
     let mut result = (|| {
         let mut report = String::new();
         let mut passes = Vec::new();
+        // Measure first contact with each source before throughput passes warm it.
+        let first_play = (replay_count > 0)
+            .then(|| replay(&commands, &events, count, fps))
+            .transpose()?;
         let mut replays = Vec::new();
+        for _ in 0..replay_count {
+            replays.push(replay(&commands, &events, count, fps)?);
+        }
         let mut completed_frame = None;
         for (pass, accuracy, schedule) in [
             (
-                "Cold",
+                if first_play.is_some() {
+                    "AfterReplay"
+                } else {
+                    "Cold"
+                },
                 CompositeAccuracy::CONTINUOUS_FULLY_ACCURATE,
                 (0..count).collect::<Vec<_>>(),
             ),
@@ -204,11 +216,6 @@ pub fn run<F: Send + 'static>(
                 scrub_schedule(count),
             ),
         ] {
-            if !accuracy.continuous_playback() {
-                for _ in 0..replay_count {
-                    replays.push(replay(&commands, &events, count, fps)?);
-                }
-            }
             let pass_frames = schedule.len() as u64;
             shrimply_profiling::clear();
             let started = Instant::now();
@@ -368,6 +375,7 @@ pub fn run<F: Send + 'static>(
         Ok(Report {
             text: report,
             passes,
+            first_play,
             replays,
             frame: completed_frame,
         })

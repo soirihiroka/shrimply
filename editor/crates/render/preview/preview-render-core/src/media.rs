@@ -1183,11 +1183,7 @@ fn load(
     if let Some((time, accuracy, frame)) = &entry.frame {
         let same_target = *time == request.time && decode_equivalent(*accuracy, request.accuracy);
         match frame {
-            Ok(Frame::Loading(input))
-                if !input.ready() && (source.kind != Kind::Video || same_target) =>
-            {
-                return frame.clone();
-            }
+            Ok(Frame::Loading(input)) if !input.ready() => return frame.clone(),
             Ok(Frame::Loading(_)) => (),
             _ if source.is_still() || same_target => return frame.clone(),
             _ => (),
@@ -1278,36 +1274,45 @@ fn load(
             _ => prepare_still(source, &entry.snapshot, shared),
         },
     };
-    let result =
-        if (source.kind == Kind::Video && source.file.remote()) || source.kind == Kind::Animation {
-            let ready = Arc::new(OnceLock::new());
-            let signal = ready.clone();
-            let wake = shared.lock().source_waker.clone();
-            let (result, pending) = entry.inputs.with_wake(
-                Arc::new(move || {
-                    let _ = signal.set(());
-                    if let Some(wake) = &wake {
-                        wake();
-                    }
-                }),
-                decode_frame,
-            );
-            if pending {
-                // FFmpeg may translate WouldBlock to EOF or return a partial sample.
-                // Restart from a clean cursor once the requested bytes are available.
-                entry.decoder = None;
-                let frame = Frame::Loading(Arc::new(Input::Retry(ready)));
-                entry.frame = Some((request.time, request.accuracy, Ok(frame.clone())));
-                return Ok(frame);
-            }
-            if source.kind != Kind::Video {
-                entry.inputs = Default::default();
-            }
-            entry.frame = None;
-            result
-        } else {
-            decode_frame()
-        };
+    let result = if source.kind == Kind::Video && source.file.remote() {
+        // WouldBlock mid-packet can make FFmpeg send a truncated sample. Only
+        // this dedicated decoder waits, and a seek or shutdown interrupts it.
+        let epoch = shared.epoch.clone();
+        let generation = shared.generation.clone();
+        entry.inputs.with_wait(
+            move || {
+                epoch.load(Ordering::Relaxed) != decode.epoch
+                    || generation.load(Ordering::Relaxed) != decode.generation
+            },
+            decode_frame,
+        )
+    } else if source.kind == Kind::Animation {
+        let ready = Arc::new(OnceLock::new());
+        let signal = ready.clone();
+        let wake = shared.lock().source_waker.clone();
+        let (result, pending) = entry.inputs.with_wake(
+            Arc::new(move || {
+                let _ = signal.set(());
+                if let Some(wake) = &wake {
+                    wake();
+                }
+            }),
+            decode_frame,
+        );
+        if pending {
+            let frame = Frame::Loading(Arc::new(Input::Retry(ready)));
+            entry.frame = Some((request.time, request.accuracy, Ok(frame.clone())));
+            return Ok(frame);
+        }
+        entry.inputs = Default::default();
+        entry.frame = None;
+        result
+    } else {
+        decode_frame()
+    };
+    if result.is_err() && (source.file.remote() || decode.is_current(shared)) {
+        entry.decoder = None;
+    }
     if decode.is_current(shared) {
         if source.is_still()
             && let Ok(frame) = &result
@@ -1317,9 +1322,6 @@ fn load(
             if decode.is_current(shared) {
                 stills.insert(StillKey::new(source, &entry.snapshot), frame.clone());
             }
-        }
-        if result.is_err() {
-            entry.decoder = None;
         }
         if !result.as_ref().is_ok_and(Frame::is_decode_progress) {
             entry.frame = Some((request.time, request.accuracy, result.clone()));

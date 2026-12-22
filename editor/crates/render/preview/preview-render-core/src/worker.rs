@@ -658,21 +658,22 @@ pub fn run_gpu_worker<C, F>(
                 let current_samples = current.accuracy.continuous_playback()
                     && !loading
                     && compositor.scene().media.samples_current();
-                if current.accuracy.continuous_playback()
-                    && (!loading || current.accuracy.realtime_playback())
-                {
-                    if let Some(observer) = &channels.playback_observer {
-                        observer(PlaybackRenderEvent::Submitted {
-                            request_id: current.id,
-                            position: current.position,
-                        });
-                    }
+                if current.accuracy.realtime_playback() {
                     // After showing an older batch, keep polling for this tick's
                     // picture. Otherwise every later tick can stay one behind.
-                    if current.accuracy.realtime_playback() && current_samples {
+                    if current_samples {
                         request = None;
                         last_request = None;
                     }
+                } else if current.accuracy.continuous_playback()
+                    && !loading
+                    && let Some(observer) = &channels.playback_observer
+                {
+                    // Only the throughput benchmark pipelines requests on submission.
+                    observer(PlaybackRenderEvent::Submitted {
+                        request_id: current.id,
+                        position: current.position,
+                    });
                 }
                 pending.push_back(PendingSubmission {
                     output,

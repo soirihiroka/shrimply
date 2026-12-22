@@ -326,7 +326,7 @@ pub fn benchmark(
         )
     })?;
     Ok(
-        json!({"success":true,"command":"shrimply player benchmark","project":path,"result":{"passes":report.passes, "replays":report.replays}}),
+        json!({"success":true,"command":"shrimply player benchmark","project":path,"result":{"passes":report.passes, "first_play":report.first_play, "replays":report.replays}}),
     )
 }
 

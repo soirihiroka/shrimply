@@ -16,10 +16,16 @@ type Entries = HashMap<(TypeId, String), Arc<dyn Any + Send + Sync>>;
 #[derive(Clone, Default)]
 pub struct Inputs(Arc<Mutex<Entries>>);
 
+enum OnMiss {
+    Wake(Wake),
+    Wait(Box<dyn Fn() -> bool>),
+}
+
 struct Scope {
     dependencies: Inputs,
-    wake: Wake,
+    on_miss: OnMiss,
     pending: bool,
+    error: Option<String>,
 }
 
 thread_local! {
@@ -33,6 +39,23 @@ pub fn pending() -> bool {
 impl Inputs {
     /// Retry the operation with this same set of inputs after the callback fires.
     pub fn with_wake<T>(&self, wake: Wake, work: impl FnOnce() -> T) -> (T, bool) {
+        let (value, scope) = self.scoped(OnMiss::Wake(wake), work);
+        (value, scope.pending)
+    }
+
+    /// Dedicated codec threads can suspend a read without unwinding the codec.
+    /// Never use this on an executor or UI thread.
+    pub fn with_wait<T>(
+        &self,
+        cancelled: impl Fn() -> bool + 'static,
+        work: impl FnOnce() -> Result<T, String>,
+    ) -> Result<T, String> {
+        let (value, scope) = self.scoped(OnMiss::Wait(Box::new(cancelled)), work);
+        // Demuxers may convert an interrupted or failed read into normal EOF.
+        scope.error.map_or(value, Err)
+    }
+
+    fn scoped<T>(&self, on_miss: OnMiss, work: impl FnOnce() -> T) -> (T, Scope) {
         struct Restore(Option<Scope>);
         impl Drop for Restore {
             fn drop(&mut self) {
@@ -41,11 +64,12 @@ impl Inputs {
         }
         let _restore = Restore(CURRENT.replace(Some(Scope {
             dependencies: self.clone(),
-            wake,
+            on_miss,
             pending: false,
+            error: None,
         })));
         let value = work();
-        (value, pending())
+        (value, CURRENT.take().expect("active dependency scope"))
     }
 }
 
@@ -149,7 +173,15 @@ impl<T: Clone + Send + 'static> Deferred<T> {
     where
         F: Future<Output = Result<T, String>> + Send + 'static,
     {
-        self.start(load, true)
+        self.start(load, true).inspect_err(|error| {
+            CURRENT.with_borrow_mut(|scope| {
+                if let Some(scope) = scope
+                    && matches!(scope.on_miss, OnMiss::Wait(_))
+                {
+                    scope.error.get_or_insert_with(|| error.clone());
+                }
+            });
+        })
     }
 
     fn start<F>(&self, load: impl FnOnce() -> F, required: bool) -> Result<Option<T>, String>
@@ -192,15 +224,43 @@ impl<T: Clone + Send + 'static> Deferred<T> {
             return Ok(None);
         }
         CURRENT.with_borrow_mut(|scope| {
-            if let Some(scope) = scope {
-                scope.pending = true;
-                if let State::Pending(callbacks) = &mut *state
-                    && !callbacks.iter().any(|cb| Arc::ptr_eq(cb, &scope.wake))
-                {
-                    callbacks.push(scope.wake.clone());
+            let Some(scope) = scope else { return Ok(None) };
+            let State::Pending(callbacks) = &mut *state else {
+                unreachable!()
+            };
+            match &scope.on_miss {
+                OnMiss::Wake(wake) => {
+                    scope.pending = true;
+                    if !callbacks.iter().any(|cb| Arc::ptr_eq(cb, wake)) {
+                        callbacks.push(wake.clone());
+                    }
+                    Ok(None)
+                }
+                OnMiss::Wait(cancelled) => {
+                    use std::sync::mpsc;
+                    use std::time::Duration;
+                    const CANCEL_POLL: Duration = Duration::from_millis(16);
+                    let (send, ready) = mpsc::channel();
+                    callbacks.push(Arc::new(move || {
+                        let _ = send.send(());
+                    }));
+                    drop(state);
+                    while !cancelled() {
+                        match ready.recv_timeout(CANCEL_POLL) {
+                            Ok(()) => {
+                                let state = self.0.lock().expect("dependency state poisoned");
+                                if let State::Ready(result) = &*state {
+                                    return result.clone().map(Some);
+                                }
+                                return Err("Dependency reset while waiting".into());
+                            }
+                            Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                        }
+                    }
+                    Err("Dependency wait cancelled".into())
                 }
             }
-        });
-        Ok(None)
+        })
     }
 }

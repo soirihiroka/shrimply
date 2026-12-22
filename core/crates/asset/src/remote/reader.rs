@@ -11,8 +11,8 @@ use std::{
 type Bytes = Arc<[u8]>;
 type Fetch = Pin<Box<dyn Future<Output = io::Result<Bytes>> + Send>>;
 
-// A codec schedules a miss and returns WouldBlock. Async consumers can await
-// the very same block directly, even from inside the dependency queue.
+// A codec can wait on its dedicated worker or retry after WouldBlock.
+// Async consumers can await the same block directly.
 #[derive(Default)]
 struct Block {
     data: tokio::sync::OnceCell<Bytes>,
@@ -156,16 +156,24 @@ impl Read for Reader {
                 .ok_or(io::ErrorKind::WouldBlock)?;
         }
         let bytes = block.data.get().expect("ready remote block");
-        // FFmpeg can split a packet across blocks. Start the next read while
-        // decoding this block, without marking the current frame as pending.
-        let next = start + bytes.len() as u64;
-        if next < ranges.length && self.prefetched != Some(next) {
-            self.prefetched = Some(next);
-            let block = ranges.block(next);
-            if block.data.get().is_none() {
-                block
-                    .ready
-                    .prefetch(|| ranges.clone().fill(next, block.clone()));
+        // Probe or seek one block ahead. After consuming that block sequentially,
+        // overlap several loads so one slow range doesn't drain the decoder.
+        const SEQUENTIAL_READ_AHEAD: usize = 3;
+        let mut next = start + bytes.len() as u64;
+        if self.prefetched != Some(next) {
+            let sequential = self.prefetched.replace(next) == Some(start);
+            let count = if sequential { SEQUENTIAL_READ_AHEAD } else { 1 };
+            for _ in 0..count {
+                if next >= ranges.length {
+                    break;
+                }
+                let block = ranges.block(next);
+                if block.data.get().is_none() {
+                    block
+                        .ready
+                        .prefetch(|| ranges.clone().fill(next, block.clone()));
+                }
+                next += ranges.size(next) as u64;
             }
         }
         let mut available = &bytes[(self.position - start) as usize..];

@@ -70,7 +70,7 @@ struct Session {
 
 impl Session {
     // At normal speed every position before the new playhead was due.
-    // A late delivery can still replace its own marker with measured latency.
+    // Retire overdue requests so their eventual completion cannot repaint a miss green.
     fn advance(
         &mut self,
         frame: u64,
@@ -84,6 +84,7 @@ impl Session {
         if frame <= *next {
             return false;
         }
+        self.requests.clear();
         let missed = *next..frame;
         *next = frame;
         insert_clipped(runs, coverage, missed, PerformanceLevel::Slow)
@@ -214,8 +215,8 @@ fn collector(
                     },
                 ) => {
                     if let Some(s) = session.as_mut().filter(|s| s.id == id) {
-                        s.requests.insert(request_id);
                         changed |= s.advance(frame_at(position, fps), &mut runs, &coverage);
+                        s.requests.insert(request_id);
                     }
                 }
                 Command::Render(
