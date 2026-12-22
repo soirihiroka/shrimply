@@ -1,4 +1,5 @@
 from functools import lru_cache
+from hashlib import sha256
 import logging
 from math import log
 from pathlib import Path
@@ -20,7 +21,8 @@ from api.pneuma.inference.runtime import (
 logger = logging.getLogger("shrimply.pneuma")
 RMVPE_MODEL_PATH = model_cache_dir("rmvpe") / "rmvpe.safetensors"
 SWIFT_F0_MODEL_PATH = model_cache_dir("swift-f0") / "model.safetensors"
-SWIFT_F0_ONNX_URL = "https://github.com/lars76/swift-f0/raw/refs/heads/main/swift_f0/model.onnx"
+SWIFT_F0_ONNX_URL = "https://github.com/lars76/swift-f0/raw/d1ba77fe5331310b778ebe126b6cb3656d41d24f/swift_f0/model.onnx"
+SWIFT_F0_ONNX_SHA256 = "6385e8c2ebc3872e82c9ff5946228de44cd3be77a750ea53698b7dbfe94b0a22"
 
 
 class BiGRU(nn.Module):
@@ -237,6 +239,15 @@ class SwiftF0Torch(nn.Module):
         return torch.where((conf > self.confidence_threshold) & (pitch >= self.fmin) & (pitch <= self.fmax), pitch, 0.0)
 
 
+def _download_swift_f0(directory: Path) -> Path:
+    path = Path(urlretrieve(SWIFT_F0_ONNX_URL, directory / "model.onnx")[0])
+    digest = sha256(path.read_bytes()).hexdigest()
+    if digest != SWIFT_F0_ONNX_SHA256:
+        path.unlink(missing_ok=True)
+        raise ValueError(f"swift-f0 model checksum mismatch: expected {SWIFT_F0_ONNX_SHA256}, got {digest}")
+    return path
+
+
 def _load_swift_f0() -> SwiftF0Torch:
     def _convert(onnx_path: Path, dst: Path) -> Path:
         import onnx
@@ -253,7 +264,7 @@ def _load_swift_f0() -> SwiftF0Torch:
         onnx_path.unlink(missing_ok=True)
         return dst
 
-    path = resolve_safetensors_asset(safetensors_path=SWIFT_F0_MODEL_PATH, convert_legacy=_convert, asset_name="swift-f0", download_legacy=lambda d: Path(urlretrieve(SWIFT_F0_ONNX_URL, d / "model.onnx")[0]))
+    path = resolve_safetensors_asset(safetensors_path=SWIFT_F0_MODEL_PATH, convert_legacy=_convert, asset_name="swift-f0", download_legacy=_download_swift_f0)
     model = SwiftF0Torch()
     load_model(model, path, device=str(get_device()))
     return model.to(get_device()).eval().requires_grad_(False)
