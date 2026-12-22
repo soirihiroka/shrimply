@@ -150,28 +150,13 @@ impl Clip {
     /// Download remote sources once so rendering reads whole local files instead of
     /// waiting on blocks that can evict each other from the bounded block cache.
     pub async fn stage_remote(&mut self, cancelled: impl Fn() -> bool) -> Result<(), String> {
-        let mut copies = HashMap::new();
         let items = std::iter::once(&mut self.item).chain(
             self.sequence
                 .iter_mut()
                 .flat_map(|mix| mix.audio_items_mut()),
         );
-        for item in items.filter(|item| item.file.remote()) {
-            let snapshot = item.file.snapshot()?;
-            let length = snapshot.len();
-            let temp = match copies.entry(snapshot) {
-                hashbrown::hash_map::Entry::Occupied(entry) => Arc::clone(entry.get()),
-                hashbrown::hash_map::Entry::Vacant(entry) => {
-                    let (temp, _) = entry
-                        .key()
-                        .stage_copy_async(tempfile::NamedTempFile::new, &cancelled)
-                        .await?;
-                    Arc::clone(entry.insert(Arc::new(temp)))
-                }
-            };
-            // The reader owns the copy, which is deleted when the clip is dropped.
-            item.file
-                .bind_reader(length, move || Ok(Box::new(temp.reopen()?)));
+        for item in items {
+            item.file.stage_remote(&cancelled).await?;
         }
         Ok(())
     }

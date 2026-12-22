@@ -308,10 +308,8 @@ pub async fn stage_copy(
     asset: &Asset,
     parent: &Path,
 ) -> Result<(tempfile::NamedTempFile, crate::MediaBlob), String> {
-    let (asset, parent) = (asset.clone(), parent.to_owned());
-    let snapshot = tokio::task::spawn_blocking(move || asset.snapshot())
-        .await
-        .map_err(text)??;
+    let parent = parent.to_owned();
+    let snapshot = asset.snapshot_async().await?;
     let (temp, digest) = snapshot
         .stage_copy_async(move || tempfile::NamedTempFile::new_in(parent), || false)
         .await?;

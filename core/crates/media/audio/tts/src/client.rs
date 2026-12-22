@@ -58,7 +58,10 @@ enum SpeechEvent {
     Error { message: String },
 }
 
-pub fn speech_request(model: &TtsModel, settings: &TtsSettings) -> Result<SpeechRequest, String> {
+pub async fn speech_request(
+    model: &TtsModel,
+    settings: &TtsSettings,
+) -> Result<SpeechRequest, String> {
     tracing::info!(model = %model.id, "Preparing text-to-speech request");
     let raw_model_id = shrimply_compute_client::raw_model_id(&model.id);
     if !settings
@@ -68,6 +71,7 @@ pub fn speech_request(model: &TtsModel, settings: &TtsSettings) -> Result<Speech
     {
         return Err("Text-to-speech settings do not match the selected model".into());
     }
+    let mut remaining = shrimply_compute_client::MAXIMUM_AUDIO_INPUT_BYTES;
     let mut inputs = BTreeMap::new();
     let mut text = "";
     for definition in model
@@ -94,7 +98,7 @@ pub fn speech_request(model: &TtsModel, settings: &TtsSettings) -> Result<Speech
         }
         inputs.insert(
             definition.key().to_string(),
-            encode_value(definition, value)?,
+            encode_value(definition, value, &mut remaining).await?,
         );
     }
     tracing::info!(model = %model.id, inputs = inputs.len(), "Prepared text-to-speech request");
@@ -137,7 +141,11 @@ fn speech_filename(model: &str, text: &str) -> String {
     }
 }
 
-fn encode_value(definition: &InputDefinition, value: &TtsValue) -> Result<InputValue, String> {
+async fn encode_value(
+    definition: &InputDefinition,
+    value: &TtsValue,
+    remaining: &mut usize,
+) -> Result<InputValue, String> {
     let label = definition.label();
     match (definition, value) {
         (
@@ -167,7 +175,8 @@ fn encode_value(definition: &InputDefinition, value: &TtsValue) -> Result<InputV
             })
         }
         (InputDefinition::Audio { .. }, TtsValue::Audio { value }) => {
-            let data = value.read()?;
+            let data = value.read_bounded_async(*remaining).await?;
+            *remaining -= data.len();
             tracing::info!(input = definition.key(), path = %value.path().display(), audio_bytes = data.len(), "Read text-to-speech reference audio");
             Ok(InputValue::Audio {
                 value: AudioUpload::Encoded { data },

@@ -1,5 +1,3 @@
-use std::path::PathBuf;
-
 use super::*;
 use shrimply_editor_state::player_state::ProjectChange;
 use shrimply_project_document::project::{
@@ -8,42 +6,14 @@ use shrimply_project_document::project::{
 };
 use shrimply_video_generation::GenerationResult;
 
-pub(super) struct Generated {
-    path: Option<PathBuf>,
-    pub metadata: GenerationResult,
-}
-
-impl Generated {
-    pub(super) fn new(path: PathBuf, metadata: GenerationResult) -> Self {
-        Self {
-            path: Some(path),
-            metadata,
-        }
-    }
-    pub fn path(&self) -> &Path {
-        self.path.as_deref().expect("unclaimed generated video")
-    }
-    pub fn keep(mut self) {
-        self.path.take();
-    }
-}
-
-impl Drop for Generated {
-    fn drop(&mut self) {
-        if let Some(path) = &self.path
-            && let Err(error) = std::fs::remove_file(path)
-        {
-            tracing::error!(%error, "Could not remove unclaimed generated video");
-        }
-    }
-}
+pub(super) type Generated = (shrimply_asset::PendingFile, GenerationResult);
 
 impl InspectorController {
     pub(super) fn apply_generated_video(
         &self,
         target: &InspectorTarget,
         settings: &VideoGenerationSettings,
-        generated: Generated,
+        (generated, result): Generated,
     ) -> Result<(), String> {
         let InspectorTarget::Item(address @ ItemAddress::Video { .. }) = target else {
             return Err("Video-generation item is no longer available".into());
@@ -53,7 +23,6 @@ impl InspectorController {
             .video_item(address)
             .filter(|item| item.video_generation.as_deref() == Some(settings))
             .ok_or("Video-generation settings changed while generating")?;
-        let result = generated.metadata;
         if !panko_core::fraction_is_finite(result.duration)
             || result.duration <= panko_core::FRACTION_ZERO
             || result.video_streams != 1
@@ -221,7 +190,7 @@ impl InspectorController {
         &self,
         target: &InspectorTarget,
         settings: &VideoGenerationSettings,
-        generated: Generated,
+        (generated, result): Generated,
     ) -> Result<(), String> {
         let InspectorTarget::Item(address @ ItemAddress::Audio { .. }) = target else {
             return Err("Audio-generation item is no longer available".into());
@@ -231,7 +200,6 @@ impl InspectorController {
             .audio_item(address)
             .filter(|item| item.audio_generation.as_deref() == Some(settings))
             .ok_or("Audio-generation settings changed while generating")?;
-        let result = generated.metadata;
         if !panko_core::fraction_is_finite(result.duration)
             || result.duration <= panko_core::FRACTION_ZERO
             || result.audio_streams == 0

@@ -387,19 +387,10 @@ fn project_ebi_source(
     {
         return Err(format!("{entry:?} needs an Ebi source extension"));
     }
-    let text = project
-        .text_files
-        .get(entry)
-        .ok_or_else(|| format!("project text file {entry:?} does not exist"))?;
-    let bytes: std::sync::Arc<[u8]> = text.as_bytes().into();
-    let mut asset = Asset::default();
-    asset.bind_reader(bytes.len() as u64, move || {
-        Ok(Box::new(std::io::Cursor::new(bytes.clone())))
-    });
-    #[cfg(not(target_arch = "wasm32"))]
     let sources = project.project_sources();
+    let asset = sources.project_file(entry)?;
     #[cfg(target_arch = "wasm32")]
-    let sources = BrowserSources(project.project_sources());
+    let sources = BrowserSources(sources);
     Ok((asset.snapshot()?, sources))
 }
 

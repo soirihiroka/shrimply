@@ -579,7 +579,15 @@ fn normalize_local_path(value: &mut Value) -> Result<(), String> {
 }
 
 fn normalize_field(obj: &mut Value, key: &str) -> Result<(), String> {
-    obj.get_mut(key).map_or(Ok(()), normalize_local_path)
+    if let Some(value) = obj.get_mut(key)
+        && matches!(
+            value.as_str().map(FileReference::parse),
+            Some(FileReference::Local(_))
+        )
+    {
+        normalize_local_path(value)?;
+    }
+    Ok(())
 }
 
 fn normalize_media_paths(name: &str, args: &mut Value) -> Result<(), String> {
@@ -597,7 +605,8 @@ fn normalize_media_paths(name: &str, args: &mut Value) -> Result<(), String> {
             } else {
                 normalize_field(args, "source")?;
             }
-            normalize_field(args, "copy_root")?;
+            args.get_mut("copy_root")
+                .map_or(Ok(()), normalize_local_path)?;
         }
         "add_media_bin_files" => {
             for s in args

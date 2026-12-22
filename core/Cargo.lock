@@ -6116,7 +6116,6 @@ dependencies = [
  "shrimply-asset",
  "shrimply-compute-client",
  "shrimply-model-macros",
- "tempfile",
  "tokio",
  "tracing",
 ]

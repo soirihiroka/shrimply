@@ -1,5 +1,4 @@
 use std::collections::{HashMap, VecDeque};
-use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
@@ -724,44 +723,40 @@ where
 }
 
 pub struct GeneratedOpus {
-    directory: tempfile::TempDir,
-    path: PathBuf,
+    file: shrimply_asset::PendingFile,
     pub duration: Time,
 }
 
 impl GeneratedOpus {
-    pub fn save(project_directory: &Path, filename: &str, wav: &[u8]) -> Result<Self, String> {
-        if Path::new(filename).file_name() != Some(filename.as_ref()) {
-            return Err("Invalid generated speech filename".to_string());
-        }
+    pub async fn save(
+        project_directory: &Path,
+        filename: &str,
+        wav: Vec<u8>,
+    ) -> Result<Self, String> {
         if !wav.starts_with(b"RIFF") || wav.get(8..12) != Some(b"WAVE") {
             return Err("Server returned invalid WAV audio".to_string());
         }
-        let root = project_directory.join("media/tts");
-        fs::create_dir_all(&root)
-            .map_err(|e| format!("Could not create {}: {e}", root.display()))?;
-        let directory = tempfile::Builder::new()
-            .prefix("")
-            .tempdir_in(&root)
-            .map_err(|e| format!("Could not stage generated speech: {e}"))?;
-        let path = directory.path().join(filename);
-        let duration = codec::stage_opus_file(&path, true, |staged| {
-            let duration =
-                codec::transcode_bytes_to_opus(wav, "wav", staged, None, RECORDING_OPUS_BIT_RATE)?;
+        let file = shrimply_asset::PendingFile::new(&project_directory.join("media/tts"), filename)
+            .await?;
+        tokio::task::spawn_blocking(move || {
+            let duration = codec::transcode_bytes_to_opus(
+                &wav,
+                "wav",
+                file.path(),
+                None,
+                RECORDING_OPUS_BIT_RATE,
+            )?;
             if duration <= Time::ZERO {
                 return Err("Generated file has no valid audio".to_string());
             }
-            Ok(duration)
-        })?;
-        Ok(Self {
-            directory,
-            path,
-            duration,
+            Ok(Self { file, duration })
         })
+        .await
+        .map_err(|e| e.to_string())?
     }
 
     pub fn path(&self) -> &Path {
-        &self.path
+        self.file.path()
     }
 
     pub fn asset(&self) -> crate::project::Asset {
@@ -769,6 +764,6 @@ impl GeneratedOpus {
     }
 
     pub fn keep(self) {
-        let _ = self.directory.keep();
+        self.file.keep();
     }
 }

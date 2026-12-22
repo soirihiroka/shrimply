@@ -11,6 +11,8 @@ pub mod pneuma;
 
 pub use managed::{CancellationToken, ManagedJobGuard, queued_status};
 
+/// Reserve space for text and MessagePack metadata in a 65 MiB request.
+pub const MAXIMUM_AUDIO_INPUT_BYTES: usize = 64 * 1024 * 1024;
 pub const MAXIMUM_COMPUTE_EVENT_BYTES: usize = 256 * 1024 * 1024;
 
 pub const MESSAGE_PACK: &str = "application/msgpack";

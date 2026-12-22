@@ -359,6 +359,87 @@ impl SharedWorkspace {
         .map(|(version, _)| version)
     }
 
+    /// Stage one immutable copy at a time. Publish no references until every
+    /// upload has completed, including retries of a partially uploaded blob.
+    async fn upload_media(
+        &self,
+        client: &ProjectClient,
+        after: &mut Project,
+        canceled: &AtomicBool,
+    ) -> Result<MediaRewrites, String> {
+        after.validate_shared()?;
+        let id = self.link.target.project_id;
+        let mut rewrites = MediaRewrites::new();
+        let mut durations = BTreeMap::new();
+        let mut seen = BTreeSet::new();
+        let mut staging = None::<tempfile::TempDir>;
+        for asset in after.assets() {
+            let source = asset.path();
+            if source.as_os_str().is_empty()
+                || crate::blob_digest(source).is_some()
+                || rewrites.contains_key(source)
+            {
+                continue;
+            }
+            check_canceled(canceled)?;
+            let directory = match &staging {
+                Some(dir) => dir,
+                None => staging.insert(
+                    tokio::task::spawn_blocking(crate::staging_directory)
+                        .await
+                        .map_err(text)??,
+                ),
+            };
+            let (file, blob) = crate::file_sync::stage_copy(asset, directory.path()).await?;
+            rewrites.insert(source.to_owned(), blob.reference_path(source));
+            if !seen.insert(blob.digest.clone()) {
+                continue;
+            }
+            check_canceled(canceled)?;
+            let name = source.file_name().map(|n| n.to_string_lossy().into_owned());
+            client
+                .upload_blob(id, file.path(), &blob, name)
+                .await
+                .map_err(text)?;
+            let metadata = client.blob_metadata(id, &blob.digest).await.map_err(text)?;
+            let info: shrimply_media_info::FileInfo =
+                shrimply_rpc::decode(&metadata).map_err(text)?;
+            if let Some(duration) = info.playback_duration() {
+                durations.insert(blob.digest.clone(), duration);
+            }
+            self.media
+                .lock()
+                .expect("shared media indexes poisoned")
+                .insert(blob.digest.clone(), blob);
+        }
+        if rewrites.is_empty() {
+            return Ok(rewrites);
+        }
+        after.visit_assets_mut(|asset| {
+            if let Some(reference) = rewrites.get(asset.path()) {
+                *asset = Asset::new(reference);
+            }
+        });
+        if !durations.is_empty() {
+            let duration = |asset: &Asset| {
+                crate::blob_digest(asset.path())
+                    .and_then(|d| durations.get(d))
+                    .copied()
+            };
+            for item in after.video_items_mut().filter(|i| i.uses_file_asset()) {
+                if let Some(d) = duration(&item.file) {
+                    item.source_duration = d;
+                }
+            }
+            for item in after.audio_items_mut().filter(|i| i.uses_file_asset()) {
+                if let Some(d) = duration(&item.file) {
+                    item.source_duration = d;
+                }
+            }
+        }
+        Ok(rewrites)
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn publish_candidate(
         &self,
@@ -414,48 +495,8 @@ impl SharedWorkspace {
                 MediaRewrites::new(),
             ));
         }
-        let staged = prepare_uploads(&mut after)?;
-        let rewrites = staged.rewrites;
-        let mut durations = BTreeMap::new();
-        if let Some(staging) = &staged.staging {
-            for (source, blob) in staged.uploads {
-                check_canceled(canceled)?;
-                let name = source.file_name().map(|n| n.to_string_lossy().into_owned());
-                let metadata = run_async(async {
-                    client
-                        .upload_blob(id, &staging.path().join(&blob.digest), &blob, name)
-                        .await?;
-                    client.blob_metadata(id, &blob.digest).await
-                })
-                .map_err(text)?;
-                let info: shrimply_media_info::FileInfo =
-                    shrimply_rpc::decode(&metadata).map_err(text)?;
-                if let Some(duration) = info.playback_duration() {
-                    durations.insert(blob.digest.clone(), duration);
-                }
-                self.media
-                    .lock()
-                    .expect("shared media indexes poisoned")
-                    .insert(blob.digest.clone(), blob);
-            }
-        }
-        if !durations.is_empty() {
-            let duration = |asset: &Asset| {
-                crate::blob_digest(asset.path())
-                    .and_then(|d| durations.get(d))
-                    .copied()
-            };
-            for item in after.video_items_mut().filter(|i| i.uses_file_asset()) {
-                if let Some(d) = duration(&item.file) {
-                    item.source_duration = d;
-                }
-            }
-            for item in after.audio_items_mut().filter(|i| i.uses_file_asset()) {
-                if let Some(d) = duration(&item.file) {
-                    item.source_duration = d;
-                }
-            }
-        }
+        let rewrites = shrimply_rpc::block_on(self.upload_media(client, &mut after, canceled))
+            .map_err(text)??;
         let changes = ProjectChanges::between(&head.project, &after).map_err(text)?;
         if changes.is_empty() {
             return Ok((head, rewrites));
@@ -620,71 +661,4 @@ fn http_asset(
     let mut asset = Asset::new(blob.reference_path(Path::new(url.path())));
     client.bind_asset(&mut asset, project, blob, cache);
     Ok(asset)
-}
-
-struct StagedUploads {
-    staging: Option<tempfile::TempDir>,
-    uploads: Vec<(PathBuf, MediaBlob)>,
-    rewrites: MediaRewrites,
-}
-
-fn prepare_uploads(project: &mut Project) -> Result<StagedUploads, String> {
-    project.validate_shared()?;
-    let (mut staging, mut rewrites, mut sources, mut result) = (
-        None::<tempfile::TempDir>,
-        MediaRewrites::new(),
-        BTreeMap::<PathBuf, MediaBlob>::new(),
-        Ok(()),
-    );
-    project.visit_assets_mut(|asset| {
-        if result.is_err()
-            || asset.path().as_os_str().is_empty()
-            || crate::blob_digest(asset.path()).is_some()
-        {
-            return;
-        }
-        let source = asset.path().to_path_buf();
-        let blob = match sources.get(&source).cloned() {
-            Some(blob) => Ok(blob),
-            None => (|| {
-                let directory = match &staging {
-                    Some(dir) => dir.path(),
-                    None => staging.insert(crate::staging_directory()?).path(),
-                };
-                stage_media(directory, asset)
-            })(),
-        };
-        match blob {
-            Ok(blob) => {
-                let reference = blob.reference_path(&source);
-                *asset = Asset::new(reference.clone());
-                rewrites.insert(source.clone(), reference);
-                sources.insert(source, blob);
-            }
-            Err(error) => result = Err(error),
-        }
-    });
-    result?;
-    project.bind_project_files();
-    let mut seen = BTreeSet::new();
-    Ok(StagedUploads {
-        staging,
-        uploads: sources
-            .into_iter()
-            .filter(|(_, b)| seen.insert(b.digest.clone()))
-            .collect(),
-        rewrites,
-    })
-}
-
-fn stage_media(directory: &Path, asset: &Asset) -> Result<MediaBlob, String> {
-    let snapshot = asset.snapshot()?;
-    let mut temp = tempfile::NamedTempFile::new_in(directory).map_err(text)?;
-    let (length, digest) = snapshot.copy_verified(&mut temp)?;
-    let dest = directory.join(&digest);
-    if !dest.is_file() {
-        temp.as_file().sync_all().map_err(text)?;
-        temp.persist_noclobber(dest).map_err(text)?;
-    }
-    Ok(MediaBlob { length, digest })
 }

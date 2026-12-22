@@ -1,6 +1,7 @@
 use std::collections::HashSet;
 
 use panko_core::{Fraction, Time, fraction_new, time_from_frame};
+use shrimply_asset::FileReference;
 use shrimply_project_document::project::{
     AudioTransition, CaptionItem, CommentItem, ItemAddress, ItemKind, ItemMut, ItemRef, Project,
     ProjectItem, SequenceScopeId, Time as ProjectTime, TrackAddress as ModelTrackAddress, TrackRef,
@@ -90,6 +91,18 @@ pub(crate) fn snap_to_sequence_path(
         .ok_or_else(|| err.to_string())
 }
 
+fn validate_source(project: &Project, source: &str) -> Result<(), String> {
+    match FileReference::parse(source) {
+        FileReference::Local(path) if path.is_file() => Ok(()),
+        FileReference::Project(path)
+            if project.asset_files.contains_key(path) || project.text_files.get(path).is_some() =>
+        {
+            Ok(())
+        }
+        _ => Err(format!("source file does not exist: {source}")),
+    }
+}
+
 pub(crate) fn source_replacement_target(
     project: &Project,
     request: &ReplaceClipSourceRequest,
@@ -103,9 +116,7 @@ pub(crate) fn source_replacement_target(
     if request.link && request.copy_root.is_some() {
         return Err("link mode forbids copy_root".into());
     }
-    if !std::path::Path::new(&request.source).is_file() {
-        return Err(format!("source file does not exist: {}", request.source));
-    }
+    validate_source(project, &request.source)?;
     Ok(request.address.clone())
 }
 
@@ -141,9 +152,7 @@ pub(crate) fn validate_deferred(
                 return Err("link mode forbids copy_root".into());
             }
             for file in &req.files {
-                if !std::path::Path::new(&file.source).is_file() {
-                    return Err(format!("source file does not exist: {}", file.source));
-                }
+                validate_source(project, &file.source)?;
                 for track in &file.targets {
                     if project.track(track).is_none() {
                         return Err("import target track was not found".into());

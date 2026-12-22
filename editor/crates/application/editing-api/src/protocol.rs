@@ -5,6 +5,7 @@ use panko_core::Time;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+pub use shrimply_asset::FileReference;
 use shrimply_project_document::project::{
     Interpolation, Project, ProjectChanges, RepeatStrategy, TransitionSide, VisualTransitionKind,
 };
@@ -371,6 +372,7 @@ def_structs! { [derive(Clone, Debug, Serialize, Deserialize, JsonSchema), serde(
     AnalyzeTransparentFillRequest { address: ClipAddress, modifier_id: String }
     #[derive(Default)]
     ImportEntry {
+        /// Local file path or project:/ followed by a project file path.
         source: String,
         #[serde(default)] offset_frames: i64,
         /// Optional explicit compatible tracks. When omitted, an existing track with room is chosen.
@@ -391,7 +393,7 @@ def_structs! { [derive(Clone, Debug, Serialize, Deserialize, JsonSchema), serde(
     ReplaceClipSourceRequest {
         /// Existing video clip; all timeline placement and effect properties are retained.
         address: ClipAddress,
-        /// New local source file, such as a .ebi, image or video, with exactly one visual stream.
+        /// Local file path or project:/ path with exactly one visual stream.
         source: String,
         /// Retain an external source path instead of copying it into project media.
         #[serde(default)] link: bool,
@@ -646,6 +648,7 @@ api_enums! {
     TtsInputValue {
         Text { value: String },
         Select { value: String },
+        /// Local file path or project:/ path, e.g. project:/media/voice.opus.
         Audio { path: String },
         Toggle { value: bool },
         Number { value: ExactFraction },

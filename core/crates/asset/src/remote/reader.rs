@@ -11,11 +11,20 @@ use std::{
 type Bytes = Arc<[u8]>;
 type Fetch = Pin<Box<dyn Future<Output = io::Result<Bytes>> + Send>>;
 
+// A codec schedules a miss and returns WouldBlock. Async consumers can await
+// the very same block directly, even from inside the dependency queue.
+#[derive(Default)]
+struct Block {
+    data: tokio::sync::OnceCell<Bytes>,
+    ready: Deferred<()>,
+}
+
 pub(crate) struct Ranges {
-    length: u64,
+    pub(crate) length: u64,
+    pub(crate) staged: crate::materialize::Staging,
     block_bytes: u64,
     fetch: Box<dyn Fn(u64, usize) -> Fetch + Send + Sync>,
-    blocks: Mutex<Cache<u64, Deferred<Bytes>>>,
+    blocks: Mutex<Cache<u64, Block>>,
 }
 
 impl Ranges {
@@ -30,6 +39,7 @@ impl Ranges {
         assert!(block_bytes > 0);
         Self {
             length,
+            staged: Default::default(),
             block_bytes,
             fetch: Box::new(move |start, length| Box::pin(fetch(start, length))),
             blocks: Mutex::new(Cache::new(
@@ -42,7 +52,9 @@ impl Ranges {
     pub(crate) fn retry_failed(&self) {
         let mut blocks = self.blocks.lock().expect("remote blocks poisoned");
         while blocks
-            .take_oldest_matching(|_, block| block.retry_failed())
+            .take_oldest_matching(|_, block| {
+                block.data.get().is_none() && block.ready.retry_failed()
+            })
             .is_some()
         {}
     }
@@ -54,16 +66,27 @@ impl Ranges {
         })
     }
 
-    fn fetch(&self, start: u64) -> impl Future<Output = Result<Bytes, String>> + Send + 'static {
-        let size = self.size(start);
-        let future = (self.fetch)(start, size);
-        async move {
-            let bytes = future.await.map_err(|e| e.to_string())?;
-            if bytes.len() != size {
-                return Err("remote asset returned a partial block".into());
-            }
-            Ok(bytes)
-        }
+    fn block(&self, start: u64) -> Arc<Block> {
+        let mut blocks = self.blocks.lock().expect("remote blocks poisoned");
+        blocks.get(&start).unwrap_or_else(|| {
+            let block = Arc::new(Block::default());
+            blocks.insert(start, block.clone(), self.size(start));
+            block
+        })
+    }
+
+    async fn load<'a>(&self, start: u64, block: &'a Block) -> Result<&'a Bytes, String> {
+        block
+            .data
+            .get_or_try_init(|| async {
+                let size = self.size(start);
+                let bytes = (self.fetch)(start, size).await.map_err(|e| e.to_string())?;
+                if bytes.len() != size {
+                    return Err("remote asset returned a partial block".into());
+                }
+                Ok(bytes)
+            })
+            .await
     }
 
     fn size(&self, start: u64) -> usize {
@@ -75,22 +98,34 @@ impl Ranges {
         mut destination: impl tokio::io::AsyncWrite + Unpin,
         mut hash: impl io::Write,
         mut cancelled: impl FnMut() -> bool,
-    ) -> Result<u64, String> {
+    ) -> Result<(), String> {
         use tokio::io::AsyncWriteExt;
         let mut position = 0;
         while position < self.length {
             if cancelled() {
                 return Err("Media copy cancelled".into());
             }
-            let bytes = self.fetch(position).await?;
+            // Keep one-block files hot. Large sequential copies can reuse playback
+            // blocks, but shouldn't evict them or pin the whole copy in RAM.
+            let block = if self.length <= self.block_bytes {
+                self.block(position)
+            } else {
+                self.blocks
+                    .lock()
+                    .expect("remote blocks poisoned")
+                    .peek(&position)
+                    .cloned()
+                    .unwrap_or_default()
+            };
+            let bytes = self.load(position, &block).await?;
             destination
-                .write_all(&bytes)
+                .write_all(bytes)
                 .await
                 .map_err(|e| e.to_string())?;
-            hash.write_all(&bytes).map_err(|e| e.to_string())?;
+            hash.write_all(bytes).map_err(|e| e.to_string())?;
             position += bytes.len() as u64;
         }
-        Ok(position)
+        Ok(())
     }
 }
 
@@ -106,18 +141,19 @@ impl Read for Reader {
             return Ok(0);
         }
         let start = self.position - self.position % ranges.block_bytes;
-        let block = {
-            let mut blocks = ranges.blocks.lock().expect("remote blocks poisoned");
-            blocks.get(&start).unwrap_or_else(|| {
-                let block = Arc::new(Deferred::default());
-                blocks.insert(start, block.clone(), ranges.size(start));
-                block
-            })
-        };
-        let bytes = block
-            .get_or_start(|| ranges.fetch(start))
-            .map_err(io::Error::other)?
-            .ok_or(io::ErrorKind::WouldBlock)?;
+        let block = ranges.block(start);
+        if block.data.get().is_none() {
+            block
+                .ready
+                .get_or_start(|| {
+                    let ranges = ranges.clone();
+                    let block = block.clone();
+                    async move { ranges.load(start, &block).await.map(|_| ()) }
+                })
+                .map_err(io::Error::other)?
+                .ok_or(io::ErrorKind::WouldBlock)?;
+        }
+        let bytes = block.data.get().expect("ready remote block");
         let mut available = &bytes[(self.position - start) as usize..];
         let n = available.read(output)?;
         self.position += n as u64;

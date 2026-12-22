@@ -511,7 +511,7 @@ async fn run_generation(
             job_preview.clone(),
         ));
         let result = async {
-            let request = shrimply_tts::speech_request(&options.model, &settings)?;
+            let request = shrimply_tts::speech_request(&options.model, &settings).await?;
             let speech =
                 shrimply_tts::synthesize(&options.server_url, &guard.token, &request, |message| {
                     let _ = sender.try_send(Message::Progress(
@@ -526,7 +526,7 @@ async fn run_generation(
             #[cfg(target_arch = "wasm32")]
             let file = GeneratedAudio::from_wav(&request.filename, speech.wav)?;
             #[cfg(not(target_arch = "wasm32"))]
-            let file = GeneratedAudio::save(directory, &request.filename, &speech.wav)?;
+            let file = GeneratedAudio::save(directory, &request.filename, speech.wav).await?;
             Ok::<_, String>((file, speech.speed_factor))
         }
         .await;

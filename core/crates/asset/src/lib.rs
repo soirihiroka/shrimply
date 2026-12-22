@@ -1,4 +1,8 @@
+#[cfg(not(target_arch = "wasm32"))]
+mod materialize;
 pub mod remote;
+#[cfg(not(target_arch = "wasm32"))]
+pub use materialize::{MaterializedFile, PendingFile};
 
 use std::collections::{BTreeMap, HashMap, HashSet, hash_map::DefaultHasher};
 use std::fmt;
@@ -22,9 +26,7 @@ const WATCH_POLL_INTERVAL: Duration = Duration::from_secs(2);
 pub struct Asset {
     path: PathBuf,
     project_path: Option<Arc<str>>,
-    unresolved: bool,
-    entry: Arc<OnceLock<Arc<Entry>>>,
-    reader: Option<Arc<ReaderSource>>,
+    source: Source,
     #[cfg(target_arch = "wasm32")]
     browser_length: Option<u64>,
     #[cfg(target_arch = "wasm32")]
@@ -34,6 +36,31 @@ pub struct Asset {
     metadata: Option<Arc<MetadataSource>>,
 }
 
+/// External input paths are filesystem paths unless they explicitly name a
+/// project file. A project key never identifies a host filesystem location.
+#[derive(Clone, Copy, Debug)]
+pub enum FileReference<'a> {
+    Local(&'a Path),
+    Project(&'a str),
+}
+
+impl<'a> FileReference<'a> {
+    pub fn parse(input: &'a str) -> Self {
+        match input.strip_prefix("project:/") {
+            Some(path) => Self::Project(path),
+            None => Self::Local(Path::new(input)),
+        }
+    }
+    /// Resolve a media input without touching the filesystem or starting a download.
+    pub fn resolve(self, files: &BTreeMap<String, Asset>) -> Result<Asset, String> {
+        match self {
+            Self::Local(path) => Ok(Asset::new(path)),
+            Self::Project(path) => Asset::from_project(files, path)
+                .ok_or_else(|| format!("unknown project asset {path:?}")),
+        }
+    }
+}
+
 /// A read-only view for resource loaders. Text and media keep their own storage.
 #[derive(Clone, Debug, Default, Eq)]
 pub struct ProjectSources {
@@ -41,6 +68,18 @@ pub struct ProjectSources {
     pub assets: Arc<BTreeMap<String, Asset>>,
     pub asset_revision: u64,
     pub http: Option<ProjectHttpAssets>,
+}
+
+impl ProjectSources {
+    pub fn project_file(&self, path: &str) -> Result<Asset, String> {
+        Asset::from_project(&self.assets, path)
+            .or_else(|| {
+                self.text.get(path).map(|text| {
+                    Asset::from_bytes(path, text.as_bytes().to_vec()).with_project_path(path)
+                })
+            })
+            .ok_or_else(|| format!("unknown project file {path:?}"))
+    }
 }
 
 impl PartialEq for ProjectSources {
@@ -102,9 +141,25 @@ struct MetadataSource {
 pub trait ReadSeek: Read + Seek + Send {}
 impl<T: Read + Seek + Send> ReadSeek for T {}
 
+// A manifest key must never fall back to a file in the working directory.
+#[derive(Clone)]
+enum Source {
+    ProjectReference,
+    Local(Arc<OnceLock<Arc<Entry>>>),
+    Reader(Arc<ReaderSource>),
+    #[cfg(not(target_arch = "wasm32"))]
+    Remote(Arc<remote::Ranges>),
+}
+
+impl Default for Source {
+    fn default() -> Self {
+        Self::Local(Arc::default())
+    }
+}
+
 struct ReaderSource {
     #[cfg(not(target_arch = "wasm32"))]
-    remote: Option<Arc<remote::Ranges>>,
+    staged: materialize::Staging,
     length: u64,
     open: Box<dyn Fn() -> io::Result<Box<dyn ReadSeek>> + Send + Sync>,
 }
@@ -211,9 +266,9 @@ impl Asset {
         length: u64,
         open: impl Fn() -> io::Result<Box<dyn ReadSeek>> + Send + Sync + 'static,
     ) {
-        self.reader = Some(Arc::new(ReaderSource {
+        self.source = Source::Reader(Arc::new(ReaderSource {
             #[cfg(not(target_arch = "wasm32"))]
-            remote: None,
+            staged: Default::default(),
             length,
             open: Box::new(open),
         }));
@@ -228,17 +283,12 @@ impl Asset {
     ) where
         F: Future<Output = io::Result<Arc<[u8]>>> + Send + 'static,
     {
-        let ranges = Arc::new(remote::Ranges::new(length, block_bytes, fetch));
-        self.reader = Some(Arc::new(ReaderSource {
-            remote: Some(ranges.clone()),
-            length,
-            open: Box::new(move || Ok(ranges.reader())),
-        }));
+        self.source = Source::Remote(Arc::new(remote::Ranges::new(length, block_bytes, fetch)));
     }
 
     #[cfg(not(target_arch = "wasm32"))]
     pub fn remote(&self) -> bool {
-        self.reader.as_ref().is_some_and(|r| r.remote.is_some())
+        matches!(self.source, Source::Remote(_))
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -246,7 +296,7 @@ impl Asset {
         if let Some(source) = &self.metadata {
             source.loaded.retry_failed();
         }
-        if let Some(ranges) = self.reader.as_ref().and_then(|r| r.remote.as_ref()) {
+        if let Source::Remote(ranges) = &self.source {
             ranges.retry_failed();
         }
     }
@@ -288,6 +338,11 @@ impl Asset {
         self.project_path.as_deref()
     }
 
+    /// Keep the persisted name and share the manifest's file reader and revision.
+    pub fn from_project(files: &BTreeMap<String, Self>, path: &str) -> Option<Self> {
+        Some(files.get(path)?.clone().with_project_path(path))
+    }
+
     pub fn with_project_path(mut self, path: impl Into<Arc<str>>) -> Self {
         self.project_path = Some(path.into());
         self
@@ -312,14 +367,23 @@ impl Asset {
     }
 
     fn bound_length(&self) -> Option<u64> {
-        let len = self.reader.as_ref().map(|r| r.length);
+        let len = match &self.source {
+            Source::Reader(reader) => Some(reader.length),
+            #[cfg(not(target_arch = "wasm32"))]
+            Source::Remote(ranges) => Some(ranges.length),
+            _ => None,
+        };
         #[cfg(target_arch = "wasm32")]
         let len = len.or(self.browser_length);
         len
     }
 
+    fn is_local_file(&self) -> bool {
+        matches!(self.source, Source::Local(_)) && !self.is_bound()
+    }
+
     pub fn is_available(&self) -> bool {
-        self.is_bound() || self.path.is_file()
+        self.is_bound() || self.is_local_file() && self.path.is_file()
     }
 
     pub fn is_bound(&self) -> bool {
@@ -327,15 +391,20 @@ impl Asset {
     }
 
     pub fn has_bound_reader(&self) -> bool {
-        self.reader.is_some()
+        self.bound_reader_identity().is_some()
     }
 
     pub fn bound_reader_identity(&self) -> Option<usize> {
-        self.reader.as_ref().map(|r| Arc::as_ptr(r) as usize)
+        match &self.source {
+            Source::Reader(reader) => Some(Arc::as_ptr(reader) as usize),
+            #[cfg(not(target_arch = "wasm32"))]
+            Source::Remote(ranges) => Some(Arc::as_ptr(ranges) as usize),
+            _ => None,
+        }
     }
 
     pub fn resolve_against(&self, directory: &Path) -> Self {
-        if !self.unresolved && self.reader.is_none() && self.path.is_relative() {
+        if self.is_local_file() && self.path.is_relative() {
             let mut resolved = Self::new(directory.join(&self.path));
             resolved.project_path.clone_from(&self.project_path);
             resolved
@@ -345,7 +414,7 @@ impl Asset {
     }
 
     pub fn watch(&self) -> Result<(), String> {
-        if self.reader.is_none()
+        if self.is_local_file()
             && let Err(error) = self.entry()
             && self.path.is_file()
         {
@@ -394,12 +463,32 @@ impl Asset {
         self.snapshot()?.read()
     }
 
+    /// Snapshot a watched file off the executor. Bound readers are immutable.
+    pub async fn snapshot_async(&self) -> Result<AssetSnapshot, String> {
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.is_local_file() {
+            let asset = self.clone();
+            return tokio::task::spawn_blocking(move || asset.snapshot_current())
+                .await
+                .map_err(|e| e.to_string())?;
+        }
+        self.snapshot()
+    }
+
+    /// Read the complete input, waiting for missing ranges without blocking the executor.
+    pub async fn read_bounded_async(&self, max_bytes: usize) -> Result<Vec<u8>, String> {
+        self.snapshot_async()
+            .await?
+            .read_bounded_async(max_bytes)
+            .await
+    }
+
     pub fn read_to_string(&self) -> Result<String, String> {
         self.snapshot()?.read_to_string()
     }
 
     pub fn write(&self, bytes: &[u8]) -> Result<(), String> {
-        if self.reader.is_some() {
+        if self.is_bound() {
             return Err("an immutable shared asset must be replaced by a new version".into());
         }
         let entry = self.entry()?;
@@ -417,16 +506,16 @@ impl Asset {
         if self.browser_length.is_some() {
             return Err("Browser files require asynchronous access".into());
         }
-        if self.unresolved {
+        let Source::Local(slot) = &self.source else {
             return Err(format!("unresolved project asset {}", self.path.display()));
-        }
-        if let Some(entry) = self.entry.get() {
+        };
+        if let Some(entry) = slot.get() {
             return Ok(Arc::clone(entry));
         }
         let path = normalize_path(&self.path)?;
         let entry = registry()?.register(path)?;
-        let _ = self.entry.set(Arc::clone(&entry));
-        Ok(self.entry.get().map_or(entry, Arc::clone))
+        let _ = slot.set(Arc::clone(&entry));
+        Ok(slot.get().map_or(entry, Arc::clone))
     }
 }
 
@@ -466,7 +555,12 @@ impl AssetSnapshot {
     }
 
     pub fn seekable_reader(&self) -> io::Result<Option<Box<dyn ReadSeek>>> {
-        self.asset.reader.as_ref().map(|r| (r.open)()).transpose()
+        match &self.asset.source {
+            Source::Reader(reader) => (reader.open)().map(Some),
+            #[cfg(not(target_arch = "wasm32"))]
+            Source::Remote(ranges) => Ok(Some(ranges.reader())),
+            _ => Ok(None),
+        }
     }
 
     pub fn open_reader(&self) -> io::Result<Box<dyn ReadSeek>> {
@@ -474,76 +568,6 @@ impl AssetSnapshot {
             Some(reader) => Ok(reader),
             None => Ok(Box::new(fs::File::open(self.path())?)),
         }
-    }
-
-    #[cfg(not(target_arch = "wasm32"))]
-    pub async fn stage_copy_async(
-        &self,
-        create: impl FnOnce() -> io::Result<tempfile::NamedTempFile> + Send + 'static,
-        mut cancelled: impl FnMut() -> bool,
-    ) -> Result<(tempfile::NamedTempFile, String), String> {
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
-        if cancelled() {
-            return Err("Media copy cancelled".into());
-        }
-        let (temp, file) = tokio::task::spawn_blocking(move || {
-            let temp = create()?;
-            let file = temp.reopen()?;
-            Ok::<_, io::Error>((temp, file))
-        })
-        .await
-        .map_err(|e| e.to_string())?
-        .map_err(|e| e.to_string())?;
-        let mut destination = tokio::fs::File::from_std(file);
-        let mut hash = shrimply_resource_pipeline::fingerprint::Writer::default();
-        let length =
-            if let Some(ranges) = self.asset.reader.as_ref().and_then(|r| r.remote.as_ref()) {
-                ranges
-                    .write_to(&mut destination, &mut hash, &mut cancelled)
-                    .await?
-            } else if self.asset.is_bound() {
-                let bytes = self.read_bounded_async(usize::MAX).await?;
-                hash.write_all(&bytes).map_err(|e| e.to_string())?;
-                destination
-                    .write_all(&bytes)
-                    .await
-                    .map_err(|e| e.to_string())?;
-                bytes.len() as u64
-            } else {
-                let mut file = tokio::fs::File::open(self.path())
-                    .await
-                    .map_err(|e| e.to_string())?;
-                let mut bytes = vec![0; 128 * 1024];
-                let mut length = 0;
-                loop {
-                    if cancelled() {
-                        return Err("Media copy cancelled".into());
-                    }
-                    let n = file.read(&mut bytes).await.map_err(|e| e.to_string())?;
-                    if n == 0 {
-                        break;
-                    }
-                    hash.write_all(&bytes[..n]).map_err(|e| e.to_string())?;
-                    destination
-                        .write_all(&bytes[..n])
-                        .await
-                        .map_err(|e| e.to_string())?;
-                    length += n as u64;
-                }
-                length
-            };
-        let snapshot = self.clone();
-        tokio::task::spawn_blocking(move || snapshot.verify_current())
-            .await
-            .map_err(|e| e.to_string())??;
-        if length != self.len() {
-            return Err(format!(
-                "{} changed while copying media",
-                self.path().display()
-            ));
-        }
-        destination.flush().await.map_err(|e| e.to_string())?;
-        Ok((temp, hash.finish()))
     }
 
     pub fn copy_verified(&self, destination: impl Write) -> Result<(u64, String), String> {
@@ -564,9 +588,14 @@ impl AssetSnapshot {
         self.read_bounded(usize::MAX)
     }
 
+    #[cfg(target_arch = "wasm32")]
+    pub async fn read_bounded_async(&self, max_bytes: usize) -> Result<Vec<u8>, String> {
+        self.read_bounded(max_bytes)
+    }
+
     #[cfg(not(target_arch = "wasm32"))]
     pub async fn read_bounded_async(&self, max_bytes: usize) -> Result<Vec<u8>, String> {
-        if let Some(ranges) = self.asset.reader.as_ref().and_then(|r| r.remote.as_ref()) {
+        if let Source::Remote(ranges) = &self.asset.source {
             if self.len() > max_bytes as u64 {
                 return Err(format!("{} exceeds its byte budget", self.path().display()));
             }
@@ -960,12 +989,12 @@ impl<'de> Deserialize<'de> for Asset {
             Path(PathBuf),
         }
         Ok(match StoredAsset::deserialize(deserializer)? {
-            StoredAsset::Reference { project_path } => {
-                let mut asset =
-                    Self::new(PathBuf::from(&project_path)).with_project_path(project_path);
-                asset.unresolved = true;
-                asset
-            }
+            StoredAsset::Reference { project_path } => Self {
+                path: PathBuf::from(&project_path),
+                project_path: Some(project_path.into()),
+                source: Source::ProjectReference,
+                ..Self::default()
+            },
             StoredAsset::Path(path) => Self::new(path),
         })
     }

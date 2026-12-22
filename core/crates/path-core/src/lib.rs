@@ -151,7 +151,7 @@ pub fn remote_sessions_directory() -> PathBuf {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn remote_session_relative(target: &Path) -> Option<PathBuf> {
+fn remote_session_data(target: &Path) -> Option<PathBuf> {
     let sessions = remote_sessions_directory();
     target
         .strip_prefix(&sessions)
@@ -162,13 +162,13 @@ fn remote_session_relative(target: &Path) -> Option<PathBuf> {
                 .and_then(|canonical| target.strip_prefix(canonical))
         })
         .ok()
-        .map(Path::to_path_buf)
+        .map(|path| Path::new("project-session-data").join(path.with_extension("")))
 }
 
 pub fn is_remote_session_path(target: &Path) -> bool {
     #[cfg(not(target_arch = "wasm32"))]
     {
-        remote_session_relative(target).is_some()
+        remote_session_data(target).is_some()
     }
     #[cfg(target_arch = "wasm32")]
     {
@@ -179,11 +179,10 @@ pub fn is_remote_session_path(target: &Path) -> bool {
 
 pub fn project_directory_for(target: &Path) -> PathBuf {
     #[cfg(not(target_arch = "wasm32"))]
-    if let Some(relative) = remote_session_relative(target) {
-        return cache_directory()
-            .expect("a remote project needs an app cache directory")
-            .join("project-session-data")
-            .join(relative.with_extension(""));
+    if let Some(relative) = remote_session_data(target) {
+        // Pending edits and undo can still reference these originals after a
+        // failed upload. Only derived files belong under the cache root.
+        return config_directory().join(relative);
     }
     target.parent().unwrap_or_else(|| Path::new(".")).to_owned()
 }
@@ -196,7 +195,15 @@ pub fn recording_directory() -> Result<PathBuf, String> {
 }
 
 pub fn project_cache_directory() -> PathBuf {
-    let project_directory = project_directory();
+    let path = active_project_path();
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Some(relative) = remote_session_data(&path) {
+        return cache_directory()
+            .expect("a remote project needs an app cache directory")
+            .join(relative)
+            .join("media/.cache");
+    }
+    let project_directory = path.parent().unwrap_or_else(|| Path::new("."));
     let root = if project_directory
         .file_name()
         .and_then(|name| name.to_str())
@@ -206,7 +213,7 @@ pub fn project_cache_directory() -> PathBuf {
             .parent()
             .expect("shrimp project directory must have a parent")
     } else {
-        &project_directory
+        project_directory
     };
     root.join("media/.cache")
 }

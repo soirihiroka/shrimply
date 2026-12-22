@@ -179,7 +179,9 @@ impl Project {
     }
 
     pub fn bind_project_files(&mut self) {
-        self.bind_assets(&BTreeMap::new());
+        if !self.asset_files.is_empty() {
+            self.bind_assets(&BTreeMap::new());
+        }
     }
 
     fn bind_assets(&mut self, legacy_paths: &BTreeMap<std::path::PathBuf, String>) {
@@ -188,9 +190,9 @@ impl Project {
             if let Some(path) = asset
                 .project_path()
                 .or_else(|| legacy_paths.get(asset.path()).map(String::as_str))
-                && let Some(backing) = files.get(path)
+                && let Some(resolved) = Asset::from_project(&files, path)
             {
-                *asset = backing.clone().with_project_path(path);
+                *asset = resolved;
             }
         });
     }

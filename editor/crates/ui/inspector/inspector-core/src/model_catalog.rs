@@ -182,17 +182,7 @@ impl<T: Send + 'static> GenerationTask<T> {
     }
 
     #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) fn spawn_local<F>(
-        work: impl FnOnce(CancellationToken, ProgressCallback) -> F,
-    ) -> Result<Self, String>
-    where
-        F: std::future::Future<Output = Result<T, String>> + Send + 'static,
-    {
-        Self::spawn_with_token(CancellationToken::local(), work)
-    }
-
-    #[cfg(not(target_arch = "wasm32"))]
-    fn spawn_with_token<F>(
+    pub(crate) fn spawn_with_token<F>(
         cancellation: CancellationToken,
         work: impl FnOnce(CancellationToken, ProgressCallback) -> F,
     ) -> Result<Self, String>
