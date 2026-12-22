@@ -755,7 +755,13 @@ fn worker(shared: Arc<Shared>) {
             decoder_limit
         };
         let parallel = secondary_request(&batch.requests, lane_limit, previous);
-        let primary_limit = decoder_limit - usize::from(parallel.is_some());
+        // Keep the secondary decoder warm across cuts, within the same pool budget.
+        let warm_limit = batch
+            .requests
+            .len()
+            .saturating_add(WARM_INACTIVE_DECODERS_MAX);
+        let primary_limit =
+            decoder_limit.min(warm_limit) - usize::from(parallel.is_some() || previous.is_some());
         if let Some(index) = parallel {
             let request = batch.requests.remove(index);
             if !batch.requests.is_empty() {
@@ -770,8 +776,6 @@ fn worker(shared: Arc<Shared>) {
             lane.jobs
                 .send(Some((batch.decode, request)))
                 .expect("second decoder stopped");
-        } else if let Some(lane) = &mut secondary {
-            lane.clear();
         }
         let mut result = decode_batch(&batch, &mut cache, &shared, primary_limit);
         if parallel.is_some() {
@@ -1089,8 +1093,7 @@ fn decode_batch(
         }
         false
     });
-    let warm_limit = decoder_limit.min(active.len().saturating_add(WARM_INACTIVE_DECODERS_MAX));
-    trim_decoders(cache, warm_limit);
+    trim_decoders(cache, decoder_limit);
 
     let result = batch
         .requests

@@ -315,6 +315,8 @@ def_structs! { [derive(Clone, Debug, Serialize, Deserialize, JsonSchema), serde(
     PlayerBenchmarkRequest {
         /// Frames per pass from the start of the project. Defaults to 120 or the project length.
         frames: Option<u64>,
+        /// Additional replays at the project frame rate after the warm pass. Reports missed frame deadlines.
+        #[serde(default)] replays: u32,
     }
     #[derive(Default)]
     QueryClipsRequest {

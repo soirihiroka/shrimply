@@ -583,7 +583,7 @@ pub fn run_gpu_worker<C, F>(
                             settled,
                             loading,
                             render_elapsed,
-                            playback: sub.playback.filter(|_| settled && !loading),
+                            playback: sub.playback.filter(|_| settled),
                             render_generation: current.generation,
                         },
                         loading,
@@ -655,6 +655,9 @@ pub fn run_gpu_worker<C, F>(
         match rendered {
             Ok(Some(output)) => {
                 let loading = matches!(&output, PreviewSubmission::Frame(f) if f.loading());
+                let current_samples = current.accuracy.continuous_playback()
+                    && !loading
+                    && compositor.scene().media.samples_current();
                 if current.accuracy.continuous_playback()
                     && (!loading || current.accuracy.realtime_playback())
                 {
@@ -664,7 +667,9 @@ pub fn run_gpu_worker<C, F>(
                             position: current.position,
                         });
                     }
-                    if current.accuracy.realtime_playback() && !loading {
+                    // After showing an older batch, keep polling for this tick's
+                    // picture. Otherwise every later tick can stay one behind.
+                    if current.accuracy.realtime_playback() && current_samples {
                         request = None;
                         last_request = None;
                     }
@@ -672,10 +677,7 @@ pub fn run_gpu_worker<C, F>(
                 pending.push_back(PendingSubmission {
                     output,
                     request: current,
-                    playback: (current.accuracy.continuous_playback()
-                        && channels.playback_observer.is_some()
-                        && compositor.scene().media.samples_current())
-                    .then_some((current.id, current.started)),
+                    playback: current_samples.then_some((current.id, current.started)),
                     revision,
                     size: project.canvas_size,
                     exclusion,

@@ -313,11 +313,11 @@ pub fn benchmark(
     let frames = benchmark::frame_count(&project, request.frames)?;
     if dry_run {
         return Ok(
-            json!({"success":true,"command":"shrimply player benchmark","project":path,"dry_run":true,"planned":{"frames":frames}}),
+            json!({"success":true,"command":"shrimply player benchmark","project":path,"dry_run":true,"planned":{"frames":frames, "replays":request.replays}}),
         );
     }
     shrimply_process_reporting::diagnostics::init();
-    let report = benchmark::run(project, frames, |project, observer| {
+    let report = benchmark::run(project, frames, request.replays, |project, observer| {
         shrimply_preview_render_vulkan::worker::spawn_worker(
             project,
             Default::default(),
@@ -326,7 +326,7 @@ pub fn benchmark(
         )
     })?;
     Ok(
-        json!({"success":true,"command":"shrimply player benchmark","project":path,"result":{"passes":report.passes}}),
+        json!({"success":true,"command":"shrimply player benchmark","project":path,"result":{"passes":report.passes, "replays":report.replays}}),
     )
 }
 

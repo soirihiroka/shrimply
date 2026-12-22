@@ -1,4 +1,4 @@
-//! Unpaced production-worker throughput: each requested frame must finish on the GPU.
+//! Production-worker throughput and optional clock-paced replays.
 use crate::{
     CompositeAccuracy,
     worker::{
@@ -41,6 +41,7 @@ fn scrub_schedule(count: u64) -> Vec<u64> {
 pub struct Report<F> {
     pub text: String,
     pub passes: Vec<Pass>,
+    pub replays: Vec<Replay>,
     pub frame: Option<F>,
 }
 
@@ -88,9 +89,76 @@ enum Event<F> {
     Render(VideoEvent<F>),
 }
 
+#[derive(Serialize)]
+pub struct Replay {
+    pub frames: u64,
+    pub missed_frames: Box<[u64]>,
+}
+
+fn replay<F>(
+    commands: &VideoCommandSender,
+    events: &mpsc::Receiver<Event<F>>,
+    count: u64,
+    fps: Fraction,
+) -> Result<Replay, String> {
+    let mut missed = Vec::new();
+    let started = Instant::now();
+    for frame in 0..count {
+        let position = time_from_frame(frame, fps).ok_or("Invalid frame position")?;
+        let deadline = started
+            + time_from_frame(frame + 1, fps)
+                .ok_or("Invalid frame deadline")?
+                .as_nonnegative_duration_ceil();
+        if Instant::now() >= deadline {
+            missed.push(frame);
+            continue;
+        }
+        commands
+            .send(VideoCommand::Render {
+                position,
+                accuracy: CompositeAccuracy::CONTINUOUS_TIME_ACCURATE,
+            })
+            .map_err(|e| e.to_string())?;
+        let mut delivered = false;
+        while let Some(remaining) = deadline.checked_duration_since(Instant::now()) {
+            match events.recv_timeout(remaining) {
+                Ok(Event::Render(
+                    VideoEvent::Frame {
+                        position: shown,
+                        playback: Some((_, requested_at)),
+                        ..
+                    }
+                    | VideoEvent::Clear {
+                        position: shown,
+                        playback: Some((_, requested_at)),
+                        ..
+                    },
+                )) => {
+                    delivered |=
+                        requested_at >= started && shown == position && Instant::now() <= deadline;
+                }
+                Ok(Event::Render(
+                    VideoEvent::Error(error) | VideoEvent::RenderError { error, .. },
+                )) => return Err(error),
+                Ok(_) => {}
+                Err(mpsc::RecvTimeoutError::Timeout) => break,
+                Err(error) => return Err(error.to_string()),
+            }
+        }
+        if !delivered {
+            missed.push(frame);
+        }
+    }
+    Ok(Replay {
+        frames: count,
+        missed_frames: missed.into_boxed_slice(),
+    })
+}
+
 pub fn run<F: Send + 'static>(
     project: Project,
     count: u64,
+    replay_count: u32,
     spawn: impl FnOnce(
         Project,
         PlaybackRenderObserver,
@@ -117,6 +185,7 @@ pub fn run<F: Send + 'static>(
     let mut result = (|| {
         let mut report = String::new();
         let mut passes = Vec::new();
+        let mut replays = Vec::new();
         let mut completed_frame = None;
         for (pass, accuracy, schedule) in [
             (
@@ -135,6 +204,11 @@ pub fn run<F: Send + 'static>(
                 scrub_schedule(count),
             ),
         ] {
+            if !accuracy.continuous_playback() {
+                for _ in 0..replay_count {
+                    replays.push(replay(&commands, &events, count, fps)?);
+                }
+            }
             let pass_frames = schedule.len() as u64;
             shrimply_profiling::clear();
             let started = Instant::now();
@@ -170,6 +244,15 @@ pub fn run<F: Send + 'static>(
                             .map_err(|e| format!("{pass} frame {frame_index}: {e}"))?
                     };
                     match event {
+                        Event::Submitted(_) if !accuracy.continuous_playback() => {}
+                        Event::Render(
+                            VideoEvent::Frame {
+                                render_generation, ..
+                            }
+                            | VideoEvent::Clear {
+                                render_generation, ..
+                            },
+                        ) if !commands.render_generation_is_current(render_generation) => {}
                         Event::Submitted(rendered) if rendered == position => {
                             if let Some(next) = next_index
                                 && next_started.is_none()
@@ -285,6 +368,7 @@ pub fn run<F: Send + 'static>(
         Ok(Report {
             text: report,
             passes,
+            replays,
             frame: completed_frame,
         })
     })();
