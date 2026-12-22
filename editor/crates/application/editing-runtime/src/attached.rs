@@ -125,6 +125,14 @@ pub fn restart_local_service(path: &Path) -> Result<(), String> {
         .map_err(text)
 }
 
+fn bind_snapshot_media(project: &mut Project, media: Option<&RemoteMedia>) -> Result<(), String> {
+    if let Some(media) = media {
+        return media.bind(project);
+    }
+    project.bind_project_files();
+    Ok(())
+}
+
 pub fn load_snapshot(path: &Path, bridge: Bridge) -> Result<Project, String> {
     let response = bridge
         .request_with_timeout(BridgeCommand::Snapshot, OPEN_TIMEOUT)
@@ -135,11 +143,11 @@ pub fn load_snapshot(path: &Path, bridge: Bridge) -> Result<Project, String> {
         .and_then(|v| v.as_u64());
     let mut snapshot = decode!(LiveSnapshot, response);
     snapshot.project.shared_revision = revision.map(|r| Arc::new(AtomicU64::new(r)));
-    if let Some(media) = RemoteMedia::open(path)? {
+    let media = RemoteMedia::open(path)?;
+    if media.is_some() {
         revision.ok_or("Missing shared revision")?;
-        media.bind(&mut snapshot.project)?;
     }
-    snapshot.project.bind_project_files();
+    bind_snapshot_media(&mut snapshot.project, media.as_ref())?;
     project::restore_editor_view(path, &mut snapshot.project);
     Ok(snapshot.project)
 }
@@ -508,10 +516,8 @@ impl Editor {
                 })
                 .and_then(|v| serde_json::from_value::<SessionState>(v).map_err(text))
                 .and_then(|mut state| {
-                    if let Some(media) = &worker_media
-                        && let Some(project) = &mut state.project
-                    {
-                        media.bind(project)?;
+                    if let Some(project) = &mut state.project {
+                        bind_snapshot_media(project, worker_media.as_ref())?;
                     }
                     if worker_media.is_none() {
                         if started >= next_label || state.project.is_some() {
