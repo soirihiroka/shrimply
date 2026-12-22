@@ -9,7 +9,7 @@ pistas de vídeo o audio; los archivos WebVTT van en pistas de subtítulos.
 
 ### Pegar enlaces multimedia
 
-En el escritorio, pega un enlace en la línea de tiempo y elige **Pegar texto** o **Pegar multimedia**. El archivo importado conserva la URL de origen. YouTube y X usan [yt-dlp](https://github.com/yt-dlp/yt-dlp#update) instalado en tu equipo. Actualízalo con tu gestor de paquetes. Para una página de Pixabay, elige la descarga en el navegador.
+En el escritorio, pega un enlace en la línea de tiempo y elige **Pegar texto** o **Pegar multimedia**. El archivo importado conserva la URL de origen. YouTube y X usan [yt-dlp](https://github.com/yt-dlp/yt-dlp#update) instalado en tu equipo. Actualízalo con tu gestor de paquetes.
 
 ### Remultiplexado de MKV y WebM
 

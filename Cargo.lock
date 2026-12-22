@@ -9607,7 +9607,6 @@ dependencies = [
  "serde_json",
  "shrimply-asset",
  "shrimply-audio-engine",
- "shrimply-browser-core",
  "shrimply-components-nori",
  "shrimply-compute-client",
  "shrimply-dependency-queue",

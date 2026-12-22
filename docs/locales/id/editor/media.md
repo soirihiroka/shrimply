@@ -9,7 +9,7 @@ masuk ke trek subtitel.
 
 ### Menempelkan tautan media
 
-Di desktop, tempel tautan di linimasa dan pilih **Tempel teks** atau **Tempel media**. Media yang diimpor menyimpan URL sumber. YouTube dan X menggunakan [yt-dlp](https://github.com/yt-dlp/yt-dlp#update) yang terpasang di komputer. Perbarui melalui pengelola paket. Untuk halaman Pixabay, pilih unduhan di peramban.
+Di desktop, tempel tautan di linimasa dan pilih **Tempel teks** atau **Tempel media**. Media yang diimpor menyimpan URL sumber. YouTube dan X menggunakan [yt-dlp](https://github.com/yt-dlp/yt-dlp#update) yang terpasang di komputer. Perbarui melalui pengelola paket.
 
 ### Remuxing MKV dan WebM
 

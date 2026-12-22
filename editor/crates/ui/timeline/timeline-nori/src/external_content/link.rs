@@ -9,7 +9,6 @@ use url::Url;
 #[derive(Clone)]
 enum Method {
     YtDlp,
-    Pixabay,
     Direct,
 }
 
@@ -46,8 +45,7 @@ impl MediaLink {
             | "mobile.twitter.com"
             | "x.com"
             | "mobile.x.com" => Method::YtDlp,
-            "pixabay.com" if !url.path().starts_with("/get/") => Method::Pixabay,
-            "cdn.pixabay.com" | "pixabay.com" => Method::Direct,
+            "cdn.pixabay.com" | "pixabay.com" if !super::is_pixabay_page(&url) => Method::Direct,
             _ => return None,
         };
         // The watch ID is part of the public address. Never persist share tokens.
@@ -71,10 +69,6 @@ impl MediaLink {
         self.source.as_str()
     }
 
-    pub fn uses_browser(&self) -> bool {
-        matches!(self.method, Method::Pixabay)
-    }
-
     pub(crate) async fn download(
         self,
         directory: PathBuf,
@@ -96,20 +90,7 @@ impl MediaLink {
         }
         tokio::task::spawn_blocking(move || {
             let temp = tempfile::tempdir_in(&directory).map_err(|e| e.to_string())?;
-            let path = if self.uses_browser() {
-                shrimply_browser_core::download(
-                    self.url.as_str(),
-                    temp.path(),
-                    || ctx.is_cancelled(),
-                    |url| {
-                        Self::parse(url.strip_prefix("blob:").unwrap_or(url)).is_some_and(|link| {
-                            matches!(link.method, Method::Pixabay | Method::Direct)
-                        })
-                    },
-                )?
-            } else {
-                yt_dlp(&binary, self.url.as_str(), temp.path(), &ctx)?
-            };
+            let path = yt_dlp(&binary, self.url.as_str(), temp.path(), &ctx)?;
             let destination = media_path(&target, &path)?;
             fs::rename(path, &destination).map_err(|e| format!("Could not save media: {e}"))?;
             Ok(OwnedFile::new(destination))

@@ -9,7 +9,7 @@ tracce video o audio; i file WebVTT vanno sulle tracce sottotitoli.
 
 ### Incollare link multimediali
 
-Sul desktop, incolla un link nella timeline e scegli **Incolla testo** o **Incolla contenuto multimediale**. Il file importato conserva l’URL di origine. YouTube e X usano la versione locale di [yt-dlp](https://github.com/yt-dlp/yt-dlp#update). Aggiornala con il gestore di pacchetti. Per le pagine di Pixabay scegli il download nel browser.
+Sul desktop, incolla un link nella timeline e scegli **Incolla testo** o **Incolla contenuto multimediale**. Il file importato conserva l’URL di origine. YouTube e X usano la versione locale di [yt-dlp](https://github.com/yt-dlp/yt-dlp#update). Aggiornala con il gestore di pacchetti.
 
 ### Remuxing di MKV e WebM
 

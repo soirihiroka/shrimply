@@ -6,7 +6,7 @@
 
 ### 貼上媒體連結
 
-在桌面版中，將連結貼到時間軸，選擇 **貼上文字** 或 **貼上媒體**。匯入的媒體會保留來源網址。YouTube 和 X 使用本機安裝的 [yt-dlp](https://github.com/yt-dlp/yt-dlp#update)，可透過安裝時使用的套件管理員更新。貼上 Pixabay 頁面連結後，請在瀏覽器中選擇要下載的檔案。
+在桌面版中，將連結貼到時間軸，選擇 **貼上文字** 或 **貼上媒體**。匯入的媒體會保留來源網址。YouTube 和 X 使用本機安裝的 [yt-dlp](https://github.com/yt-dlp/yt-dlp#update)，可透過安裝時使用的套件管理員更新。
 
 ### MKV 與 WebM 重新封裝
 

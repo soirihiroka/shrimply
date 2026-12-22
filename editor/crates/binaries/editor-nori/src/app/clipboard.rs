@@ -427,11 +427,7 @@ impl App {
         link: timeline::external_content::MediaLink,
     ) {
         use shrimply_i18n::text;
-        let message = if link.uses_browser() {
-            text("Choose a download in the browser to import it into the timeline.").into_owned()
-        } else {
-            link.source().to_owned()
-        };
+        let message = link.source().to_owned();
         let request = Rc::new(LinkPaste {
             target: paste,
             text: value,

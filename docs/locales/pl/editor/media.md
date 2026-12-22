@@ -9,7 +9,7 @@ dźwiękowe, a pliki WebVTT — na ścieżki napisów.
 
 ### Wklejanie linków do multimediów
 
-W wersji komputerowej wklej link na osi czasu i wybierz **Wklej tekst** lub **Wklej multimedia**. Zaimportowany plik zachowa adres URL źródła. YouTube i X korzystają z lokalnej instalacji [yt-dlp](https://github.com/yt-dlp/yt-dlp#update). Aktualizuj ją za pomocą menedżera pakietów. W przypadku stron Pixabay wybierz plik do pobrania w przeglądarce.
+W wersji komputerowej wklej link na osi czasu i wybierz **Wklej tekst** lub **Wklej multimedia**. Zaimportowany plik zachowa adres URL źródła. YouTube i X korzystają z lokalnej instalacji [yt-dlp](https://github.com/yt-dlp/yt-dlp#update). Aktualizuj ją za pomocą menedżera pakietów.
 
 ### Remuksowanie MKV i WebM
 

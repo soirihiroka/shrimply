@@ -10,7 +10,7 @@ placent sur des pistes de sous-titres.
 
 ### Coller des liens multimédias
 
-Sur ordinateur, collez un lien dans la timeline et choisissez **Coller le texte** ou **Coller le média**. Le fichier importé conserve son URL source. YouTube et X utilisent la version locale de [yt-dlp](https://github.com/yt-dlp/yt-dlp#update). Mettez-la à jour avec votre gestionnaire de paquets. Pour une page Pixabay, choisissez le téléchargement dans le navigateur.
+Sur ordinateur, collez un lien dans la timeline et choisissez **Coller le texte** ou **Coller le média**. Le fichier importé conserve son URL source. YouTube et X utilisent la version locale de [yt-dlp](https://github.com/yt-dlp/yt-dlp#update). Mettez-la à jour avec votre gestionnaire de paquets.
 
 ### Remultiplexage MKV et WebM
 

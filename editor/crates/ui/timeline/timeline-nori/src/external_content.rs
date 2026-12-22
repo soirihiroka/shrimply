@@ -21,6 +21,11 @@ mod link;
 #[cfg(not(target_os = "android"))]
 pub use link::MediaLink;
 
+fn is_pixabay_page(url: &url::Url) -> bool {
+    matches!(url.host_str(), Some("pixabay.com" | "www.pixabay.com"))
+        && !url.path().starts_with("/get/")
+}
+
 pub struct RemuxPrompt {
     pub title: std::borrow::Cow<'static, str>,
     pub body: std::borrow::Cow<'static, str>,
@@ -239,7 +244,13 @@ impl crate::scene::Scene {
         match content {
             ClipboardContent::Text(text) => {
                 let line = text.trim();
-                if shrimply_asset::remote::is_url(line) && !line.contains(char::is_whitespace) {
+                // Pixabay item pages are ordinary text. Only direct file links
+                // reach the media prompt, and HTML must not be fetched as an image.
+                if shrimply_asset::remote::is_url(line)
+                    && !line.contains(char::is_whitespace)
+                    && let Ok(url) = url::Url::parse(line)
+                    && !is_pixabay_page(&url)
+                {
                     self.external.imports.enqueue_image(
                         line.to_owned(),
                         self.paste_destination(paste)?,

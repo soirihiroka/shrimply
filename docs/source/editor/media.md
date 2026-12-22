@@ -9,7 +9,7 @@ tracks.
 
 ### Pasting media links
 
-On desktop, paste one YouTube, X (Twitter), or Pixabay link on the timeline.
+On desktop, paste a YouTube or X (Twitter) video link or a direct Pixabay file link on the timeline.
 **Paste Text** inserts the original text at the playhead. **Paste Media**
 imports one file at that position and records the public link under **Source URL**
 in the Media Bin. Shared projects upload the imported file through normal sync.
@@ -21,12 +21,10 @@ in the Media Bin. Shared projects upload the imported file through normal sync.
   [yt-dlp-ejs and a supported runtime](https://github.com/yt-dlp/yt-dlp/wiki/EJS)
   such as Deno or Node.js. Official yt-dlp executables include yt-dlp-ejs.
   Shrimply ignores personal yt-dlp config files and imports a single recorded video.
-- **Pixabay** file links download directly. For a page link, choose a download
-  in the browser window that opens. Shrimply imports the completed file and
-  closes that window. Close it before downloading to cancel. Choose a Chromium-based
-  browser under **Settings → Integrations → Browser** if needed.
+- **Pixabay** supports direct media files on `cdn.pixabay.com` and download links
+  under `pixabay.com/get/`. Pixabay item pages cannot be imported as media.
 
-Shrimply starts the installed yt-dlp on each media paste. If a site changes,
+Shrimply starts the installed yt-dlp for each YouTube or X media paste. If a site changes,
 [update yt-dlp](https://github.com/yt-dlp/yt-dlp#update) with the package manager
 you used to install it, or run `yt-dlp -U` for an official standalone binary.
 You can keep using the same Shrimply version.

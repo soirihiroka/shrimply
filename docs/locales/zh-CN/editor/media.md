@@ -6,7 +6,7 @@
 
 ### 粘贴媒体链接
 
-在桌面版中，将链接粘贴到时间线，选择 **粘贴文本** 或 **粘贴媒体**。导入的媒体会保留来源网址。YouTube 和 X 使用本机安装的 [yt-dlp](https://github.com/yt-dlp/yt-dlp#update)，可通过安装时使用的包管理器更新。粘贴 Pixabay 页面链接后，请在浏览器中选择要下载的文件。
+在桌面版中，将链接粘贴到时间线，选择 **粘贴文本** 或 **粘贴媒体**。导入的媒体会保留来源网址。YouTube 和 X 使用本机安装的 [yt-dlp](https://github.com/yt-dlp/yt-dlp#update)，可通过安装时使用的包管理器更新。
 
 ### MKV 与 WebM 重封装
 

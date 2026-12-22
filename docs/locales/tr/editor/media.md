@@ -9,7 +9,7 @@ WebVTT dosyaları altyazı izlerine yerleştirilir.
 
 ### Medya bağlantısı yapıştırma
 
-Masaüstünde zaman çizelgesine bir bağlantı yapıştırıp **Metni yapıştır** veya **Medyayı yapıştır** seçeneğini belirleyin. İçe aktarılan medya kaynak URL’sini korur. YouTube ve X için bilgisayarınızdaki [yt-dlp](https://github.com/yt-dlp/yt-dlp#update) kullanılır. Paket yöneticinizle güncelleyebilirsiniz. Pixabay sayfalarında indirilecek dosyayı tarayıcıda seçin.
+Masaüstünde zaman çizelgesine bir bağlantı yapıştırıp **Metni yapıştır** veya **Medyayı yapıştır** seçeneğini belirleyin. İçe aktarılan medya kaynak URL’sini korur. YouTube ve X için bilgisayarınızdaki [yt-dlp](https://github.com/yt-dlp/yt-dlp#update) kullanılır. Paket yöneticinizle güncelleyebilirsiniz.
 
 ### MKV ve WebM yeniden paketleme (remuxing)
 
