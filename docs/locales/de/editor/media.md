@@ -7,6 +7,10 @@ wähle eine Spur aus und wähle **Hinzufügen → Medien importieren…** (bzw.
 **Untertitel importieren…** auf einer Untertitelspur). Video- und Audiodateien
 kommen auf Video- oder Audiospuren; WebVTT-Dateien kommen auf Untertitelspuren.
 
+### Medienlinks einfügen
+
+Füge auf dem Desktop einen Link in die Zeitleiste ein und wähle **Text einfügen** oder **Medien einfügen**. Die Quelldatei behält ihre Quell-URL. Für YouTube und X wird das lokal installierte [yt-dlp](https://github.com/yt-dlp/yt-dlp#update) verwendet. Aktualisiere es über deine Paketverwaltung. Wähle bei Pixabay-Seiten den Download im Browser aus.
+
 ### MKV- und WebM-Remuxing
 
 Beim Öffnen einer `.mkv`- oder `.webm`-Datei wirst du vor dem verlustfreien

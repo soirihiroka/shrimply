@@ -8,6 +8,10 @@ ou sélectionnez une piste et choisissez **Ajouter → Importer un média…** (
 et audio se placent sur des pistes vidéo ou audio ; les fichiers WebVTT se
 placent sur des pistes de sous-titres.
 
+### Coller des liens multimédias
+
+Sur ordinateur, collez un lien dans la timeline et choisissez **Coller le texte** ou **Coller le média**. Le fichier importé conserve son URL source. YouTube et X utilisent la version locale de [yt-dlp](https://github.com/yt-dlp/yt-dlp#update). Mettez-la à jour avec votre gestionnaire de paquets. Pour une page Pixabay, choisissez le téléchargement dans le navigateur.
+
 ### Remultiplexage MKV et WebM
 
 L’ouverture d’un fichier `.mkv` ou `.webm` demande confirmation avant de copier

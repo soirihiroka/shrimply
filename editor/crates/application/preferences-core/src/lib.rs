@@ -235,6 +235,7 @@ define_preferences! {
         timeline_beat_grid => "timeline_beat_grid" = "true", set_timeline_beat_grid;
     }
     strings {
+        pub(crate) yt_dlp_binary => "yt_dlp_binary" = "", set_yt_dlp_binary;
         pub google_ai_api_key => "google_ai_api_key" = "", set_google_ai_api_key;
         pub last_stt_model => "last_stt_model" = "", set_last_stt_model;
         pub last_tts_model => "last_tts_model" = "", set_last_tts_model;
@@ -407,7 +408,7 @@ impl PreferencePage {
                 "Integrations",
                 "application-x-executable-symbolic",
                 Color::ACCENT_PURPLE,
-                &["Command Line", "Blender", "Browser", "Google AI"],
+                &["Command Line", "Blender", "Browser", "yt-dlp", "Google AI"],
             ),
             Self::Servers => (
                 "servers",
@@ -502,14 +503,16 @@ macro_rules! define_preference_ids {
                         Self::PreviewControlsVisible => false,
                         Self::PreviewVideoRecording => !cfg!(target_arch = "wasm32"),
                         Self::WebGpuPower => cfg!(target_arch = "wasm32"),
+                        Self::YtDlpBinary => !cfg!(any(target_arch = "wasm32", target_os = "android")),
                         _ => true,
                     },
                     #[cfg(not(target_arch = "wasm32"))]
                     available: self != Self::WebGpuPower
+                        && (self != Self::YtDlpBinary || !cfg!(target_os = "android"))
                         && (self != Self::BlenderBinary || shrimply_blender_core::SUPPORTED)
                         && (self != Self::ChromeBinary || shrimply_browser_core::SUPPORTED),
                     #[cfg(target_arch = "wasm32")]
-                    available: !matches!(self, Self::BlenderBinary | Self::ChromeBinary),
+                    available: !matches!(self, Self::BlenderBinary | Self::ChromeBinary | Self::YtDlpBinary),
                 }
             }
         }
@@ -539,6 +542,7 @@ define_preference_ids! {
     TemporalDecoderPoolSize => ("temporal-decoder-pool-size", Performance, "Decoding", "Temporal Decoder Pool Size", "Maximum number of active video decoder sessions", []),
     GpuHostMemory => ("gpu-host-memory", Performance, "Memory", "GPU Memory Budget", "Maximum memory for GPU buffers and caches in GiB (0 uses automatic GPU limits)", []),
     BlenderBinary => ("blender-binary", Integrations, "Blender", "Blender Binary", "", []),
+    YtDlpBinary => ("yt-dlp-binary", Integrations, "yt-dlp", "yt-dlp Binary", "Leave blank to use yt-dlp on PATH.", []),
     ChromeBinary => ("browser-binary", Integrations, "Browser", "Browser Binary", "", []),
 }
 

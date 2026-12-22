@@ -7,6 +7,10 @@ bir iz seçip **Ekle → Medya İçe Aktar…** (veya altyazı izinde **Altyazı
 Aktar…**) seçeneğini kullanın. Video ve ses dosyaları video veya ses izlerine;
 WebVTT dosyaları altyazı izlerine yerleştirilir.
 
+### Medya bağlantısı yapıştırma
+
+Masaüstünde zaman çizelgesine bir bağlantı yapıştırıp **Metni yapıştır** veya **Medyayı yapıştır** seçeneğini belirleyin. İçe aktarılan medya kaynak URL’sini korur. YouTube ve X için bilgisayarınızdaki [yt-dlp](https://github.com/yt-dlp/yt-dlp#update) kullanılır. Paket yöneticinizle güncelleyebilirsiniz. Pixabay sayfalarında indirilecek dosyayı tarayıcıda seçin.
+
 ### MKV ve WebM yeniden paketleme (remuxing)
 
 Bir `.mkv` veya `.webm` dosyasını açtığınızda, akışları aynı klasörde yeni bir

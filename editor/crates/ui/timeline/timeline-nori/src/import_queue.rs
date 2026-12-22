@@ -375,6 +375,16 @@ mod desktop {
         sync_sources: HashMap<PathBuf, (PathBuf, Option<PathBuf>)>,
     }
 
+    impl From<OwnedFile> for PreparedFiles {
+        fn from(file: OwnedFile) -> Self {
+            Self {
+                paths: vec![file.path().to_owned()],
+                owned_files: vec![file],
+                ..Default::default()
+            }
+        }
+    }
+
     /// Owns imports from confirmation through preparation and commit, in submission order.
     #[derive(Default)]
     pub struct ImportQueue {
@@ -572,6 +582,31 @@ mod desktop {
             .batch
         }
 
+        #[cfg(not(target_os = "android"))]
+        pub(crate) fn enqueue_media(
+            &mut self,
+            link: &crate::external_content::MediaLink,
+            binary: String,
+            destination: Destination,
+            default_duration: Time,
+        ) {
+            let source = link.source().to_owned();
+            let directory = crate::external_content::clipboard_directory();
+            let link = link.clone();
+            let task =
+                shrimply_dependency_queue::enqueue("Download media", move |ctx| async move {
+                    link.download(directory, binary, ctx)
+                        .await
+                        .map(PreparedFiles::from)
+                });
+            self.push(
+                AssetOrigin::Internet { url: source },
+                destination,
+                default_duration,
+                Phase::Preparing(task),
+            );
+        }
+
         pub(crate) fn enqueue_image(
             &mut self,
             url: String,
@@ -590,12 +625,7 @@ mod desktop {
                 shrimply_asset::remote::load(&url, MAX_CLIPBOARD_IMAGE_BYTES).await
             });
             let image = graph.then_cpu("Import clipboard image", download, move |image| {
-                let file = store_clipboard_image(&directory, &image.bytes)?;
-                Ok(PreparedFiles {
-                    paths: vec![file.path().to_owned()],
-                    owned_files: vec![file],
-                    ..Default::default()
-                })
+                store_clipboard_image(&directory, &image.bytes).map(PreparedFiles::from)
             });
             self.push(
                 origin,

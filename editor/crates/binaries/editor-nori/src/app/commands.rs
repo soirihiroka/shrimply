@@ -1538,6 +1538,20 @@ impl App {
                 }
             }
 
+            #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+            Command::PasteText(request) => {
+                self.pop_modal();
+                self.active_editor()?
+                    .timeline
+                    .paste_text_at(&request.target, request.text.clone())?;
+            }
+            #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+            Command::PasteMedia(request) => {
+                self.pop_modal();
+                self.active_editor()?
+                    .timeline
+                    .paste_media_at(&request.target, &request.link)?;
+            }
             #[cfg(not(target_arch = "wasm32"))]
             Command::ConfirmRemux(batch) => {
                 self.active_editor()?

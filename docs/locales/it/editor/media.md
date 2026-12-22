@@ -7,6 +7,10 @@ seleziona una traccia e scegli **Aggiungi → Importa media…** (o **Importa
 sottotitoli…** su una traccia sottotitoli). I file video e audio vanno sulle
 tracce video o audio; i file WebVTT vanno sulle tracce sottotitoli.
 
+### Incollare link multimediali
+
+Sul desktop, incolla un link nella timeline e scegli **Incolla testo** o **Incolla contenuto multimediale**. Il file importato conserva l’URL di origine. YouTube e X usano la versione locale di [yt-dlp](https://github.com/yt-dlp/yt-dlp#update). Aggiornala con il gestore di pacchetti. Per le pagine di Pixabay scegli il download nel browser.
+
 ### Remuxing di MKV e WebM
 
 L'apertura di un file `.mkv` o `.webm` richiede conferma prima di copiarne i

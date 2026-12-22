@@ -7,6 +7,10 @@ rãnh rồi chọn **Thêm → Nhập phương tiện…** (hoặc **Nhập ph�
 đề). Tệp video và âm thanh được đặt trên rãnh video hoặc âm thanh; tệp WebVTT
 được đặt trên rãnh phụ đề.
 
+### Dán liên kết đa phương tiện
+
+Trên máy tính, dán liên kết vào dòng thời gian rồi chọn **Dán văn bản** hoặc **Dán nội dung đa phương tiện**. Tệp đã nhập giữ lại URL nguồn. YouTube và X dùng [yt-dlp](https://github.com/yt-dlp/yt-dlp#update) đã cài trên máy. Hãy cập nhật bằng trình quản lý gói. Với trang Pixabay, hãy chọn tệp tải xuống trong trình duyệt.
+
 ### Đóng gói lại (remux) MKV và WebM
 
 Khi mở tệp `.mkv` hoặc `.webm`, ứng dụng sẽ hỏi xác nhận trước khi sao chép

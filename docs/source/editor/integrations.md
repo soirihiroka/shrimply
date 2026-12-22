@@ -4,6 +4,7 @@ Configure external applications, AI backends, camera RAW decoders, and code
 completions under **Settings → Integrations** (to install `shrimply` and `ebi`
 on your `PATH`, see [CLI](cli.md)):
 
+- [Paste media links](media.md#pasting-media-links) lets you import from YouTube and X with yt-dlp, or choose a download on Pixabay with a Chromium-based browser.
 - [Blender](integrations/blender.md): render `.blend` scenes directly on video tracks and pick scenes, view layers, and cameras in the Inspector (local desktop projects only; not compatible with [Project Server](../servers/project-server.md)).
 - [Manim](integrations/manim.md): run ManimGL Python scenes on the timeline and expose parameters as Inspector controls (local desktop projects only; not compatible with [Project Server](../servers/project-server.md)).
 - [Nonfree Codecs](integrations/nonfree-codecs.md): decode RED R3D (`.r3d`) and Blackmagic RAW (`.braw`) clips on desktop.

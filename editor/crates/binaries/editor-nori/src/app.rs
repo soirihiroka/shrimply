@@ -337,6 +337,10 @@ enum Command {
     #[cfg(not(target_arch = "wasm32"))]
     ConfirmRemux(shrimply_timeline_nori::import_queue::BatchId),
     #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+    PasteText(Rc<clipboard::LinkPaste>),
+    #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+    PasteMedia(Rc<clipboard::LinkPaste>),
+    #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
     ShowDump(PathBuf),
     #[cfg(not(target_arch = "wasm32"))]
     MediaFileSync(Arc<MediaFileSync>, MediaSyncAction),

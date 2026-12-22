@@ -7,6 +7,30 @@ choose **Add → Import Media…** (or **Import Captions…** on a caption track
 Video and audio files go on video or audio tracks; WebVTT files go on caption
 tracks.
 
+### Pasting media links
+
+On desktop, paste one YouTube, X (Twitter), or Pixabay link on the timeline.
+**Paste Text** inserts the original text at the playhead. **Paste Media**
+imports one file at that position and records the public link under **Source URL**
+in the Media Bin. Shared projects upload the imported file through normal sync.
+
+- **YouTube and X** use the [yt-dlp executable](https://github.com/yt-dlp/yt-dlp#installation)
+  on your PATH. To use a specific installation, enter its absolute path in
+  **Settings → Integrations → yt-dlp**. Flatpak uses the host installation.
+  Install FFmpeg to merge audio and video. For full YouTube support, install
+  [yt-dlp-ejs and a supported runtime](https://github.com/yt-dlp/yt-dlp/wiki/EJS)
+  such as Deno or Node.js. Official yt-dlp executables include yt-dlp-ejs.
+  Shrimply ignores personal yt-dlp config files and imports a single recorded video.
+- **Pixabay** file links download directly. For a page link, choose a download
+  in the browser window that opens. Shrimply imports the completed file and
+  closes that window. Close it before downloading to cancel. Choose a Chromium-based
+  browser under **Settings → Integrations → Browser** if needed.
+
+Shrimply starts the installed yt-dlp on each media paste. If a site changes,
+[update yt-dlp](https://github.com/yt-dlp/yt-dlp#update) with the package manager
+you used to install it, or run `yt-dlp -U` for an official standalone binary.
+You can keep using the same Shrimply version.
+
 ### MKV and WebM remuxing
 
 Opening an `.mkv` or `.webm` file prompts before losslessly copying its streams

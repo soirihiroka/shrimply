@@ -356,6 +356,10 @@ impl Frames {
         } else {
             self.messages.recv().map_err(|_| "Browser disconnected")?
         };
+        self.check_message(message)
+    }
+
+    fn check_message(&mut self, message: Value) -> Result<Value, String> {
         match message["method"].as_str() {
             Some("Page.loadEventFired") => self.loaded = true,
             Some(
@@ -378,6 +382,15 @@ impl Frames {
                 return Ok(reply["result"].take());
             }
         }
+    }
+
+    fn navigate(&mut self, url: &str) -> Result<(), String> {
+        self.loaded = false;
+        let navigation = self.call("Page.navigate", json!({"url":url}))?;
+        if let Some(error) = navigation["errorText"].as_str() {
+            return Err(error.into());
+        }
+        Ok(())
     }
 
     fn evaluate(&mut self, expression: &str) -> Result<Value, String> {
@@ -439,7 +452,7 @@ fn png(result: &Value) -> Result<Vec<u8>, String> {
 }
 
 impl Session {
-    fn launch(binary: &Path) -> Result<(Self, Frames), String> {
+    fn launch(binary: &Path, headless: bool) -> Result<(Self, Frames), String> {
         require_support()?;
         let profile = shared_temp_dir("shrimply-browser-")?;
         let (stdin, input) = std::io::pipe().map_err(|e| e.to_string())?;
@@ -486,18 +499,22 @@ impl Session {
             ));
             cmd
         };
+        if headless {
+            command.args([
+                "--headless=new",
+                "--mute-audio",
+                "--autoplay-policy=no-user-gesture-required",
+                "--hide-scrollbars",
+            ]);
+        }
         command
             .arg(format!("--user-data-dir={}", profile.path().display()))
             .args([
-                "--headless=new",
                 "--no-first-run",
                 "--no-default-browser-check",
                 "--disable-extensions",
                 "--disable-background-networking",
                 "--disable-sync",
-                "--mute-audio",
-                "--autoplay-policy=no-user-gesture-required",
-                "--hide-scrollbars",
                 "--remote-debugging-pipe",
                 "about:blank",
             ])
@@ -558,7 +575,7 @@ impl Session {
     }
 
     fn open(binary: &Path, url: &str, [width, height]: [u32; 2]) -> Result<(Self, Frames), String> {
-        let (session, mut page) = Self::launch(binary)?;
+        let (session, mut page) = Self::launch(binary, true)?;
         page.call("Page.enable", json!({}))?;
         page.call("Page.setDownloadBehavior", json!({"behavior":"deny"}))?;
         page.call(
@@ -570,11 +587,7 @@ impl Session {
             "Emulation.setDefaultBackgroundColorOverride",
             json!({"color":{"r":0,"g":0,"b":0,"a":0}}),
         )?;
-        page.loaded = false;
-        let navigation = page.call("Page.navigate", json!({"url":url}))?;
-        if let Some(error) = navigation["errorText"].as_str() {
-            return Err(error.into());
-        }
+        page.navigate(url)?;
         let deadline = Instant::now() + TIMEOUT;
         while !page.loaded {
             page.receive(Some(deadline))?;
@@ -620,8 +633,80 @@ impl Session {
     }
 }
 
+/// A private browser session lets the user complete the site's download flow.
+/// Chromium names downloads by GUID so page-supplied filenames never select a path.
+pub fn download(
+    url: &str,
+    directory: &Path,
+    cancelled: impl Fn() -> bool,
+    accepts: impl Fn(&str) -> bool,
+) -> Result<PathBuf, String> {
+    let binary = binary()
+        .ok_or("Choose a browser in Settings → Integrations → Browser to download media")?;
+    let (_session, mut page) = Session::launch(&binary, false)?;
+    let tab = page.session.take();
+    page.call(
+        "Browser.setDownloadBehavior",
+        json!({"behavior":"allowAndName", "downloadPath":directory, "eventsEnabled":true}),
+    )?;
+    page.session = tab;
+    page.navigate(url)?;
+    let mut download = None;
+    loop {
+        if cancelled() {
+            return Err("Media import was cancelled".into());
+        }
+        let event = match page.messages.recv_timeout(Duration::from_millis(250)) {
+            Ok(event) => page.check_message(event)?,
+            Err(mpsc::RecvTimeoutError::Timeout) => continue,
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                return Err("Browser closed before download finished".into());
+            }
+        };
+        let params = &event["params"];
+        match event["method"].as_str() {
+            Some("Browser.downloadWillBegin") if download.is_none() => {
+                if !params["url"].as_str().is_some_and(&accepts) {
+                    return Err("Download did not come from the selected site".into());
+                }
+                let guid = params["guid"]
+                    .as_str()
+                    .filter(|s| {
+                        !s.is_empty() && s.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-')
+                    })
+                    .ok_or("Invalid browser download ID")?;
+                let extension = params["suggestedFilename"]
+                    .as_str()
+                    .and_then(|s| Path::new(s).extension())
+                    .ok_or("Missing download extension")?;
+                download = Some((guid.to_owned(), extension.to_owned()));
+            }
+            Some("Browser.downloadProgress") => {
+                let Some((guid, extension)) = &download else {
+                    continue;
+                };
+                if params["guid"] != *guid {
+                    continue;
+                }
+                match params["state"].as_str() {
+                    Some("completed") => {
+                        let path = directory.join(guid);
+                        let named = path.with_extension(extension);
+                        std::fs::rename(path, &named)
+                            .map_err(|e| format!("Could not read downloaded file: {e}"))?;
+                        return Ok(named);
+                    }
+                    Some("canceled") => return Err("Download cancelled".into()),
+                    _ => {}
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
 pub fn probe(binary: &Path) -> Result<(), String> {
-    let (_session, mut page) = Session::launch(binary)?;
+    let (_session, mut page) = Session::launch(binary, true)?;
     if page.evaluate("1 + 1")? != 2 {
         return Err("Browser scripting failed".into());
     }

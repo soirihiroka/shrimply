@@ -7,6 +7,10 @@ mídia, ou selecione uma faixa e escolha **Adicionar → Importar mídia…** (o
 **Importar legendas…** em uma faixa de legendas). Arquivos de vídeo e áudio vão
 para faixas de vídeo ou áudio; arquivos WebVTT vão para faixas de legendas.
 
+### Colar links de mídia
+
+No computador, cole um link na linha do tempo e escolha **Colar texto** ou **Colar mídia**. A mídia importada mantém a URL de origem. YouTube e X usam o [yt-dlp](https://github.com/yt-dlp/yt-dlp#update) instalado localmente. Atualize-o com seu gerenciador de pacotes. Para páginas do Pixabay, escolha o download no navegador.
+
 ### Remuxagem de MKV e WebM
 
 Abrir um arquivo `.mkv` ou `.webm` solicita confirmação antes de copiar seus

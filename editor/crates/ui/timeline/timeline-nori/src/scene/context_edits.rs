@@ -428,24 +428,28 @@ impl Scene {
         Ok(())
     }
 
+    #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+    pub fn paste_media_at(
+        &mut self,
+        paste: &ClipboardPaste,
+        link: &crate::external_content::MediaLink,
+    ) -> Result<(), String> {
+        let destination = self.paste_destination(paste)?;
+        let binary = self.preferences.snapshot.with(|p| p.yt_dlp_binary.clone());
+        self.external.imports.enqueue_media(
+            link,
+            binary,
+            destination,
+            self.default_visual_duration(),
+        );
+        Ok(())
+    }
+
     pub fn paste_text_at(&mut self, paste: &ClipboardPaste, text: String) -> Result<(), String> {
         if text == crate::TIMELINE_CLIPBOARD_MARKER {
             return self.paste_clipboard(paste);
         }
         let placement = self.check_paste(paste)?;
-        #[cfg(not(target_arch = "wasm32"))]
-        let text = match crate::external_content::classify_external_text(text) {
-            crate::external_content::ExternalText::ImageUrl(url) => {
-                let destination =
-                    crate::import_queue::destination(&self.project.borrow(), placement);
-                return self.external.imports.enqueue_image(
-                    url,
-                    destination,
-                    self.default_visual_duration(),
-                );
-            }
-            crate::external_content::ExternalText::Text(text) => text,
-        };
         self.insert_text_at_playhead(text, placement.start)
             .then_some(())
             .ok_or_else(|| "Text cannot be inserted at this timeline position".into())

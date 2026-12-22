@@ -5,6 +5,13 @@ use shrimply_timeline_nori as timeline;
 #[cfg(not(target_arch = "wasm32"))]
 use timeline::external_content::OfferedFiles;
 
+#[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+pub(super) struct LinkPaste {
+    pub target: timeline::scene::ClipboardPaste,
+    pub text: String,
+    pub link: timeline::external_content::MediaLink,
+}
+
 #[derive(Clone, PartialEq)]
 pub(super) enum CopyText {
     Marker,
@@ -138,6 +145,14 @@ impl Request {
                 {
                     let content = nori_signals::run_blocking(read).await?;
                     done(Box::new(move |app| {
+                        #[cfg(not(target_os = "android"))]
+                        if let timeline::external_content::ClipboardContent::Text(value) = &content
+                            && let Some(link) = timeline::external_content::MediaLink::parse(value)
+                        {
+                            app.active_editor()?.timeline.check_paste(&paste)?;
+                            app.prompt_link_paste(paste, value.clone(), link);
+                            return Ok(());
+                        }
                         if let Some(started) = app
                             .active_editor()?
                             .timeline
@@ -402,6 +417,37 @@ impl App {
             )
         });
         submit(request);
+    }
+
+    #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+    fn prompt_link_paste(
+        &mut self,
+        paste: timeline::scene::ClipboardPaste,
+        value: String,
+        link: timeline::external_content::MediaLink,
+    ) {
+        use shrimply_i18n::text;
+        let message = if link.uses_browser() {
+            text("Choose a download in the browser to import it into the timeline.").into_owned()
+        } else {
+            link.source().to_owned()
+        };
+        let request = Rc::new(LinkPaste {
+            target: paste,
+            text: value,
+            link,
+        });
+        self.ui.push_modal(
+            Dialog::new(
+                text("Paste Link"),
+                vec![
+                    Choice::new(text("Paste Text"), Command::PasteText(request.clone())).primary(),
+                    Choice::new(text("Paste Media"), Command::PasteMedia(request)),
+                ],
+            )
+            .cancel()
+            .message(message),
+        );
     }
 
     #[cfg(not(target_arch = "wasm32"))]
