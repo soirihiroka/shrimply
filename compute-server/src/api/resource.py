@@ -295,8 +295,8 @@ class Scheduler:
             job.check_cancelled()
             if self.jobs.get(job.id) is not job or job._record is not None:
                 raise RuntimeError("Compute job cannot be queued twice")
-            if not self._possible_locked(profile):
-                raise RuntimeError(f"Compute job {key.service}:{key.model} exceeds server capacity")
+            if reason := self._capacity_error_locked(profile):
+                raise RuntimeError(f"Compute job {key.service}:{key.model} exceeds server capacity. {reason}")
             self._sequence += 1
             record = _JobRecord(job, key, profile, factory, queued, self._sequence)
             job._record, job.state = record, "queued"
@@ -597,12 +597,14 @@ class Scheduler:
                 break
         return evicted
 
-    def _possible_locked(self, p: ResourceProfile) -> bool:
-        if p.cpu_slots > (os.process_cpu_count() or 1):
-            return False
+    def _capacity_error_locked(self, p: ResourceProfile) -> str | None:
+        if p.cpu_slots > (slots := os.process_cpu_count() or 1):
+            return f"Needs {p.cpu_slots} CPU slots, but the server has {slots}."
         if (limit := total_memory_limit()) is not None and p.total_ram > limit:
-            return False
-        return not gpu.device.startswith("cuda:") or p.total_vram <= gpu.total_vram()
+            return f"Needs {p.total_ram / 1024**3:.2f} GiB of RAM, but the server allows {limit / 1024**3:.2f} GiB."
+        if gpu.device.startswith("cuda:") and p.total_vram > (vram := gpu.total_vram()):
+            return f"Needs {p.total_vram / 1024**3:.2f} GiB of VRAM, but {gpu.device} has {vram / 1024**3:.2f} GiB."
+        return None
 
     def _fits_delta_locked(self, ram: int, vram: int, cpu: int) -> bool:
         if self._cpu_slots + cpu > (os.process_cpu_count() or 1):

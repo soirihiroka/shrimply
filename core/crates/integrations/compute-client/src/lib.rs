@@ -753,7 +753,7 @@ impl ServerStatus {
     pub fn is_capability_installed(&self, prefix: &str, id: &str) -> bool {
         self.installed_capabilities
             .as_ref()
-            .is_none_or(|caps| caps.iter().any(|cap| cap.strip_prefix(prefix) == Some(id)))
+            .is_some_and(|caps| caps.iter().any(|cap| cap.strip_prefix(prefix) == Some(id)))
     }
 }
 
@@ -817,11 +817,7 @@ pub fn provider_key(qualified_id: &str) -> &str {
     }
 }
 
-/// Orders model options by:
-/// 1. Most recently used item
-/// 2. Most recently used server/provider
-/// 3. Server that already has the model installed (no download needed)
-/// 4. Server that needs to download the model
+/// Prefer confirmed installations, then recent models and providers within each group.
 pub fn sort_model_options<T>(
     items: &mut [T],
     recent_items: &[String],
@@ -839,6 +835,6 @@ pub fn sort_model_options<T>(
             .iter()
             .position(|s| s == server_key)
             .unwrap_or(usize::MAX);
-        (item_rank, server_rank, !installed)
+        (!installed, item_rank, server_rank)
     });
 }
