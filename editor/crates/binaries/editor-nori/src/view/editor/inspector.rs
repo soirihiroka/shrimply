@@ -96,7 +96,11 @@ pub(super) fn draw(
                                 return;
                             }
                             let selected = editor.files.contains(&file.path);
+                            let tooltip = file
+                                .media_access
+                                .map(|(_, label)| shrimply_i18n::text(label));
                             Button::new(&file.label, Action::MediaFile(index))
+                                .tooltip(tooltip.as_deref().unwrap_or_default())
                                 .role(nori_ui::Role::ListBoxOption)
                                 .style(ButtonStyle::TEXT)
                                 .selected(selected)
