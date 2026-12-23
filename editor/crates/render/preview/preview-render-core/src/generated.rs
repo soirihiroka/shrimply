@@ -268,7 +268,10 @@ impl Layer {
                             && frame.render_size == frame.canvas_size
                             && (frame.render_size.width, frame.render_size.height) == size
                     }
-                    Source::Image(_) | Source::Video(_) | Source::Background(_) => !scaled,
+                    Source::Image(_)
+                    | Source::RasterFrame(_)
+                    | Source::Video(_)
+                    | Source::Background(_) => !scaled,
                     _ => false,
                 }
         };

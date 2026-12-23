@@ -285,7 +285,7 @@ impl Scene {
                     project.canvas_size.height as f32 / height as f32,
                 );
                 Ok(Some(ResolvedSource {
-                    source: Source::Image(image),
+                    source: Source::RasterFrame(image),
                     width,
                     height,
                     presentation_time: None,
@@ -420,7 +420,7 @@ impl Scene {
                 };
                 let [width, height] = image.image.size();
                 Ok(Some(ResolvedSource {
-                    source: image.image.source(),
+                    source: image.image.source(item.is_static_visual_media()),
                     width,
                     height,
                     presentation_time: image.presentation_time,
@@ -815,7 +815,7 @@ impl Scene {
                 sample_method,
             );
             let layer = Layer {
-                animated: matches!(resolved.source, Source::Video(_))
+                animated: matches!(resolved.source, Source::Video(_) | Source::RasterFrame(_))
                     || item.transform.has_keyframes()
                     || item.compositing.opacity.has_keyframes(),
                 scope_source: (self.scope_target.as_deref() == Some(&address))

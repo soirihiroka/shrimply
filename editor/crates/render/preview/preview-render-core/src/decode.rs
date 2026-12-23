@@ -36,9 +36,10 @@ impl DecodedImage {
         self.size()[1] as i32
     }
 
-    pub fn source(&self) -> crate::Source {
+    pub fn source(&self, still: bool) -> crate::Source {
         match self {
-            Self::Raster(image) => crate::Source::Image(image.clone()),
+            Self::Raster(image) if still => crate::Source::Image(image.clone()),
+            Self::Raster(image) => crate::Source::RasterFrame(image.clone()),
             Self::Video(video) => crate::Source::Video(video.clone()),
         }
     }

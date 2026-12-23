@@ -175,6 +175,8 @@ mod native {
         Group(Vec<Layer>),
         CanvasStack(Vec<Layer>),
         Image(Raster),
+        // Time-dependent pixels, including software-decoded video with alpha.
+        RasterFrame(Raster),
         LivePreview(Arc<LivePreviewFrame>),
         Video(Arc<shrimply_visual_frame::VideoFrame>),
         Background(Box<shrimply_render_core::background_shader::BackgroundUniforms>),

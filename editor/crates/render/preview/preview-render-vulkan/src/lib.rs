@@ -375,12 +375,21 @@ impl Compositor {
             layers.swap_remove(0).1
         } else {
             let _measurement = shrimply_profiling::measure("Vulkan rendering / Final composition");
-            if plan.accuracy.continuous_playback() {
+            let target = [output.0, output.1];
+            let still = self.sources.still_frame(plan, &layers, target, background);
+            if let Some((key, buffer, ready)) = &self.sources.last_still
+                && still.as_ref() == Some(key)
+            {
+                shrimply_profiling::increment("Vulkan rendering / Reused still frames");
+                submissions.push(ready.clone());
+                return Ok((buffer.clone(), scope));
+            }
+            if plan.accuracy.realtime_playback() {
                 self.sources.reuse_still_samples(
                     &mut self.renderer,
                     &plan.layers,
                     &mut layers,
-                    [output.0, output.1],
+                    target,
                     submissions,
                 )?;
             }
@@ -398,14 +407,19 @@ impl Compositor {
                 && scope
                     .as_ref()
                     .is_none_or(|(_, b)| b.raw_id() != layers[0].1.raw_id());
-            effects::composite_into_in_place(
-                &mut self.renderer,
-                &layers,
-                output,
-                background,
-                layer0_exclusive,
-                submissions,
-            )?
+            let (buffer, ready) = self
+                .renderer
+                .composite_buffers_in_place(
+                    &layers,
+                    output.0,
+                    output.1,
+                    background,
+                    layer0_exclusive,
+                )?
+                .into_parts();
+            self.sources.last_still = still.map(|key| (key, buffer.clone(), ready.clone()));
+            submissions.push(ready);
+            buffer
         };
         Ok((buffer, scope))
     }

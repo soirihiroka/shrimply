@@ -1,8 +1,9 @@
+use crate::compositor::RasterLayer;
 use crate::gpu::{Buffer, ImportedFrame, Renderer, Submission};
-use shrimply_preview_render_core::{DecodedImage, Layer, Raster, Source};
+use shrimply_preview_render_core::{DecodedImage, FramePlan, Layer, Raster, Source};
 use shrimply_render_core::{
-    CubeLut, LayerBlendMode, LayerKind, Nv12LayerParams, Region, RetainedLayers, VideoSampleMethod,
-    aligned_rgba_region, math::Mat3, normal_rgba_layer, place_canvas_region,
+    CubeLut, LayerBlendMode, LayerKind, Region, RetainedLayers, VideoSampleMethod,
+    aligned_rgba_region, math::Mat3, normal_texel_layer, place_canvas_region,
 };
 use shrimply_visual_frame::{GpuFrame, VideoFrame};
 use std::collections::{HashMap, HashSet};
@@ -153,16 +154,26 @@ struct SampledImage {
     raster: u64,
     inverse: [u32; 9],
     target: [u32; 2],
-    sample_method: u32,
+    sample_method: VideoSampleMethod,
+}
+
+#[derive(PartialEq, Eq)]
+pub(super) struct StillFrame {
+    layers: Box<[(SampledImage, u32, LayerBlendMode)]>,
+    background: u32,
+    // Real-time playback may blend from prefiltered RGBA8 layers.
+    realtime: bool,
 }
 
 pub(super) struct Sources {
+    pub(super) last_still: Option<(StillFrame, Buffer, Submission)>,
     images: LruCache<u64, Buffer>,
     backgrounds: LruCache<Vec<u8>, Buffer>,
     sampled_images: RetainedLayers<SampledImage, Buffer>,
     previous_samples: HashSet<SampledImage>,
     frame_samples: HashSet<SampledImage>,
     videos: FrameCache<usize, Rc<ImportedFrame>>,
+    raster_frames: FrameCache<u64, Buffer>,
     live_rgba: FrameCache<u64, Buffer>,
     luts: FrameCache<usize, (Weak<CubeLut>, Buffer)>,
     budget_gen: u64,
@@ -172,6 +183,7 @@ impl Default for Sources {
     fn default() -> Self {
         let b = ika_video_render::device::gpu_cache_budget();
         Self {
+            last_still: None,
             images: LruCache::new(
                 b.image_cache_bytes,
                 b.image_cache_entries.max(IMAGE_CACHE_ENTRIES),
@@ -181,6 +193,7 @@ impl Default for Sources {
             previous_samples: HashSet::new(),
             frame_samples: HashSet::new(),
             videos: FrameCache::default(),
+            raster_frames: FrameCache::default(),
             live_rgba: FrameCache::default(),
             luts: FrameCache::default(),
             budget_gen: ika_video_render::device::gpu_cache_budget_generation(),
@@ -204,6 +217,7 @@ impl Sources {
         std::mem::swap(&mut self.previous_samples, &mut self.frame_samples);
         self.frame_samples.clear();
         self.videos.begin_frame();
+        self.raster_frames.begin_frame();
         self.live_rgba.begin_frame();
         self.luts.begin_frame();
     }
@@ -213,6 +227,7 @@ impl Sources {
             // Dropping an in-flight import would wait on the GPU.
             used || !frame.completed().expect("poll imported video frame")
         });
+        self.raster_frames.retain_used();
         self.live_rgba.retain_used();
         self.luts
             .retain_with(|_, (lut, _), used| used && lut.strong_count() > 0);
@@ -288,6 +303,7 @@ impl Sources {
     ) -> Result<Buffer, String> {
         match source {
             Source::Image(image) => self.image(renderer, image),
+            Source::RasterFrame(image) => self.raster_frame(renderer, image),
             Source::Video(video) => self.video(renderer, video),
             Source::Background(uniforms) => self.background(renderer, uniforms, submissions),
             _ => unreachable!("expected a raster input"),
@@ -311,7 +327,14 @@ impl Sources {
         Ok(buffer)
     }
 
-    pub(super) fn image(&mut self, renderer: &Renderer, image: &Raster) -> Result<Buffer, String> {
+    fn raster_frame(&mut self, renderer: &Renderer, image: &Raster) -> Result<Buffer, String> {
+        Ok(self
+            .raster_frames
+            .get_or_try_insert(image.identity(), || renderer.upload(&image.rgba8()?))?
+            .clone())
+    }
+
+    fn image(&mut self, renderer: &Renderer, image: &Raster) -> Result<Buffer, String> {
         let id = image.identity();
         if let Some(cached) = self.images.get(&id) {
             return Ok(cached.clone());
@@ -322,12 +345,69 @@ impl Sources {
         Ok(buffer)
     }
 
+    fn still_sample(
+        &mut self,
+        layer: &Layer,
+        (p, buffer): &RasterLayer,
+        target: [u32; 2],
+    ) -> Option<SampledImage> {
+        let Source::Image(image) = &layer.source else {
+            return None;
+        };
+        // A sampling or transform modifier may leave the upload untouched.
+        // Never reuse results from a pass that replaced the pixels.
+        let raster = image.identity();
+        if p.kind != LayerKind::Rgba
+            || !normal_texel_layer(p)
+            || [p.source_width, p.source_height] != image.size()
+            || (layer.has_effects() && self.images.get(&raster)?.id() != buffer.id())
+        {
+            return None;
+        }
+        Some(SampledImage {
+            raster,
+            inverse: p.inverse.to_cols_array().map(f32::to_bits),
+            target,
+            sample_method: p.sample_method,
+        })
+    }
+
+    pub(super) fn still_frame(
+        &mut self,
+        plan: &FramePlan,
+        layers: &[RasterLayer],
+        target: [u32; 2],
+        background: u32,
+    ) -> Option<StillFrame> {
+        let (_, _, bytes) = crate::effects::rgba_counts(target.into(), "Still frame").ok()?;
+        if layers.is_empty()
+            || plan.layers.len() != layers.len()
+            || !RetainedLayers::<SampledImage, Buffer>::can_retain(bytes, layers.len())
+        {
+            return None;
+        }
+        let layers = plan
+            .layers
+            .iter()
+            .zip(layers)
+            .map(|(layer, rendered)| {
+                let sample = self.still_sample(layer, rendered, target)?;
+                Some((sample, rendered.0.opacity.to_bits(), rendered.0.blend_mode))
+            })
+            .collect::<Option<_>>()?;
+        Some(StillFrame {
+            layers,
+            background,
+            realtime: plan.accuracy.realtime_playback(),
+        })
+    }
+
     /// Rasterize stable stills into their clipped canvas region once per transform.
     pub(super) fn reuse_still_samples(
         &mut self,
         renderer: &mut Renderer,
         source: &[Layer],
-        layers: &mut [(Nv12LayerParams, Buffer)],
+        layers: &mut [RasterLayer],
         target: [u32; 2],
         submissions: &mut Vec<Submission>,
     ) -> Result<(), String> {
@@ -336,27 +416,15 @@ impl Sources {
         }
         let mut retained_bytes = 0usize;
         let mut retained_layers = 0;
-        for (layer, (parameters, buffer)) in source.iter().zip(layers) {
-            if !normal_rgba_layer(parameters) {
-                continue;
-            }
-            let Source::Image(image) = &layer.source else {
+        for (layer, rendered) in source.iter().zip(layers) {
+            let Some(key) = self.still_sample(layer, rendered, target) else {
                 continue;
             };
+            let (parameters, buffer) = rendered;
+            if parameters.opacity <= 0. || aligned_rgba_region(parameters, target).is_some() {
+                continue;
+            }
             let source_size = [parameters.source_width, parameters.source_height];
-            if layer.has_effects()
-                || parameters.opacity <= 0.
-                || source_size != image.size()
-                || aligned_rgba_region(parameters, target).is_some()
-            {
-                continue;
-            }
-            let key = SampledImage {
-                raster: image.identity(),
-                inverse: parameters.inverse.to_cols_array().map(f32::to_bits),
-                target,
-                sample_method: parameters.sample_method as u32,
-            };
             self.frame_samples.insert(key);
             let cached = self.sampled_images.get(Some(&key));
             let region = match &cached {
@@ -371,11 +439,7 @@ impl Sources {
                     region
                 }
             };
-            let [width, height] = region.size;
-            let pitch = width as usize * size_of::<u32>();
-            let Some(bytes) = pitch.checked_mul(height as usize) else {
-                continue;
-            };
+            let (_, _, bytes) = crate::effects::rgba_counts(region.size.into(), "Still image")?;
             if !RetainedLayers::<SampledImage, Buffer>::can_retain(
                 retained_bytes.saturating_add(bytes),
                 retained_layers + 1,
@@ -404,7 +468,7 @@ impl Sources {
             parameters.inverse = Mat3::IDENTITY;
             place_canvas_region(parameters, region);
             parameters.sample_method = VideoSampleMethod::Nearest;
-            parameters.rgba_pitch = pitch as u32;
+            parameters.rgba_pitch = region.size[0] * size_of::<u32>() as u32;
             *buffer = samples;
         }
         Ok(())
@@ -432,7 +496,7 @@ impl Sources {
         image: &DecodedImage,
     ) -> Result<Buffer, String> {
         match image {
-            DecodedImage::Raster(image) => self.image(renderer, image),
+            DecodedImage::Raster(image) => self.raster_frame(renderer, image),
             DecodedImage::Video(video) => self.video(renderer, video),
         }
     }

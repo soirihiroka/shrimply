@@ -28,21 +28,6 @@ pub(super) fn composite_into(
     Ok(buffer)
 }
 
-pub(super) fn composite_into_in_place(
-    renderer: &mut Renderer,
-    layers: &[(Nv12LayerParams, Buffer)],
-    size: (u32, u32),
-    background: u32,
-    layer0_exclusive: bool,
-    submissions: &mut Vec<Submission>,
-) -> Result<Buffer, String> {
-    let (buffer, submission) = renderer
-        .composite_buffers_in_place(layers, size.0, size.1, background, layer0_exclusive)?
-        .into_parts();
-    submissions.push(submission);
-    Ok(buffer)
-}
-
 pub(super) fn rgba_counts(
     (width, height): (u32, u32),
     label: &str,
