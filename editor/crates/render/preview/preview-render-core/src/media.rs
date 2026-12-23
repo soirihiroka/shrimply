@@ -433,10 +433,32 @@ impl StillCache {
 }
 
 #[derive(Default)]
+struct ReadyVideos {
+    map: HashMap<Key, PublishedVideo>,
+    waiting: Vec<Key>,
+}
+
+struct WarmGuard(Arc<Shared>);
+
+impl WarmGuard {
+    fn acquire(shared: &Arc<Shared>) -> Self {
+        shared.warm_in_flight.fetch_add(1, Ordering::AcqRel);
+        Self(shared.clone())
+    }
+}
+
+impl Drop for WarmGuard {
+    fn drop(&mut self) {
+        self.0.warm_in_flight.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+#[derive(Default)]
 struct Shared {
     slots: Mutex<Slots>,
     stills: Mutex<StillCache>,
-    ready_videos: Mutex<HashMap<Key, PublishedVideo>>,
+    ready_videos: Mutex<ReadyVideos>,
+    warm_in_flight: AtomicUsize,
     wake: Condvar,
     epoch: Arc<AtomicU64>,
     generation: Arc<AtomicU64>,
@@ -606,8 +628,26 @@ impl Media {
         }) {
             match done.frames {
                 Ok(frames) => {
-                    self.frames = frames;
-                    self.revision += 1;
+                    let mut updated = self.frames.len() != frames.len()
+                        || self.frames.keys().any(|k| !frames.contains_key(k));
+                    self.frames.retain(|k, _| frames.contains_key(k));
+                    for (id, (done_req, frame)) in frames {
+                        let dominated = self.frames.get(&id).is_some_and(|(cur_req, cur_frame)| {
+                            !matches!(cur_frame, Frame::Loading(_))
+                                && !cur_frame.is_decode_progress()
+                                && (cur_req.matches_decode(&done_req)
+                                    || requests
+                                        .iter()
+                                        .any(|r| r.id == id && cur_req.matches_decode(r)))
+                        });
+                        if !dominated {
+                            self.frames.insert(id, (done_req, frame));
+                            updated = true;
+                        }
+                    }
+                    if updated {
+                        self.revision += 1;
+                    }
                     self.error = None;
                 }
                 Err(error) => self.error = Some(error),
@@ -652,16 +692,18 @@ impl Media {
                 .iter()
                 .any(|req| req.source.kind == Kind::Video && !has_exact_frame(&self.frames, req));
             if needs_video {
-                let videos = self
+                let mut videos = self
                     .shared
                     .ready_videos
                     .lock()
                     .expect("preview ready videos poisoned");
+                videos.waiting.clear();
                 for req in requests.iter().filter(|r| r.source.kind == Kind::Video) {
                     if has_exact_frame(&self.frames, req) {
                         continue;
                     }
                     if let Some(published) = videos
+                        .map
                         .get(&req.id)
                         .filter(|p| p.epoch == epoch && p.source.matches(&req.source))
                         && let Some(hit) = published.frames.iter().find(|f| {
@@ -674,6 +716,8 @@ impl Media {
                             .insert(req.id.clone(), (req.clone(), hit.frame.clone()));
                         self.revision += 1;
                         shrimply_profiling::increment("Video decode / Prefetched frames used");
+                    } else if !videos.waiting.contains(&req.id) {
+                        videos.waiting.push(req.id.clone());
                     }
                 }
             }
@@ -932,6 +976,7 @@ fn worker(shared: Arc<Shared>) {
                     remove_published_video(&shared, &lane.source.id);
                     lane.stop();
                 }
+                debug_assert_eq!(shared.warm_in_flight.load(Ordering::Acquire), 0);
             }
             if current_epoch != epoch {
                 cache.clear();
@@ -973,7 +1018,7 @@ fn worker(shared: Arc<Shared>) {
             let lane = assign_lane(
                 &mut lanes, active, lane_limit, &req, &shared, &mut cache, budget,
             );
-            lane.send(batch.decode, req);
+            lane.send(batch.decode, req, None);
             active += 1;
         }
         let mut reserved = active;
@@ -990,10 +1035,23 @@ fn worker(shared: Arc<Shared>) {
             {
                 continue;
             }
-            let lane = assign_lane(
-                &mut lanes, reserved, lane_limit, next, &shared, &mut cache, budget,
-            );
-            if lane.preparing != Some(batch.decode.generation) || !lane.source.matches_decode(next)
+            let existing = lanes[reserved..]
+                .iter()
+                .position(|lane| lane.source.matches_source(next))
+                .map(|i| i + reserved);
+            let lane = if let Some(index) = existing {
+                lanes[reserved..=index].rotate_right(1);
+                &mut lanes[reserved]
+            } else if shared.warm_in_flight.load(Ordering::Acquire) == 0 {
+                assign_lane(
+                    &mut lanes, reserved, lane_limit, next, &shared, &mut cache, budget,
+                )
+            } else {
+                continue;
+            };
+            if (lane.preparing != Some(batch.decode.generation)
+                || !lane.source.matches_decode(next))
+                && shared.warm_in_flight.load(Ordering::Acquire) == 0
             {
                 let warm = DecodeTarget {
                     publish_partial: false,
@@ -1001,7 +1059,7 @@ fn worker(shared: Arc<Shared>) {
                     speculative: true,
                     ..batch.decode
                 };
-                lane.send(warm, next.clone());
+                lane.send(warm, next.clone(), Some(WarmGuard::acquire(&shared)));
             }
             reserved += 1;
         }
@@ -1067,15 +1125,17 @@ fn remove_published_video(shared: &Shared, key: &Key) {
         .ready_videos
         .lock()
         .expect("preview ready videos poisoned")
+        .map
         .remove(key);
 }
 
 fn clear_published_videos(shared: &Shared) {
-    shared
+    let mut videos = shared
         .ready_videos
         .lock()
-        .expect("preview ready videos poisoned")
-        .clear();
+        .expect("preview ready videos poisoned");
+    videos.map.clear();
+    videos.waiting.clear();
 }
 
 fn publish_video_frames(
@@ -1105,11 +1165,11 @@ fn publish_video_frames(
     if frames.is_empty() {
         return;
     }
-    let mut map = shared
+    let mut videos = shared
         .ready_videos
         .lock()
         .expect("preview ready videos poisoned");
-    map.insert(
+    videos.map.insert(
         key.clone(),
         PublishedVideo {
             source: source.clone(),
@@ -1117,6 +1177,19 @@ fn publish_video_frames(
             frames,
         },
     );
+    let should_wake = if let Some(pos) = videos.waiting.iter().position(|k| k == key) {
+        videos.waiting.swap_remove(pos);
+        true
+    } else {
+        false
+    };
+    drop(videos);
+    if should_wake {
+        let wake = shared.lock().source_waker.clone();
+        if let Some(wake) = wake {
+            wake();
+        }
+    }
 }
 
 fn prefetch_playback(
@@ -1207,35 +1280,42 @@ fn assign_lane<'a>(
 
 type LaneResult = Result<(Request, Frame), String>;
 
+type LaneJob = (DecodeTarget, Request, bool, Option<WarmGuard>);
+
 struct DecodeLane {
     source: Request,
     preparing: Option<u64>,
-    queued: Arc<AtomicUsize>,
-    jobs: Sender<(DecodeTarget, Request)>,
+    urgent: Arc<AtomicUsize>,
+    jobs: Sender<LaneJob>,
     worker: JoinHandle<()>,
     results: Receiver<LaneResult>,
 }
 
 impl DecodeLane {
     fn new(shared: Arc<Shared>, source: &Request) -> Self {
-        let (jobs, receive) = mpsc::channel::<(DecodeTarget, Request)>();
+        let (jobs, receive) = mpsc::channel::<LaneJob>();
         let (send, results) = mpsc::channel();
-        let queued = Arc::new(AtomicUsize::new(0));
-        let waiting = queued.clone();
+        let urgent = Arc::new(AtomicUsize::new(0));
+        let urgent_waiting = urgent.clone();
         let worker = thread::Builder::new()
             .name("preview-media-second".into())
             .spawn(move || {
                 let mut cache = HashMap::new();
-                let idle = || waiting.load(Ordering::Acquire) == 0;
-                while let Ok((mut decode, mut req)) = receive.recv() {
-                    waiting.fetch_sub(1, Ordering::AcqRel);
+                let idle = || urgent_waiting.load(Ordering::Acquire) == 0;
+                while let Ok((mut decode, mut req, preempt, mut _warm_guard)) = receive.recv() {
+                    if preempt {
+                        urgent_waiting.fetch_sub(1, Ordering::AcqRel);
+                    }
                     // Coalesce fire-and-forget advance/speculative notifications to the latest job.
                     while !decode.expect_reply {
                         match receive.try_recv() {
-                            Ok((next_decode, next_req)) => {
-                                waiting.fetch_sub(1, Ordering::AcqRel);
+                            Ok((next_decode, next_req, next_preempt, next_guard)) => {
+                                if next_preempt {
+                                    urgent_waiting.fetch_sub(1, Ordering::AcqRel);
+                                }
                                 decode = next_decode;
                                 req = next_req;
+                                _warm_guard = next_guard;
                             }
                             Err(_) => break,
                         }
@@ -1254,9 +1334,9 @@ impl DecodeLane {
                     });
                     let frame = decode_request(&req, &mut cache, &shared, decode, 1);
                     if decode.speculative {
-                        if matches!(&frame, Ok(Frame::Image(image)) if !image.decode_progress)
-                            && decode.is_current(&shared)
-                        {
+                        let ok = matches!(&frame, Ok(Frame::Image(image)) if !image.decode_progress)
+                            && decode.is_current(&shared);
+                        if ok {
                             shrimply_profiling::increment("Video media / Clip warm-ups completed");
                             let observer = shared.lock().observer.clone();
                             if let Some(observer) = observer {
@@ -1286,23 +1366,27 @@ impl DecodeLane {
         Self {
             source: source.clone(),
             preparing: None,
-            queued,
+            urgent,
             jobs,
             worker,
             results,
         }
     }
 
-    fn send(&mut self, target: DecodeTarget, req: Request) {
+    fn send(&mut self, target: DecodeTarget, req: Request, warm_guard: Option<WarmGuard>) {
+        let preempt = target.expect_reply || !self.source.matches_source(&req);
         self.source = req.clone();
         self.preparing = target.speculative.then_some(target.generation);
-        self.queued.fetch_add(1, Ordering::Release);
+        if preempt {
+            self.urgent.fetch_add(1, Ordering::Release);
+        }
         self.jobs
-            .send((target, req))
+            .send((target, req, preempt, warm_guard))
             .expect("preview decoder stopped");
     }
 
     fn stop(self) {
+        self.urgent.fetch_add(1, Ordering::Release);
         drop(self.jobs);
         self.worker.join().expect("preview decoder stopped");
     }

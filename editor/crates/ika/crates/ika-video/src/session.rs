@@ -1393,7 +1393,11 @@ impl FfmpegSession {
                     }
                 }
                 shrimply_profiling::increment("Video decode / Video packets offered");
-                match self.decoder.submit(Some(&self.scratch_packet)) {
+                let submit_res = {
+                    let _m = shrimply_profiling::measure("Video decode / Submit packet");
+                    self.decoder.submit(Some(&self.scratch_packet))
+                };
+                match submit_res {
                     Ok(()) => {
                         self.pending_packet = false;
                         self.unref_scratch_packet();
@@ -1509,6 +1513,7 @@ impl FfmpegSession {
     // Read at most one packet during prefetch, even on interleaved audio tails.
     fn read_packet(&mut self) -> Result<(), String> {
         self.unref_scratch_packet();
+        let _m = shrimply_profiling::measure("Video decode / Read packet");
         match self.scratch_packet.read(&mut self.input) {
             Ok(()) => {
                 shrimply_profiling::increment("Video decode / Demux packets read");

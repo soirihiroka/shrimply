@@ -57,13 +57,19 @@ const SCRUB_CACHE_FRAME_LIMIT: usize = 8;
 #[cfg(target_os = "android")]
 const PREFETCH_AHEAD_FRAMES: usize = 2;
 #[cfg(not(target_os = "android"))]
-const PREFETCH_AHEAD_FRAMES: usize = 6;
+const PREFETCH_AHEAD_FRAMES: usize = 7;
 #[cfg(target_os = "android")]
 const ENTRY_CACHE_FRAMES: usize = 1;
 #[cfg(not(target_os = "android"))]
 const ENTRY_CACHE_FRAMES: usize = 3;
 #[cfg(target_os = "android")]
 const ANDROID_DECODER_POOL_IMAGES: u32 = SCRUB_CACHE_FRAME_LIMIT as u32 + 6;
+
+enum ImageOutcome {
+    Frame(Time, DecodedImage, bool),
+    None,
+    Superseded,
+}
 
 struct CachedFrame {
     start: Time,
@@ -219,10 +225,15 @@ impl Decoder {
             } else {
                 break;
             };
-            let frame = self.image(next, target.accuracy, latest, generation);
-            self.playback_target = Some(target);
-            if !matches!(frame?, Some((_, _, false))) {
-                break;
+            match self.image_inner(next, target.accuracy, latest, generation)? {
+                ImageOutcome::Frame(_, _, false) => {
+                    self.playback_target = Some(target);
+                }
+                ImageOutcome::Frame(_, _, true) | ImageOutcome::None => {
+                    self.playback_target = Some(target);
+                    break;
+                }
+                ImageOutcome::Superseded => break,
             }
             if let Some(f) = self.history.back_mut().filter(|f| f.start == next) {
                 f.prefetched = true;
@@ -240,10 +251,24 @@ impl Decoder {
         latest: &Arc<AtomicU64>,
         generation: u64,
     ) -> Result<Option<(Time, DecodedImage, bool)>, String> {
+        match self.image_inner(time, accuracy, latest, generation)? {
+            ImageOutcome::Frame(pos, image, progress) => Ok(Some((pos, image, progress))),
+            ImageOutcome::None => Ok(None),
+            ImageOutcome::Superseded => Err("preview request superseded".into()),
+        }
+    }
+
+    fn image_inner(
+        &mut self,
+        time: Time,
+        accuracy: CompositeAccuracy,
+        latest: &Arc<AtomicU64>,
+        generation: u64,
+    ) -> Result<ImageOutcome, String> {
         let control = DecodeControl::new(generation, latest.clone());
         if self.cancellation.superseded() || control.superseded() {
             self.playback_target = None;
-            return Err("preview request superseded".into());
+            return Ok(ImageOutcome::Superseded);
         }
         let previous = self
             .playback_target
@@ -264,13 +289,17 @@ impl Decoder {
             if std::mem::take(&mut cached.prefetched) {
                 shrimply_profiling::increment("Video decode / Prefetched frames used");
             }
-            return Ok(Some((cached.start, cached.image.clone(), false)));
+            return Ok(ImageOutcome::Frame(
+                cached.start,
+                cached.image.clone(),
+                false,
+            ));
         }
         if let Some(entry) = self.entry_frames.iter().find(|f| {
             f.start <= time && time < f.end && (f.content_accurate || !accuracy.content_accurate())
         }) {
             shrimply_profiling::increment("Video decode / Prefetched frames used");
-            return Ok(Some((entry.start, entry.image.clone(), false)));
+            return Ok(ImageOutcome::Frame(entry.start, entry.image.clone(), false));
         }
         let mode = if accuracy.continuous_playback() {
             if accuracy.content_accurate() {
@@ -295,10 +324,10 @@ impl Decoder {
         )? {
             DecodeOutcome::Frame(Some(frame)) => (frame, false),
             DecodeOutcome::Progress(frame) => (frame, true),
-            DecodeOutcome::Frame(None) => return Ok(None),
+            DecodeOutcome::Frame(None) => return Ok(ImageOutcome::None),
             DecodeOutcome::Superseded(_) => {
                 self.playback_target = None;
-                return Err("preview request superseded".into());
+                return Ok(ImageOutcome::Superseded);
             }
         };
         #[cfg(target_os = "android")]
@@ -318,7 +347,7 @@ impl Decoder {
         self.cache_frame(frame.0, &image, !mode.allow_reduced_resolution());
         let position = frame.0;
         self.current = Some((frame, image.clone()));
-        Ok(Some((position, image, progress)))
+        Ok(ImageOutcome::Frame(position, image, progress))
     }
 
     fn cache_frame(&mut self, start: Time, image: &DecodedImage, content_accurate: bool) {
