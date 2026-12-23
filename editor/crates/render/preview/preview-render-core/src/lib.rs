@@ -335,17 +335,21 @@ mod native {
         pub(crate) live_frames: HashMap<uuid::Uuid, HeldLiveFrame>,
     }
 
-    pub fn active_live_recording(
+    fn active_live_recording(
         project: &Project,
         time: Time,
-    ) -> Option<(usize, Option<Arc<LivePreviewFrame>>)> {
-        shrimply_video_recording::live_preview::active_at(time).and_then(|(track_id, frame)| {
-            project
-                .video_tracks
-                .iter()
-                .position(|track| track.id == track_id && track.enabled)
-                .map(|track_index| (track_index, frame))
-        })
+        items: &[items::PreparedItem<'_>],
+    ) -> Option<(usize, Arc<LivePreviewFrame>)> {
+        let (track_id, frame) = shrimply_video_recording::live_preview::active_at(time)?;
+        // A committed take or a concurrent edit takes precedence over the temporary preview.
+        if items.iter().any(|item| item.address.track_id() == track_id) {
+            return None;
+        }
+        let index = project
+            .video_tracks
+            .iter()
+            .position(|track| track.id == track_id && track.enabled)?;
+        Some((index, frame))
     }
 
     pub fn live_preview_item(
@@ -805,7 +809,7 @@ mod native {
             self.live_recording_generation = live_generation;
             let live_recording = self
                 .live_recording_active()
-                .then(|| active_live_recording(project, time))
+                .then(|| active_live_recording(project, time, &items))
                 .flatten();
             let contains_live_input = live_recording.is_some()
                 || items.iter().any(items::PreparedItem::uses_live_input)
@@ -855,8 +859,7 @@ mod native {
                     });
                 }
             }
-            let live_layer = live_recording.and_then(|(track, frame)| frame.map(|f| (track, f)));
-            let layers = self.layers(project, &audio, items, live_layer)?;
+            let layers = self.layers(project, &audio, items, live_recording)?;
             self.web.retain(|id, _| self.web_active.contains(id));
             self.loading = MediaScreen::loading(&self.screens);
             if self.loading_delay.hold(self.loading)

@@ -120,7 +120,10 @@ fn contains_recording_item(recording_items: &HashMap<Uuid, HashSet<Uuid>>, item_
 
 impl State {
     fn is_item_recording(&self, item_id: Uuid) -> bool {
-        contains_recording_item(&self.recording_items, item_id)
+        self.active
+            .as_ref()
+            .is_some_and(|active| active.track_id == item_id)
+            || contains_recording_item(&self.recording_items, item_id)
     }
 
     fn item_preview_enabled(&self, item_id: Uuid) -> bool {
@@ -129,6 +132,9 @@ impl State {
 
     fn clear_hidden_frames(&mut self) {
         if !is_enabled() {
+            if let Some(active) = &self.active {
+                self.items.remove(&active.track_id);
+            }
             let recording = &self.recording_items;
             self.items
                 .retain(|item, _| !contains_recording_item(recording, *item));
@@ -356,24 +362,34 @@ fn store_item_frame(item_id: Uuid, capture: u64, frame: Option<Arc<LivePreviewFr
 }
 
 pub fn begin(track_id: Uuid, start: Time, stop_at: Option<Time>) {
-    ACTIVE.store(true, Ordering::Release);
     update_state(|state| {
+        ACTIVE.store(true, Ordering::Release);
         state.active = Some(ActiveRecording {
             track_id,
             start,
             stop_at,
         });
+        state.clear_hidden_frames();
         true
     });
 }
 
-pub fn clear() {
-    ACTIVE.store(false, Ordering::Release);
-    update_state(|state| state.active.take().is_some());
+pub fn clear(track_id: Uuid) {
+    update_state(|state| {
+        if state
+            .active
+            .take_if(|active| active.track_id == track_id)
+            .is_none()
+        {
+            return false;
+        }
+        ACTIVE.store(false, Ordering::Release);
+        true
+    });
 }
 
-pub fn active_at(position: Time) -> Option<(Uuid, Option<Arc<LivePreviewFrame>>)> {
-    if !ENABLED.load(Ordering::Acquire) || !ACTIVE.load(Ordering::Acquire) {
+pub fn active_at(position: Time) -> Option<(Uuid, Arc<LivePreviewFrame>)> {
+    if !ACTIVE.load(Ordering::Acquire) || !is_enabled() {
         return None;
     }
     let guard = lock_state();
@@ -381,7 +397,7 @@ pub fn active_at(position: Time) -> Option<(Uuid, Option<Arc<LivePreviewFrame>>)
     if position < active.start || active.stop_at.is_some_and(|stop| position >= stop) {
         return None;
     }
-    Some((active.track_id, None))
+    Some((active.track_id, guard.items.get(&active.track_id)?.clone()))
 }
 
 fn build_frame(

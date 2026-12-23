@@ -4,9 +4,8 @@ use crate::project::{
 };
 use crate::recording::ensure_duration;
 use shrimply_video_recording::{
-    FinishedVideoRecording, LiveScreenSession, LiveSessionEvent, LiveVideoConfig,
+    FinishedVideoRecording, LiveScreenSession, LiveSessionEvent, LiveVideoConfig, live_preview,
 };
-
 use std::task::Poll;
 
 enum Phase {
@@ -55,14 +54,16 @@ impl Scene {
             .ok_or("Recording track no longer exists")?;
         let start = position.snapped(project.frame_step());
         let end = space(&project, &track, start)?;
+        // Before insertion the track owns the preview. No temporary clip goes into history.
         let config = LiveVideoConfig::from_features(
-            uuid::Uuid::new_v4(),
+            track.track_id(),
             project.fps,
             &Default::default(),
             true,
         );
         drop(project);
         let session = LiveScreenSession::start(config)?;
+        live_preview::begin(track.track_id(), start, end);
         player_state::set_playing(&self.player, false);
         self.screen_recording = Some(ScreenRecording {
             track,
@@ -202,5 +203,11 @@ impl ScreenRecording {
         )?;
         selection_state::select_item_address(&scene.selection, &scene.project.borrow(), address);
         Ok(())
+    }
+}
+
+impl Drop for ScreenRecording {
+    fn drop(&mut self) {
+        live_preview::clear(self.track.track_id());
     }
 }
