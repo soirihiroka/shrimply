@@ -61,6 +61,8 @@ pub fn playback_extent(plan: &crate::FramePlan, bounds: Option<[u32; 2]>) -> (u3
                 && layer.morph_scene.is_none()
                 && match &layer.source {
                     crate::Source::Image(_)
+                    | crate::Source::LayeredImage(_)
+                    | crate::Source::Background(_)
                     | crate::Source::RasterFrame(_)
                     | crate::Source::Video(_) => true,
                     crate::Source::Generated(frame) => frame.canvas_bounds_supported(),

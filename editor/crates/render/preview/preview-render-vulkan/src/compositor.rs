@@ -394,22 +394,9 @@ fn render_layer(
             )?;
             composite_into(&mut compositor.renderer, &children, size, 0, submissions)?
         }
-        Source::LayeredImage(plan) => crate::layered_image::composite(
-            &mut compositor.renderer,
-            plan,
-            &mut compositor.layered_sources,
-            submissions,
-            |renderer, frame, subs| {
-                let (buf, region, _) = crate::ebi::render_generated(
-                    renderer,
-                    &mut compositor.ebi_gpu,
-                    crate::ebi::Drawing::Frame(frame),
-                    CanvasExtent::Full,
-                    subs,
-                )?;
-                Ok((buf, region.size[0] as usize * size_of::<u32>()))
-            },
-        )?,
+        Source::LayeredImage(plan) => {
+            crate::layered_image::composite(compositor, plan, submissions)?
+        }
         Source::Gaussian(plan) => {
             compositor
                 .renderer

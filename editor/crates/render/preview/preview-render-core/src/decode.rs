@@ -57,8 +57,10 @@ struct CachedFrame {
     image: DecodedImage,
     bytes: u64,
     content_accurate: bool,
+    prefetched: bool,
 }
 
+#[derive(Clone, Copy)]
 struct PlaybackTarget {
     time: Time,
     generation: u64,
@@ -122,14 +124,65 @@ impl Decoder {
         self.playback_target = None;
     }
 
-    pub(super) fn prefetch(&mut self, generation: u64) -> Result<(), String> {
-        if self
-            .playback_target
-            .as_ref()
-            .is_some_and(|p| p.generation == generation && p.advancing)
-            && !self.cancellation.superseded()
-        {
-            self.session.prefetch_raw_packet()?;
+    // Use the decoder's verified PTS intervals, including variable-rate video.
+    // Keep the displayed frame in the existing bounded history. Speculation must
+    // never evict it and force a backwards seek on the next clock tick.
+    pub(super) fn prefetch(
+        &mut self,
+        latest: &Arc<AtomicU64>,
+        generation: u64,
+        at_cut: bool,
+        realtime: bool,
+        idle: impl Fn() -> bool,
+    ) -> Result<(), String> {
+        let Some(target) = self.playback_target.filter(|p| p.generation == generation) else {
+            return Ok(());
+        };
+        if (!at_cut && !target.advancing) || self.cancellation.superseded() || !idle() {
+            return Ok(());
+        }
+        self.session.prefetch_raw_packet()?;
+        if !realtime {
+            return Ok(());
+        }
+        // Reserve at least half of the surface history for recent pictures.
+        for _ in 0..SCRUB_CACHE_FRAME_LIMIT / 2 {
+            let Some(next) = self.session.next_frame_time() else {
+                break;
+            };
+            let Some(current) = self
+                .history
+                .iter()
+                .rposition(|f| f.start <= target.time && target.time < f.end)
+            else {
+                break;
+            };
+            let protected = self.history.range(current..);
+            if protected.len() > SCRUB_CACHE_FRAME_LIMIT / 2
+                || self.history.back().is_none_or(|f| {
+                    f.end != next
+                        || f.bytes + protected.map(|f| f.bytes).sum::<u64>()
+                            > SCRUB_CACHE_BYTES_PER_DECODER
+                })
+                || !idle()
+            {
+                break;
+            }
+            let frame = self.image(
+                next,
+                CompositeAccuracy::CONTINUOUS_TIME_ACCURATE,
+                latest,
+                generation,
+            );
+            self.playback_target = Some(target);
+            if !matches!(frame?, Some((_, _, false))) {
+                break;
+            }
+            let Some(f) = self.history.back_mut().filter(|f| f.start == next) else {
+                break;
+            };
+            f.prefetched = true;
+            shrimply_profiling::increment("Video decode / Frames decoded ahead");
         }
         Ok(())
     }
@@ -158,9 +211,12 @@ impl Decoder {
                 advancing,
             });
         }
-        if let Some(cached) = self.history.iter().find(|f| {
+        if let Some(cached) = self.history.iter_mut().find(|f| {
             f.start <= time && time < f.end && (f.content_accurate || !accuracy.content_accurate())
         }) {
+            if std::mem::take(&mut cached.prefetched) {
+                shrimply_profiling::increment("Video decode / Prefetched frames used");
+            }
             return Ok(Some((cached.start, cached.image.clone(), false)));
         }
         let mode = if accuracy.continuous_playback() {
@@ -240,6 +296,7 @@ impl Decoder {
             image: image.clone(),
             bytes,
             content_accurate,
+            prefetched: false,
         });
         self.history_bytes += bytes;
     }

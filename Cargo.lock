@@ -9227,6 +9227,7 @@ dependencies = [
  "shrimply-profiling",
  "shrimply-project-document",
  "shrimply-render-core",
+ "shrimply-resource-pipeline",
  "shrimply-visual-core",
  "shrimply-visual-frame",
  "uuid",

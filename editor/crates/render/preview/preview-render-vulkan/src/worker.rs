@@ -115,8 +115,8 @@ impl GpuCompositor for Compositor {
     fn take_manim_updates(&mut self) -> Vec<shrimply_manim_state::Update> {
         Compositor::take_manim_updates(self)
     }
-    fn warm_image(&mut self, image: &ika::image::Raster) -> Result<bool, String> {
-        self.sources.warm_image(&self.renderer, image)
+    fn warm_next(&mut self, project: &Project) -> Result<Option<u128>, String> {
+        crate::layered_image::warm_next(self, project)
     }
     fn poll_deferred(&mut self) -> Result<(), String> {
         self.renderer.retire_native_transfers()

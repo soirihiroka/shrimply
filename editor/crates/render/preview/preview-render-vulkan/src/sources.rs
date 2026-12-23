@@ -120,7 +120,7 @@ impl<K: Eq + Hash + Clone, V> LruCache<K, V> {
         }
     }
 
-    fn can_fit(&self, bytes: usize) -> bool {
+    pub(crate) fn can_fit(&self, bytes: usize) -> bool {
         self.max_entries > 0 && bytes <= self.max_bytes
     }
 
@@ -155,7 +155,7 @@ impl<K: Eq + Hash + Clone, V> LruCache<K, V> {
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 struct SampledImage {
-    raster: u64,
+    buffer_id: u64,
     inverse: [u32; 9],
     target: [u32; 2],
     sample_method: VideoSampleMethod,
@@ -334,7 +334,24 @@ impl Sources {
         if let Some(cached) = self.backgrounds.get(&key) {
             return Ok(cached.clone());
         }
-        let (buffer, sub) = renderer.background(uniforms)?;
+        // Solid colors are encoded as a constant gradient. Reuse the already
+        // compiled canvas clear instead of compiling every procedural generator.
+        let (buffer, sub) = if uniforms.common.kind
+            == shrimply_render_core::background_shader::BackgroundKind::ColorGradient
+            && uniforms.gradient.mode == 0
+        {
+            let color = shrimply_render_core::Color::from_srgba(uniforms.gradient.color_a);
+            renderer
+                .composite_buffers(
+                    &[],
+                    uniforms.common.width,
+                    uniforms.common.height,
+                    color.to_rgba_u32(),
+                )?
+                .into_parts()
+        } else {
+            renderer.background(uniforms)?
+        };
         submissions.push(sub);
         let bytes = buffer.len();
         self.backgrounds.insert(key, buffer.clone(), bytes);
@@ -383,21 +400,21 @@ impl Sources {
         (p, buffer): &RasterLayer,
         target: [u32; 2],
     ) -> Option<SampledImage> {
-        let Source::Image(image) = &layer.source else {
-            return None;
-        };
-        // A sampling or transform modifier may leave the upload untouched.
-        // Never reuse results from a pass that replaced the pixels.
-        let raster = image.identity();
-        if p.kind != LayerKind::Rgba
-            || !normal_texel_layer(p)
-            || [p.source_width, p.source_height] != image.size()
-            || (layer.has_effects() && self.images.get(&raster)?.id() != buffer.id())
-        {
+        if p.kind != LayerKind::Rgba || !normal_texel_layer(p) {
             return None;
         }
+        match &layer.source {
+            Source::Image(image)
+                if [p.source_width, p.source_height] == image.size()
+                    && (!layer.has_effects()
+                        || self.images.get(&image.identity())?.id() == buffer.id()) => {}
+            Source::LayeredImage(_) | Source::Background(_) if !layer.has_effects() => {}
+            _ => return None,
+        }
+        // A flattened document gets a new immutable buffer for every distinct
+        // evaluated layer stack, including changed visibility or animation cels.
         Some(SampledImage {
-            raster,
+            buffer_id: buffer.id(),
             inverse: p.inverse.to_cols_array().map(f32::to_bits),
             target,
             sample_method: p.sample_method,

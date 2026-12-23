@@ -150,17 +150,18 @@ fn replay<F>(
                 Ok(Event::Render(
                     VideoEvent::Frame {
                         position: shown,
-                        playback: Some((_, requested_at)),
+                        playback: Some(timing),
                         ..
                     }
                     | VideoEvent::Clear {
                         position: shown,
-                        playback: Some((_, requested_at)),
+                        playback: Some(timing),
                         ..
                     },
                 )) => {
-                    delivered |=
-                        requested_at >= started && shown == position && Instant::now() <= deadline;
+                    delivered |= timing.requested >= started
+                        && shown == position
+                        && Instant::now() <= deadline;
                 }
                 Ok(Event::Render(
                     VideoEvent::Error(error) | VideoEvent::RenderError { error, .. },
@@ -204,6 +205,7 @@ pub fn run<F: Send + 'static>(
     project: Project,
     count: u64,
     replay_count: u32,
+    preview_extent: Option<[u32; 2]>,
     spawn: impl FnOnce(
         Project,
         PlaybackRenderObserver,
@@ -248,6 +250,9 @@ pub fn run<F: Send + 'static>(
     let mut result = (|| {
         let mut report = String::new();
         let mut passes = Vec::new();
+        if let Some(extent) = preview_extent {
+            commands.send(VideoCommand::SetPreviewExtent(Some(extent)))?;
+        }
         // Measure first contact with each source before throughput passes warm it.
         let first_play = (replay_count > 0)
             .then(|| replay(&commands, &events, count, fps, &clips))

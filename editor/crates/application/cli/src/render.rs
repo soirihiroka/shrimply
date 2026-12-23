@@ -40,13 +40,14 @@ fn configure_vulkan(
     config: Configuration,
     prefs: &preferences::PreferencesSnapshot,
 ) -> vulkan::ExportSettings {
-    vulkan::configure(
-        config,
-        RenderResourceConfig {
-            maximum_temporal_decoders: prefs.temporal_decoder_pool_size as usize,
-            gpu_host_memory_gib: prefs.gpu_host_memory_gib,
-        },
-    )
+    vulkan::configure(config, render_resources(prefs))
+}
+
+fn render_resources(prefs: &preferences::PreferencesSnapshot) -> RenderResourceConfig {
+    RenderResourceConfig {
+        maximum_temporal_decoders: prefs.temporal_decoder_pool_size as usize,
+        gpu_host_memory_gib: prefs.gpu_host_memory_gib,
+    }
 }
 
 pub fn export_ebi(job: ebi_cli::VideoExport<'_>) -> Result<String, String> {
@@ -311,20 +312,30 @@ pub fn benchmark(
     let project = shrimply_editing_runtime::attached::load_saved_snapshot(path)?;
     check_revision(&project, if_revision)?;
     let frames = benchmark::frame_count(&project, request.frames)?;
+    if request.preview_extent.is_some_and(|size| size.contains(&0)) {
+        return Err("Preview dimensions must be positive".into());
+    }
     if dry_run {
         return Ok(
-            json!({"success":true,"command":"shrimply player benchmark","project":path,"dry_run":true,"planned":{"frames":frames, "replays":request.replays}}),
+            json!({"success":true,"command":"shrimply player benchmark","project":path,"dry_run":true,"planned":{"frames":frames, "replays":request.replays,"preview_extent":request.preview_extent}}),
         );
     }
     shrimply_process_reporting::diagnostics::init();
-    let report = benchmark::run(project, frames, request.replays, |project, observer| {
-        shrimply_preview_render_vulkan::worker::spawn_worker(
-            project,
-            Default::default(),
-            Some(observer),
-            None,
-        )
-    })?;
+    let prefs = preferences::snapshot(&preferences::open_with_defaults());
+    let report = benchmark::run(
+        project,
+        frames,
+        request.replays,
+        request.preview_extent,
+        |project, observer| {
+            shrimply_preview_render_vulkan::worker::spawn_worker(
+                project,
+                render_resources(&prefs),
+                Some(observer),
+                None,
+            )
+        },
+    )?;
     Ok(
         json!({"success":true,"command":"shrimply player benchmark","project":path,"result":{"passes":report.passes, "first_play":report.first_play, "replays":report.replays}}),
     )

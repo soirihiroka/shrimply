@@ -317,6 +317,8 @@ def_structs! { [derive(Clone, Debug, Serialize, Deserialize, JsonSchema), serde(
         frames: Option<u64>,
         /// Measure initial playback and this many repeats at the project frame rate before throughput passes.
         #[serde(default)] replays: u32,
+        /// Physical preview bounds [width, height] for paced playback. Omit for full canvas.
+        preview_extent: Option<[u32; 2]>,
     }
     #[derive(Default)]
     QueryClipsRequest {

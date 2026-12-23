@@ -603,6 +603,43 @@ mod native {
                 .collect()
         }
 
+        pub fn still_upcoming(&self, id: u128) -> bool {
+            self.media.upcoming(id)
+        }
+
+        pub fn next_upload(
+            &mut self,
+            project: &Project,
+            raster_only: bool,
+        ) -> Option<(u128, Source)> {
+            let (address, frame) = self.media.next_upload(raster_only)?;
+            let source = match frame {
+                media::Frame::Image(media::ImageFrame {
+                    image: DecodedImage::Raster(image),
+                    ..
+                }) => Source::Image(image),
+                media::Frame::LayeredImage(frame) => {
+                    let item = project.video_item(&address)?;
+                    let VideoItemContent::LayeredImage(layered) = &item.content else {
+                        return None;
+                    };
+                    if !item.is_static_visual_media() {
+                        return None;
+                    }
+                    let evaluation = VisualEvaluation::for_item(project, item, item.start);
+                    frame.prepare(
+                        item,
+                        layered,
+                        item.start,
+                        &evaluation,
+                        &mut self.expressions,
+                    )?
+                }
+                _ => return None,
+            };
+            Some((address.item_id().as_u128(), source))
+        }
+
         fn generated_needs_update(&self) -> bool {
             self.web
                 .values()

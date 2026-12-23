@@ -46,8 +46,8 @@ mod desktop {
     use crate::{
         CompositeAccuracy, ProjectInvalidation,
         worker::{
-            EventReceiver, PlaybackRenderObserver, RenderResourceConfig, VideoCommand,
-            VideoCommandSender, VideoEvent,
+            EventReceiver, PlaybackRenderObserver, PlaybackTiming, RenderResourceConfig,
+            VideoCommand, VideoCommandSender, VideoEvent,
         },
     };
     use shrimply_components_nori::MediaStatus;
@@ -97,7 +97,7 @@ mod desktop {
         project: Rc<RefCell<Project>>,
         player_state: SharedPlayerState,
         displayed_position: Cell<Option<Time>>,
-        pending_presentation: Cell<Option<(u64, Time, Instant)>>,
+        pending_presentation: Cell<Option<(PlaybackTiming, Time)>>,
         media_status: MediaStatus<ItemAddress>,
         toolbar: RefCell<toolbar::Toolbar>,
         expected_revision: Cell<u64>,
@@ -355,13 +355,17 @@ mod desktop {
         }
 
         pub fn frame_presented(&self) {
-            if let Some((request_id, position, started)) = self.inner.pending_presentation.take()
+            if let Some((timing, position)) = self.inner.pending_presentation.take()
                 && let Some(observer) = &self.inner.video_tx.playback_observer
             {
+                shrimply_profiling::record(
+                    "Preview / Worker ready to presentation",
+                    timing.ready.elapsed(),
+                );
                 observer(playback_performance::RenderEvent::Completed {
-                    request_id,
+                    request_id: timing.request_id,
                     position,
-                    elapsed: started.elapsed(),
+                    elapsed: timing.requested.elapsed(),
                 });
             }
         }
@@ -459,7 +463,7 @@ mod desktop {
                             // A newer picture can replace this one before the next redraw.
                             self.inner
                                 .pending_presentation
-                                .set(playback.map(|(id, started)| (id, *position, started)));
+                                .set(playback.map(|timing| (timing, *position)));
                         }
                         ok
                     }

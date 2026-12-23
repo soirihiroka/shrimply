@@ -226,6 +226,13 @@ impl VideoCommandSender {
     }
 }
 
+#[derive(Clone, Copy)]
+pub struct PlaybackTiming {
+    pub request_id: u64,
+    pub requested: Instant,
+    pub ready: Instant,
+}
+
 pub enum VideoEvent<F> {
     Frame {
         frame: F,
@@ -237,7 +244,7 @@ pub enum VideoEvent<F> {
         settled: bool,
         loading: bool,
         render_elapsed: Duration,
-        playback: Option<(u64, Instant)>,
+        playback: Option<PlaybackTiming>,
         render_generation: u64,
     },
     Clear {
@@ -247,7 +254,7 @@ pub enum VideoEvent<F> {
         revision: u64,
         excluded_item_id: Option<Uuid>,
         render_elapsed: Duration,
-        playback: Option<(u64, Instant)>,
+        playback: Option<PlaybackTiming>,
         render_generation: u64,
     },
     Manim(shrimply_manim_state::Update),
@@ -344,7 +351,7 @@ pub trait GpuCompositor {
         self.scene().needs_update()
     }
     fn take_manim_updates(&mut self) -> Vec<shrimply_manim_state::Update>;
-    fn warm_image(&mut self, image: &crate::Raster) -> Result<bool, String>;
+    fn warm_next(&mut self, project: &Project) -> Result<Option<u128>, String>;
     fn poll_deferred(&mut self) -> Result<(), String> {
         Ok(())
     }
@@ -395,7 +402,7 @@ struct GpuRequest {
 struct PendingSubmission<P> {
     output: PreviewSubmission<P>,
     request: GpuRequest,
-    playback: Option<(u64, Instant)>,
+    current_samples: bool,
     revision: u64,
     size: CanvasSize,
     exclusion: Option<Uuid>,
@@ -568,6 +575,18 @@ pub fn run_gpu_worker<C, F>(
                 continue;
             }
             let render_elapsed = sub.render_started.elapsed();
+            let playback = sub.current_samples.then(|| {
+                shrimply_profiling::record(
+                    "Preview / Wait for worker and sources",
+                    sub.render_started
+                        .saturating_duration_since(current.started),
+                );
+                PlaybackTiming {
+                    request_id: current.id,
+                    requested: current.started,
+                    ready: Instant::now(),
+                }
+            });
             let (event, loading) = match sub.output {
                 PreviewSubmission::Frame(frame) => {
                     shrimply_profiling::increment("GPU compositor / GPU frames completed");
@@ -588,7 +607,7 @@ pub fn run_gpu_worker<C, F>(
                             settled,
                             loading,
                             render_elapsed,
-                            playback: sub.playback.filter(|_| settled),
+                            playback: playback.filter(|_| settled),
                             render_generation: current.generation,
                         },
                         loading,
@@ -602,7 +621,7 @@ pub fn run_gpu_worker<C, F>(
                         revision: sub.revision,
                         excluded_item_id: exclusion,
                         render_elapsed,
-                        playback: sub.playback,
+                        playback,
                         render_generation: current.generation,
                     },
                     false,
@@ -624,16 +643,14 @@ pub fn run_gpu_worker<C, F>(
             }
         }
         let Some(current) = request else {
-            if pending.is_empty()
-                && let Some((item_id, image)) = compositor.scene().media.next_upload()
-            {
-                match compositor.warm_image(&image) {
-                    Ok(false) => {}
-                    Ok(true) => {
+            if pending.is_empty() {
+                match compositor.warm_next(&project) {
+                    Ok(Some(item_id)) => {
                         if let Some(observer) = &channels.playback_observer {
                             observer(PlaybackRenderEvent::MediaPrepared { item_id });
                         }
                     }
+                    Ok(None) => {}
                     Err(error) => tracing::debug!(%error, "Could not pre-upload preview image"),
                 }
             }
@@ -698,7 +715,7 @@ pub fn run_gpu_worker<C, F>(
                 pending.push_back(PendingSubmission {
                     output,
                     request: current,
-                    playback: current_samples.then_some((current.id, current.started)),
+                    current_samples,
                     revision,
                     size: project.canvas_size,
                     exclusion,
@@ -762,8 +779,8 @@ mod cancellation_tests {
 
     impl GpuCompositor for TestCompositor {
         type Pending = TestFrame;
-        fn warm_image(&mut self, _: &crate::Raster) -> Result<bool, String> {
-            unreachable!("test scene has no images")
+        fn warm_next(&mut self, _: &Project) -> Result<Option<u128>, String> {
+            Ok(None)
         }
         fn scene(&mut self) -> &mut crate::Scene {
             &mut self.scene

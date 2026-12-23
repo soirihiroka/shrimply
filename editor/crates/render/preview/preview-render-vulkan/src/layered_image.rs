@@ -1,10 +1,13 @@
 use crate::effects::composite_into;
-use crate::gpu::{Buffer, Renderer, Submission};
+use crate::gpu::{Buffer, Submission};
 use crate::sources::LruCache;
-use shrimply_project_document::project::CanvasSize;
+use crate::{Compositor, ebi};
+use shrimply_preview_render_core::Source;
+use shrimply_project_document::project::{CanvasSize, Project};
 use shrimply_render_core::{LayerKind, Region, place_canvas_region};
+use shrimply_resource_pipeline::process::ProcessTask;
 use shrimply_visual_core::{
-    generated::GeneratedFrame,
+    generated::CanvasExtent,
     layered_image::{self, Cel, DecodedLayer, LayerLayout, Prepared},
 };
 use std::{
@@ -51,10 +54,39 @@ struct LayerKey {
     cel: Cel,
 }
 
+struct Warm {
+    id: u128,
+    plan: Box<Prepared>,
+    next: usize,
+    decoding: Option<ProcessTask<DecodedLayer>>,
+}
+
+impl FlatKey {
+    fn new(plan: &Prepared) -> Self {
+        Self {
+            source_key: plan.source_key.clone(),
+            width: plan.document.width.max(1),
+            height: plan.document.height.max(1),
+            plan_hash: hash_plan(plan),
+        }
+    }
+}
+
+impl LayerKey {
+    fn new(plan: &Prepared, layer: &layered_image::Layer) -> Self {
+        Self {
+            source_key: plan.source_key.clone(),
+            layer: layer.source,
+            cel: layer.cel,
+        }
+    }
+}
+
 pub(crate) struct SourceCache {
     layers: LruCache<LayerKey, (Buffer, LayerLayout)>,
     flattened: LruCache<FlatKey, Buffer>,
     budget_gen: u64,
+    warm: Option<Warm>,
 }
 
 impl Default for SourceCache {
@@ -63,6 +95,7 @@ impl Default for SourceCache {
         Self {
             layers: LruCache::new(b.layered_doc_bytes, LAYER_CACHE_ENTRIES),
             flattened: LruCache::new(b.layered_flat_bytes, FLAT_CACHE_ENTRIES),
+            warm: None,
             budget_gen: ika_video_render::device::gpu_cache_budget_generation(),
         }
     }
@@ -70,6 +103,7 @@ impl Default for SourceCache {
 
 impl SourceCache {
     pub(crate) fn clear(&mut self) {
+        self.warm = None;
         self.layers.clear();
         self.flattened.clear();
     }
@@ -87,59 +121,169 @@ impl SourceCache {
     }
 }
 
-pub(crate) fn composite(
-    renderer: &mut Renderer,
+fn upload(
+    compositor: &mut Compositor,
+    key: LayerKey,
     plan: &Prepared,
-    sources: &mut SourceCache,
+    decoded: DecodedLayer,
     submissions: &mut Vec<Submission>,
-    mut render_svg: impl FnMut(
-        &mut Renderer,
-        &GeneratedFrame,
-        &mut Vec<Submission>,
-    ) -> Result<(Buffer, usize), String>,
-) -> Result<Buffer, String> {
-    let width = plan.document.width.max(1);
-    let height = plan.document.height.max(1);
-    let flat_key = FlatKey {
-        source_key: plan.source_key.clone(),
-        width,
-        height,
-        plan_hash: hash_plan(plan),
+) -> Result<(Buffer, LayerLayout), String> {
+    let uploaded = match decoded {
+        DecodedLayer::Pixels(pixels) => (compositor.renderer.upload(&pixels.bytes)?, pixels.layout),
+        DecodedLayer::Svg(svg) => {
+            let size = CanvasSize {
+                width: plan.document.width.max(1),
+                height: plan.document.height.max(1),
+            };
+            let frame = layered_image::svg_layer(svg, size);
+            let (buffer, region, _) = ebi::render_generated(
+                &mut compositor.renderer,
+                &mut compositor.ebi_gpu,
+                ebi::Drawing::Frame(&frame),
+                CanvasExtent::Full,
+                submissions,
+            )?;
+            (
+                buffer,
+                LayerLayout::Rgba {
+                    region: Region::full([size.width, size.height]),
+                    pitch: region.size[0] * size_of::<u32>() as u32,
+                },
+            )
+        }
     };
-    sources.sync_budget();
-    if let Some(cached) = sources.flattened.get(&flat_key) {
+    compositor
+        .layered_sources
+        .layers
+        .insert(key, uploaded.clone(), uploaded.0.len());
+    Ok(uploaded)
+}
+
+// One CPU decode in flight and at most one layer upload per idle turn.
+// Drop stale work on seek and let ready raster uploads pass a long document.
+pub(super) fn warm_next(
+    compositor: &mut Compositor,
+    project: &Project,
+) -> Result<Option<u128>, String> {
+    compositor.layered_sources.sync_budget();
+    let pending = &mut compositor.layered_sources.warm;
+    if pending
+        .as_ref()
+        .is_some_and(|w| !compositor.scene.still_upcoming(w.id))
+    {
+        *pending = None;
+    }
+    if let Some((id, source)) = compositor.scene.next_upload(project, pending.is_some()) {
+        match source {
+            Source::Image(image) => {
+                return Ok(compositor
+                    .sources
+                    .warm_image(&compositor.renderer, &image)?
+                    .then_some(id));
+            }
+            Source::LayeredImage(plan) => {
+                let flat = FlatKey::new(&plan);
+                if compositor.layered_sources.flattened.get(&flat).is_some() {
+                    return Ok(Some(id));
+                }
+                let (_, _, bytes) =
+                    crate::effects::rgba_counts((flat.width, flat.height), "Layered image")?;
+                if !compositor.layered_sources.flattened.can_fit(bytes)
+                    || plan.layers.len() > LAYER_CACHE_ENTRIES
+                {
+                    return Ok(None);
+                }
+                *pending = Some(Warm {
+                    id,
+                    plan,
+                    next: 0,
+                    decoding: None,
+                });
+            }
+            _ => unreachable!("only still images queued for upload"),
+        }
+    }
+    let Some(mut warm) = pending.take() else {
+        return Ok(None);
+    };
+    let plan = &warm.plan;
+    let mut uploaded = false;
+    while let Some(layer) = plan.layers.get(warm.next) {
+        let key = LayerKey::new(plan, layer);
+        if !compositor.layered_sources.layers.contains_key(&key) {
+            let task = warm.decoding.get_or_insert_with(|| {
+                let document = plan.document.clone();
+                let (index, cel) = (layer.source, layer.cel);
+                shrimply_dependency_queue::enqueue_cpu("Prepare image layer", move |_| {
+                    let _decode =
+                        shrimply_profiling::measure("Video media / Predecode image layer");
+                    document.layers[index].decode(cel)
+                })
+            });
+            let Some(decoded) = (!uploaded).then(|| task.try_take()).flatten() else {
+                compositor.layered_sources.warm = Some(warm);
+                return Ok(None);
+            };
+            let decoded = decoded?;
+            if let DecodedLayer::Pixels(pixels) = &decoded
+                && !compositor
+                    .layered_sources
+                    .layers
+                    .can_fit(pixels.bytes.len())
+            {
+                return Ok(None);
+            }
+            upload(compositor, key, plan, decoded, &mut Vec::new())?;
+            compositor.renderer.queue().submit([]);
+            uploaded = true;
+        }
+        warm.decoding = None;
+        warm.next += 1;
+    }
+    // Eviction during preparation must never turn into an idle synchronous decode.
+    if !plan.layers.iter().all(|l| {
+        compositor
+            .layered_sources
+            .layers
+            .contains_key(&LayerKey::new(plan, l))
+    }) {
+        return Ok(None);
+    }
+    composite(compositor, plan, &mut Vec::new())?;
+    shrimply_profiling::increment("Preview / Layered images prepared");
+    Ok(Some(warm.id))
+}
+
+pub(crate) fn composite(
+    compositor: &mut Compositor,
+    plan: &Prepared,
+    submissions: &mut Vec<Submission>,
+) -> Result<Buffer, String> {
+    let flat_key = FlatKey::new(plan);
+    compositor.layered_sources.sync_budget();
+    if let Some(cached) = compositor.layered_sources.flattened.get(&flat_key) {
+        shrimply_profiling::increment("Preview / Flattened images reused");
         return Ok(cached.clone());
     }
 
     let mut layers = Vec::with_capacity(plan.layers.len());
     for layer in &plan.layers {
-        let key = LayerKey {
-            source_key: plan.source_key.clone(),
-            layer: layer.source,
-            cel: layer.cel,
-        };
-        let (source, layout) = if let Some(cached) = sources.layers.get(&key) {
+        let key = LayerKey::new(plan, layer);
+        let (source, layout) = if let Some(cached) = compositor.layered_sources.layers.get(&key) {
             cached.clone()
         } else {
-            let image = &plan.document.layers[layer.source];
-            let uploaded = match image.decode(layer.cel)? {
-                DecodedLayer::Pixels(pixels) => (renderer.upload(&pixels.bytes)?, pixels.layout),
-                DecodedLayer::Svg(svg) => {
-                    let frame = layered_image::svg_layer(svg, CanvasSize { width, height });
-                    let (buffer, pitch) = render_svg(renderer, &frame, submissions)?;
-                    (
-                        buffer,
-                        LayerLayout::Rgba {
-                            region: Region::full([width, height]),
-                            pitch: pitch as u32,
-                        },
-                    )
+            let _decode =
+                shrimply_profiling::measure("Vulkan rendering / Decode and upload image layer");
+            let ready = compositor.layered_sources.warm.as_ref().and_then(|warm| {
+                let pending = warm.plan.layers.get(warm.next)?;
+                if LayerKey::new(&warm.plan, pending) != key {
+                    return None;
                 }
-            };
-            sources
-                .layers
-                .insert(key, uploaded.clone(), uploaded.0.len());
-            uploaded
+                warm.decoding.as_ref()?.try_take()
+            });
+            let decoded =
+                ready.unwrap_or_else(|| plan.document.layers[layer.source].decode(layer.cel))?;
+            upload(compositor, key, plan, decoded, submissions)?
         };
         let mut p = layer.params;
         match layout {
@@ -151,8 +295,17 @@ pub(crate) fn composite(
         }
         layers.push((p, source));
     }
-    let output = composite_into(renderer, &layers, (width, height), 0, submissions)?;
+    let output = composite_into(
+        &mut compositor.renderer,
+        &layers,
+        (flat_key.width, flat_key.height),
+        0,
+        submissions,
+    )?;
     let bytes = output.len();
-    sources.flattened.insert(flat_key, output.clone(), bytes);
+    compositor
+        .layered_sources
+        .flattened
+        .insert(flat_key, output.clone(), bytes);
     Ok(output)
 }

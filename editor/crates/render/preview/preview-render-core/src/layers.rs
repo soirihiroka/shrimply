@@ -56,6 +56,40 @@ struct ResolvedSource {
     raster_transform_extra: Option<Mat3>,
 }
 
+impl media::LayeredImageFrame {
+    pub(super) fn prepare(
+        &self,
+        item: &VideoItem,
+        layered: &shrimply_project_document::project::LayeredImageItem,
+        content_time: Time,
+        evaluation: &VisualEvaluation,
+        expressions: &mut TransformExpressionCache,
+    ) -> Option<Source> {
+        let index = match self.document.animation {
+            Some(animation) if !item.is_static_visual_media() => {
+                let time = shrimply_project_document::project::video_source_time_with_duration(
+                    item,
+                    content_time,
+                    animation.duration(),
+                )?;
+                animation.frame_at(time)
+            }
+            Some(animation) => animation.current,
+            None => 0,
+        };
+        Some(Source::LayeredImage(Box::new(
+            shrimply_visual_core::layered_image::prepare(
+                self.document.clone(),
+                self.source_key.clone(),
+                layered,
+                index,
+                evaluation,
+                expressions,
+            ),
+        )))
+    }
+}
+
 impl Scene {
     #[allow(clippy::too_many_arguments)]
     fn resolve_source(
@@ -300,31 +334,16 @@ impl Scene {
                     return Err("Layered image document was not prepared".into());
                 };
                 let (width, height) = (frame.document.width.max(1), frame.document.height.max(1));
-                let index = match frame.document.animation {
-                    Some(animation) if !item.is_static_visual_media() => {
-                        let Some(time) =
-                            shrimply_project_document::project::video_source_time_with_duration(
-                                item,
-                                content_time,
-                                animation.duration(),
-                            )
-                        else {
-                            return Ok(None);
-                        };
-                        animation.frame_at(time)
-                    }
-                    Some(animation) => animation.current,
-                    None => 0,
-                };
-                let plan = shrimply_visual_core::layered_image::prepare(
-                    frame.document.clone(),
-                    frame.source_key.clone(),
+                let Some(source) = frame.prepare(
+                    item,
                     layered,
-                    index,
+                    content_time,
                     evaluation,
                     &mut self.expressions,
-                );
-                out(Source::LayeredImage(Box::new(plan)), width, height)
+                ) else {
+                    return Ok(None);
+                };
+                out(source, width, height)
             }
             VideoItemContent::Gaussian(_) => {
                 if self
