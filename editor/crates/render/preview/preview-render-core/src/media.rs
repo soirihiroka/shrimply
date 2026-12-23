@@ -76,6 +76,11 @@ fn decode_equivalent(a: CompositeAccuracy, b: CompositeAccuracy) -> bool {
             && !b.continuous_playback())
 }
 
+fn satisfies_accuracy(have: CompositeAccuracy, want: CompositeAccuracy, source: &Source) -> bool {
+    decode_equivalent(have, want)
+        || (!source.is_raw_video() && have.time_accurate() && want.time_accurate())
+}
+
 impl Request {
     // Distinct upstream stacks can consume the same decoded frame.
     pub fn shared_content_lane(&self, requests: &[Self]) -> Option<usize> {
@@ -103,6 +108,14 @@ impl Request {
     }
     fn matches_decode(&self, other: &Self) -> bool {
         self.matches_source(other) && self.matches_sample(other)
+    }
+    fn satisfies_sample(&self, req: &Self) -> bool {
+        self.source.is_still()
+            || (self.time == req.time
+                && satisfies_accuracy(self.accuracy, req.accuracy, &req.source))
+    }
+    fn satisfies_decode(&self, req: &Self) -> bool {
+        self.matches_source(req) && self.satisfies_sample(req)
     }
 
     pub fn new(
@@ -599,18 +612,15 @@ impl Media {
             .requested
             .iter()
             .all(|r| r.accuracy.continuous_playback());
-        let accepts_stale_scrub = |accuracy: CompositeAccuracy| {
-            !accuracy.continuous_playback()
-                && (!accuracy.time_accurate()
-                    || (accuracy.local_scrub() && !accuracy.content_accurate()))
-        };
         let interactive_scrub = !requests.is_empty()
             && !self.requested.is_empty()
-            && requests.iter().all(|r| accepts_stale_scrub(r.accuracy))
+            && requests
+                .iter()
+                .all(|r| crate::is_interactive_scrub(r.accuracy))
             && self
                 .requested
                 .iter()
-                .all(|r| accepts_stale_scrub(r.accuracy));
+                .all(|r| crate::is_interactive_scrub(r.accuracy));
         let previous_revision = self.revision;
         let epoch = self.shared.epoch.load(Ordering::Relaxed);
         let mut slots = self.shared.lock();
@@ -635,10 +645,10 @@ impl Media {
                         let dominated = self.frames.get(&id).is_some_and(|(cur_req, cur_frame)| {
                             !matches!(cur_frame, Frame::Loading(_))
                                 && !cur_frame.is_decode_progress()
-                                && (cur_req.matches_decode(&done_req)
+                                && (cur_req.satisfies_decode(&done_req)
                                     || requests
                                         .iter()
-                                        .any(|r| r.id == id && cur_req.matches_decode(r)))
+                                        .any(|r| r.id == id && cur_req.satisfies_decode(r)))
                         });
                         if !dominated {
                             self.frames.insert(id, (done_req, frame));
@@ -682,7 +692,7 @@ impl Media {
             frames.get(&req.id).is_some_and(|(done, frame)| {
                 !matches!(frame, Frame::Loading(_))
                     && !frame.is_decode_progress()
-                    && done.matches_decode(req)
+                    && done.satisfies_decode(req)
             })
         };
         // Zero-wait fast path: satisfy requests directly from prefetched video
@@ -754,8 +764,8 @@ impl Media {
                         return false;
                     }
                     (req.accuracy.realtime_playback() && advanced)
-                        || accepts_stale_scrub(req.accuracy)
-                        || done.matches_decode(req)
+                        || crate::is_interactive_scrub(req.accuracy)
+                        || done.satisfies_decode(req)
                 })
             });
         let retry_progress = !changed
@@ -851,7 +861,7 @@ impl Media {
             self.frames.get(&req.id).is_some_and(|(done, frame)| {
                 !matches!(frame, Frame::Loading(_) | Frame::Offline(_))
                     && !frame.is_decode_progress()
-                    && done.matches_decode(req)
+                    && done.satisfies_decode(req)
             })
         })
     }
@@ -1345,7 +1355,7 @@ impl DecodeLane {
                                 });
                             }
                             prefetch_playback(&mut cache, &shared, decode, idle);
-                        } else {
+                        } else if decode.is_current(&shared) {
                             for k in cache.keys() {
                                 remove_published_video(&shared, k);
                             }
@@ -1634,7 +1644,7 @@ fn warm_upcoming_stills(
             ..batch.decode
         };
         match load(req, cache, shared, warm, decoder_limit) {
-            Ok(frame)
+            Ok(LoadOutcome::Frame(frame))
                 if matches!(
                     req.source.kind,
                     Kind::Image | Kind::Pdf(_) | Kind::LayeredImage
@@ -1657,6 +1667,11 @@ fn warm_upcoming_stills(
     }
 }
 
+enum LoadOutcome {
+    Frame(Frame),
+    Superseded,
+}
+
 fn decode_request(
     request: &Request,
     cache: &mut HashMap<Key, Cached>,
@@ -1667,9 +1682,11 @@ fn decode_request(
     if !decode.is_current(shared) {
         return Err("preview request cancelled".into());
     }
-    let result = load(request, cache, shared, decode, decoder_limit);
-    let frame =
-        result.unwrap_or_else(|error| Frame::Offline(format_render_error(&request.source, error)));
+    let frame = match load(request, cache, shared, decode, decoder_limit) {
+        Ok(LoadOutcome::Frame(frame)) => frame,
+        Ok(LoadOutcome::Superseded) => return Err("preview request superseded".into()),
+        Err(error) => Frame::Offline(format_render_error(&request.source, error)),
+    };
     decode.publish(shared, request, &frame);
     Ok(frame)
 }
@@ -1695,7 +1712,7 @@ fn load(
     shared: &Shared,
     decode: DecodeTarget,
     decoder_limit: usize,
-) -> Result<Frame, String> {
+) -> Result<LoadOutcome, String> {
     let source = &request.source;
     let snapshot = source.file.snapshot()?;
     if cache
@@ -1733,15 +1750,19 @@ fn load(
     }
     let entry = cache.get_mut(&request.id).expect("preview cache inserted");
     if let Some((time, accuracy, frame)) = &entry.frame {
-        let same_target = *time == request.time && decode_equivalent(*accuracy, request.accuracy);
+        let same_target = *time == request.time
+            && accuracy.continuous_playback() == request.accuracy.continuous_playback()
+            && satisfies_accuracy(*accuracy, request.accuracy, source);
         match frame {
-            Ok(Frame::Loading(input)) if !input.ready() => return frame.clone(),
+            Ok(Frame::Loading(input)) if !input.ready() => {
+                return frame.clone().map(LoadOutcome::Frame);
+            }
             Ok(Frame::Loading(_)) => (),
             _ if source.is_still() || same_target => {
                 if !decode.speculative && std::mem::take(&mut entry.prepared) {
                     shrimply_profiling::increment("Video media / Prepared clip handoffs");
                 }
-                return frame.clone();
+                return frame.clone().map(LoadOutcome::Frame);
             }
             _ => (),
         }
@@ -1766,21 +1787,29 @@ fn load(
                     reduced_raw,
                 )?);
             }
-            let image = entry.decoder.as_mut().expect("decoder").image(
-                request.time,
-                request.accuracy,
-                &shared.generation,
-                decode.generation,
-            )?;
-            let (presentation_time, image, decode_progress) = match image {
-                Some((pts, img, progress)) => (Some(pts), img, progress),
-                None if matches!(request.id.plane, Plane::Alpha(_)) => (
-                    None,
-                    decode::DecodedImage::Raster(Raster::from_rgba8([1, 1], [0; 4])?),
-                    false,
-                ),
-                None => return Err("video contains no decodable frame".into()),
-            };
+            let (presentation_time, image, decode_progress) =
+                match entry.decoder.as_mut().expect("decoder").image(
+                    request.time,
+                    request.accuracy,
+                    &shared.generation,
+                    decode.generation,
+                    || {
+                        // Drop stale published history refs immediately so hardware
+                        // surfaces return to the codec pool before seeking.
+                        remove_published_video(shared, &request.id);
+                    },
+                )? {
+                    decode::ImageOutcome::Frame(pts, img, progress) => (Some(pts), img, progress),
+                    decode::ImageOutcome::None if matches!(request.id.plane, Plane::Alpha(_)) => (
+                        None,
+                        decode::DecodedImage::Raster(Raster::from_rgba8([1, 1], [0; 4])?),
+                        false,
+                    ),
+                    decode::ImageOutcome::None => {
+                        return Err("video contains no decodable frame".into());
+                    }
+                    decode::ImageOutcome::Superseded => return Ok(LoadOutcome::Superseded),
+                };
             let [w, h] = image.size();
             let display_scale = if reduced_raw
                 && source.width > 0
@@ -1795,12 +1824,12 @@ fn load(
                 panko::Vec2::ONE
             };
             entry.snapshot.ensure_current()?;
-            Ok(Frame::Image(ImageFrame {
+            Ok(LoadOutcome::Frame(Frame::Image(ImageFrame {
                 image,
                 presentation_time,
                 display_scale,
                 decode_progress,
-            }))
+            })))
         })(),
         Kind::Animation => (|| {
             if entry.animation.is_none() {
@@ -1819,16 +1848,19 @@ fn load(
                 .expect("animation")
                 .frame_at(request.time)?;
             entry.snapshot.ensure_current()?;
-            Ok(Frame::static_raster(img, Some(pos)))
+            Ok(LoadOutcome::Frame(Frame::static_raster(img, Some(pos))))
         })(),
         _ => match &entry.frame {
             Some((_, _, Ok(Frame::Loading(input)))) => {
                 let Input::Still(task) = input.as_ref() else {
                     unreachable!("still image input")
                 };
-                task.result().expect("completed image setup")
+                task.result()
+                    .expect("completed image setup")
+                    .map(LoadOutcome::Frame)
             }
-            _ => prepare_still(source, &entry.snapshot, shared, decode.speculative),
+            _ => prepare_still(source, &entry.snapshot, shared, decode.speculative)
+                .map(LoadOutcome::Frame),
         },
     };
     let result = if source.kind == Kind::Video && source.file.remote() {
@@ -1853,7 +1885,7 @@ fn load(
         if pending {
             let frame = Frame::Loading(Arc::new(Input::Retry(ready)));
             entry.frame = Some((request.time, request.accuracy, Ok(frame.clone())));
-            return Ok(frame);
+            return Ok(LoadOutcome::Frame(frame));
         }
         entry.inputs = Default::default();
         entry.frame = None;
@@ -1867,7 +1899,7 @@ fn load(
     }
     if decode.is_current(shared) {
         if source.is_still()
-            && let Ok(frame) = &result
+            && let Ok(LoadOutcome::Frame(frame)) = &result
             && !matches!(frame, Frame::Loading(_))
         {
             let mut stills = shared.stills.lock().expect("preview still cache poisoned");
@@ -1879,7 +1911,7 @@ fn load(
                 );
             }
         } else if source.kind == Kind::Video
-            && let Ok(Frame::Image(img)) = &result
+            && let Ok(LoadOutcome::Frame(Frame::Image(img))) = &result
             && !img.decode_progress
             && let Some(decoder) = &entry.decoder
         {
@@ -1892,11 +1924,18 @@ fn load(
                 decoder,
             );
         }
-        if !result.as_ref().is_ok_and(Frame::is_decode_progress) {
-            entry.prepared = decode.speculative
-                && source.kind == Kind::Video
-                && matches!(result, Ok(Frame::Image(_)));
-            entry.frame = Some((request.time, request.accuracy, result.clone()));
+        match &result {
+            Ok(LoadOutcome::Frame(frame)) if !frame.is_decode_progress() => {
+                entry.prepared = decode.speculative
+                    && source.kind == Kind::Video
+                    && matches!(frame, Frame::Image(_));
+                entry.frame = Some((request.time, request.accuracy, Ok(frame.clone())));
+            }
+            Err(error) => {
+                entry.prepared = false;
+                entry.frame = Some((request.time, request.accuracy, Err(error.clone())));
+            }
+            _ => {}
         }
     }
     result

@@ -65,7 +65,7 @@ const ENTRY_CACHE_FRAMES: usize = 3;
 #[cfg(target_os = "android")]
 const ANDROID_DECODER_POOL_IMAGES: u32 = SCRUB_CACHE_FRAME_LIMIT as u32 + 6;
 
-enum ImageOutcome {
+pub(super) enum ImageOutcome {
     Frame(Time, DecodedImage, bool),
     None,
     Superseded,
@@ -97,6 +97,7 @@ pub struct Decoder {
     history: VecDeque<CachedFrame>,
     history_bytes: u64,
     playback_target: Option<PlaybackTarget>,
+    reduced_raw: bool,
 }
 
 impl Decoder {
@@ -137,6 +138,7 @@ impl Decoder {
             history: VecDeque::new(),
             history_bytes: 0,
             playback_target: None,
+            reduced_raw,
         })
     }
 
@@ -225,7 +227,7 @@ impl Decoder {
             } else {
                 break;
             };
-            match self.image_inner(next, target.accuracy, latest, generation)? {
+            match self.image(next, target.accuracy, latest, generation, || {})? {
                 ImageOutcome::Frame(_, _, false) => {
                     self.playback_target = Some(target);
                 }
@@ -244,26 +246,13 @@ impl Decoder {
         Ok(())
     }
 
-    pub fn image(
+    pub(super) fn image(
         &mut self,
         time: Time,
         accuracy: CompositeAccuracy,
         latest: &Arc<AtomicU64>,
         generation: u64,
-    ) -> Result<Option<(Time, DecodedImage, bool)>, String> {
-        match self.image_inner(time, accuracy, latest, generation)? {
-            ImageOutcome::Frame(pos, image, progress) => Ok(Some((pos, image, progress))),
-            ImageOutcome::None => Ok(None),
-            ImageOutcome::Superseded => Err("preview request superseded".into()),
-        }
-    }
-
-    fn image_inner(
-        &mut self,
-        time: Time,
-        accuracy: CompositeAccuracy,
-        latest: &Arc<AtomicU64>,
-        generation: u64,
+        on_history_cleared: impl FnOnce(),
     ) -> Result<ImageOutcome, String> {
         let control = DecodeControl::new(generation, latest.clone());
         if self.cancellation.superseded() || control.superseded() {
@@ -316,6 +305,29 @@ impl Decoder {
         } else {
             DecodeMode::BestEffort
         };
+        let trail_limit =
+            if !cfg!(target_os = "android") && mode.time_accurate() && !mode.continuous() {
+                // Release stale history surfaces (including shared ready_videos refs)
+                // before a distant/backward seek so retained GOP trail frames stay
+                // strictly within the codec's native hardware surface pool.
+                let outside_history = self.history.front().is_some_and(|first| time < first.start)
+                    || self
+                        .history
+                        .back()
+                        .is_some_and(|last| time > last.end.saturating_add(Time::from_seconds(1)));
+                if outside_history {
+                    self.history.clear();
+                    self.history_bytes = 0;
+                    on_history_cleared();
+                }
+                let retained = self.history.len() + self.entry_frames.len();
+                SCRUB_CACHE_FRAME_LIMIT
+                    .saturating_sub(1)
+                    .saturating_sub(retained)
+            } else {
+                0
+            };
+        self.session.set_exact_trail_limit(trail_limit);
         let (frame, progress) = match self.session.frame(
             time,
             self.current.as_ref().map(|(frame, _)| frame.clone()),
@@ -344,7 +356,17 @@ impl Decoder {
         } else {
             self.image_for_frame(&frame.1)?
         };
-        self.cache_frame(frame.0, &image, !mode.allow_reduced_resolution());
+        // Non-RAW decoders always output full native resolution regardless of mode.
+        let content_accurate = !self.reduced_raw || !mode.allow_reduced_resolution();
+        for (start, end, trail_video) in self.session.take_exact_trail() {
+            // Avoid synchronous CPU swscale work on speculative trail frames.
+            let native = trail_video.native();
+            if is_hardware_format(native.format()) || is_direct_software_frame(native) {
+                let trail_image = DecodedImage::Video(trail_video);
+                self.cache_interval(start, end, &trail_image, content_accurate);
+            }
+        }
+        self.cache_frame(frame.0, &image, content_accurate);
         let position = frame.0;
         self.current = Some((frame, image.clone()));
         Ok(ImageOutcome::Frame(position, image, progress))
@@ -354,6 +376,16 @@ impl Decoder {
         let Some(end) = self.session.next_frame_time().filter(|end| *end > start) else {
             return;
         };
+        self.cache_interval(start, end, image, content_accurate);
+    }
+
+    fn cache_interval(
+        &mut self,
+        start: Time,
+        end: Time,
+        image: &DecodedImage,
+        content_accurate: bool,
+    ) {
         if let Some(existing) = self.history.iter().position(|c| c.start == start) {
             if !content_accurate || self.history[existing].content_accurate {
                 return;
@@ -413,17 +445,7 @@ impl Decoder {
 
     fn image_for_frame(&mut self, source: &Arc<VideoFrame>) -> Result<DecodedImage, String> {
         let frame = source.native();
-        if matches!(
-            frame.format(),
-            Pixel::CUDA
-                | Pixel::QSV
-                | Pixel::AMF_SURFACE
-                | Pixel::D3D11
-                | Pixel::VAAPI
-                | Pixel::VULKAN
-                | Pixel::VIDEOTOOLBOX
-                | Pixel::MEDIACODEC
-        ) {
+        if is_hardware_format(frame.format()) {
             shrimply_profiling::increment("Video decode / Hardware frames for preview");
             return Ok(DecodedImage::Video(source.clone()));
         }
@@ -438,12 +460,7 @@ impl Decoder {
         shrimply_profiling::increment("Video decode / Software frames for preview");
         // Upload supported software planes directly. Negative strides need
         // swscale's bottom-up handling before exposing byte slices.
-        if matches!(
-            (frame.format(), frame.planes()),
-            (Pixel::YUV420P, 3) | (Pixel::UYVY422, 1)
-        ) && !frame.is_interlaced()
-            && (0..frame.planes()).all(|i| i32::try_from(frame.stride(i)).is_ok())
-        {
+        if is_direct_software_frame(frame) {
             return Ok(DecodedImage::Video(source.clone()));
         }
         self.raster(source)
@@ -458,4 +475,26 @@ impl Decoder {
         let pixels = scaler.rgba_arc(frame, 0)?;
         Raster::from_rgba8([frame.width(), frame.height()], pixels).map(DecodedImage::Raster)
     }
+}
+
+fn is_hardware_format(format: Pixel) -> bool {
+    matches!(
+        format,
+        Pixel::CUDA
+            | Pixel::QSV
+            | Pixel::AMF_SURFACE
+            | Pixel::D3D11
+            | Pixel::VAAPI
+            | Pixel::VULKAN
+            | Pixel::VIDEOTOOLBOX
+            | Pixel::MEDIACODEC
+    )
+}
+
+fn is_direct_software_frame(frame: &ffmpeg_next::frame::Video) -> bool {
+    matches!(
+        (frame.format(), frame.planes()),
+        (Pixel::YUV420P, 3) | (Pixel::UYVY422, 1)
+    ) && !frame.is_interlaced()
+        && (0..frame.planes()).all(|i| i32::try_from(frame.stride(i)).is_ok())
 }

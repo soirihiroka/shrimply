@@ -8,11 +8,11 @@ use rustix::{
 };
 use std::{
     collections::HashMap,
-    fs::File,
-    io::{self, Write},
+    io,
     os::fd::{AsFd, OwnedFd},
     sync::{
-        Arc, Mutex, OnceLock,
+        Arc, Condvar, Mutex, OnceLock,
+        atomic::{AtomicU64, Ordering},
         mpsc::{self, TryRecvError},
     },
     time::Instant,
@@ -62,11 +62,79 @@ impl Client {
     }
 }
 
+static NEXT_TOKEN: AtomicU64 = AtomicU64::new(1);
+
+struct DeferredBytes {
+    state: Mutex<Option<Option<Arc<Vec<u8>>>>>,
+    ready: Condvar,
+}
+
+impl DeferredBytes {
+    fn new() -> Self {
+        Self {
+            state: Mutex::new(None),
+            ready: Condvar::new(),
+        }
+    }
+
+    fn resolve(&self, bytes: Option<Vec<u8>>) -> bool {
+        let mut guard = self.state.lock().expect("clipboard deferred bytes lock");
+        if guard.is_none() {
+            *guard = Some(bytes.map(Arc::new));
+            self.ready.notify_all();
+            true
+        } else {
+            false
+        }
+    }
+
+    fn wait(&self) -> Option<Arc<Vec<u8>>> {
+        let mut guard = self.state.lock().expect("clipboard deferred bytes lock");
+        while guard.is_none() {
+            guard = self
+                .ready
+                .wait(guard)
+                .expect("clipboard deferred bytes lock");
+        }
+        guard.as_ref().and_then(Clone::clone)
+    }
+}
+
+pub struct PendingPng {
+    token: u64,
+    deferred: Arc<DeferredBytes>,
+}
+
+impl PendingPng {
+    pub fn finish(self, png: Vec<u8>) {
+        self.deferred.resolve(Some(png));
+    }
+}
+
+impl Drop for PendingPng {
+    fn drop(&mut self) {
+        if self.deferred.resolve(None)
+            && let Ok(client) = client()
+        {
+            let _ = client.send(Request::Cancel { token: self.token });
+        }
+    }
+}
+
+enum SourceBytes {
+    Ready(Arc<Vec<u8>>),
+    Pending(Arc<DeferredBytes>),
+}
+
 enum Request {
     Publish {
+        token: Option<u64>,
         mimes: &'static [&'static str],
-        bytes: Vec<u8>,
+        bytes: SourceBytes,
         reply: mpsc::Sender<Result<(), String>>,
+    },
+    Cancel {
+        token: u64,
     },
     Receive {
         text_only: bool,
@@ -113,16 +181,36 @@ fn client() -> Result<&'static Client, String> {
 }
 
 pub(super) fn copy_text(text: &str) -> Result<(), String> {
-    publish(TEXT_MIMES, text.as_bytes().to_vec())
+    publish(
+        None,
+        TEXT_MIMES,
+        SourceBytes::Ready(Arc::new(text.as_bytes().to_vec())),
+    )
 }
 
 pub(super) fn copy_png(png: Vec<u8>) -> Result<(), String> {
-    publish(PNG_MIMES, png)
+    publish(None, PNG_MIMES, SourceBytes::Ready(Arc::new(png)))
 }
 
-fn publish(mimes: &'static [&'static str], bytes: Vec<u8>) -> Result<(), String> {
+pub(super) fn reserve_png() -> Result<PendingPng, String> {
+    let token = NEXT_TOKEN.fetch_add(1, Ordering::Relaxed);
+    let deferred = Arc::new(DeferredBytes::new());
+    publish(
+        Some(token),
+        PNG_MIMES,
+        SourceBytes::Pending(Arc::clone(&deferred)),
+    )?;
+    Ok(PendingPng { token, deferred })
+}
+
+fn publish(
+    token: Option<u64>,
+    mimes: &'static [&'static str],
+    bytes: SourceBytes,
+) -> Result<(), String> {
     let (reply, rx) = mpsc::channel();
     client()?.send(Request::Publish {
+        token,
         mimes,
         bytes,
         reply,
@@ -178,6 +266,43 @@ fn read_pipe(fd: OwnedFd, limit: usize, cancel: Option<OwnedFd>) -> Result<Vec<u
     }
 }
 
+/// Write all bytes to a Wayland data-offer pipe, polling `PollFlags::OUT` when
+/// receivers pass an `O_NONBLOCK` pipe (common for multi-MB PNG transfers).
+fn write_pipe(fd: OwnedFd, bytes: &[u8]) {
+    let deadline = Instant::now() + super::READ_TIMEOUT;
+    let mut written = 0;
+    while written < bytes.len() {
+        match rustix::io::write(&fd, &bytes[written..]) {
+            Ok(0) => break,
+            Ok(n) => written += n,
+            Err(Errno::INTR) => continue,
+            Err(Errno::AGAIN) => {
+                let remaining = deadline.saturating_duration_since(Instant::now());
+                if remaining.is_zero() {
+                    break;
+                }
+                let Ok(timeout) = Timespec::try_from(remaining) else {
+                    break;
+                };
+                let mut fds = [PollFd::new(&fd, PollFlags::OUT)];
+                match poll(&mut fds, Some(&timeout)) {
+                    Err(Errno::INTR) => continue,
+                    Ok(0) | Err(_) => break,
+                    Ok(_) => {
+                        if fds[0]
+                            .revents()
+                            .intersects(PollFlags::ERR | PollFlags::HUP | PollFlags::NVAL)
+                        {
+                            break;
+                        }
+                    }
+                }
+            }
+            Err(_) => break,
+        }
+    }
+}
+
 /// Returns `Ok(true)` when the socket send buffer is full and needs `PollFlags::OUT`.
 fn flush(connection: &Connection) -> Result<bool, WaylandError> {
     match connection.flush() {
@@ -201,6 +326,7 @@ fn run(
         data_device_manager: None,
         seats: HashMap::new(),
         pending_offers: HashMap::new(),
+        pending_sources: HashMap::new(),
         last_input_seat: None,
         last_selection_seat: None,
     };
@@ -435,8 +561,9 @@ impl SeatState {
 }
 
 struct SourceData {
+    token: Option<u64>,
     mimes: &'static [&'static str],
-    bytes: Arc<Vec<u8>>,
+    bytes: SourceBytes,
 }
 
 struct State {
@@ -444,6 +571,7 @@ struct State {
     data_device_manager: Option<wl_data_device_manager::WlDataDeviceManager>,
     seats: HashMap<u32, SeatState>,
     pending_offers: HashMap<ObjectId, OfferState>,
+    pending_sources: HashMap<u64, wl_data_source::WlDataSource>,
     last_input_seat: Option<u32>,
     last_selection_seat: Option<u32>,
 }
@@ -501,6 +629,7 @@ impl State {
     ) {
         match request {
             Request::Publish {
+                token,
                 mimes,
                 bytes,
                 reply,
@@ -514,18 +643,28 @@ impl State {
                     let source = manager.create_data_source(
                         qh,
                         SourceData {
+                            token,
                             mimes,
-                            bytes: Arc::new(bytes),
+                            bytes,
                         },
                     );
                     for &mime in mimes {
                         source.offer(mime.to_owned());
                     }
                     device.set_selection(Some(&source), serial);
+                    if let Some(token) = token {
+                        self.pending_sources.insert(token, source);
+                    }
                     flush(connection).map_err(|e| e.to_string())?;
                     Ok(())
                 })();
                 let _ = reply.send(result);
+            }
+            Request::Cancel { token } => {
+                if let Some(source) = self.pending_sources.remove(&token) {
+                    source.destroy();
+                    let _ = flush(connection);
+                }
             }
             Request::Receive { text_only, reply } => {
                 let result = (|| -> Result<(String, OwnedFd), String> {
@@ -657,8 +796,13 @@ impl Dispatch<wl_keyboard::WlKeyboard, u32> for State {
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
-        if let wl_keyboard::Event::Enter { serial, .. } | wl_keyboard::Event::Key { serial, .. } =
-            event
+        // Compositors like Mutter reject selection requests bearing key-release serials.
+        if let wl_keyboard::Event::Enter { serial, .. }
+        | wl_keyboard::Event::Key {
+            serial,
+            state: WEnum::Value(wl_keyboard::KeyState::Pressed),
+            ..
+        } = event
         {
             state.record_serial(seat_name, serial, true);
         }
@@ -675,7 +819,12 @@ impl Dispatch<wl_pointer::WlPointer, u32> for State {
         _: &QueueHandle<Self>,
     ) {
         match event {
-            wl_pointer::Event::Button { serial, .. } => {
+            // Only press serials are valid implicit-grab / selection serials on Mutter.
+            wl_pointer::Event::Button {
+                serial,
+                state: WEnum::Value(wl_pointer::ButtonState::Pressed),
+                ..
+            } => {
                 state.record_serial(seat_name, serial, true);
             }
             wl_pointer::Event::Enter { serial, .. } => {
@@ -834,7 +983,7 @@ impl Dispatch<wl_data_offer::WlDataOffer, ()> for State {
 
 impl Dispatch<wl_data_source::WlDataSource, SourceData> for State {
     fn event(
-        _: &mut Self,
+        state: &mut Self,
         source: &wl_data_source::WlDataSource,
         event: wl_data_source::Event,
         data: &SourceData,
@@ -846,18 +995,34 @@ impl Dispatch<wl_data_source::WlDataSource, SourceData> for State {
                 if !data.mimes.iter().any(|&m| m == mime_type) {
                     return;
                 }
-                if data.bytes.len() <= INLINE_SEND_LIMIT {
-                    let _ = File::from(fd).write_all(&data.bytes);
-                } else {
-                    let bytes = Arc::clone(&data.bytes);
-                    let _ = std::thread::Builder::new()
-                        .name("nori-wl-send".into())
-                        .spawn(move || {
-                            let _ = File::from(fd).write_all(&bytes);
-                        });
+                if let SourceBytes::Ready(bytes) = &data.bytes
+                    && bytes.len() <= INLINE_SEND_LIMIT
+                {
+                    write_pipe(fd, bytes);
+                    return;
                 }
+                let source_bytes = match &data.bytes {
+                    SourceBytes::Ready(bytes) => SourceBytes::Ready(Arc::clone(bytes)),
+                    SourceBytes::Pending(deferred) => SourceBytes::Pending(Arc::clone(deferred)),
+                };
+                let _ = std::thread::Builder::new()
+                    .name("nori-wl-send".into())
+                    .spawn(move || {
+                        let bytes = match source_bytes {
+                            SourceBytes::Ready(bytes) => Some(bytes),
+                            SourceBytes::Pending(deferred) => deferred.wait(),
+                        };
+                        if let Some(bytes) = bytes {
+                            write_pipe(fd, &bytes);
+                        }
+                    });
             }
-            wl_data_source::Event::Cancelled => source.destroy(),
+            wl_data_source::Event::Cancelled => {
+                if let Some(token) = data.token {
+                    state.pending_sources.remove(&token);
+                }
+                source.destroy();
+            }
             _ => {}
         }
     }

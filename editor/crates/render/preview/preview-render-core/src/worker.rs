@@ -182,16 +182,15 @@ impl VideoCommandSender {
                 let request_id = self.next_request_id.fetch_add(1, Ordering::AcqRel) + 1;
                 let mut previous = self.last_render.lock().expect("last render mutex");
                 let coalesces = previous.is_some_and(|(prev_pos, prev_acc)| {
-                    prev_acc == accuracy
+                    (prev_acc == accuracy
                         && ((accuracy.continuous_playback()
                             && (position >= prev_pos
                                 || prev_pos.saturating_sub(position)
                                     <= Time::from_seconds(LOCAL_SCRUB_WINDOW_SECONDS)))
                             || (prev_pos == position
-                                && accuracy == CompositeAccuracy::TIME_ACCURATE)
-                            || (accuracy == CompositeAccuracy::LOCAL_TIME_ACCURATE
-                                && position.abs_diff(prev_pos)
-                                    <= Time::from_seconds(LOCAL_SCRUB_WINDOW_SECONDS)))
+                                && accuracy == CompositeAccuracy::TIME_ACCURATE)))
+                        || (crate::is_interactive_scrub(prev_acc)
+                            && crate::is_interactive_scrub(accuracy))
                 });
                 if !coalesces {
                     self.cancel_generation.fetch_add(1, Ordering::AcqRel);

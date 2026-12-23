@@ -33,6 +33,12 @@ pub use worker::ProjectInvalidation;
 pub use ika::image::Raster;
 #[cfg(not(target_arch = "wasm32"))]
 pub use shrimply_preview_provider_nori::accuracy::CompositeAccuracy;
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) const fn is_interactive_scrub(accuracy: CompositeAccuracy) -> bool {
+    !accuracy.continuous_playback()
+        && (!accuracy.time_accurate() || (accuracy.local_scrub() && !accuracy.content_accurate()))
+}
 #[cfg(not(target_arch = "wasm32"))]
 pub use shrimply_project_evaluation::FrameAudioAnalysis;
 #[cfg(not(target_arch = "wasm32"))]

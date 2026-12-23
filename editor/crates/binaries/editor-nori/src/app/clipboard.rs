@@ -135,8 +135,15 @@ impl Request {
             }
             #[cfg(not(target_arch = "wasm32"))]
             Self::Image(receiver) => {
+                #[cfg(target_os = "linux")]
+                let pending = nori_signals::run_blocking(nori_sys::clipboard::reserve_png).await?;
                 // A failed capture reports its own error and drops the sender.
                 if let Ok(png) = receiver.recv().await {
+                    #[cfg(target_os = "linux")]
+                    if let Some(pending) = pending {
+                        pending.finish(png);
+                        return Ok(());
+                    }
                     nori_signals::run_blocking(move || nori_sys::clipboard::copy_png(png)).await?;
                 }
             }

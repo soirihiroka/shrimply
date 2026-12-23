@@ -16,7 +16,17 @@ const READ_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 const TIMED_OUT: &str = "Clipboard owner did not respond";
 
 #[cfg(target_os = "linux")]
-pub use wayland::{DragPhase, FileDrag, FileDrop, FileReader, attach};
+pub use wayland::{DragPhase, FileDrag, FileDrop, FileReader, PendingPng, attach};
+
+/// Claim Wayland clipboard ownership immediately under the active click/key serial
+/// so asynchronous PNG encoding still succeeds after button release or focus changes.
+#[cfg(target_os = "linux")]
+pub fn reserve_png() -> Result<Option<PendingPng>, String> {
+    if wayland::is_attached() {
+        return wayland::reserve_png().map(Some);
+    }
+    Ok(None)
+}
 
 pub fn copy(text: &str) -> Result<(), String> {
     #[cfg(target_os = "linux")]

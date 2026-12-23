@@ -672,15 +672,23 @@ fn tree(bytes: &[u8], depth: usize) -> Result<(usvg::Tree, Option<Viewport>, Vec
         return Err("SVG source or embedded nesting exceeds the image budget".into());
     }
     let source = std::str::from_utf8(bytes).map_err(|e| format!("SVG text: {e}"))?;
-    let xml = usvg::roxmltree::Document::parse(source).map_err(|e| format!("SVG: {e}"))?;
+    let parse_xml = |text| {
+        usvg::roxmltree::Document::parse_with_options(
+            text,
+            usvg::roxmltree::ParsingOptions {
+                allow_dtd: true,
+                ..Default::default()
+            },
+        )
+    };
+    let xml = parse_xml(source).map_err(|e| format!("SVG: {e}"))?;
     let outlined;
     let document = if xml
         .descendants()
         .any(|n| n.has_tag_name((NAMESPACE, "text")))
     {
         outlined = text::outline(source, &xml)?;
-        usvg::roxmltree::Document::parse(&outlined)
-            .map_err(|e| format!("SVG text outlines: {e}"))?
+        parse_xml(&outlined).map_err(|e| format!("SVG text outlines: {e}"))?
     } else {
         xml
     };

@@ -1,3 +1,4 @@
+use std::collections::VecDeque;
 use std::ptr;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
@@ -412,6 +413,22 @@ impl VideoDecoderSession {
         dispatch_session!(&self.0, d => d.next_frame_time())
     }
 
+    pub fn set_exact_trail_limit(&mut self, limit: usize) {
+        if let Session::Ffmpeg(d) = &mut self.0 {
+            d.exact_trail_limit = limit;
+            if limit == 0 {
+                d.exact_trail.clear();
+            }
+        }
+    }
+
+    pub fn take_exact_trail(&mut self) -> Vec<(Time, Time, Arc<VideoFrame>)> {
+        match &mut self.0 {
+            Session::Ffmpeg(d) => d.exact_trail.drain(..).collect(),
+            _ => Vec::new(),
+        }
+    }
+
     /// Fill the demuxer's existing pending packet slot without advancing
     /// the decoder. A subsequent seek discards it with the rest of the cursor.
     pub fn prefetch_raw_packet(&mut self) -> Result<(), String> {
@@ -525,6 +542,8 @@ struct FfmpegSession {
     last_catch_up: Option<Instant>,
     active_request: Option<DecodeRequestState>,
     nonadvancing_frames: usize,
+    exact_trail: VecDeque<(Time, Time, Arc<VideoFrame>)>,
+    exact_trail_limit: usize,
 }
 
 impl FfmpegSession {
@@ -722,6 +741,8 @@ impl FfmpegSession {
             last_catch_up: None,
             active_request: None,
             nonadvancing_frames: 0,
+            exact_trail: VecDeque::new(),
+            exact_trail_limit: 0,
         })
     }
 
@@ -931,6 +952,7 @@ impl FfmpegSession {
         self.decoder_eof = false;
         self.nonadvancing_frames = 0;
         self.active_request = None;
+        self.exact_trail.clear();
     }
 
     fn frame_at(
@@ -940,6 +962,7 @@ impl FfmpegSession {
         controls: DecodeControls<'_>,
     ) -> Result<DecodeOutcome, String> {
         let _measurement = shrimply_profiling::measure("Video decode / Interactive total");
+        self.exact_trail.clear();
         if self.cancel_if_superseded(controls) {
             return Ok(DecodeOutcome::Superseded(cached));
         }
@@ -1021,6 +1044,7 @@ impl FfmpegSession {
         mode: DecodeMode,
     ) -> Result<DecodeOutcome, String> {
         let _measurement = shrimply_profiling::measure("Video decode / Exact total");
+        self.exact_trail.clear();
         if self.cancel_if_superseded(controls) {
             return Ok(DecodeOutcome::Superseded(cached));
         }
@@ -1134,14 +1158,19 @@ impl FfmpegSession {
             .frame_duration
             .scaled(panko_core::fraction_from_integer(16))
             .max(Time::from_fraction(1, 2));
-        if is_cfr && position > margin {
+        let trail_cutoff = if is_cfr && position > margin {
             let cutoff = position.saturating_sub(margin);
             self.preroll_cutoff_ts = Some(source_time_to_stream_timestamp(
                 cutoff,
                 self.stream_time_base,
                 self.stream_start_time,
             ));
-        }
+            Some(cutoff)
+        } else {
+            None
+        };
+        let collect_trail = self.exact_trail_limit > 0 && !mode.continuous();
+        let mut trail_prev: Option<DecodedVisual> = None;
         let _fill = shrimply_profiling::measure("Video decode / Exact fill");
         let outcome = loop {
             let frame = match self.next_frame(controls) {
@@ -1171,6 +1200,23 @@ impl FfmpegSession {
                     );
                     break Ok(DecodeOutcome::Progress(frame));
                 }
+                if collect_trail {
+                    if self.skipping_nonref {
+                        trail_prev = None;
+                    } else {
+                        if let Some(prev) = trail_prev.as_ref()
+                            && trail_cutoff.is_none_or(|c| prev.0 >= c)
+                            && frame.0 > prev.0
+                        {
+                            if self.exact_trail.len() >= self.exact_trail_limit {
+                                self.exact_trail.pop_front();
+                            }
+                            self.exact_trail
+                                .push_back((prev.0, frame.0, prev.1.clone()));
+                        }
+                        trail_prev = Some(frame.clone());
+                    }
+                }
                 candidate = Some(frame.clone());
                 if let Some(request) = self.active_request.as_mut() {
                     request.best_before = Some(frame);
@@ -1186,6 +1232,9 @@ impl FfmpegSession {
             break Ok(DecodeOutcome::Frame(candidate));
         };
         self.clear_preroll();
+        if !matches!(outcome, Ok(DecodeOutcome::Frame(Some(_)))) {
+            self.exact_trail.clear();
+        }
         outcome
     }
 
