@@ -367,7 +367,7 @@ impl App {
                                 .into_iter()
                                 .map(|(label, key)| menu_item(label, Menu::Key(key), false)),
                         );
-                        popup = Some((point, items, touch));
+                        popup = Some((point, items, touch, true));
                     }
                     Event::InterpolationRequested {
                         owner_id,
@@ -385,7 +385,7 @@ impl App {
                                 )
                             })
                             .collect();
-                        popup = Some((point, items, touch));
+                        popup = Some((point, items, touch, false));
                     }
                     Event::TextInterpolationRequested {
                         owner_id,
@@ -409,7 +409,7 @@ impl App {
                                 )
                             })
                             .collect();
-                        popup = Some((point, items, touch));
+                        popup = Some((point, items, touch, false));
                     }
                     Event::PasteRequested(time) => {
                         let property = property.clone();
@@ -454,8 +454,16 @@ impl App {
                 Ok(())
             })?;
         }
-        if let Some((at, items, touch)) = popup {
-            self.context_menu(Action::Graph(i), at, items, touch);
+        if let Some((at, items, touch, is_context_menu)) = popup {
+            if is_context_menu {
+                self.context_menu(Action::Graph(i), at, items, touch);
+            } else {
+                self.present_dropdown_at(
+                    MenuAnchor::Context(at, Some(Action::Graph(i))),
+                    items,
+                    touch,
+                );
+            }
         }
         for request in clipboard {
             self.submit_clipboard(request);

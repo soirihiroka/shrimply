@@ -82,12 +82,8 @@ impl Popup {
 
     fn mark_commands(&mut self) {
         for (i, choice) in self.choices.iter().enumerate() {
-            match choice.action {
-                Command::Submenu(_) => self.state.submenu(i),
-                Command::Graph(_, _, graph::Menu::Interpolation(..) | graph::Menu::Text(..)) => {
-                    self.state.radio(i)
-                }
-                _ => {}
+            if matches!(choice.action, Command::Submenu(_)) {
+                self.state.submenu(i);
             }
         }
     }
@@ -220,13 +216,24 @@ impl App {
     }
 
     pub(super) fn present_dropdown(&mut self, anchor: Action, choices: Vec<Choice>) {
+        self.present_dropdown_at(Anchor::Control(anchor), choices, false);
+    }
+
+    pub(super) fn present_dropdown_at(
+        &mut self,
+        anchor: Anchor,
+        choices: Vec<Choice>,
+        touch: bool,
+    ) {
         if !choices.is_empty() {
             let search =
                 shrimply_components_nori::selector::searchable(choices.len()).then(|| Search {
                     hint: shrimply_i18n::text("Search").into_owned(),
                     results: None,
                 });
-            self.open_dropdown(Anchor::Control(anchor), choices, search, Default::default());
+            let mut state = nori_ui::DropdownState::default();
+            state.bottom_sheet = touch;
+            self.open_dropdown(anchor, choices, search, state);
         }
     }
 

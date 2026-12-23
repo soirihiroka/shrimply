@@ -529,7 +529,11 @@ pub fn draw(
                         .opening_elapsed(opened)
                         .exit_elapsed(exit);
                 if matches!(popup.anchor, MenuAnchor::Context(..)) {
-                    menu = menu.context_menu();
+                    menu = if state.is_command_menu() {
+                        menu.context_menu()
+                    } else {
+                        menu.at_pointer()
+                    };
                 } else if field.is_some() {
                     menu = menu.fit_field();
                 }
