@@ -131,6 +131,10 @@ pub(super) fn draw(scene: &mut Scene, painter: &Painter, theme: &nori_ui::Resolv
     let focused_transition = selection_state::focused_transition_address(&scene.selection, project);
     scene.waveform_demand.borrow_mut().clear();
 
+    let performance = scene.performance.snapshot();
+    scene
+        .performance
+        .mark_clip_cache_drawn(&performance.clip_cache);
     let track_bounds = viewport.track_bounds(view);
     let waveform_animating =
         effects.stretch_layer(painter.canvas(), track_bounds, scene.scroll.stretch, || {
@@ -145,6 +149,7 @@ pub(super) fn draw(scene: &mut Scene, painter: &Painter, theme: &nori_ui::Resolv
                     #[cfg(target_arch = "wasm32")]
                     waveforms: &scene.waveforms,
                     waveform_demand: &scene.waveform_demand,
+                    performance: &performance,
                     beats: &scene.beats.map,
                     tools: scene.preferences.tools.get(),
                     selected_items: &selected_items,
@@ -309,6 +314,14 @@ impl Scene {
         if timeline_width <= 0.0 {
             return;
         }
+        let performance = self.performance.snapshot();
+        if self.performance.clip_cache_changed(&performance) {
+            self.media_refresh.redraw.set(true);
+            self.controls.animating = true;
+            if let Some(wake) = &self.wake {
+                wake();
+            }
+        }
         let canvas = painter.canvas();
         let theme = resolved.colors;
         let track_clip = viewport.track_bounds(view);
@@ -319,7 +332,7 @@ impl Scene {
             || {
                 crate::drawing::draw_performance_ranges(
                     painter,
-                    &self.performance.snapshot(),
+                    &performance,
                     view,
                     timeline_x,
                     timeline_width,

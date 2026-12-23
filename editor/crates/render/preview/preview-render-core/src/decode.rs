@@ -149,6 +149,27 @@ impl Decoder {
             .map(|f| (f.start, f.end, &f.image, f.content_accurate))
     }
 
+    pub(super) fn sync_playback_target(
+        &mut self,
+        time: Time,
+        accuracy: CompositeAccuracy,
+        generation: u64,
+    ) {
+        if !accuracy.continuous_playback() {
+            return;
+        }
+        let advancing = self
+            .playback_target
+            .filter(|prev| prev.generation == generation)
+            .is_some_and(|prev| time > prev.time || (time == prev.time && prev.advancing));
+        self.playback_target = Some(PlaybackTarget {
+            time,
+            accuracy,
+            generation,
+            advancing,
+        });
+    }
+
     // Use the decoder's verified PTS intervals, including variable-rate video.
     // Keep the displayed frame in the existing bounded history. Speculation must
     // never evict it and force a backwards seek on the next clock tick.
@@ -164,7 +185,18 @@ impl Decoder {
         let Some(target) = self.playback_target.filter(|p| p.generation == generation) else {
             return Ok(());
         };
-        if (!at_cut && !target.advancing) || self.cancellation.superseded() || !idle() {
+        let needs_entry_tail = self
+            .entry_frames
+            .iter()
+            .any(|e| e.start <= target.time && target.time < e.end)
+            && self
+                .entry_frames
+                .last()
+                .is_some_and(|last| !self.history.iter().any(|f| f.start == last.end));
+        if (!at_cut && !target.advancing && !needs_entry_tail)
+            || self.cancellation.superseded()
+            || !idle()
+        {
             return Ok(());
         }
         self.session.prefetch_raw_packet()?;
@@ -222,6 +254,15 @@ impl Decoder {
                     }
                     next
                 } else {
+                    if self
+                        .history
+                        .front()
+                        .is_some_and(|f| f.start > last_entry.end)
+                    {
+                        self.history.clear();
+                        self.history_bytes = 0;
+                        on_frame(self);
+                    }
                     last_entry.end
                 }
             } else {
@@ -239,6 +280,8 @@ impl Decoder {
             }
             if let Some(f) = self.history.back_mut().filter(|f| f.start == next) {
                 f.prefetched = true;
+            } else {
+                break;
             }
             shrimply_profiling::increment("Video decode / Frames decoded ahead");
             on_frame(self);

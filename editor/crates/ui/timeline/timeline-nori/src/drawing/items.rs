@@ -7,12 +7,13 @@ use crate::geometry::rect;
 use crate::items::shifted_media_source_offset;
 use crate::math::{item_rect, time_to_x};
 use crate::metrics::*;
+use crate::playback_performance::ClipCacheState;
 use crate::project::{
     AudioItem, AudioSource, CanvasSize, CommentColor, ItemAddress, Time, TransitionSide, VideoItem,
     VideoItemContent, generated_item_keyframe_span, generated_item_natural_span, media_real_span,
     video_media_span, video_natural_end_interval, video_natural_end_position,
 };
-use crate::renderer::{Color, Rect, Stroke, vec2};
+use crate::renderer::{Color, Painter, Rect, Stroke, vec2};
 use crate::view::TransitionDrag;
 use shrimply_project_document::source_events::{self, Events};
 
@@ -74,6 +75,101 @@ pub fn draw_labeled_clip(
     );
 }
 
+#[derive(Clone, Copy)]
+enum VideoCacheStyle {
+    Unstyled,
+    Cold,
+    State(ClipCacheState),
+}
+
+fn uses_preview_cache(content: &VideoItemContent) -> bool {
+    matches!(
+        content,
+        VideoItemContent::Media
+            | VideoItemContent::Live(_)
+            | VideoItemContent::Image
+            | VideoItemContent::LayeredImage(_)
+            | VideoItemContent::Svg
+            | VideoItemContent::Pdf(_)
+            | VideoItemContent::Gif
+            | VideoItemContent::AnimatedImage
+            | VideoItemContent::Asciinema(_)
+            | VideoItemContent::Ebi(_)
+    )
+}
+
+fn draw_clip_cache_indicator(
+    painter: &Painter<'_>,
+    bounds: Rect,
+    state: ClipCacheState,
+    enabled: bool,
+) {
+    let inset = f64::from(ITEM_BORDER_STROKE_WIDTH);
+    let inner_width = f64::from(bounds.width()) - inset * 2.0;
+    let inner_height = f64::from(bounds.height()) - inset * 2.0;
+    if inner_width <= 0.0 || inner_height <= 0.0 {
+        return;
+    }
+    let inner_x = f64::from(bounds.min.x) + inset;
+    let inner_y = f64::from(bounds.min.y) + inset;
+    let (bar_color, bar_height): (Color, f64) = match state {
+        ClipCacheState::Warming => (Color::YELLOW3, 2.0),
+        ClipCacheState::Cached => (Color::GREEN3, 2.0),
+        ClipCacheState::Active => (Color::ACCENT_TEAL_STANDALONE_DARK, 2.5),
+    };
+    if enabled && state == ClipCacheState::Active {
+        painter.rect_filled(
+            rect(inner_x, inner_y, inner_width, inner_height),
+            0.,
+            Color::ACCENT_TEAL_STANDALONE_DARK.alpha_multiply(0.14),
+        );
+    }
+    let bar_color = if enabled {
+        bar_color
+    } else {
+        bar_color.alpha_multiply(0.5)
+    };
+    painter.rect_filled(
+        rect(inner_x, inner_y, inner_width, bar_height.min(inner_height)),
+        0.,
+        bar_color,
+    );
+}
+
+fn draw_video_item_styled(
+    draw: &TimelineDraw<'_>,
+    marker: NaturalEndMarker,
+    icon: Icon,
+    y: f64,
+    selected: bool,
+    enabled: bool,
+    cache_style: VideoCacheStyle,
+) -> (f64, f64) {
+    let (clip_x, clip_width) = item_rect(marker.start, marker.end, draw.timeline_x, draw.view);
+    let bounds = rect(clip_x, y, clip_width, TRACK_HEIGHT);
+    let is_cold = matches!(cache_style, VideoCacheStyle::Cold);
+    let (fill, accent) = if enabled {
+        let fill = if is_cold {
+            Color::BLUE5.alpha_multiply(0.62)
+        } else {
+            Color::BLUE5
+        };
+        (fill, Color::BLUE1)
+    } else {
+        let fill_alpha = if is_cold { 0.32 } else { 0.4 };
+        (
+            Color::BLUE5.alpha_multiply(fill_alpha),
+            Color::BLUE1.alpha_multiply(0.5),
+        )
+    };
+    draw_timed_item_box(draw, marker, bounds, fill, selected, accent);
+    if let VideoCacheStyle::State(state) = cache_style {
+        draw_clip_cache_indicator(draw.painter, bounds, state, enabled);
+    }
+    draw_item_icon(draw.painter, bounds, icon, accent);
+    (clip_x, clip_width)
+}
+
 pub fn draw_video_item(
     draw: &TimelineDraw<'_>,
     marker: NaturalEndMarker,
@@ -82,19 +178,15 @@ pub fn draw_video_item(
     selected: bool,
     enabled: bool,
 ) -> (f64, f64) {
-    let (clip_x, clip_width) = item_rect(marker.start, marker.end, draw.timeline_x, draw.view);
-    let bounds = rect(clip_x, y, clip_width, TRACK_HEIGHT);
-    let (fill, accent) = if enabled {
-        (Color::BLUE5, Color::BLUE1)
-    } else {
-        (
-            Color::BLUE5.alpha_multiply(0.4),
-            Color::BLUE1.alpha_multiply(0.5),
-        )
-    };
-    draw_timed_item_box(draw, marker, bounds, fill, selected, accent);
-    draw_item_icon(draw.painter, bounds, icon, accent);
-    (clip_x, clip_width)
+    draw_video_item_styled(
+        draw,
+        marker,
+        icon,
+        y,
+        selected,
+        enabled,
+        VideoCacheStyle::Unstyled,
+    )
 }
 
 const SEQUENCE_HEADER: f32 = ITEM_ICON_SIZE + ITEM_BORDER_STROKE_WIDTH;
@@ -120,13 +212,22 @@ pub fn draw_video_clip(
         .as_deref()
         .map_or(item.source_duration, |e| e.source_duration());
     let enabled = crate::items::video_item_enabled(item);
-    let span = draw_video_item(
+    let cache_style = if cfg!(not(target_arch = "wasm32")) && uses_preview_cache(&item.content) {
+        match draw.performance.clip_cache_state(item.id) {
+            Some(state) => VideoCacheStyle::State(state),
+            None => VideoCacheStyle::Cold,
+        }
+    } else {
+        VideoCacheStyle::Unstyled
+    };
+    let span = draw_video_item_styled(
         draw,
         video_marker(item, source_dur),
         video_item_icon(&item.content),
         y,
         selected,
         enabled,
+        cache_style,
     );
     #[cfg(not(target_arch = "wasm32"))]
     draw_live_playback_lock(draw.painter, item, rect(span.0, y, span.1, TRACK_HEIGHT));

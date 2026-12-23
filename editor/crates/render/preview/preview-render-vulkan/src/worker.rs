@@ -116,6 +116,19 @@ impl GpuCompositor for Compositor {
         Compositor::take_manim_updates(self)
     }
     fn warm_next(&mut self, project: &Project) -> Result<Option<u128>, String> {
+        for (item_id, fingerprint, animation) in self.scene.ready_ebi_animations() {
+            if matches!(
+                crate::ebi::prepare_animation_pipelines(
+                    &self.renderer,
+                    &mut self.ebi_gpu,
+                    fingerprint,
+                    animation,
+                ),
+                Ok(true)
+            ) {
+                return Ok(Some(item_id));
+            }
+        }
         crate::layered_image::warm_next(self, project)
     }
     fn poll_deferred(&mut self) -> Result<(), String> {
@@ -197,6 +210,9 @@ fn spawn(
             }
         };
         compositor.set_capture_target(target);
+        if editable {
+            compositor.warmup_ebi();
+        }
         let _ = compositor.renderer.warmup();
         run_gpu_worker(compositor, project, config, channels);
     });

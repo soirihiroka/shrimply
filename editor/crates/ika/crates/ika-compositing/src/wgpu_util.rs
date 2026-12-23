@@ -489,7 +489,10 @@ mod pipeline_cache_store {
     use std::{
         hash::{Hash, Hasher},
         path::{Path, PathBuf},
-        sync::{LazyLock, Mutex, OnceLock},
+        sync::{
+            LazyLock, Mutex, OnceLock,
+            atomic::{AtomicU64, Ordering},
+        },
     };
 
     struct Entry {
@@ -499,8 +502,19 @@ mod pipeline_cache_store {
         saved_hash: u64,
     }
 
+    struct FlushState {
+        running: bool,
+        pending: bool,
+    }
+
     static CACHES: LazyLock<Mutex<Vec<Entry>>> = LazyLock::new(|| Mutex::new(Vec::new()));
     static DEFAULT_DIR: OnceLock<PathBuf> = OnceLock::new();
+    static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
+    static FLUSH_LOCK: Mutex<()> = Mutex::new(());
+    static FLUSH_STATE: Mutex<FlushState> = Mutex::new(FlushState {
+        running: false,
+        pending: false,
+    });
 
     pub fn set_default_dir(dir: PathBuf) {
         let _ = DEFAULT_DIR.set(dir);
@@ -513,7 +527,7 @@ mod pipeline_cache_store {
         hasher.finish()
     }
 
-    fn default_cache_dir() -> Option<PathBuf> {
+    pub fn default_cache_dir() -> Option<PathBuf> {
         if let Some(dir) = DEFAULT_DIR.get() {
             return Some(dir.clone());
         }
@@ -550,7 +564,25 @@ mod pipeline_cache_store {
         adapter.features() & wgpu::Features::PIPELINE_CACHE
     }
 
-    pub fn init(adapter: &wgpu::Adapter, device: &wgpu::Device, dir: &Path) {
+    fn unique_path(caches: &[Entry], dir: &Path, key: &str, role: Option<&str>) -> PathBuf {
+        let stem = match role.filter(|r| !r.is_empty()) {
+            Some(role) => format!("{key}.{role}"),
+            None => key.to_owned(),
+        };
+        let mut candidate = dir.join(&stem);
+        if !caches.iter().any(|entry| entry.path == candidate) {
+            return candidate;
+        }
+        for index in 1usize.. {
+            candidate = dir.join(format!("{stem}.dev{index}"));
+            if !caches.iter().any(|entry| entry.path == candidate) {
+                return candidate;
+            }
+        }
+        unreachable!()
+    }
+
+    pub fn init(adapter: &wgpu::Adapter, device: &wgpu::Device, dir: &Path, role: Option<&str>) {
         if !cache_supported(adapter) || !device.features().contains(wgpu::Features::PIPELINE_CACHE)
         {
             return;
@@ -562,9 +594,23 @@ mod pipeline_cache_store {
         if caches.iter().any(|entry| entry.device == *device) {
             return;
         }
-        let path = dir.join(key);
-        let data = std::fs::read(&path).ok().filter(|bytes| !bytes.is_empty());
-        let saved_hash = data.as_deref().map_or(0, data_hash);
+        let base_path = dir.join(&key);
+        let path = unique_path(&caches, dir, &key, role);
+        let (data, seeded) = match std::fs::read(&path).ok().filter(|bytes| !bytes.is_empty()) {
+            Some(bytes) => (Some(bytes), false),
+            None if path != base_path => (
+                std::fs::read(&base_path)
+                    .ok()
+                    .filter(|bytes| !bytes.is_empty()),
+                true,
+            ),
+            None => (None, false),
+        };
+        let saved_hash = if seeded {
+            0
+        } else {
+            data.as_deref().map_or(0, data_hash)
+        };
         // SAFETY: `fallback: true` lets wgpu ignore stale or incompatible driver cache bytes.
         let cache = unsafe {
             device.create_pipeline_cache(&wgpu::PipelineCacheDescriptor {
@@ -581,9 +627,9 @@ mod pipeline_cache_store {
         });
     }
 
-    pub fn init_default(adapter: &wgpu::Adapter, device: &wgpu::Device) {
+    pub fn init_default(adapter: &wgpu::Adapter, device: &wgpu::Device, role: Option<&str>) {
         if let Some(dir) = default_cache_dir() {
-            init(adapter, device, &dir);
+            init(adapter, device, &dir, role);
         }
     }
 
@@ -596,33 +642,86 @@ mod pipeline_cache_store {
     }
 
     pub fn flush() {
-        let mut caches = CACHES.lock().expect("pipeline cache store poisoned");
-        for entry in caches.iter_mut() {
-            let Some(data) = entry.cache.get_data() else {
+        let _flush_guard = FLUSH_LOCK
+            .lock()
+            .expect("pipeline cache flush lock poisoned");
+        let snapshot: Vec<(wgpu::PipelineCache, PathBuf, u64)> = {
+            let caches = CACHES.lock().expect("pipeline cache store poisoned");
+            caches
+                .iter()
+                .map(|entry| (entry.cache.clone(), entry.path.clone(), entry.saved_hash))
+                .collect()
+        };
+        let mut updated = Vec::new();
+        for (cache, path, saved_hash) in snapshot {
+            let Some(data) = cache.get_data() else {
                 continue;
             };
             if data.is_empty() {
                 continue;
             }
             let hash = data_hash(&data);
-            if hash == entry.saved_hash {
+            if hash == saved_hash {
                 continue;
             }
-            if let Some(parent) = entry.path.parent()
+            if let Some(parent) = path.parent()
                 && std::fs::create_dir_all(parent).is_err()
             {
                 continue;
             }
-            let tmp = entry
-                .path
-                .with_extension(format!("tmp.{}", std::process::id()));
-            if std::fs::write(&tmp, &data).is_ok() {
-                if std::fs::rename(&tmp, &entry.path).is_ok() {
+            let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+            let tmp = path.with_extension(format!("tmp.{}.{seq}", std::process::id()));
+            if std::fs::write(&tmp, &data).is_ok() && std::fs::rename(&tmp, &path).is_ok() {
+                updated.push((path, hash));
+            } else {
+                let _ = std::fs::remove_file(&tmp);
+            }
+        }
+        if !updated.is_empty() {
+            let mut caches = CACHES.lock().expect("pipeline cache store poisoned");
+            for (path, hash) in updated {
+                if let Some(entry) = caches.iter_mut().find(|entry| entry.path == path) {
                     entry.saved_hash = hash;
-                } else {
-                    let _ = std::fs::remove_file(&tmp);
                 }
             }
+        }
+    }
+
+    pub fn flush_async() {
+        {
+            let mut state = FLUSH_STATE
+                .lock()
+                .expect("pipeline cache flush state poisoned");
+            state.pending = true;
+            if state.running {
+                return;
+            }
+            state.running = true;
+        }
+        if std::thread::Builder::new()
+            .name("ika-pipeline-cache".into())
+            .spawn(|| {
+                loop {
+                    {
+                        let mut state = FLUSH_STATE
+                            .lock()
+                            .expect("pipeline cache flush state poisoned");
+                        if !state.pending {
+                            state.running = false;
+                            break;
+                        }
+                        state.pending = false;
+                    }
+                    flush();
+                }
+            })
+            .is_err()
+        {
+            let mut state = FLUSH_STATE
+                .lock()
+                .expect("pipeline cache flush state poisoned");
+            state.running = false;
+            state.pending = false;
         }
     }
 }
@@ -641,7 +740,7 @@ pub fn pipeline_cache_features(adapter: &wgpu::Adapter) -> wgpu::Features {
 
 #[cfg(not(target_arch = "wasm32"))]
 pub fn init_pipeline_cache(adapter: &wgpu::Adapter, device: &wgpu::Device, dir: &std::path::Path) {
-    pipeline_cache_store::init(adapter, device, dir);
+    pipeline_cache_store::init(adapter, device, dir, None);
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -650,8 +749,17 @@ pub fn set_default_pipeline_cache_dir(dir: std::path::PathBuf) {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-pub fn init_default_pipeline_cache(adapter: &wgpu::Adapter, device: &wgpu::Device) {
-    pipeline_cache_store::init_default(adapter, device);
+pub fn default_pipeline_cache_dir() -> Option<std::path::PathBuf> {
+    pipeline_cache_store::default_cache_dir()
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub fn init_default_named_pipeline_cache(
+    adapter: &wgpu::Adapter,
+    device: &wgpu::Device,
+    role: &str,
+) {
+    pipeline_cache_store::init_default(adapter, device, Some(role));
 }
 
 pub fn pipeline_cache(device: &wgpu::Device) -> Option<wgpu::PipelineCache> {
@@ -669,6 +777,11 @@ pub fn pipeline_cache(device: &wgpu::Device) -> Option<wgpu::PipelineCache> {
 pub fn flush_pipeline_cache() {
     #[cfg(not(target_arch = "wasm32"))]
     pipeline_cache_store::flush();
+}
+
+pub fn flush_pipeline_cache_async() {
+    #[cfg(not(target_arch = "wasm32"))]
+    pipeline_cache_store::flush_async();
 }
 
 /// Unified GPU memory cache budget derived from `wgpu::AdapterInfo` and `wgpu::Limits`,

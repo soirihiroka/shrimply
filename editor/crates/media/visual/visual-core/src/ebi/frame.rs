@@ -65,10 +65,12 @@ impl Source {
             Ok(scene) => {
                 self.renderer.clear_cache();
                 self.scene = Some((prep.fingerprint, canvas, scene));
+                self.prewarmed = None;
                 Ok(true)
             }
             Err(error) => {
                 self.scene_error = Some((prep.fingerprint, canvas, error.clone()));
+                self.prewarmed = None;
                 Err(error)
             }
         }

@@ -12,7 +12,7 @@ use std::time::Duration;
 use std::{sync::mpsc, thread};
 use uuid::Uuid;
 
-pub use shrimply_profiling::RenderEvent;
+pub use shrimply_profiling::{ClipCacheState, RenderEvent};
 
 const SLOW_FPS: u128 = 10;
 
@@ -40,6 +40,17 @@ pub struct PerformanceRange {
 pub struct Snapshot {
     pub visual_ranges: Vec<TimeRange>,
     pub performance_ranges: Vec<PerformanceRange>,
+    pub clip_cache: Arc<[(u128, ClipCacheState)]>,
+}
+
+impl Snapshot {
+    pub fn clip_cache_state(&self, item_id: Uuid) -> Option<ClipCacheState> {
+        let key = item_id.as_u128();
+        self.clip_cache
+            .binary_search_by_key(&key, |&(id, _)| id)
+            .ok()
+            .map(|index| self.clip_cache[index].1)
+    }
 }
 
 #[derive(Clone)]
@@ -58,6 +69,7 @@ enum Command {
     Begin(u64, Option<Time>, bool),
     End(u64, Time),
     Render(u64, RenderEvent),
+    ClipCache(Arc<[(u128, ClipCacheState)]>),
     Project(Arc<Project>),
 }
 
@@ -161,6 +173,10 @@ pub fn end_playback(c: &SharedCollector, position: Time) {
 }
 
 pub fn record_render_event(c: &SharedCollector, event: RenderEvent) {
+    if let RenderEvent::ClipCacheUpdated { states } = event {
+        send(c, Command::ClipCache(states));
+        return;
+    }
     let session = c.active_session.load(Ordering::Acquire);
     if session != 0 {
         send(c, Command::Render(session, event));
@@ -190,8 +206,9 @@ fn collector(
     let mut ranges = merge_ranges(elements.values().map(|&(r, _)| r));
     let mut coverage = frame_ranges(&ranges, fps);
     let mut runs: RangeMap<u64, PerformanceLevel> = RangeMap::new();
+    let mut clip_cache: Arc<[(u128, ClipCacheState)]> = Arc::default();
     let mut session: Option<Session> = None;
-    publish(&snapshot, &subscribers, fps, &ranges, &runs);
+    publish(&snapshot, &subscribers, fps, &ranges, &runs, &clip_cache);
 
     move |commands| {
         let mut changed = false;
@@ -260,6 +277,13 @@ fn collector(
                         *next = (*next).max(end);
                     }
                 }
+                Command::ClipCache(next) => {
+                    let next = normalize_clip_cache(next);
+                    if clip_cache != next {
+                        clip_cache = next;
+                        changed = true;
+                    }
+                }
                 Command::Project(next) => {
                     let next_elements = visual_elements(&next);
                     if next.fps == fps && next_elements == elements {
@@ -300,9 +324,18 @@ fn collector(
             }
         }
         if changed {
-            publish(&snapshot, &subscribers, fps, &ranges, &runs);
+            publish(&snapshot, &subscribers, fps, &ranges, &runs, &clip_cache);
         }
     }
+}
+
+fn normalize_clip_cache(states: Arc<[(u128, ClipCacheState)]>) -> Arc<[(u128, ClipCacheState)]> {
+    if states.windows(2).all(|pair| pair[0].0 < pair[1].0) {
+        return states;
+    }
+    let mut entries = states.to_vec();
+    shrimply_profiling::normalize_clip_cache(&mut entries);
+    entries.into()
 }
 
 fn publish(
@@ -311,6 +344,7 @@ fn publish(
     fps: Fraction,
     visual_ranges: &[TimeRange],
     runs: &RangeMap<u64, PerformanceLevel>,
+    clip_cache: &Arc<[(u128, ClipCacheState)]>,
 ) {
     *snapshot.write().expect("snapshot lock") = Arc::new(Snapshot {
         visual_ranges: visual_ranges.to_vec(),
@@ -322,6 +356,7 @@ fn publish(
                 level,
             })
             .collect(),
+        clip_cache: Arc::clone(clip_cache),
     });
     subscribers
         .lock()

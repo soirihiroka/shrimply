@@ -3,8 +3,11 @@ use std::{
     fs::{self, File, OpenOptions},
     io::{self, Read, Write},
     path::{Path, PathBuf},
-    sync::{Arc, Mutex, OnceLock, Weak},
-    time::SystemTime,
+    sync::{
+        Arc, Mutex, OnceLock, Weak,
+        atomic::{AtomicUsize, Ordering},
+    },
+    time::{Duration, SystemTime},
 };
 
 use tokio::{sync::Mutex as AsyncMutex, task::spawn_blocking};
@@ -14,6 +17,8 @@ use crate::{RequestError, write_atomic};
 
 pub(super) const BLOCK_BYTES: u64 = 1024 * 1024;
 const CACHE_BUDGET: u64 = 2 * 1024 * 1024 * 1024;
+const TRIM_INTERVAL: usize = 32;
+const MTIME_TOUCH_INTERVAL: Duration = Duration::from_secs(60);
 
 #[derive(Clone)]
 pub struct MediaCache(Arc<DiskCache>);
@@ -21,6 +26,7 @@ pub struct MediaCache(Arc<DiskCache>);
 struct DiskCache {
     root: PathBuf,
     fetching: Mutex<BTreeMap<String, Weak<AsyncMutex<()>>>>,
+    writes: AtomicUsize,
 }
 
 impl MediaCache {
@@ -33,12 +39,13 @@ impl MediaCache {
         let cache = Self(Arc::new(DiskCache {
             root,
             fetching: Mutex::default(),
+            writes: AtomicUsize::new(0),
         }));
         Ok(CACHE.get_or_init(|| cache).clone())
     }
 
     pub fn cached_bytes(&self) -> io::Result<u64> {
-        self.with_generation(|generation| {
+        self.with_generation_read(|generation| {
             Ok(Self::entries(generation)?
                 .iter()
                 .map(|(_, len, _)| len)
@@ -47,28 +54,50 @@ impl MediaCache {
     }
 
     pub fn clear(&self) -> io::Result<()> {
-        let _lock = self.lock()?;
+        let _lock = self.lock_exclusive()?;
         self.rotate()
     }
 
-    fn with_generation<T>(&self, f: impl FnOnce(&Path) -> io::Result<T>) -> io::Result<T> {
-        let _lock = self.lock()?;
+    fn with_generation_read<T>(&self, f: impl FnOnce(&Path) -> io::Result<T>) -> io::Result<T> {
+        let _lock = self.lock_shared()?;
         f(&self.generation()?)
     }
 
-    fn lock(&self) -> io::Result<File> {
+    fn with_generation_exclusive<T>(
+        &self,
+        f: impl FnOnce(&Path) -> io::Result<T>,
+    ) -> io::Result<T> {
+        let _lock = self.lock_exclusive()?;
+        f(&self.generation()?)
+    }
+
+    fn open_lock(&self) -> io::Result<File> {
         if !self.0.root.is_dir() {
             fs::create_dir_all(&self.0.root)?;
         }
-        let file = OpenOptions::new()
+        OpenOptions::new()
             .create(true)
             .truncate(false)
             .read(true)
             .write(true)
-            .open(self.0.root.join("lock"))?;
+            .open(self.0.root.join("lock"))
+    }
+
+    fn lock_exclusive(&self) -> io::Result<File> {
+        let file = self.open_lock()?;
         file.lock()?;
         if !self.0.root.join("generation").is_file() {
             self.rotate()?;
+        }
+        Ok(file)
+    }
+
+    fn lock_shared(&self) -> io::Result<File> {
+        let file = self.open_lock()?;
+        file.lock_shared()?;
+        if !self.0.root.join("generation").is_file() {
+            drop(file);
+            return self.lock_exclusive();
         }
         Ok(file)
     }
@@ -95,13 +124,17 @@ impl MediaCache {
     }
 
     fn entries(generation: &Path) -> io::Result<Vec<(PathBuf, u64, SystemTime)>> {
-        fs::read_dir(generation)?
-            .map(|entry| {
-                let entry = entry?;
-                let meta = entry.metadata()?;
-                Ok((entry.path(), meta.len(), meta.modified()?))
-            })
-            .collect()
+        let mut entries = Vec::new();
+        for entry in fs::read_dir(generation)? {
+            let entry = entry?;
+            let meta = match entry.metadata() {
+                Ok(meta) => meta,
+                Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+                Err(e) => return Err(e),
+            };
+            entries.push((entry.path(), meta.len(), meta.modified()?));
+        }
+        Ok(entries)
     }
 
     fn trim(generation: &Path) -> io::Result<()> {
@@ -148,7 +181,7 @@ impl MediaCache {
         // File locks and atomic renames must stay together, off the async executor.
         let cache = self.clone();
         let initial = spawn_blocking(move || {
-            cache.with_generation(|generation| {
+            cache.with_generation_read(|generation| {
                 let path = generation.join(name);
                 Ok((read_cached(&path, length)?, path))
             })
@@ -167,10 +200,14 @@ impl MediaCache {
             let cache = self.clone();
             let data = bytes.clone();
             if let Err(error) = spawn_blocking(move || {
-                cache.with_generation(|current| {
+                cache.with_generation_exclusive(|current| {
                     if path.parent() == Some(current) {
                         write_atomic(&path, false, |f| f.write_all(&data))?;
-                        Self::trim(current)?;
+                        if cache.0.writes.fetch_add(1, Ordering::Relaxed) % TRIM_INTERVAL
+                            == TRIM_INTERVAL - 1
+                        {
+                            Self::trim(current)?;
+                        }
                     }
                     Ok(())
                 })
@@ -195,6 +232,15 @@ fn read_cached(path: &Path, length: usize) -> io::Result<Option<Vec<u8>>> {
     if bytes.len() != length {
         return Ok(None);
     }
-    let _ = file.set_modified(SystemTime::now());
+    let now = SystemTime::now();
+    let stale = file
+        .metadata()
+        .and_then(|meta| meta.modified())
+        .ok()
+        .and_then(|modified| now.duration_since(modified).ok())
+        .is_none_or(|age| age >= MTIME_TOUCH_INTERVAL);
+    if stale {
+        let _ = file.set_modified(now);
+    }
     Ok(Some(bytes))
 }

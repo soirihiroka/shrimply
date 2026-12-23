@@ -2103,23 +2103,54 @@ impl GpuRenderer {
     }
 
     /// Submit a small offscreen draw for any material the device has not used.
-    pub fn prepare_material_pipelines(
+    pub fn prepare_material_pipelines<'a>(
         &mut self,
-        materials: impl IntoIterator<Item = Material<'static>>,
+        materials: impl IntoIterator<Item = Material<'a>>,
     ) -> Result<bool, String> {
-        let size = [1, 1];
-        let bounds = ika_2d::rect([0., 0., 1., 1.]);
-        let mut canvas = None;
-        for material in materials {
-            if self.materials.needs_preparation(material) {
-                canvas
-                    .get_or_insert_with(|| crate::canvas::Canvas::new(size))
-                    .material(bounds, ika_2d::Corners::Round(0.), material);
+        struct PrepareMaterial<'a> {
+            geometry: &'a Geometry,
+            material: Material<'a>,
+        }
+        impl DrawCommand for PrepareMaterial<'_> {
+            fn draw_command(&self) -> Command<'_, Self> {
+                Command::Material {
+                    geometry: self.geometry,
+                    material: self.material,
+                    values: None,
+                }
             }
         }
-        let Some(canvas) = canvas else {
+
+        let pending: Vec<Material<'a>> = materials
+            .into_iter()
+            .filter(|&material| self.materials.needs_preparation(material))
+            .collect();
+        if pending.is_empty() {
             return Ok(false);
+        }
+        let size = [1, 1];
+        let bounds = ika_2d::rect([0., 0., 1., 1.]);
+        let geometry = Geometry {
+            mesh: Arc::new(ika_2d::Mesh {
+                vertices: [[0., 0.], [1., 0.], [1., 1.], [0., 1.]].into(),
+                indices: gpu::QUAD_INDICES.into(),
+            }),
+            outline: None,
+            depth: None,
+            normal: None,
+            transform: Affine2::IDENTITY,
+            clips: Arc::new(Vec::new()),
+            brush: Brush::solid(panko::Color::WHITE),
+            opacity: 1.,
+            bounds,
         };
+        let commands: Vec<_> = pending
+            .into_iter()
+            .map(|material| PrepareMaterial {
+                geometry: &geometry,
+                material,
+            })
+            .collect();
         let (_, view) = gpu::texture_view_2d(
             &self.device,
             "Ika material preparation",
@@ -2128,8 +2159,27 @@ impl GpuRenderer {
             1,
             wgpu::TextureUsages::RENDER_ATTACHMENT,
         );
-        canvas.render(self, &view, panko::Color::TRANSPARENT)?;
+        self.render(size, &commands, &view, wgpu::Color::TRANSPARENT)?;
         Ok(true)
+    }
+
+    /// Compile any compute pixel-shader pipelines the device has not cached yet.
+    pub fn prepare_shader_pipelines<'a>(
+        &mut self,
+        shaders: impl IntoIterator<Item = &'a str>,
+    ) -> Result<bool, String> {
+        #[cfg(ika_webgl)]
+        if self.webgl.is_some() {
+            return Ok(false);
+        }
+        let mut compiled = false;
+        for wgsl in shaders {
+            let program = self.shader_digest(wgsl);
+            if shader::prepare_shader_pipeline(&self.device, &mut self.shaders, program, wgsl)? {
+                compiled = true;
+            }
+        }
+        Ok(compiled)
     }
 
     fn prepare_strokes(&mut self) {

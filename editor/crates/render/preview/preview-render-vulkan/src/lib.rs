@@ -132,6 +132,10 @@ impl Compositor {
         self.scene.set_capture_target(target);
     }
 
+    pub(crate) fn warmup_ebi(&mut self) {
+        ebi::warmup(&self.renderer, &mut self.ebi_gpu);
+    }
+
     pub fn request_project_frame(&mut self, audio_changed: bool) {
         self.scene.request_project_frame(audio_changed);
         self.morphs.clear();
@@ -143,6 +147,7 @@ impl Compositor {
         self.renderer.clear_video_contexts();
         self.sources = sources::Sources::default();
         self.layered_sources.clear();
+        ebi::invalidate(&mut self.ebi_gpu);
         #[cfg(not(target_os = "android"))]
         self.manim.invalidate();
     }

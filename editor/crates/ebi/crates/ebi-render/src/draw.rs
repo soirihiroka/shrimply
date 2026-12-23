@@ -276,7 +276,7 @@ impl Surface {
         )))
     }
 
-    fn material(&self) -> render::Material<'_> {
+    pub(crate) fn material(&self) -> render::Material<'_> {
         match self {
             Self::BuiltIn(material) => *material,
             Self::Shader {

@@ -1,6 +1,7 @@
 //! Shared headless scene renderer for native frame and shader readback.
 
 use super::{DrawCommand, GpuRenderer, Region, RgbaReadback, Shader};
+use shrimply_resource_pipeline::cache::Cache;
 use std::sync::{Mutex, MutexGuard, OnceLock};
 
 static SHARED_DEVICE: OnceLock<(wgpu::Device, wgpu::Queue)> = OnceLock::new();
@@ -9,6 +10,63 @@ static SHARED_DEVICE: OnceLock<(wgpu::Device, wgpu::Queue)> = OnceLock::new();
 /// instead of opening an extra logical GPU device.
 pub fn set_shared_device(device: wgpu::Device, queue: wgpu::Queue) {
     let _ = SHARED_DEVICE.set((device, queue));
+}
+
+fn headless_device() -> Result<(wgpu::Device, wgpu::Queue), String> {
+    if let Some((device, queue)) = SHARED_DEVICE.get() {
+        return Ok((device.clone(), queue.clone()));
+    }
+    static FALLBACK_DEVICE: OnceLock<Result<(wgpu::Device, wgpu::Queue), String>> = OnceLock::new();
+    FALLBACK_DEVICE
+        .get_or_init(|| {
+            let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
+            // Drivers such as PanVK/Asahi can report a zero Vulkan conformance
+            // version even though they render Ika's offscreen scenes.
+            descriptor.flags |= wgpu::InstanceFlags::ALLOW_UNDERLYING_NONCOMPLIANT_ADAPTER;
+            let instance = wgpu::Instance::new(descriptor);
+            let adapter = pollster::block_on(instance.request_adapter(&Default::default()))
+                .map_err(|error| format!("request Ika WebGPU adapter: {error}"))?;
+            let (device, queue) =
+                pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+                    label: Some("Ika headless device"),
+                    required_features: ika_compositing::wgpu_util::pipeline_cache_features(
+                        &adapter,
+                    ),
+                    required_limits:
+                        wgpu::Limits::default().or_worse_values_from(&adapter.limits()),
+                    ..Default::default()
+                }))
+                .map_err(|error| format!("create Ika WebGPU device: {error}"))?;
+            ika_compositing::wgpu_util::register_adapter_memory_budget(&adapter);
+            ika_compositing::wgpu_util::init_default_named_pipeline_cache(
+                &adapter, &device, "headless",
+            );
+            Ok((device, queue))
+        })
+        .clone()
+}
+
+struct ShaderBaker {
+    device: wgpu::Device,
+    queue: wgpu::Queue,
+    shaders: Cache<[u8; 32], wgpu::ComputePipeline>,
+}
+
+fn shader_baker() -> Result<MutexGuard<'static, ShaderBaker>, String> {
+    static BAKER: OnceLock<Result<Mutex<ShaderBaker>, String>> = OnceLock::new();
+    Ok(BAKER
+        .get_or_init(|| {
+            let (device, queue) = headless_device()?;
+            Ok(Mutex::new(ShaderBaker {
+                device,
+                queue,
+                shaders: Cache::new(4 * 1024 * 1024, 32),
+            }))
+        })
+        .as_ref()
+        .map_err(Clone::clone)?
+        .lock()
+        .expect("Ika shader baker lock"))
 }
 
 fn headless_renderer() -> Result<MutexGuard<'static, GpuRenderer>, String> {
@@ -45,31 +103,31 @@ pub(crate) fn copy_headless_region(
 }
 
 pub fn bake_shader(shader: Shader<'_>) -> Result<Vec<u8>, String> {
-    pollster::block_on(headless_renderer()?.shader_rgba(shader))
+    let (device, readback, submission) = {
+        let mut baker = shader_baker()?;
+        let ShaderBaker {
+            device,
+            queue,
+            shaders,
+        } = &mut *baker;
+        let super::shader::ShaderReadback {
+            key,
+            readback,
+            submission,
+            validation,
+        } = super::shader::submit_shader_readback(device, queue, shaders, shader)?;
+        if let Some(error) = pollster::block_on(validation) {
+            shaders.remove(&key);
+            return Err(format!("dispatch Ika pixel shader: {error}"));
+        }
+        (device.clone(), readback, submission)
+    };
+    readback.wait(&device, submission)?;
+    readback.into_pixels()
 }
 
 fn create_renderer() -> Result<GpuRenderer, String> {
-    let (device, queue) = if let Some((device, queue)) = SHARED_DEVICE.get() {
-        (device.clone(), queue.clone())
-    } else {
-        let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
-        // Drivers such as PanVK/Asahi can report a zero Vulkan conformance
-        // version even though they render Ika's offscreen scenes.
-        descriptor.flags |= wgpu::InstanceFlags::ALLOW_UNDERLYING_NONCOMPLIANT_ADAPTER;
-        let instance = wgpu::Instance::new(descriptor);
-        let adapter = pollster::block_on(instance.request_adapter(&Default::default()))
-            .map_err(|error| format!("request Ika WebGPU adapter: {error}"))?;
-        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
-            label: Some("Ika headless device"),
-            required_features: ika_compositing::wgpu_util::pipeline_cache_features(&adapter),
-            required_limits: wgpu::Limits::default().or_worse_values_from(&adapter.limits()),
-            ..Default::default()
-        }))
-        .map_err(|error| format!("create Ika WebGPU device: {error}"))?;
-        ika_compositing::wgpu_util::register_adapter_memory_budget(&adapter);
-        ika_compositing::wgpu_util::init_default_pipeline_cache(&adapter, &device);
-        (device, queue)
-    };
+    let (device, queue) = headless_device()?;
     let errors = device.push_error_scope(wgpu::ErrorFilter::Validation);
     let renderer = GpuRenderer::new(device, queue, wgpu::TextureFormat::Rgba8Unorm);
     if let Some(error) = pollster::block_on(errors.pop()) {

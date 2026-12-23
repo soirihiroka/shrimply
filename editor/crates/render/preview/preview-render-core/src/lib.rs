@@ -322,10 +322,15 @@ mod native {
             HashMap<MorphCacheKey, Rc<shrimply_visual_core::vector_morph::PreparedVectorMorph>>,
         pub(crate) manim: HashMap<uuid::Uuid, shrimply_manim_wgpu::Source>,
         pub(crate) ebi: HashMap<uuid::Uuid, shrimply_visual_core::ebi::Source>,
+        ebi_last_used: HashMap<uuid::Uuid, u64>,
+        ebi_use_seq: u64,
+        ebi_upcoming: HashSet<uuid::Uuid>,
         pub(crate) ebi_video_backend: Option<shrimply_visual_core::ebi::VideoBackend>,
         pub(crate) ebi_errors: Vec<String>,
         pub(crate) ebi_active: HashSet<uuid::Uuid>,
         pub(crate) ebi_sources: shrimply_visual_core::ebi::inspection::FrameSources,
+        last_scene_cache_states: Vec<(u128, shrimply_profiling::ClipCacheState)>,
+        cache_states_scratch: Vec<(u128, shrimply_profiling::ClipCacheState)>,
         pub(crate) strict_sources: bool,
         pub(crate) source_waker: Option<shrimply_visual_core::generated::SourceWake>,
         pub(crate) manim_updates: Vec<shrimply_manim_state::Update>,
@@ -509,6 +514,8 @@ mod native {
             files: Option<&shrimply_project_document::project::ProjectSources>,
         ) -> Result<&mut shrimply_visual_core::ebi::Source, String> {
             use std::collections::hash_map::Entry;
+            self.ebi_use_seq = self.ebi_use_seq.wrapping_add(1);
+            self.ebi_last_used.insert(item.id, self.ebi_use_seq);
             Ok(match self.ebi.entry(item.id) {
                 Entry::Occupied(entry) => entry.into_mut(),
                 Entry::Vacant(entry) => {
@@ -531,15 +538,94 @@ mod native {
             })
         }
 
+        fn evict_idle_ebi(&mut self) {
+            const MAX_WARM_EBI_SOURCES: usize = 8;
+            for &id in self.ebi_active.iter().chain(self.ebi_upcoming.iter()) {
+                if self.ebi.contains_key(&id) {
+                    self.ebi_use_seq = self.ebi_use_seq.wrapping_add(1);
+                    self.ebi_last_used.insert(id, self.ebi_use_seq);
+                }
+            }
+            self.ebi_last_used.retain(|id, _| self.ebi.contains_key(id));
+            if self.ebi.len() <= MAX_WARM_EBI_SOURCES {
+                return;
+            }
+            let mut idle: Vec<(u64, uuid::Uuid)> = self
+                .ebi
+                .keys()
+                .copied()
+                .filter(|id| !self.ebi_active.contains(id) && !self.ebi_upcoming.contains(id))
+                .map(|id| (self.ebi_last_used.get(&id).copied().unwrap_or(0), id))
+                .collect();
+            idle.sort_unstable_by_key(|&(seq, _)| seq);
+            let excess = self.ebi.len().saturating_sub(MAX_WARM_EBI_SOURCES);
+            for (_, id) in idle.into_iter().take(excess) {
+                self.ebi.remove(&id);
+                self.ebi_last_used.remove(&id);
+            }
+        }
+
+        fn sync_clip_cache_states(
+            &mut self,
+            canvas_size: shrimply_project_document::project::CanvasSize,
+        ) {
+            if !self.media.has_playback_observer() {
+                return;
+            }
+            use shrimply_profiling::ClipCacheState;
+            self.cache_states_scratch.clear();
+            for req in self.media.requested() {
+                let state = match self.media.frame(req.address(), req.plane()) {
+                    Some(media::Frame::Offline(_)) => continue,
+                    Some(media::Frame::Loading(_)) | None => ClipCacheState::Warming,
+                    Some(_) => ClipCacheState::Active,
+                };
+                self.cache_states_scratch.push((req.item_id(), state));
+            }
+            for (&id, source) in &self.ebi {
+                if source.has_error(canvas_size) {
+                    continue;
+                }
+                let ready = source.is_scene_ready(canvas_size);
+                let state = if self.ebi_active.contains(&id) {
+                    if ready {
+                        ClipCacheState::Active
+                    } else {
+                        ClipCacheState::Warming
+                    }
+                } else if ready {
+                    ClipCacheState::Cached
+                } else {
+                    ClipCacheState::Warming
+                };
+                self.cache_states_scratch.push((id.as_u128(), state));
+            }
+            for &id in &self.ebi_upcoming {
+                if !self.ebi.contains_key(&id) {
+                    self.cache_states_scratch
+                        .push((id.as_u128(), ClipCacheState::Warming));
+                }
+            }
+            shrimply_profiling::normalize_clip_cache(&mut self.cache_states_scratch);
+            if self.cache_states_scratch != self.last_scene_cache_states {
+                self.last_scene_cache_states.clear();
+                self.last_scene_cache_states
+                    .extend_from_slice(&self.cache_states_scratch);
+                self.media
+                    .update_scene_cache_states(&self.last_scene_cache_states);
+            }
+        }
+
         // Share one bounded look-ahead scan between scene compilation and media decoding.
         fn upcoming(&mut self, project: &Project, time: Time) -> Vec<media::Request> {
             const LOOKAHEAD_SECONDS: i64 = 8;
             const MAX_FAR_VIDEO_SECONDS: i64 = 20;
+            const UPCOMING_EBI_MAX: usize = 4;
             const UPCOMING_VIDEO_MAX: usize = 6;
             const UPCOMING_STILL_MAX: usize = 12;
             let horizon = time.saturating_add(Time::from_seconds(LOOKAHEAD_SECONDS));
             let far_horizon = time.saturating_add(Time::from_seconds(MAX_FAR_VIDEO_SECONDS));
-            let mut next_ebi = None;
+            let mut ebi_candidates = Vec::new();
             let mut video_candidates = Vec::new();
             let mut far_video: Option<(Time, uuid::Uuid, &shrimply_project_document::VideoItem)> =
                 None;
@@ -555,15 +641,7 @@ mod native {
                     }
                     let within_horizon = item.start <= horizon;
                     if within_horizon && matches!(item.content, VideoItemContent::Ebi(_)) {
-                        if next_ebi.is_none_or(|best: &shrimply_project_document::VideoItem| {
-                            item.start < best.start
-                        }) && !self
-                            .ebi
-                            .get(&item.id)
-                            .is_some_and(|src| src.is_scene_ready(project.canvas_size))
-                        {
-                            next_ebi = Some(item);
-                        }
+                        ebi_candidates.push(item);
                     } else if self.requested_accuracy.continuous_playback()
                         && !item.file.as_os_str().is_empty()
                     {
@@ -588,15 +666,34 @@ mod native {
             {
                 video_candidates.push(next);
             }
-            if let Some(item) = next_ebi {
-                let files = item.project_text_path().map(|_| project.project_sources());
-                if let Ok(source) = self.ebi_source_mut(project, item, files.as_ref()) {
+            ebi_candidates.sort_by_key(|item| item.start);
+            self.ebi_upcoming.clear();
+            let mut unready_ebi = Vec::new();
+            for item in ebi_candidates {
+                if self
+                    .ebi
+                    .get(&item.id)
+                    .is_some_and(|src| src.is_scene_ready(project.canvas_size))
+                {
+                    self.ebi_upcoming.insert(item.id);
+                } else if unready_ebi.len() < UPCOMING_EBI_MAX {
+                    self.ebi_upcoming.insert(item.id);
+                    unready_ebi.push(item);
+                }
+            }
+            let files = unready_ebi
+                .iter()
+                .any(|item| item.project_text_path().is_some())
+                .then(|| project.project_sources());
+            for item in unready_ebi {
+                let item_files = item.project_text_path().and(files.as_ref());
+                if let Ok(source) = self.ebi_source_mut(project, item, item_files) {
                     let _ = source.prewarm_in_project(
                         item,
                         item.start,
                         project.canvas_size,
                         project.fps,
-                        files.as_ref(),
+                        item_files,
                     );
                 }
             }
@@ -648,6 +745,18 @@ mod native {
                     .take(UPCOMING_STILL_MAX),
             );
             result
+        }
+
+        pub fn ready_ebi_animations(
+            &self,
+        ) -> impl Iterator<Item = (u128, &str, &shrimply_visual_core::ebi::Animation)> {
+            self.ebi.iter().filter_map(|(id, source)| {
+                Some((
+                    id.as_u128(),
+                    source.prepared_fingerprint()?,
+                    source.prepared_animation()?,
+                ))
+            })
         }
 
         pub fn still_upcoming(&self, id: u128) -> bool {
@@ -744,6 +853,9 @@ mod native {
         }
 
         pub fn invalidate(&mut self) {
+            self.ebi_upcoming.clear();
+            self.last_scene_cache_states.clear();
+            self.media.clear_scene_cache_states();
             self.media.invalidate();
             self.paint_caches.clear();
             self.expressions = TransformExpressionCache::default();
@@ -775,6 +887,7 @@ mod native {
             retain_items(&mut self.ebi, project, |i, _| {
                 matches!(i.content, VideoItemContent::Ebi(_))
             });
+            self.ebi_last_used.retain(|id, _| self.ebi.contains_key(id));
             retain_items(&mut self.manim, project, |i, _| {
                 matches!(i.content, VideoItemContent::Manim(_))
             });
@@ -839,6 +952,7 @@ mod native {
             {
                 self.upcoming(project, time)
             } else {
+                self.ebi_upcoming.clear();
                 Vec::new()
             };
             let samples_ready = self.media.request(
@@ -847,6 +961,7 @@ mod native {
                 upcoming,
             )?;
             if !samples_ready && (self.strict_sources || self.media.awaiting_sample()) {
+                self.sync_clip_cache_states(project.canvas_size);
                 return Ok(None);
             }
             self.live_recording_generation = live_generation;
@@ -877,6 +992,7 @@ mod native {
                 && !self.loading
                 && !self.generated_needs_update()
             {
+                self.sync_clip_cache_states(project.canvas_size);
                 return Ok(None);
             }
             self.screens.clear();
@@ -904,6 +1020,8 @@ mod native {
             }
             let layers = self.layers(project, &audio, items, live_recording)?;
             self.web.retain(|id, _| self.web_active.contains(id));
+            self.evict_idle_ebi();
+            self.sync_clip_cache_states(project.canvas_size);
             self.loading = MediaScreen::loading(&self.screens);
             if self.loading_delay.hold(self.loading)
                 || self.stabilization_pending

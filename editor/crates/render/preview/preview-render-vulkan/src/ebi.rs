@@ -117,6 +117,50 @@ impl Drawing<'_> {
     }
 }
 
+fn ensure_output<'a>(renderer: &Renderer, output: &'a mut Option<Output>) -> &'a mut Output {
+    output.get_or_insert_with(|| Output {
+        ebi: EbiGpuRenderer::new(renderer.device().clone(), renderer.queue().clone()),
+        canvases: RetainedLayers::default(),
+        prepared_animations: std::collections::HashSet::new(),
+        batch_gen: u64::MAX,
+        uses_in_batch: 0,
+    })
+}
+
+pub(super) fn warmup(renderer: &Renderer, output: &mut Option<Output>) {
+    ensure_output(renderer, output);
+}
+
+const MAX_PREPARED_ANIMATIONS: usize = 128;
+
+pub(super) fn invalidate(output: &mut Option<Output>) {
+    if let Some(state) = output.as_mut() {
+        state.prepared_animations.clear();
+        state.canvases.clear();
+    }
+}
+
+pub(super) fn prepare_animation_pipelines(
+    renderer: &Renderer,
+    output: &mut Option<Output>,
+    fingerprint: &str,
+    animation: &shrimply_visual_core::ebi::Animation,
+) -> Result<bool, String> {
+    let state = ensure_output(renderer, output);
+    if state.prepared_animations.contains(fingerprint) {
+        return Ok(false);
+    }
+    if state.prepared_animations.len() >= MAX_PREPARED_ANIMATIONS {
+        state.prepared_animations.clear();
+    }
+    state.prepared_animations.insert(fingerprint.to_owned());
+    let compiled = state.ebi.prepare_material_pipelines(animation)?;
+    if compiled {
+        ika::gpu::wgpu_util::flush_pipeline_cache_async();
+    }
+    Ok(compiled)
+}
+
 pub(super) fn render_generated(
     renderer: &mut Renderer,
     output: &mut Option<Output>,
@@ -124,12 +168,7 @@ pub(super) fn render_generated(
     extent: CanvasExtent,
     submissions: &mut Vec<Submission>,
 ) -> Result<(Buffer, Region, bool), String> {
-    let state = output.get_or_insert_with(|| Output {
-        ebi: EbiGpuRenderer::new(renderer.device().clone(), renderer.queue().clone()),
-        canvases: RetainedLayers::default(),
-        batch_gen: u64::MAX,
-        uses_in_batch: 0,
-    });
+    let state = ensure_output(renderer, output);
     let key = drawing.key(extent);
     if let Some(((buffer, ready), region)) = state.canvases.get(key.as_ref()) {
         // A retained canvas can be the final output even while its producer is in flight.
@@ -213,6 +252,7 @@ pub(super) fn render_generated(
 pub(super) struct Output {
     ebi: EbiGpuRenderer,
     canvases: RetainedLayers<Key, (Buffer, Submission)>,
+    prepared_animations: std::collections::HashSet<String>,
     batch_gen: u64,
     uses_in_batch: usize,
 }

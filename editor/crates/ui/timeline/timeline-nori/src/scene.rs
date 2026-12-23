@@ -484,6 +484,9 @@ impl Scene {
         self.active_caption_speech.is_some()
             || self.redraw_pending()
             || self.source_events.pending()
+            || self
+                .performance
+                .clip_cache_changed(&self.performance.snapshot())
     }
 
     #[cfg(not(target_arch = "wasm32"))]

@@ -396,11 +396,16 @@ impl Editor {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
+fn retire_media(media: &PreviewMedia<VideoFrame>, retiring: &mut Vec<PreviewMedia<VideoFrame>>) {
+    if !media.poll_stopped() {
+        retiring.push(media.clone());
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 fn retire(video: Option<Video>, retiring: &mut Vec<PreviewMedia<VideoFrame>>) {
-    if let Some(video) = video
-        && !video.media.poll_stopped()
-    {
-        retiring.push(video.media);
+    if let Some(video) = video {
+        retire_media(&video.media, retiring);
     }
 }
 
@@ -592,7 +597,6 @@ mod revision {
         fn drop(&mut self) {
             player_state::set_playing(&self.state, false);
             self.video.frame = None;
-            self.video.media.stop_and_wait();
         }
     }
 }

@@ -252,7 +252,7 @@ impl Device {
             ))
             .map_err(|error| format!("Could not create wgpu device: {error}"))?;
             wgpu_util::register_adapter_memory_budget(&adapter);
-            wgpu_util::init_default_pipeline_cache(&adapter, &device);
+            wgpu_util::init_default_named_pipeline_cache(&adapter, &device, "video");
             (device, queue)
         };
         #[cfg(feature = "renderer")]

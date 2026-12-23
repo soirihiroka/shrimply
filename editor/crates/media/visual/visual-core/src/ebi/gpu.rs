@@ -73,6 +73,13 @@ impl Target {
 }
 
 impl Renderer {
+    pub fn prepare_material_pipelines(
+        &mut self,
+        animation: &ebi_core::Animation,
+    ) -> Result<bool, String> {
+        self.renderer.prepare_material_pipelines(animation)
+    }
+
     pub fn new(device: wgpu::Device, queue: wgpu::Queue) -> Self {
         Self {
             canvas: ika::gpu::canvas::Canvas::new([1, 1]),

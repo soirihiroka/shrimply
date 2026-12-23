@@ -4,6 +4,7 @@ use ika::media::{MAX_SOURCE_BYTES, animation::Animation};
 use panko_core::Time;
 use shrimply_dependency_queue::{self as queue, AsyncScheduler};
 use shrimply_preview_provider_nori::accuracy::CompositeAccuracy;
+use shrimply_profiling::ClipCacheState;
 use shrimply_project_document::project::{
     Asset, AssetSnapshot, CanvasSize, ItemAddress, VideoItem, VideoItemContent,
 };
@@ -12,7 +13,7 @@ use std::{
     collections::{HashMap, HashSet},
     sync::{
         Arc, Condvar, Mutex, MutexGuard, OnceLock,
-        atomic::{AtomicU64, AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
         mpsc::{self, Receiver, Sender},
     },
     thread::{self, JoinHandle},
@@ -97,6 +98,18 @@ impl Request {
 
     pub(super) fn can_warm(&self) -> bool {
         self.source.kind != Kind::Animation && !self.source.is_raw_video()
+    }
+
+    pub(super) fn item_id(&self) -> u128 {
+        self.id.address.item_id().as_u128()
+    }
+
+    pub(super) fn address(&self) -> &ItemAddress {
+        &self.id.address
+    }
+
+    pub(super) fn plane(&self) -> Plane {
+        self.id.plane
     }
 
     fn matches_source(&self, other: &Self) -> bool {
@@ -322,6 +335,7 @@ struct PublishedVideoFrame {
 struct PublishedVideo {
     source: Source,
     epoch: u64,
+    owner: u64,
     frames: Vec<PublishedVideoFrame>,
 }
 
@@ -345,6 +359,7 @@ const STILL_CACHE_MAX_BYTES: usize = 128 * 1024 * 1024;
 #[cfg(not(target_os = "android"))]
 const STILL_CACHE_MAX_BYTES: usize = 512 * 1024 * 1024;
 const MAX_PERSISTENT_LANES: usize = 12;
+const RETAIN_IDLE_VIDEO_LANES: usize = 8;
 const STILL_CACHE_MAX_ENTRIES: usize = 256;
 
 #[derive(Clone, PartialEq)]
@@ -409,17 +424,19 @@ impl StillCache {
         self.get(&still_key)
     }
 
-    fn insert(&mut self, key: StillKey, req: Option<&Request>, frame: Frame) {
+    fn insert(&mut self, key: StillKey, req: Option<&Request>, frame: Frame) -> bool {
         if self.entries.iter().any(|e| e.key == key) {
-            if let Some(req) = req {
-                self.by_request.insert(req.id.clone(), (req.clone(), key));
-            }
-            return;
+            return req.is_some_and(|req| {
+                self.by_request
+                    .insert(req.id.clone(), (req.clone(), key))
+                    .is_none()
+            });
         }
         let bytes = frame.estimated_bytes().max(1);
         if bytes > STILL_CACHE_MAX_BYTES {
-            return;
+            return false;
         }
+        let mut changed = false;
         while (self.bytes + bytes > STILL_CACHE_MAX_BYTES
             || self.entries.len() >= STILL_CACHE_MAX_ENTRIES)
             && !self.entries.is_empty()
@@ -427,14 +444,18 @@ impl StillCache {
             if let Some((idx, _)) = self.entries.iter().enumerate().min_by_key(|(_, e)| e.stamp) {
                 let removed = self.entries.swap_remove(idx);
                 self.bytes = self.bytes.saturating_sub(removed.bytes);
+                let before = self.by_request.len();
                 self.by_request.retain(|_, (_, sk)| sk != &removed.key);
+                changed |= self.by_request.len() != before;
             }
         }
         self.clock = self.clock.wrapping_add(1);
         self.bytes += bytes;
         if let Some(req) = req {
-            self.by_request
-                .insert(req.id.clone(), (req.clone(), key.clone()));
+            changed |= self
+                .by_request
+                .insert(req.id.clone(), (req.clone(), key.clone()))
+                .is_none();
         }
         self.entries.push(StillEntry {
             key,
@@ -442,6 +463,7 @@ impl StillCache {
             bytes,
             stamp: self.clock,
         });
+        changed
     }
 }
 
@@ -451,18 +473,116 @@ struct ReadyVideos {
     waiting: Vec<Key>,
 }
 
-struct WarmGuard(Arc<Shared>);
+#[derive(Default)]
+struct CacheStateTracker {
+    scene_states: Vec<(u128, ClipCacheState)>,
+    warming_videos: HashSet<Key>,
+    last_emitted: Vec<(u128, ClipCacheState)>,
+    scratch: Vec<(u128, ClipCacheState)>,
+}
+
+fn publish_clip_cache_states(shared: &Shared) {
+    if !shared.has_observer.load(Ordering::Relaxed) {
+        return;
+    }
+    let mut tracker = shared
+        .cache_states
+        .lock()
+        .expect("preview clip cache states poisoned");
+    let CacheStateTracker {
+        scene_states,
+        warming_videos,
+        last_emitted,
+        scratch,
+    } = &mut *tracker;
+    scratch.clear();
+    scratch.extend_from_slice(scene_states);
+    scratch.extend(
+        warming_videos
+            .iter()
+            .map(|k| (k.address.item_id().as_u128(), ClipCacheState::Warming)),
+    );
+    let observer = {
+        let slots = shared.lock();
+        let Some(observer) = slots.observer.clone() else {
+            return;
+        };
+        scratch.extend(
+            slots
+                .upcoming
+                .iter()
+                .map(|r| (r.item_id(), ClipCacheState::Warming)),
+        );
+        observer
+    };
+    {
+        let videos = shared
+            .ready_videos
+            .lock()
+            .expect("preview ready videos poisoned");
+        scratch.extend(
+            videos
+                .map
+                .keys()
+                .map(|k| (k.address.item_id().as_u128(), ClipCacheState::Cached)),
+        );
+    }
+    {
+        let stills = shared.stills.lock().expect("preview still cache poisoned");
+        scratch.extend(
+            stills
+                .by_request
+                .keys()
+                .map(|k| (k.address.item_id().as_u128(), ClipCacheState::Cached)),
+        );
+    }
+    shrimply_profiling::normalize_clip_cache(scratch);
+    if *scratch == *last_emitted {
+        return;
+    }
+    last_emitted.clear();
+    last_emitted.extend_from_slice(scratch);
+    let states = Arc::<[(u128, ClipCacheState)]>::from(last_emitted.as_slice());
+    observer(crate::worker::PlaybackRenderEvent::ClipCacheUpdated { states });
+}
+
+struct WarmGuard {
+    shared: Arc<Shared>,
+    key: Key,
+}
 
 impl WarmGuard {
-    fn acquire(shared: &Arc<Shared>) -> Self {
+    fn acquire(shared: &Arc<Shared>, key: Key) -> Self {
         shared.warm_in_flight.fetch_add(1, Ordering::AcqRel);
-        Self(shared.clone())
+        let inserted = shared
+            .cache_states
+            .lock()
+            .expect("preview clip cache states poisoned")
+            .warming_videos
+            .insert(key.clone());
+        if inserted {
+            publish_clip_cache_states(shared);
+        }
+        Self {
+            shared: shared.clone(),
+            key,
+        }
     }
 }
 
 impl Drop for WarmGuard {
     fn drop(&mut self) {
-        self.0.warm_in_flight.fetch_sub(1, Ordering::AcqRel);
+        self.shared.warm_in_flight.fetch_sub(1, Ordering::AcqRel);
+        let removed = self
+            .shared
+            .cache_states
+            .lock()
+            .expect("preview clip cache states poisoned")
+            .warming_videos
+            .remove(&self.key);
+        if removed {
+            publish_clip_cache_states(&self.shared);
+        }
     }
 }
 
@@ -471,6 +591,8 @@ struct Shared {
     slots: Mutex<Slots>,
     stills: Mutex<StillCache>,
     ready_videos: Mutex<ReadyVideos>,
+    cache_states: Mutex<CacheStateTracker>,
+    has_observer: AtomicBool,
     warm_in_flight: AtomicUsize,
     wake: Condvar,
     epoch: Arc<AtomicU64>,
@@ -525,7 +647,50 @@ impl Media {
         &self,
         observer: Option<crate::worker::PlaybackRenderObserver>,
     ) {
+        let has_observer = observer.is_some();
         self.shared.lock().observer = observer;
+        self.shared
+            .has_observer
+            .store(has_observer, Ordering::Release);
+        self.shared
+            .cache_states
+            .lock()
+            .expect("preview clip cache states poisoned")
+            .last_emitted
+            .clear();
+        if has_observer {
+            publish_clip_cache_states(&self.shared);
+        }
+    }
+
+    pub(super) fn has_playback_observer(&self) -> bool {
+        self.shared.has_observer.load(Ordering::Relaxed)
+    }
+
+    pub(super) fn requested(&self) -> &[Request] {
+        &self.requested
+    }
+
+    pub(super) fn clear_scene_cache_states(&self) {
+        self.shared
+            .cache_states
+            .lock()
+            .expect("preview clip cache states poisoned")
+            .scene_states
+            .clear();
+    }
+
+    pub(super) fn update_scene_cache_states(&self, states: &[(u128, ClipCacheState)]) {
+        {
+            let mut tracker = self
+                .shared
+                .cache_states
+                .lock()
+                .expect("preview clip cache states poisoned");
+            tracker.scene_states.clear();
+            tracker.scene_states.extend_from_slice(states);
+        }
+        publish_clip_cache_states(&self.shared);
     }
 
     pub fn set_source_waker(&mut self, wake: Option<shrimply_visual_core::generated::SourceWake>) {
@@ -572,14 +737,23 @@ impl Media {
             .expect("preview still cache poisoned")
             .clear();
         clear_published_videos(&self.shared);
-        let mut s = self.shared.lock();
-        s.request_seq = self.request_seq;
-        s.pending = None;
-        s.upcoming = Arc::default();
-        s.uploads.clear();
-        s.completed = None;
-        s.partial.clear();
+        {
+            let mut s = self.shared.lock();
+            s.request_seq = self.request_seq;
+            s.pending = None;
+            s.upcoming = Arc::default();
+            s.uploads.clear();
+            s.completed = None;
+            s.partial.clear();
+        }
+        self.shared
+            .cache_states
+            .lock()
+            .expect("preview clip cache states poisoned")
+            .warming_videos
+            .clear();
         self.shared.wake.notify_one();
+        publish_clip_cache_states(&self.shared);
     }
 
     pub fn request(
@@ -816,6 +990,10 @@ impl Media {
             });
             self.shared.wake.notify_one();
         }
+        drop(slots);
+        if window_changed {
+            publish_clip_cache_states(&self.shared);
+        }
         if let Some(error) = &self.error {
             return Err(error.clone());
         }
@@ -956,6 +1134,9 @@ impl Cached {
 fn worker(shared: Arc<Shared>) {
     let mut cache = HashMap::<Key, Cached>::new();
     let mut lanes = Vec::<DecodeLane>::new();
+    let mut retiring_lanes = Vec::<JoinHandle<()>>::new();
+    let mut lane_use_seq = 0u64;
+    let mut next_lane_id = 1u64;
     let (mut epoch, mut decoder_limit) = (0, usize::MAX);
     loop {
         let mut batch = {
@@ -983,8 +1164,11 @@ fn worker(shared: Arc<Shared>) {
             drop(slots);
             if current_epoch != epoch || maximum.is_some() {
                 for lane in lanes.drain(..) {
-                    remove_published_video(&shared, &lane.source.id);
+                    remove_published_video(&shared, &lane.source.id, lane.id);
                     lane.stop();
+                }
+                for handle in retiring_lanes.drain(..) {
+                    let _ = handle.join();
                 }
                 debug_assert_eq!(shared.warm_in_flight.load(Ordering::Acquire), 0);
             }
@@ -1025,8 +1209,20 @@ fn worker(shared: Arc<Shared>) {
                 break;
             };
             let req = batch.requests.remove(index);
+            lane_use_seq = lane_use_seq.wrapping_add(1);
             let lane = assign_lane(
-                &mut lanes, active, lane_limit, &req, &shared, &mut cache, budget,
+                &mut lanes,
+                LaneSlot {
+                    slot: active,
+                    limit: lane_limit,
+                    budget,
+                    retiring: retiring_lanes.len(),
+                    use_seq: lane_use_seq,
+                },
+                &req,
+                &shared,
+                &mut cache,
+                &mut next_lane_id,
             );
             lane.send(batch.decode, req, None);
             active += 1;
@@ -1049,12 +1245,25 @@ fn worker(shared: Arc<Shared>) {
                 .iter()
                 .position(|lane| lane.source.matches_source(next))
                 .map(|i| i + reserved);
+            lane_use_seq = lane_use_seq.wrapping_add(1);
             let lane = if let Some(index) = existing {
                 lanes[reserved..=index].rotate_right(1);
+                lanes[reserved].last_used_seq = lane_use_seq;
                 &mut lanes[reserved]
             } else if shared.warm_in_flight.load(Ordering::Acquire) == 0 {
                 assign_lane(
-                    &mut lanes, reserved, lane_limit, next, &shared, &mut cache, budget,
+                    &mut lanes,
+                    LaneSlot {
+                        slot: reserved,
+                        limit: lane_limit,
+                        budget,
+                        retiring: retiring_lanes.len(),
+                        use_seq: lane_use_seq,
+                    },
+                    next,
+                    &shared,
+                    &mut cache,
+                    &mut next_lane_id,
                 )
             } else {
                 continue;
@@ -1069,7 +1278,11 @@ fn worker(shared: Arc<Shared>) {
                     speculative: true,
                     ..batch.decode
                 };
-                lane.send(warm, next.clone(), Some(WarmGuard::acquire(&shared)));
+                lane.send(
+                    warm,
+                    next.clone(),
+                    Some(WarmGuard::acquire(&shared, next.id.clone())),
+                );
             }
             reserved += 1;
         }
@@ -1081,11 +1294,18 @@ fn worker(shared: Arc<Shared>) {
             if batch.requests.iter().any(|r| r.source.kind == Kind::Video) {
                 let _ = decode_batch(&batch, &mut cache, &shared, coord_budget);
                 if continuous {
-                    prefetch_playback(&mut cache, &shared, batch.decode, || true);
+                    prefetch_playback(&mut cache, &shared, batch.decode, 0, None, || true);
                 }
             } else {
                 warm_upcoming_stills(&batch, &mut cache, &shared, coord_budget);
             }
+            evict_idle_lanes(
+                &mut lanes,
+                &mut retiring_lanes,
+                reserved,
+                lane_limit,
+                &shared,
+            );
             let mut slots = shared.lock();
             slots.working = false;
             continue;
@@ -1120,32 +1340,100 @@ fn worker(shared: Arc<Shared>) {
         if let Some(wake) = wake {
             wake();
         }
+        evict_idle_lanes(
+            &mut lanes,
+            &mut retiring_lanes,
+            reserved,
+            lane_limit,
+            &shared,
+        );
         if continuous {
-            prefetch_playback(&mut cache, &shared, batch.decode, || true);
+            prefetch_playback(&mut cache, &shared, batch.decode, 0, None, || true);
         }
     }
     for lane in lanes {
         lane.stop();
     }
+    for handle in retiring_lanes {
+        let _ = handle.join();
+    }
     clear_published_videos(&shared);
 }
 
-fn remove_published_video(shared: &Shared, key: &Key) {
-    shared
-        .ready_videos
-        .lock()
-        .expect("preview ready videos poisoned")
-        .map
-        .remove(key);
+fn oldest_lane_index(lanes: &[DecodeLane], start: usize) -> Option<usize> {
+    lanes[start..]
+        .iter()
+        .enumerate()
+        .min_by_key(|(_, lane)| lane.last_used_seq)
+        .map(|(i, _)| i + start)
+}
+
+fn evict_idle_lanes(
+    lanes: &mut Vec<DecodeLane>,
+    retiring: &mut Vec<JoinHandle<()>>,
+    reserved: usize,
+    lane_limit: usize,
+    shared: &Shared,
+) {
+    let idle_limit = RETAIN_IDLE_VIDEO_LANES.min(lane_limit.saturating_sub(reserved));
+    let max_lanes = reserved + idle_limit;
+    while lanes.len() > max_lanes {
+        let Some(victim) = oldest_lane_index(lanes, reserved) else {
+            break;
+        };
+        let evicted = lanes.remove(victim);
+        let owner = evicted.id;
+        let key = evicted.source.id.clone();
+        retiring.push(evicted.retire());
+        remove_published_video(shared, &key, owner);
+    }
+    let mut i = 0;
+    while i < retiring.len() {
+        if retiring[i].is_finished() {
+            let _ = retiring.swap_remove(i).join();
+        } else {
+            i += 1;
+        }
+    }
+}
+
+fn remove_published_video(shared: &Shared, key: &Key, owner: u64) {
+    let removed = {
+        let mut videos = shared
+            .ready_videos
+            .lock()
+            .expect("preview ready videos poisoned");
+        if videos.map.get(key).is_some_and(|p| p.owner == owner) {
+            videos.map.remove(key).is_some()
+        } else {
+            false
+        }
+    };
+    if removed {
+        publish_clip_cache_states(shared);
+    }
 }
 
 fn clear_published_videos(shared: &Shared) {
-    let mut videos = shared
-        .ready_videos
-        .lock()
-        .expect("preview ready videos poisoned");
-    videos.map.clear();
-    videos.waiting.clear();
+    let had_entries = {
+        let mut videos = shared
+            .ready_videos
+            .lock()
+            .expect("preview ready videos poisoned");
+        let had = !videos.map.is_empty();
+        videos.map.clear();
+        videos.waiting.clear();
+        had
+    };
+    if had_entries {
+        publish_clip_cache_states(shared);
+    }
+}
+
+#[derive(Clone, Copy)]
+struct VideoOwner<'a> {
+    id: u64,
+    retired: Option<&'a AtomicBool>,
 }
 
 fn publish_video_frames(
@@ -1153,9 +1441,16 @@ fn publish_video_frames(
     key: &Key,
     source: &Source,
     epoch: u64,
+    owner: VideoOwner<'_>,
     display_scale: panko::Vec2,
     decoder: &decode::Decoder,
 ) {
+    if owner
+        .retired
+        .is_some_and(|flag| flag.load(Ordering::Acquire))
+    {
+        return;
+    }
     let frames: Vec<PublishedVideoFrame> = decoder
         .cached_frames()
         .map(
@@ -1179,14 +1474,24 @@ fn publish_video_frames(
         .ready_videos
         .lock()
         .expect("preview ready videos poisoned");
-    videos.map.insert(
-        key.clone(),
-        PublishedVideo {
-            source: source.clone(),
-            epoch,
-            frames,
-        },
-    );
+    if owner
+        .retired
+        .is_some_and(|flag| flag.load(Ordering::Acquire))
+    {
+        return;
+    }
+    let inserted = videos
+        .map
+        .insert(
+            key.clone(),
+            PublishedVideo {
+                source: source.clone(),
+                epoch,
+                owner: owner.id,
+                frames,
+            },
+        )
+        .is_none();
     let should_wake = if let Some(pos) = videos.waiting.iter().position(|k| k == key) {
         videos.waiting.swap_remove(pos);
         true
@@ -1200,12 +1505,17 @@ fn publish_video_frames(
             wake();
         }
     }
+    if inserted {
+        publish_clip_cache_states(shared);
+    }
 }
 
 fn prefetch_playback(
     cache: &mut HashMap<Key, Cached>,
     shared: &Shared,
     decode: DecodeTarget,
+    owner: u64,
+    retired: Option<&AtomicBool>,
     idle: impl Fn() -> bool,
 ) {
     for (key, entry) in cache.iter_mut() {
@@ -1229,7 +1539,15 @@ fn prefetch_playback(
                 allow_frames,
                 || idle() && decode.is_current(shared),
                 |dec| {
-                    publish_video_frames(shared, key, source, decode.epoch, display_scale, dec);
+                    publish_video_frames(
+                        shared,
+                        key,
+                        source,
+                        decode.epoch,
+                        VideoOwner { id: owner, retired },
+                        display_scale,
+                        dec,
+                    );
                 },
             )
         };
@@ -1241,7 +1559,7 @@ fn prefetch_playback(
         if let Err(error) = result {
             tracing::debug!(%error, "Reopen decoder after read-ahead failed");
             entry.decoder = None;
-            remove_published_video(shared, key);
+            remove_published_video(shared, key, owner);
         }
     }
 }
@@ -1261,31 +1579,55 @@ fn video_request(requests: &[Request], limit: usize, previous: Option<&Key>) -> 
     .map(|(index, _)| index)
 }
 
-fn assign_lane<'a>(
-    lanes: &'a mut Vec<DecodeLane>,
+#[derive(Clone, Copy)]
+struct LaneSlot {
     slot: usize,
     limit: usize,
+    budget: usize,
+    retiring: usize,
+    use_seq: u64,
+}
+
+fn assign_lane<'a>(
+    lanes: &'a mut Vec<DecodeLane>,
+    target: LaneSlot,
     req: &Request,
     shared: &Arc<Shared>,
     cache: &mut HashMap<Key, Cached>,
-    budget: usize,
+    next_lane_id: &mut u64,
 ) -> &'a mut DecodeLane {
-    let index = lanes[slot..]
+    let index = lanes[target.slot..]
         .iter()
         .position(|lane| lane.source.matches_source(req))
-        .map(|i| i + slot)
+        .map(|i| i + target.slot)
         .unwrap_or_else(|| {
             cache.remove(&req.id);
-            if lanes.len() < limit {
-                trim_decoders(cache, shared, budget - lanes.len() - 1);
-                lanes.push(DecodeLane::new(shared.clone(), req));
-            } else if let Some(evicted) = lanes.last() {
-                remove_published_video(shared, &evicted.source.id);
+            let max_live = target
+                .limit
+                .min(target.slot.saturating_add(1 + RETAIN_IDLE_VIDEO_LANES));
+            let can_spawn = lanes.len() < max_live
+                && lanes.len().saturating_add(target.retiring) < target.limit;
+            if can_spawn || lanes.len() <= target.slot {
+                let id = *next_lane_id;
+                *next_lane_id = next_lane_id.wrapping_add(1).max(1);
+                trim_decoders(
+                    cache,
+                    shared,
+                    target
+                        .budget
+                        .saturating_sub(lanes.len() + target.retiring + 1),
+                );
+                lanes.push(DecodeLane::new(shared.clone(), req, id, target.use_seq));
+                lanes.len() - 1
+            } else {
+                let victim = oldest_lane_index(lanes, target.slot).unwrap_or(lanes.len() - 1);
+                remove_published_video(shared, &lanes[victim].source.id, lanes[victim].id);
+                victim
             }
-            lanes.len() - 1
         });
-    lanes[slot..=index].rotate_right(1);
-    &mut lanes[slot]
+    lanes[target.slot..=index].rotate_right(1);
+    lanes[target.slot].last_used_seq = target.use_seq;
+    &mut lanes[target.slot]
 }
 
 type LaneResult = Result<(Request, Frame), String>;
@@ -1293,25 +1635,33 @@ type LaneResult = Result<(Request, Frame), String>;
 type LaneJob = (DecodeTarget, Request, bool, Option<WarmGuard>);
 
 struct DecodeLane {
+    id: u64,
     source: Request,
     preparing: Option<u64>,
+    last_used_seq: u64,
     urgent: Arc<AtomicUsize>,
+    retired: Arc<AtomicBool>,
     jobs: Sender<LaneJob>,
     worker: JoinHandle<()>,
     results: Receiver<LaneResult>,
 }
 
 impl DecodeLane {
-    fn new(shared: Arc<Shared>, source: &Request) -> Self {
+    fn new(shared: Arc<Shared>, source: &Request, id: u64, last_used_seq: u64) -> Self {
         let (jobs, receive) = mpsc::channel::<LaneJob>();
         let (send, results) = mpsc::channel();
         let urgent = Arc::new(AtomicUsize::new(0));
         let urgent_waiting = urgent.clone();
+        let retired = Arc::new(AtomicBool::new(false));
+        let retired_flag = retired.clone();
         let worker = thread::Builder::new()
             .name("preview-media-second".into())
             .spawn(move || {
                 let mut cache = HashMap::new();
-                let idle = || urgent_waiting.load(Ordering::Acquire) == 0;
+                let idle = || {
+                    urgent_waiting.load(Ordering::Acquire) == 0
+                        && !retired_flag.load(Ordering::Acquire)
+                };
                 while let Ok((mut decode, mut req, preempt, mut _warm_guard)) = receive.recv() {
                     if preempt {
                         urgent_waiting.fetch_sub(1, Ordering::AcqRel);
@@ -1330,6 +1680,9 @@ impl DecodeLane {
                             Err(_) => break,
                         }
                     }
+                    if retired_flag.load(Ordering::Acquire) {
+                        break;
+                    }
                     if !decode.expect_reply && !decode.is_current(&shared) {
                         continue;
                     }
@@ -1338,11 +1691,22 @@ impl DecodeLane {
                         if k == &req.id {
                             true
                         } else {
-                            remove_published_video(&shared, k);
+                            remove_published_video(&shared, k, id);
                             false
                         }
                     });
-                    let frame = decode_request(&req, &mut cache, &shared, decode, 1);
+                    let frame = decode_request(
+                        &req,
+                        &mut cache,
+                        &shared,
+                        decode,
+                        1,
+                        id,
+                        Some(&retired_flag),
+                    );
+                    if retired_flag.load(Ordering::Acquire) {
+                        break;
+                    }
                     if decode.speculative {
                         let ok = matches!(&frame, Ok(Frame::Image(image)) if !image.decode_progress)
                             && decode.is_current(&shared);
@@ -1354,10 +1718,17 @@ impl DecodeLane {
                                     item_id: req.id.address.item_id().as_u128(),
                                 });
                             }
-                            prefetch_playback(&mut cache, &shared, decode, idle);
+                            prefetch_playback(
+                                &mut cache,
+                                &shared,
+                                decode,
+                                id,
+                                Some(&retired_flag),
+                                idle,
+                            );
                         } else if decode.is_current(&shared) {
                             for k in cache.keys() {
-                                remove_published_video(&shared, k);
+                                remove_published_video(&shared, k, id);
                             }
                             cache.clear();
                         }
@@ -1366,17 +1737,23 @@ impl DecodeLane {
                     if decode.expect_reply {
                         let result = frame.map(|f| (req, f));
                         if send.send(result).is_err() {
-                            return;
+                            break;
                         }
                     }
-                    prefetch_playback(&mut cache, &shared, decode, idle);
+                    prefetch_playback(&mut cache, &shared, decode, id, Some(&retired_flag), idle);
+                }
+                for k in cache.keys() {
+                    remove_published_video(&shared, k, id);
                 }
             })
             .expect("start second preview decoder");
         Self {
+            id,
             source: source.clone(),
             preparing: None,
+            last_used_seq,
             urgent,
+            retired,
             jobs,
             worker,
             results,
@@ -1395,10 +1772,15 @@ impl DecodeLane {
             .expect("preview decoder stopped");
     }
 
-    fn stop(self) {
+    fn retire(self) -> JoinHandle<()> {
+        self.retired.store(true, Ordering::Release);
         self.urgent.fetch_add(1, Ordering::Release);
         drop(self.jobs);
-        self.worker.join().expect("preview decoder stopped");
+        self.worker
+    }
+
+    fn stop(self) {
+        self.retire().join().expect("preview decoder stopped");
     }
 }
 
@@ -1601,7 +1983,7 @@ fn decode_batch(
         .requests
         .iter()
         .map(|req| {
-            let frame = decode_request(req, cache, shared, batch.decode, decoder_limit)?;
+            let frame = decode_request(req, cache, shared, batch.decode, decoder_limit, 0, None)?;
             Ok((req.id.clone(), (req.clone(), frame)))
         })
         .collect();
@@ -1643,7 +2025,7 @@ fn warm_upcoming_stills(
             publish_partial: false,
             ..batch.decode
         };
-        match load(req, cache, shared, warm, decoder_limit) {
+        match load(req, cache, shared, warm, decoder_limit, 0, None) {
             Ok(LoadOutcome::Frame(frame))
                 if matches!(
                     req.source.kind,
@@ -1678,11 +2060,21 @@ fn decode_request(
     shared: &Shared,
     decode: DecodeTarget,
     decoder_limit: usize,
+    owner: u64,
+    retired: Option<&AtomicBool>,
 ) -> Result<Frame, String> {
     if !decode.is_current(shared) {
         return Err("preview request cancelled".into());
     }
-    let frame = match load(request, cache, shared, decode, decoder_limit) {
+    let frame = match load(
+        request,
+        cache,
+        shared,
+        decode,
+        decoder_limit,
+        owner,
+        retired,
+    ) {
         Ok(LoadOutcome::Frame(frame)) => frame,
         Ok(LoadOutcome::Superseded) => return Err("preview request superseded".into()),
         Err(error) => Frame::Offline(format_render_error(&request.source, error)),
@@ -1701,7 +2093,7 @@ fn trim_decoders(cache: &mut HashMap<Key, Cached>, shared: &Shared, maximum: usi
         pooled.sort_unstable_by_key(|(_, e)| e.last_used);
         for (key, entry) in pooled.into_iter().take(excess) {
             entry.decoder = None;
-            remove_published_video(shared, key);
+            remove_published_video(shared, key, 0);
         }
     }
 }
@@ -1712,6 +2104,8 @@ fn load(
     shared: &Shared,
     decode: DecodeTarget,
     decoder_limit: usize,
+    owner: u64,
+    retired: Option<&AtomicBool>,
 ) -> Result<LoadOutcome, String> {
     let source = &request.source;
     let snapshot = source.file.snapshot()?;
@@ -1759,6 +2153,11 @@ fn load(
             }
             Ok(Frame::Loading(_)) => (),
             _ if source.is_still() || same_target => {
+                if source.kind == Kind::Video
+                    && let Some(decoder) = &mut entry.decoder
+                {
+                    decoder.sync_playback_target(request.time, request.accuracy, decode.generation);
+                }
                 if !decode.speculative && std::mem::take(&mut entry.prepared) {
                     shrimply_profiling::increment("Video media / Prepared clip handoffs");
                 }
@@ -1796,7 +2195,7 @@ fn load(
                     || {
                         // Drop stale published history refs immediately so hardware
                         // surfaces return to the codec pool before seeking.
-                        remove_published_video(shared, &request.id);
+                        remove_published_video(shared, &request.id, owner);
                     },
                 )? {
                     decode::ImageOutcome::Frame(pts, img, progress) => (Some(pts), img, progress),
@@ -1895,20 +2294,24 @@ fn load(
     };
     if result.is_err() && (source.file.remote() || decode.is_current(shared)) {
         entry.decoder = None;
-        remove_published_video(shared, &request.id);
+        remove_published_video(shared, &request.id, owner);
     }
     if decode.is_current(shared) {
         if source.is_still()
             && let Ok(LoadOutcome::Frame(frame)) = &result
             && !matches!(frame, Frame::Loading(_))
         {
-            let mut stills = shared.stills.lock().expect("preview still cache poisoned");
-            if decode.is_current(shared) {
-                stills.insert(
-                    StillKey::new(source, &entry.snapshot),
-                    Some(request),
-                    frame.clone(),
-                );
+            let changed = {
+                let mut stills = shared.stills.lock().expect("preview still cache poisoned");
+                decode.is_current(shared)
+                    && stills.insert(
+                        StillKey::new(source, &entry.snapshot),
+                        Some(request),
+                        frame.clone(),
+                    )
+            };
+            if changed {
+                publish_clip_cache_states(shared);
             }
         } else if source.kind == Kind::Video
             && let Ok(LoadOutcome::Frame(Frame::Image(img))) = &result
@@ -1920,6 +2323,7 @@ fn load(
                 &request.id,
                 source,
                 decode.epoch,
+                VideoOwner { id: owner, retired },
                 img.display_scale,
                 decoder,
             );

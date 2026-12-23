@@ -10,6 +10,7 @@ use std::{
 pub(super) struct State {
     collector: playback_performance::SharedCollector,
     updates: async_channel::Receiver<()>,
+    drawn_clip_cache: Arc<[(u128, playback_performance::ClipCacheState)]>,
     _lifetime: Rc<()>,
     player: std::rc::Weak<RefCell<player_state::PlayerState>>,
 }
@@ -77,6 +78,7 @@ impl State {
         }
         Self {
             updates: playback_performance::subscribe(&collector),
+            drawn_clip_cache: Arc::default(),
             collector,
             _lifetime: lifetime,
             player: weak_player,
@@ -101,6 +103,20 @@ impl State {
 
     pub(super) fn snapshot(&self) -> Arc<playback_performance::Snapshot> {
         playback_performance::snapshot(&self.collector)
+    }
+
+    pub(super) fn mark_clip_cache_drawn(
+        &mut self,
+        clip_cache: &Arc<[(u128, playback_performance::ClipCacheState)]>,
+    ) {
+        if !Arc::ptr_eq(&self.drawn_clip_cache, clip_cache) {
+            self.drawn_clip_cache = Arc::clone(clip_cache);
+        }
+    }
+
+    pub(super) fn clip_cache_changed(&self, snapshot: &playback_performance::Snapshot) -> bool {
+        !Arc::ptr_eq(&self.drawn_clip_cache, &snapshot.clip_cache)
+            && self.drawn_clip_cache != snapshot.clip_cache
     }
 
     pub(super) fn updated(&self) -> bool {

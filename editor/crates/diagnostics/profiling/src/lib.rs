@@ -9,10 +9,35 @@ use serde::Serialize;
 pub const SAMPLE_LIMIT: usize = 120;
 pub const PREVIEW_FRAME_RENDER: &str = "Preview / Frame render";
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
+pub enum ClipCacheState {
+    Warming,
+    Cached,
+    Active,
+}
+
+pub fn normalize_clip_cache(states: &mut Vec<(u128, ClipCacheState)>) {
+    states.sort_unstable_by_key(|&(id, _)| id);
+    let mut write = 0;
+    for read in 0..states.len() {
+        let (id, state) = states[read];
+        if write > 0 && states[write - 1].0 == id {
+            states[write - 1].1 = states[write - 1].1.max(state);
+        } else {
+            states[write] = (id, state);
+            write += 1;
+        }
+    }
+    states.truncate(write);
+}
+
+#[derive(Clone, Debug)]
 pub enum RenderEvent {
     MediaPrepared {
         item_id: u128,
+    },
+    ClipCacheUpdated {
+        states: Arc<[(u128, ClipCacheState)]>,
     },
     Requested {
         request_id: u64,

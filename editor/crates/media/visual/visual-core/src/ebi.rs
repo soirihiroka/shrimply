@@ -1,5 +1,5 @@
 //! Shared native Ebi source for all preview/export backends.
-pub use ebi_core::Viewport;
+pub use ebi_core::{Animation, Viewport};
 pub use ebi_runtime::ebi_render::{VideoBackend, VideoFrame, VideoMode};
 use ebi_runtime::{
     Runtime, Snapshot,
@@ -97,6 +97,13 @@ mod tests;
 
 use frame::sample_time;
 
+struct Prewarmed {
+    fingerprint: String,
+    canvas: CanvasSize,
+    position: Time,
+    has_scene: bool,
+}
+
 pub struct Source {
     file: Asset,
     project_file: Option<String>,
@@ -115,6 +122,7 @@ pub struct Source {
     scene: Option<(String, CanvasSize, Scene)>,
     scene_prep: Option<frame::ScenePrep>,
     scene_error: Option<(String, CanvasSize, String)>,
+    prewarmed: Option<Prewarmed>,
     generation: u64,
     warned_revision: u64,
     error: Option<String>,
@@ -172,6 +180,7 @@ impl Source {
             scene: None,
             scene_prep: None,
             scene_error: None,
+            prewarmed: None,
             generation,
             warned_revision: 0,
             error: None,
@@ -273,21 +282,25 @@ impl Source {
             }
             self.project_files = files.cloned();
             self.export = None;
+            self.prewarmed = None;
         }
         let viewport = reflection::viewport(canvas.width, canvas.height, rate);
         if self.viewport != viewport {
             self.export = None;
+            self.prewarmed = None;
             self.runtime.set_viewport(viewport.clone())?;
             self.viewport = viewport;
         }
         let time_extent = generated_time_viewport(item).seconds;
         if self.time_extent != time_extent {
             self.export = None;
+            self.prewarmed = None;
             self.runtime.set_time_extent(Some(time_extent))?;
             self.time_extent = time_extent;
         }
         if self.parameters != settings.parameters {
             self.export = None;
+            self.prewarmed = None;
             self.runtime.set_inputs(settings.parameters.clone())?;
             self.parameters = settings.parameters.clone();
         }
@@ -317,16 +330,43 @@ impl Source {
             .map(|(prepared, _)| prepared)
     }
 
+    pub fn prepared_animation(&self) -> Option<&ebi_core::Animation> {
+        self.scene.as_ref().map(|(_, _, scene)| scene.animation())
+    }
+
+    pub fn prepared_fingerprint(&self) -> Option<&str> {
+        self.scene.as_ref().map(|(fp, _, _)| fp.as_str())
+    }
+
+    pub fn has_error(&self, canvas: CanvasSize) -> bool {
+        let state = self.runtime.snapshot();
+        if state.preparing {
+            return false;
+        }
+        let Some(prepared) = state.prepared.as_deref() else {
+            return state.diagnostic.is_some();
+        };
+        self.scene_error
+            .as_ref()
+            .is_some_and(|(fp, size, _)| *size == canvas && fp == &prepared.fingerprint)
+    }
+
     pub fn is_scene_ready(&self, canvas: CanvasSize) -> bool {
         let state = self.runtime.snapshot();
+        if state.preparing {
+            return false;
+        }
         let Some(prepared) = state.prepared.as_deref() else {
-            return !state.preparing && state.diagnostic.is_some();
+            return state.diagnostic.is_some();
         };
-        self.scene_matches(&prepared.fingerprint, canvas)
-            || self
-                .scene_error
-                .as_ref()
-                .is_some_and(|(fp, size, _)| *size == canvas && fp == &prepared.fingerprint)
+        self.prewarmed.as_ref().is_some_and(|warm| {
+            warm.canvas == canvas
+                && warm.fingerprint == prepared.fingerprint
+                && (!warm.has_scene || self.scene_matches(&prepared.fingerprint, canvas))
+        }) || self
+            .scene_error
+            .as_ref()
+            .is_some_and(|(fp, size, _)| *size == canvas && fp == &prepared.fingerprint)
     }
 
     /// Non-blocking lookahead warm-up for an upcoming Ebi clip during continuous playback.
@@ -344,16 +384,48 @@ impl Source {
             Some(prepared) => prepared,
             None => {
                 let state = refreshed_state.unwrap_or_else(|| self.runtime.snapshot());
+                if state.preparing {
+                    return Ok(());
+                }
                 let Some(prepared) = state.prepared else {
                     return Ok(());
                 };
                 prepared
             }
         };
-        if sample_time(item, position, &prepared).is_some() {
-            self.poll_scene(&prepared, canvas)?;
+        let Some(time) = sample_time(item, position, &prepared) else {
+            self.prewarmed = Some(Prewarmed {
+                fingerprint: prepared.fingerprint.clone(),
+                canvas,
+                position,
+                has_scene: false,
+            });
+            return Ok(());
+        };
+        if !self.poll_scene(&prepared, canvas)? {
+            return Ok(());
         }
-        Ok(())
+        if self.prewarmed.as_ref().is_some_and(|warm| {
+            warm.canvas == canvas
+                && warm.position == position
+                && warm.fingerprint == prepared.fingerprint
+                && warm.has_scene
+        }) {
+            return Ok(());
+        }
+        let result = self.record_frame(&prepared, time, VideoMode::Playback, &Default::default());
+        // If embedded video is still decoding asynchronously, leave prewarmed unset so
+        // lookahead finishes once the video frame arrives; otherwise mark warm to avoid retries.
+        if result.is_ok() && self.renderer.video_missing_frame() && self.renderer.video_pending() {
+            return Ok(());
+        }
+        self.prewarmed = Some(Prewarmed {
+            fingerprint: prepared.fingerprint.clone(),
+            canvas,
+            position,
+            has_scene: true,
+        });
+        result.map(|_| ())
     }
 
     pub fn poll_in_project(
@@ -426,6 +498,14 @@ impl Source {
             prepared
         };
         let Some(time) = sample_time(item, position, &prepared) else {
+            if !strict {
+                self.prewarmed = Some(Prewarmed {
+                    fingerprint: prepared.fingerprint.clone(),
+                    canvas,
+                    position,
+                        has_scene: false,
+                });
+            }
             return Ok(Status::Empty);
         };
         let mode = if strict {
@@ -439,6 +519,18 @@ impl Source {
         let frame = self.record_frame(&prepared, time, mode, &inputs)?;
         if !strict && self.renderer.video_missing_frame() {
             return Ok(Status::Loading);
+        }
+        if !strict
+            && !self.prewarmed.as_ref().is_some_and(|warm| {
+                warm.canvas == canvas && warm.fingerprint == prepared.fingerprint && warm.has_scene
+            })
+        {
+            self.prewarmed = Some(Prewarmed {
+                fingerprint: prepared.fingerprint.clone(),
+                canvas,
+                position,
+                has_scene: true,
+            });
         }
         if !strict
             && let Some(state) = latest_state.as_ref()

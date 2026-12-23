@@ -181,15 +181,11 @@ impl HardwareDevice {
 
 pub struct VideoDecoder {
     inner: ffmpeg::decoder::Video,
-    scratch: ffmpeg::frame::Video,
 }
 
 impl VideoDecoder {
     fn new(inner: ffmpeg::decoder::Video) -> Self {
-        Self {
-            inner,
-            scratch: ffmpeg::frame::Video::empty(),
-        }
+        Self { inner }
     }
 
     pub fn info(&self) -> &ffmpeg::decoder::Video {
@@ -203,12 +199,24 @@ impl VideoDecoder {
         }
     }
 
-    pub fn receive(&mut self) -> Result<ffmpeg::frame::Video, ffmpeg::Error> {
-        self.inner.receive_frame(&mut self.scratch)?;
-        Ok(std::mem::replace(
-            &mut self.scratch,
-            ffmpeg::frame::Video::empty(),
-        ))
+    pub fn receive_into(
+        &mut self,
+        frame: &mut ffmpeg::frame::Video,
+        synchronous: bool,
+    ) -> Result<(), ffmpeg::Error> {
+        let flags = if synchronous {
+            sys::AV_CODEC_RECEIVE_FRAME_FLAG_SYNCHRONOUS as std::ffi::c_uint
+        } else {
+            0
+        };
+        let status = unsafe {
+            sys::avcodec_receive_frame_flags(self.inner.as_mut_ptr(), frame.as_mut_ptr(), flags)
+        };
+        if status == 0 {
+            Ok(())
+        } else {
+            Err(ffmpeg::Error::from(status))
+        }
     }
 
     pub fn set_skip_frame(&mut self, discard: sys::AVDiscard) {
@@ -284,12 +292,33 @@ impl DecoderOptions<'_> {
                 parameters.id()
             )
         })?;
+        let is_cuda = device.kind() == sys::AVHWDeviceType::AV_HWDEVICE_TYPE_CUDA;
+        if is_cuda
+            && codec
+                .capabilities()
+                .contains(ffmpeg::codec::Capabilities::FRAME_THREADS)
+        {
+            // Keep 3 frames in flight in NVDEC hardware instead of stalling in
+            // cuvidMapVideoFrame() on every single packet.
+            let mut threading =
+                ffmpeg::codec::threading::Config::kind(ffmpeg::codec::threading::Type::Frame);
+            threading.count = 3;
+            context.set_threading(threading);
+        }
         {
             let reference = device.ffmpeg_reference()?;
             unsafe {
                 (*context.as_mut_ptr()).hw_device_ctx = reference;
-                (*context.as_mut_ptr()).extra_hw_frames =
-                    if cfg!(target_os = "android") { 4 } else { 16 };
+                // NVDEC allocates output CUDA buffers from a dynamic pool (initial_pool_size = 0);
+                // extra_hw_frames only bloats internal decode surfaces, slowing decoder open and
+                // risking exceeding NVDEC_MAX_DECODE_SURFACES (32).
+                (*context.as_mut_ptr()).extra_hw_frames = if is_cuda {
+                    0
+                } else if cfg!(target_os = "android") {
+                    4
+                } else {
+                    16
+                };
                 (*context.as_mut_ptr()).get_format = Some(if prefer_hardware {
                     preferred_format
                 } else {
