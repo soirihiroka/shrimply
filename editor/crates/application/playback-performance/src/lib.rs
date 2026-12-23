@@ -2,7 +2,7 @@ use async_channel::{Receiver, Sender, TrySendError};
 use panko_core::{Fraction, Time, fraction_denominator, fraction_numerator};
 use rangemap::{RangeMap, RangeSet};
 use shrimply_project_document::project::{FoldedSequence, Project, VideoItem, VideoItemContent};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::hash::Hasher;
 use std::ops::Range;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -65,12 +65,15 @@ struct Session {
     id: u64,
     normal_speed: bool,
     next: Option<u64>,
-    requests: BTreeSet<u64>,
+    // Playback requests have increasing IDs. Ignore callbacks from older sessions
+    // and from pictures superseded by a more recent presentation.
+    first_pending: Option<u64>,
+    last_presented: Option<u64>,
 }
 
 impl Session {
     // At normal speed every position before the new playhead was due.
-    // Retire overdue requests so their eventual completion cannot repaint a miss green.
+    // A late presentation can distinguish a delay from a skipped picture.
     fn advance(
         &mut self,
         frame: u64,
@@ -84,8 +87,8 @@ impl Session {
         if frame <= *next {
             return false;
         }
-        self.requests.clear();
         let missed = *next..frame;
+        shrimply_profiling::add_to_counter("Preview / Missed playback deadlines", frame - *next);
         *next = frame;
         insert_clipped(runs, coverage, missed, PerformanceLevel::Slow)
     }
@@ -199,7 +202,8 @@ fn collector(
                         id,
                         normal_speed,
                         next: position.map(|pos| frame_at(pos, fps)),
-                        requests: BTreeSet::new(),
+                        first_pending: None,
+                        last_presented: None,
                     });
                 }
                 Command::End(id, pos) => {
@@ -216,7 +220,7 @@ fn collector(
                 ) => {
                     if let Some(s) = session.as_mut().filter(|s| s.id == id) {
                         changed |= s.advance(frame_at(position, fps), &mut runs, &coverage);
-                        s.requests.insert(request_id);
+                        s.first_pending.get_or_insert(request_id);
                     }
                 }
                 Command::Render(
@@ -230,12 +234,26 @@ fn collector(
                     let Some(s) = session.as_mut().filter(|s| s.id == id) else {
                         continue;
                     };
-                    if !s.requests.remove(&request_id) {
+                    if s.first_pending.is_none_or(|first| request_id < first) {
                         continue;
                     }
+                    s.first_pending = request_id.checked_add(1);
                     let frame = frame_at(position, fps);
-                    s.requests.retain(|id| *id > request_id);
-                    let level = classify(elapsed, fps);
+                    if s.last_presented.replace(frame) == Some(frame) {
+                        continue;
+                    }
+                    shrimply_profiling::record("Preview / Request to presentation", elapsed);
+                    let expired = s.normal_speed && s.next.is_some_and(|next| frame < next);
+                    let mut level = classify(elapsed, fps);
+                    if expired && level == PerformanceLevel::Fast {
+                        level = PerformanceLevel::Low;
+                    }
+                    if level != PerformanceLevel::Fast {
+                        shrimply_profiling::increment("Preview / Late presentations");
+                        if !expired && s.normal_speed {
+                            shrimply_profiling::increment("Preview / Missed playback deadlines");
+                        }
+                    }
                     let end = frame.saturating_add(1);
                     changed |= insert_clipped(&mut runs, &coverage, frame..end, level);
                     if let Some(next) = &mut s.next {
@@ -273,7 +291,8 @@ fn collector(
                     runs = clipped;
                     if let Some(s) = &mut session {
                         s.next = None;
-                        s.requests.clear();
+                        s.first_pending = None;
+                        s.last_presented = None;
                     }
                     changed = true;
                 }

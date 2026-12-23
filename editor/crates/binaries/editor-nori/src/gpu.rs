@@ -420,11 +420,15 @@ impl Gpu {
         canvas: &Canvas,
         clear: Color,
         before_present: impl FnOnce(),
+        after_present: impl FnOnce(),
     ) -> Result<bool, String> {
         let Some(presenter) = &mut self.presenter else {
             return Ok(false);
         };
         let main = presenter.present_with(&mut self.renderer, canvas, clear, before_present)?;
+        if main {
+            after_present();
+        }
         #[cfg(not(target_arch = "wasm32"))]
         if let Some(popup) = &mut self.popup {
             if let Some(frame) = popup.frame.take() {

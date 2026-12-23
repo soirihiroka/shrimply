@@ -27,6 +27,8 @@ impl<T: ?Sized> PartialEq for PtrRc<T> {
 
 type HeaderProps = (PtrRc<EditorTitle>, [bool; 3], (f32, f32), Option<u64>);
 pub(crate) struct Layers {
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) preview_drawn: bool,
     preview_error: Option<String>,
     scope_error: Option<String>,
     console: Layer<Action, (u64, f32)>,
@@ -50,6 +52,8 @@ impl Layers {
     ) -> Self {
         let mount = Mount::new(runtime, move || window.request_redraw());
         Self {
+            #[cfg(not(target_arch = "wasm32"))]
+            preview_drawn: false,
             preview_error: None,
             scope_error: None,
             console: mount.layer(),
@@ -104,9 +108,14 @@ pub(super) fn draw(editor: &mut Editor, ui: &mut Ui<'_>, layout: &Layout, mut ct
             .preview()
             .draw_preview(p, ui, ctx.gpu, layout.preview, ctx.scale)
     });
+    let covered = layout.preview_covered();
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        editor.layers.preview_drawn =
+            !covered && preview.is_ok() && layout.preview.size().min_element() > 0.0;
+    }
     report_draw_error(ctx.toasts, &mut editor.layers.preview_error, preview.err());
     ctx.nodes.push(("preview", "canvas", layout.preview));
-    let covered = layout.preview_covered();
     if let Some(split) = &layout.scopes {
         let bounds = split.trailing;
         let mut draw = |ui: &mut Ui<'_>| scopes::draw(editor, ui, layout, &mut ctx, bounds);

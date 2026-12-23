@@ -494,28 +494,9 @@ impl Editor {
     }
 
     #[cfg(not(target_arch = "wasm32"))]
-    fn poll_platform(
-        &mut self,
-        bounds: &Layout,
-        state: player_state::Snapshot,
-        now: Instant,
-    ) -> (bool, Vec<String>) {
-        self.retiring.retain(|worker| !worker.poll_stopped());
+    pub(crate) fn poll_preview(&mut self) -> (bool, Vec<String>) {
         let media = self.media.poll(&mut self.surface);
         let mut redraw = media.toolbar_changed;
-        if self
-            .meter
-            .update(self.session.audio_levels.take_peaks(), now)
-        {
-            self.layers.meter.invalidate();
-            redraw |= bounds.meter.is_some();
-        }
-        redraw |= self
-            .inspection
-            .as_mut()
-            .and_then(|i| i.video.as_mut())
-            .is_some_and(|video| video.poll());
-        redraw |= self.scopes_visible && self.scope.pending();
         if let Some(event) = media.visual {
             redraw = true;
             match event {
@@ -532,10 +513,34 @@ impl Editor {
                 _ => {}
             }
         }
+        (redraw, media.errors)
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn poll_platform(
+        &mut self,
+        bounds: &Layout,
+        state: player_state::Snapshot,
+        now: Instant,
+    ) -> (bool, Vec<String>) {
+        self.retiring.retain(|worker| !worker.poll_stopped());
+        let (mut redraw, mut errors) = self.poll_preview();
+        if self
+            .meter
+            .update(self.session.audio_levels.take_peaks(), now)
+        {
+            self.layers.meter.invalidate();
+            redraw |= bounds.meter.is_some();
+        }
+        redraw |= self
+            .inspection
+            .as_mut()
+            .and_then(|i| i.video.as_mut())
+            .is_some_and(|video| video.poll());
+        redraw |= self.scopes_visible && self.scope.pending();
         let imported = self.inspector.poll_bin_import();
         redraw |= imported.is_some() || state.playing || self.surface.frame_pending();
         redraw |= self.timeline.poll_external_content();
-        let mut errors = media.errors;
         errors.extend(imported.and_then(Result::err));
         (redraw, errors)
     }

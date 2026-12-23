@@ -1697,6 +1697,16 @@ impl App {
         } else {
             Duration::ZERO
         };
+        // A frame can finish while the window waits for its next drawable.
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.ui.presenter.is_none()
+            && let Screen::Editor(editor) = &mut self.screen
+            && editor.is_preview_playing()
+        {
+            for error in editor.poll_preview().1 {
+                self.ui.toasts.push(error);
+            }
+        }
         let (canvas, clear) = reaction.track(|| {
             let theme = self
                 .appearance()
@@ -1768,7 +1778,14 @@ impl App {
         let presented = if let Some(presenter) = &mut self.ui.presenter {
             presenter.present_with(&mut gpu.renderer, &canvas, clear, notify)
         } else {
-            gpu.present(&canvas, clear, notify)
+            gpu.present(&canvas, clear, notify, || {
+                #[cfg(not(target_arch = "wasm32"))]
+                if let Screen::Editor(editor) = &self.screen
+                    && editor.layers.preview_drawn
+                {
+                    editor.media.frame_presented();
+                }
+            })
         };
         #[cfg(target_arch = "wasm32")]
         if matches!(presented, Ok(true)) {

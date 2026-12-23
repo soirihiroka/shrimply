@@ -97,6 +97,7 @@ mod desktop {
         project: Rc<RefCell<Project>>,
         player_state: SharedPlayerState,
         displayed_position: Cell<Option<Time>>,
+        pending_presentation: Cell<Option<(u64, Time, Instant)>>,
         media_status: MediaStatus<ItemAddress>,
         toolbar: RefCell<toolbar::Toolbar>,
         expected_revision: Cell<u64>,
@@ -227,6 +228,7 @@ mod desktop {
                     project: project.clone(),
                     player_state: player_state.clone(),
                     displayed_position: Cell::new(None),
+                    pending_presentation: Cell::new(None),
                     media_status: MediaStatus::default(),
                     toolbar: RefCell::default(),
                     expected_revision: Cell::new(snapshot.revision),
@@ -352,6 +354,18 @@ mod desktop {
             true
         }
 
+        pub fn frame_presented(&self) {
+            if let Some((request_id, position, started)) = self.inner.pending_presentation.take()
+                && let Some(observer) = &self.inner.video_tx.playback_observer
+            {
+                observer(playback_performance::RenderEvent::Completed {
+                    request_id,
+                    position,
+                    elapsed: started.elapsed(),
+                });
+            }
+        }
+
         pub fn poll(&self, surface: &mut Surface) -> PreviewMediaUpdate<F> {
             let status = &self.inner.media_status;
             let mut update = PreviewMediaUpdate {
@@ -442,16 +456,10 @@ mod desktop {
                         );
                         if ok {
                             self.inner.displayed_position.set(Some(*position));
-                            // Only the settled picture accepted by the preview counts.
-                            if let Some((request_id, started)) = *playback
-                                && let Some(observer) = &self.inner.video_tx.playback_observer
-                            {
-                                observer(playback_performance::RenderEvent::Completed {
-                                    request_id,
-                                    position: *position,
-                                    elapsed: started.elapsed(),
-                                });
-                            }
+                            // A newer picture can replace this one before the next redraw.
+                            self.inner
+                                .pending_presentation
+                                .set(playback.map(|(id, started)| (id, *position, started)));
                         }
                         ok
                     }
