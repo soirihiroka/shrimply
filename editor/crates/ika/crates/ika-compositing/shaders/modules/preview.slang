@@ -700,6 +700,13 @@ float stochastic_amount(Nv12LayerParams p, float distance_value) {
                           distance_value);
 }
 
+Color fsr_rgba(StructuredBuffer<uint> rgba, Nv12LayerParams p, float x, float y) {
+  Color bilinear = sample_rgba_bilinear_p(rgba, p, x, y);
+  return magnifying(p)
+             ? color_with_alpha(fsr_easu(rgba, rgba, rgba, p, x, y, false), bilinear.a)
+             : bilinear;
+}
+
 Color sample_rgba_plain<let SamplerKind : int>(StructuredBuffer<uint> y_plane, StructuredBuffer<uint> uv_plane,
                         StructuredBuffer<uint> rgba, Nv12LayerParams p,
                         float source_x, float source_y) {
@@ -711,12 +718,8 @@ Color sample_rgba_plain<let SamplerKind : int>(StructuredBuffer<uint> y_plane, S
        p.sample_method == VideoSampleMethod::Bicubic) &&
       x == floor_f32(x) && y == floor_f32(y))
     return load_rgba(rgba, p, int(x), int(y));
-  if (method == int(VideoSampleMethod::Fsr1Easu)) {
-    Color bilinear = sample_rgba_bilinear_p(rgba, p, x, y);
-    return magnifying(p)
-               ? color_with_alpha(fsr_easu(y_plane, uv_plane, rgba, p, x, y, false), bilinear.a)
-               : bilinear;
-  }
+  if (method == int(VideoSampleMethod::Fsr1Easu))
+    return fsr_rgba(rgba, p, x, y);
   if (method == int(VideoSampleMethod::NvidiaImageScaling))
     return nis_rgba(y_plane, rgba, p, x, y);
   if (method == int(VideoSampleMethod::Xbrz))
@@ -1034,6 +1037,15 @@ float4 sample_rgba_filtered_fast(StructuredBuffer<uint> rgba, uint stride,
 
 Color sample_rgba_fast(StructuredBuffer<uint> rgba, Nv12LayerParams p, float2 source) {
   if (!layer_contains(p, source)) return color(0.0f, 0.0f, 0.0f, 0.0f);
+  if (p.sample_method == VideoSampleMethod::Fsr1Easu ||
+      p.sample_method == VideoSampleMethod::Lanczos2 ||
+      p.sample_method == VideoSampleMethod::Lanczos3) {
+    float2 pos = source - 0.5f;
+    Color sample = p.sample_method == VideoSampleMethod::Fsr1Easu
+        ? fsr_rgba(rgba, p, pos.x, pos.y)
+        : sample_rgba_weighted_p(rgba, p, pos.x, pos.y, p.sample_method);
+    return finish_rgba_sample(float4(sample.r, sample.g, sample.b, sample.a));
+  }
   if (p.kind == LayerKind::RgbaTiles)
     return color_unpremultiply(sample_rgba_bilinear_p(rgba, p, source.x - 0.5f, source.y - 0.5f));
   float left = float(p.source_width) * p.crop.w,

@@ -27,7 +27,7 @@ use ika_compositing::{
     Region,
     wgpu_util::{self, Stage},
 };
-use shrimply_render_core::{LayerKind, Nv12LayerParams, TextureAddressMode};
+use shrimply_render_core::{LayerKind, Nv12LayerParams, TextureAddressMode, VideoSampleMethod};
 use std::{
     collections::HashMap,
     num::NonZeroU64,
@@ -542,8 +542,8 @@ impl Renderer {
         if self.device.warmed.load(Ordering::Acquire) {
             return Ok(());
         }
-        // Pre-warm only the lean core kernels; compile the heavy fallback
-        // `composite_layer` uber-shader (FSR/NIS/xBRZ/motion blur) lazily on demand.
+        // Compile the general composite_layer fallback (NIS, xBRZ, motion blur)
+        // only when a layer actually requires it.
         for name in [
             "clear_canvas",
             "composite_layer_rgba_normal",
@@ -1333,6 +1333,19 @@ impl Renderer {
                 }
                 bounds
             };
+            // Ordinary still-image upscaling must not compile the full NV12,
+            // motion blur and pixel-art pipeline at the first accurate frame.
+            let normal_affine = params.blend_mode == panko::LayerBlendMode::Normal
+                && params.clipping_base == 0
+                && has_affine_bounds(params);
+            let scaled_rgba = normal_affine
+                && params.motion_sample_count == 0
+                && matches!(
+                    params.sample_method,
+                    VideoSampleMethod::Lanczos2
+                        | VideoSampleMethod::Lanczos3
+                        | VideoSampleMethod::Fsr1Easu
+                );
             let use_fast_rgba = params.kind != LayerKind::Nv12
                 && matches!(
                     params.address_mode,
@@ -1340,19 +1353,18 @@ impl Renderer {
                         | TextureAddressMode::ClampToEdge
                         | TextureAddressMode::DefaultPixel
                 )
-                && matches!(
-                    params.sample_method,
-                    shrimply_render_core::VideoSampleMethod::Nearest
-                        | shrimply_render_core::VideoSampleMethod::Bilinear
-                        | shrimply_render_core::VideoSampleMethod::Bicubic
-                        | shrimply_render_core::VideoSampleMethod::Mitchell
-                        | shrimply_render_core::VideoSampleMethod::Anime4k
-                        | shrimply_render_core::VideoSampleMethod::Anime4kSrgan
-                );
+                && (scaled_rgba
+                    || matches!(
+                        params.sample_method,
+                        VideoSampleMethod::Nearest
+                            | VideoSampleMethod::Bilinear
+                            | VideoSampleMethod::Bicubic
+                            | VideoSampleMethod::Mitchell
+                            | VideoSampleMethod::Anime4k
+                            | VideoSampleMethod::Anime4kSrgan
+                    ));
             let mut args = if use_fast_rgba && params.motion_sample_count == 0 {
-                let normal = params.blend_mode == panko::LayerBlendMode::Normal
-                    && params.clipping_base == 0
-                    && has_affine_bounds(params);
+                let normal = normal_affine && !scaled_rgba;
                 let mut args = self.arguments(if normal {
                     "composite_layer_rgba_normal"
                 } else {

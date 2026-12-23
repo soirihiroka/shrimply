@@ -1,10 +1,18 @@
-use panko::{Mat3, Vec2};
+use panko::{Mat3, Vec2, Vec3};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 pub fn try_inverse(matrix: Mat3) -> Option<Mat3> {
     let determinant = matrix.determinant();
-    (determinant.is_finite() && determinant.abs() > f32::EPSILON).then(|| matrix.inverse())
+    (determinant.is_finite() && determinant.abs() > f32::EPSILON).then(|| {
+        let mut inverse = matrix.inverse();
+        // A reciprocal multiply can round the homogeneous 1 down by one ulp.
+        // Preserve the exact affine row used by bounds and sampling fast paths.
+        if matrix.transpose().z_axis == Vec3::Z {
+            inverse.z_axis.z = 1.0;
+        }
+        inverse
+    })
 }
 
 pub fn motion_sample_inverses(current: Mat3, relative: &[ComposedTransform2D]) -> Vec<Mat3> {

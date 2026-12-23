@@ -300,6 +300,7 @@ impl Device {
         cache
             .entry(name)
             .or_insert_with(|| {
+                let _compile = shrimply_profiling::measure(name);
                 let module = wgpu_util::wgsl_module(&self.device, name, wgsl);
                 Arc::new(Stage::compute(&self.device, &module, name, 0))
             })
