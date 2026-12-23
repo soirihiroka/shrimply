@@ -1,6 +1,35 @@
 use super::*;
 
 impl Scene {
+    pub fn history_availability(&self) -> (bool, bool) {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let imports = &self.external.imports;
+            if imports.pending_drop().is_some() {
+                return (true, imports.can_redo_drop());
+            }
+            if imports.can_redo_drop() {
+                return (project::can_undo(), true);
+            }
+        }
+        (project::can_undo(), project::can_redo())
+    }
+
+    pub fn change_history(&mut self, redo: bool) {
+        let document = || {
+            shrimply_editor_state::change_history(
+                &self.project,
+                &self.player,
+                &self.selection,
+                redo,
+            )
+        };
+        #[cfg(not(target_arch = "wasm32"))]
+        self.external.imports.change_history(redo, document);
+        #[cfg(target_arch = "wasm32")]
+        document();
+    }
+
     pub fn pointer_state(&self) -> &nori::input::PointerState<bool> {
         &self.pointer
     }
@@ -183,12 +212,7 @@ impl Scene {
             match action {
                 TouchAction::History { redo } => {
                     self.cancel_touch_drag();
-                    shrimply_editor_state::change_history(
-                        &self.project,
-                        &self.player,
-                        &self.selection,
-                        redo,
-                    );
+                    self.change_history(redo);
                 }
                 TouchAction::Press(point) => {
                     if self.touch.button.is_some_and(|tb| tb.cancelled) {

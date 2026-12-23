@@ -316,6 +316,8 @@ impl crate::scene::Scene {
             self.default_visual_duration(),
             preparation,
         );
+        // Commit a ready hover inspection before the next input event.
+        self.poll_external_content();
         Ok(())
     }
 }

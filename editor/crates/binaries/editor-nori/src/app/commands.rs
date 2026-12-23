@@ -1233,11 +1233,12 @@ impl App {
             }
             _ => {}
         }
-        let Some(action) = self
-            .active_editor()?
-            .session
-            .activate_project_menu(action)?
-        else {
+        let editor = self.active_editor()?;
+        if let Some(redo) = action.history() {
+            editor.timeline.change_history(redo);
+            return Ok(());
+        }
+        let Some(action) = editor.session.activate_project_menu(action)? else {
             return Ok(());
         };
         match action {

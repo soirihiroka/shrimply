@@ -259,7 +259,7 @@ mod desktop {
 
     static NEXT_BATCH: AtomicU64 = AtomicU64::new(0);
 
-    #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+    #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
     pub struct BatchId(u64);
 
     pub struct ImportStart {
@@ -389,7 +389,17 @@ mod desktop {
     #[derive(Default)]
     pub struct ImportQueue {
         pending: VecDeque<PendingBatch>,
+        redo: DropRedo,
         preview_dirty: bool,
+    }
+
+    /// Cancelled drops can be replayed only after any older document edits
+    /// are redone, and only on the same branch.
+    #[derive(Default)]
+    struct DropRedo {
+        batches: Vec<PendingBatch>,
+        revision: u64,
+        document_undos: usize,
     }
 
     impl Phase {
@@ -566,6 +576,64 @@ mod desktop {
     }
 
     impl ImportQueue {
+        pub(crate) fn clear_drop_redo(&mut self) {
+            self.redo = DropRedo::default();
+        }
+
+        pub(crate) fn pending_drop(&self) -> Option<usize> {
+            self.pending
+                .iter()
+                .rposition(|batch| matches!(batch.phase, Phase::ProjectFile { .. }))
+        }
+
+        pub(crate) fn can_redo_drop(&self) -> bool {
+            !self.redo.batches.is_empty()
+                && self.redo.document_undos == 0
+                && self.redo.revision == project::history_revision()
+        }
+
+        pub(crate) fn change_history(&mut self, redo: bool, document: impl FnOnce()) {
+            let before = project::history_revision();
+            if self.redo.revision != before {
+                self.clear_drop_redo();
+            }
+            // A pending drop would commit on top of any intervening edits.
+            // Cancel it first, even if the document changed during inspection.
+            match (redo, self.pending_drop()) {
+                (false, Some(index)) => {
+                    let mut batch = self.pending.remove(index).expect("pending bin drop");
+                    if let Phase::ProjectFile { preparation, .. } = &mut batch.phase {
+                        // Release the worker. Redo inspects the source again.
+                        *preparation = None;
+                    }
+                    self.redo.batches.push(batch);
+                    self.redo.revision = before;
+                    self.preview_dirty = true;
+                }
+                (true, _) if self.can_redo_drop() => {
+                    let batch = self.redo.batches.pop().expect("cancelled bin drop");
+                    let index = self
+                        .pending
+                        .partition_point(|other| other.batch < batch.batch);
+                    self.pending.insert(index, batch);
+                    self.preview_dirty = true;
+                }
+                (true, Some(_)) => {}
+                _ => {
+                    document();
+                    let after = project::history_revision();
+                    if before != after && !self.redo.batches.is_empty() {
+                        self.redo.revision = after;
+                        if redo {
+                            self.redo.document_undos -= 1;
+                        } else {
+                            self.redo.document_undos += 1;
+                        }
+                    }
+                }
+            }
+        }
+
         pub(crate) fn enqueue_project_files(
             &mut self,
             files: BinFiles,
@@ -720,6 +788,7 @@ mod desktop {
             default_duration: Time,
             phase: Phase,
         ) -> ImportStart {
+            self.clear_drop_redo();
             let batch = BatchId(
                 NEXT_BATCH
                     .try_update(Ordering::Relaxed, Ordering::Relaxed, |batch| {
@@ -808,6 +877,7 @@ mod desktop {
                 let base = staged.as_ref().map_or(&*project, |edit| &edit.project);
                 let (candidate, imported) =
                     apply_inspected_files(base, destination, &origin, prepared.files)?;
+                let preserve_redo = self.can_redo_drop();
                 let candidate = if let Some(mut edit) = staged {
                     edit.project = candidate;
                     edit.commit(label)?
@@ -815,6 +885,12 @@ mod desktop {
                     project::commit_edit_checked(&candidate, label)?;
                     candidate
                 };
+                // Earlier queued drops precede cancelled drops on the same branch.
+                if preserve_redo {
+                    self.redo.revision = project::history_revision();
+                } else {
+                    self.clear_drop_redo();
+                }
                 let duration = candidate.duration();
                 *project = candidate;
                 for file in prepared.owned_files {

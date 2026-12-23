@@ -136,13 +136,6 @@ impl EditorSession {
                     ..Default::default()
                 },
             );
-        } else if let Some(redo) = action.history() {
-            shrimply_editor_state::change_history(
-                &self.project,
-                &self.player_state,
-                &self.selection_state,
-                redo,
-            );
         } else {
             return Ok(Some(action));
         }

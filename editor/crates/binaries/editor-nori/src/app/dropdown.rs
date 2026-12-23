@@ -128,14 +128,16 @@ impl App {
 
     pub(super) fn project_menu(&mut self, anchor: Action) {
         use project_menu::Action as Item;
-        use shrimply_project_document::project;
         let sections = project_menu::sections(|item| {
             item != Item::Import
                 && (!cfg!(any(target_os = "android", target_arch = "wasm32"))
                     || item != Item::RestartService)
                 && (item != Item::Close || self.export.is_none())
         });
-        let (undo, redo) = (project::can_undo(), project::can_redo());
+        let (undo, redo) = match &self.screen {
+            Screen::Editor(editor) => editor.timeline.history_availability(),
+            _ => (false, false),
+        };
         let mut state = nori_ui::DropdownState::default();
         let mut choices = Vec::new();
         for section in sections {

@@ -39,6 +39,8 @@ impl Scene {
         if !changed {
             return Ok(());
         }
+        #[cfg(not(target_arch = "wasm32"))]
+        self.external.imports.clear_drop_redo();
         let duration = project.duration();
         let cursor = target_cursor
             .map(|t| t.min(duration))
