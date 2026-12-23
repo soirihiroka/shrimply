@@ -1,3 +1,20 @@
+/// Incoming transition frames can precede the nominal edit point.
+pub(super) fn clip_entry(
+    items: &[shrimply_project_document::VideoItem],
+    index: usize,
+) -> panko_core::Time {
+    let item = &items[index];
+    if let Some(prev) = index.checked_sub(1).map(|i| &items[i])
+        && let Some(transition) = &prev.transitions.to_next
+        && transition.target_item_id == item.id
+        && prev.end == item.start
+    {
+        panko_media::clip_transition_bounds(item.start, transition.duration).0
+    } else {
+        item.start
+    }
+}
+
 /// The sole layer already contains the final canvas pixels.
 pub fn can_use_layer_buffer(plan: &crate::FramePlan, background: u32) -> bool {
     let [layer] = plan.layers.as_slice() else {

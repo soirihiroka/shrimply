@@ -11,6 +11,9 @@ pub const PREVIEW_FRAME_RENDER: &str = "Preview / Frame render";
 
 #[derive(Clone, Copy, Debug)]
 pub enum RenderEvent {
+    MediaPrepared {
+        item_id: u128,
+    },
     Requested {
         request_id: u64,
         position: Time,

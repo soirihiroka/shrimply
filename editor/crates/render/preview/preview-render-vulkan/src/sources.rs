@@ -120,11 +120,15 @@ impl<K: Eq + Hash + Clone, V> LruCache<K, V> {
         }
     }
 
+    fn can_fit(&self, bytes: usize) -> bool {
+        self.max_entries > 0 && bytes <= self.max_bytes
+    }
+
     pub(crate) fn insert(&mut self, key: K, value: V, bytes: usize) {
         if let Some((_, old_bytes, _)) = self.entries.remove(&key) {
             self.total_bytes = self.total_bytes.saturating_sub(old_bytes);
         }
-        if self.max_entries == 0 || bytes > self.max_bytes {
+        if !self.can_fit(bytes) {
             return;
         }
         while !self.entries.is_empty()
@@ -161,8 +165,6 @@ struct SampledImage {
 pub(super) struct StillFrame {
     layers: Box<[(SampledImage, u32, LayerBlendMode)]>,
     background: u32,
-    // Real-time playback may blend from prefiltered RGBA8 layers.
-    realtime: bool,
 }
 
 pub(super) struct Sources {
@@ -170,6 +172,9 @@ pub(super) struct Sources {
     images: LruCache<u64, Buffer>,
     backgrounds: LruCache<Vec<u8>, Buffer>,
     sampled_images: RetainedLayers<SampledImage, Buffer>,
+    sample_time: Option<panko_core::Time>,
+    candidate: Option<StillFrame>,
+    previous_candidate: Option<StillFrame>,
     previous_samples: HashSet<SampledImage>,
     frame_samples: HashSet<SampledImage>,
     videos: FrameCache<usize, Rc<ImportedFrame>>,
@@ -190,6 +195,9 @@ impl Default for Sources {
             ),
             backgrounds: LruCache::new(b.background_cache_bytes, BACKGROUND_CACHE_ENTRIES),
             sampled_images: RetainedLayers::default(),
+            sample_time: None,
+            candidate: None,
+            previous_candidate: None,
             previous_samples: HashSet::new(),
             frame_samples: HashSet::new(),
             videos: FrameCache::default(),
@@ -202,7 +210,7 @@ impl Default for Sources {
 }
 
 impl Sources {
-    pub(super) fn begin_frame(&mut self) {
+    pub(super) fn begin_frame(&mut self, time: panko_core::Time) {
         let generation = ika_video_render::device::gpu_cache_budget_generation();
         if self.budget_gen != generation {
             let b = ika_video_render::device::gpu_cache_budget();
@@ -214,7 +222,13 @@ impl Sources {
                 .configure(b.background_cache_bytes, BACKGROUND_CACHE_ENTRIES);
             self.budget_gen = generation;
         }
-        std::mem::swap(&mut self.previous_samples, &mut self.frame_samples);
+        // A second render at the same position is not evidence of a hold.
+        if self.sample_time.replace(time) != Some(time) {
+            std::mem::swap(&mut self.previous_samples, &mut self.frame_samples);
+            self.previous_candidate = self.candidate.take();
+        } else {
+            self.candidate = None;
+        }
         self.frame_samples.clear();
         self.videos.begin_frame();
         self.raster_frames.begin_frame();
@@ -334,11 +348,29 @@ impl Sources {
             .clone())
     }
 
+    pub(super) fn warm_image(
+        &mut self,
+        renderer: &Renderer,
+        image: &Raster,
+    ) -> Result<bool, String> {
+        if self.images.get(&image.identity()).is_some() {
+            return Ok(true);
+        }
+        if !self.images.can_fit(image.rgba8()?.len()) {
+            return Ok(false);
+        }
+        self.image(renderer, image)?;
+        // Start the queued write now, even during an empty section of the timeline.
+        renderer.queue().submit([]);
+        Ok(true)
+    }
+
     fn image(&mut self, renderer: &Renderer, image: &Raster) -> Result<Buffer, String> {
         let id = image.identity();
         if let Some(cached) = self.images.get(&id) {
             return Ok(cached.clone());
         }
+        let _upload = shrimply_profiling::measure("Vulkan rendering / Upload image");
         let buffer = renderer.upload(image.rgba8()?.as_ref())?;
         let bytes = buffer.len();
         self.images.insert(id, buffer.clone(), bytes);
@@ -372,6 +404,15 @@ impl Sources {
         })
     }
 
+    // Only keep pixels if the evaluated composite held across timeline positions.
+    pub(super) fn held_frame(&mut self, key: Option<StillFrame>) -> Option<StillFrame> {
+        if self.previous_candidate == key {
+            return key;
+        }
+        self.candidate = key;
+        None
+    }
+
     pub(super) fn still_frame(
         &mut self,
         plan: &FramePlan,
@@ -395,11 +436,7 @@ impl Sources {
                 Some((sample, rendered.0.opacity.to_bits(), rendered.0.blend_mode))
             })
             .collect::<Option<_>>()?;
-        Some(StillFrame {
-            layers,
-            background,
-            realtime: plan.accuracy.realtime_playback(),
-        })
+        Some(StillFrame { layers, background })
     }
 
     /// Rasterize stable stills into their clipped canvas region once per transform.
@@ -449,7 +486,10 @@ impl Sources {
             retained_bytes += bytes;
             retained_layers += 1;
             let samples = match cached {
-                Some((samples, _)) => samples,
+                Some((samples, _)) => {
+                    shrimply_profiling::increment("Preview / Filtered images reused");
+                    samples
+                }
                 None => {
                     let mut input = *parameters;
                     input.opacity = 1.;

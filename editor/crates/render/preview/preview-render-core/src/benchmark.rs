@@ -87,6 +87,7 @@ pub fn frame_count(project: &Project, requested: Option<u64>) -> Result<u64, Str
 
 enum Event<F> {
     Submitted(Time),
+    MediaPrepared(uuid::Uuid, Instant),
     Render(VideoEvent<F>),
 }
 
@@ -94,6 +95,23 @@ enum Event<F> {
 pub struct Replay {
     pub frames: u64,
     pub missed_frames: Box<[u64]>,
+    pub clip_starts: Box<[ClipStart]>,
+    pub profile: serde_json::Value,
+}
+
+#[derive(Serialize)]
+pub struct ClipStart {
+    pub item_id: uuid::Uuid,
+    pub frame: u64,
+    /// None if playback never caught up within this clip and pass.
+    pub first_on_time_frame: Option<u64>,
+    /// Lead time for the decoded first video frame or uploaded still image.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub media_ready_before_start_ns: Option<u128>,
+}
+
+fn profile_snapshot() -> serde_json::Value {
+    serde_json::to_value(shrimply_profiling::report()).expect("serialized profiling report")
 }
 
 fn replay<F>(
@@ -101,7 +119,10 @@ fn replay<F>(
     events: &mpsc::Receiver<Event<F>>,
     count: u64,
     fps: Fraction,
+    clips: &[(uuid::Uuid, u64, u64)],
 ) -> Result<Replay, String> {
+    shrimply_profiling::clear();
+    let mut ready = std::collections::HashMap::new();
     let mut missed = Vec::new();
     let started = Instant::now();
     for frame in 0..count {
@@ -123,6 +144,9 @@ fn replay<F>(
         let mut delivered = false;
         while let Some(remaining) = deadline.checked_duration_since(Instant::now()) {
             match events.recv_timeout(remaining) {
+                Ok(Event::MediaPrepared(id, at)) if at >= started => {
+                    ready.entry(id).or_insert(at);
+                }
                 Ok(Event::Render(
                     VideoEvent::Frame {
                         position: shown,
@@ -150,8 +174,28 @@ fn replay<F>(
             missed.push(frame);
         }
     }
+    let clip_starts = clips
+        .iter()
+        .map(|&(item_id, frame, end)| {
+            let first_on_time_frame = (frame..end).find(|f| missed.binary_search(f).is_err());
+            let media_ready_before_start_ns = ready.get(&item_id).and_then(|at| {
+                let entry = started + time_from_frame(frame, fps)?.as_nonnegative_duration_ceil();
+                entry
+                    .checked_duration_since(*at)
+                    .map(|lead| lead.as_nanos())
+            });
+            ClipStart {
+                item_id,
+                frame,
+                first_on_time_frame,
+                media_ready_before_start_ns,
+            }
+        })
+        .collect();
     Ok(Replay {
         frames: count,
+        clip_starts,
+        profile: profile_snapshot(),
         missed_frames: missed.into_boxed_slice(),
     })
 }
@@ -168,12 +212,30 @@ pub fn run<F: Send + 'static>(
     frame_count(&project, Some(count))?;
     let fps = project.fps;
     let frame_budget = time_from_frame(1, fps).ok_or("Invalid frame rate")?;
+    let mut clips = Vec::new();
+    if replay_count > 0 {
+        for track in project.video_tracks.iter().filter(|t| t.enabled) {
+            for (index, item) in track.items.iter().enumerate() {
+                let start = crate::math::clip_entry(&track.items, index).as_frame_ceil(fps);
+                let end = item.end.as_frame_ceil(fps).min(count);
+                if start < end {
+                    clips.push((item.id, start, end));
+                }
+            }
+        }
+        clips.sort_by_key(|(_, frame, _)| *frame);
+    }
     let (sender, events) = mpsc::channel();
     let submitted_tx = sender.clone();
     let observer = Arc::new(move |event| {
-        if let PlaybackRenderEvent::Submitted { position, .. } = event {
-            let _ = submitted_tx.send(Event::Submitted(position));
-        }
+        let event = match event {
+            PlaybackRenderEvent::Submitted { position, .. } => Event::Submitted(position),
+            PlaybackRenderEvent::MediaPrepared { item_id } => {
+                Event::MediaPrepared(uuid::Uuid::from_u128(item_id), Instant::now())
+            }
+            _ => return,
+        };
+        let _ = submitted_tx.send(event);
     });
     let (commands, rendered) = spawn(project, observer);
     let forwarding = std::thread::spawn(move || {
@@ -188,11 +250,11 @@ pub fn run<F: Send + 'static>(
         let mut passes = Vec::new();
         // Measure first contact with each source before throughput passes warm it.
         let first_play = (replay_count > 0)
-            .then(|| replay(&commands, &events, count, fps))
+            .then(|| replay(&commands, &events, count, fps, &clips))
             .transpose()?;
         let mut replays = Vec::new();
         for _ in 0..replay_count {
-            replays.push(replay(&commands, &events, count, fps)?);
+            replays.push(replay(&commands, &events, count, fps, &clips)?);
         }
         let mut completed_frame = None;
         for (pass, accuracy, schedule) in [
@@ -338,7 +400,6 @@ pub fn run<F: Send + 'static>(
                 * Fraction::from(pass_frames);
             let steady_rate = frame_rate_from_duration(steady).ok_or("Empty steady duration")?
                 * Fraction::from(pass_frames - 1);
-            let profile = shrimply_profiling::report_json();
             let m = Pass {
                 pass,
                 frames: pass_frames,
@@ -353,7 +414,7 @@ pub fn run<F: Send + 'static>(
                 max_delivery_interval_ns: *intervals.last().expect("delivery intervals"),
                 delivery_overruns: overruns.map(Vec::into_boxed_slice),
                 max_ns: *samples.last().expect("frame samples"),
-                profile: serde_json::from_str(&profile).expect("serialized profiling report"),
+                profile: profile_snapshot(),
             };
             writeln!(
                 report,
@@ -369,7 +430,7 @@ pub fn run<F: Send + 'static>(
                 )
                 .expect("write benchmark report");
             }
-            writeln!(report, "profile pass={pass} {profile}").expect("write profile");
+            writeln!(report, "profile pass={pass} {}", m.profile).expect("write profile");
             passes.push(m);
         }
         Ok(Report {

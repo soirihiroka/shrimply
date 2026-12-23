@@ -267,7 +267,7 @@ impl Compositor {
         let direct = !scaled_preview
             && shrimply_preview_render_core::math::can_use_layer_buffer(&plan, background);
         let mut submissions = Vec::new();
-        self.begin_frame();
+        self.begin_frame(plan.time);
         for external in &mut plan.external_layers {
             Layer::share_canvases(&mut external.layers, size, false);
         }
@@ -384,7 +384,8 @@ impl Compositor {
                 submissions.push(ready.clone());
                 return Ok((buffer.clone(), scope));
             }
-            if plan.accuracy.realtime_playback() {
+            let still = self.sources.held_frame(still);
+            if still.is_none() && plan.accuracy.realtime_playback() {
                 self.sources.reuse_still_samples(
                     &mut self.renderer,
                     &plan.layers,
@@ -417,15 +418,18 @@ impl Compositor {
                     layer0_exclusive,
                 )?
                 .into_parts();
-            self.sources.last_still = still.map(|key| (key, buffer.clone(), ready.clone()));
+            if let Some(key) = still {
+                self.sources.last_still = Some((key, buffer.clone(), ready.clone()));
+                shrimply_profiling::increment("Vulkan rendering / Still frames cached");
+            }
             submissions.push(ready);
             buffer
         };
         Ok((buffer, scope))
     }
 
-    fn begin_frame(&mut self) {
-        self.sources.begin_frame();
+    fn begin_frame(&mut self, time: Time) {
+        self.sources.begin_frame(time);
         self.morphs.begin_frame();
         #[cfg(not(target_os = "android"))]
         self.manim.begin_frame();

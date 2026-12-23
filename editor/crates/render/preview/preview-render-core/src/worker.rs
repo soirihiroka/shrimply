@@ -344,6 +344,7 @@ pub trait GpuCompositor {
         self.scene().needs_update()
     }
     fn take_manim_updates(&mut self) -> Vec<shrimply_manim_state::Update>;
+    fn warm_image(&mut self, image: &crate::Raster) -> Result<bool, String>;
     fn poll_deferred(&mut self) -> Result<(), String> {
         Ok(())
     }
@@ -416,6 +417,10 @@ pub fn run_gpu_worker<C, F>(
         compositor.scene().enable_live_recording();
     }
     compositor.scene().media.reduced_raw = true;
+    compositor
+        .scene()
+        .media
+        .set_playback_observer(channels.playback_observer.clone());
     compositor
         .scene()
         .set_source_waker(Some(channels.source_waker.clone()));
@@ -618,7 +623,22 @@ pub fn run_gpu_worker<C, F>(
                 }
             }
         }
-        let Some(current) = request else { continue };
+        let Some(current) = request else {
+            if pending.is_empty()
+                && let Some((item_id, image)) = compositor.scene().media.next_upload()
+            {
+                match compositor.warm_image(&image) {
+                    Ok(false) => {}
+                    Ok(true) => {
+                        if let Some(observer) = &channels.playback_observer {
+                            observer(PlaybackRenderEvent::MediaPrepared { item_id });
+                        }
+                    }
+                    Err(error) => tracing::debug!(%error, "Could not pre-upload preview image"),
+                }
+            }
+            continue;
+        };
         if retry_wait
             || (current.accuracy.realtime_playback() && !pending.is_empty())
             || pending.len() >= PREVIEW_DISPLAY_SURFACES
@@ -742,6 +762,9 @@ mod cancellation_tests {
 
     impl GpuCompositor for TestCompositor {
         type Pending = TestFrame;
+        fn warm_image(&mut self, _: &crate::Raster) -> Result<bool, String> {
+            unreachable!("test scene has no images")
+        }
         fn scene(&mut self) -> &mut crate::Scene {
             &mut self.scene
         }

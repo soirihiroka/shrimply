@@ -115,6 +115,9 @@ impl GpuCompositor for Compositor {
     fn take_manim_updates(&mut self) -> Vec<shrimply_manim_state::Update> {
         Compositor::take_manim_updates(self)
     }
+    fn warm_image(&mut self, image: &ika::image::Raster) -> Result<bool, String> {
+        self.sources.warm_image(&self.renderer, image)
+    }
     fn poll_deferred(&mut self) -> Result<(), String> {
         self.renderer.retire_native_transfers()
     }
@@ -139,7 +142,7 @@ impl GpuCompositor for Compositor {
             return Ok(None);
         };
         if plan.can_clear_preview() {
-            self.begin_frame();
+            self.begin_frame(plan.time);
             self.retain_used_sources();
             return Ok(Some(PreviewSubmission::Clear(plan.audio_analysis)));
         }

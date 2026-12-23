@@ -90,6 +90,10 @@ impl Request {
         })
     }
 
+    pub(super) fn can_warm(&self) -> bool {
+        self.source.kind != Kind::Animation && !self.source.is_raw_video()
+    }
+
     fn matches_source(&self, other: &Self) -> bool {
         self.id == other.id && self.source.matches(&other.source)
     }
@@ -199,6 +203,10 @@ impl Frame {
     }
     fn estimated_bytes(&self) -> usize {
         match self {
+            Self::Image(ImageFrame {
+                image: decode::DecodedImage::Raster(raster),
+                ..
+            }) => raster.byte_size(),
             Self::Image(frame) => {
                 let [w, h] = frame.image.size();
                 (w as usize).saturating_mul(h as usize).saturating_mul(4)
@@ -236,12 +244,14 @@ pub struct SvgFrame {
 }
 
 struct Batch {
+    upcoming: Arc<[Request]>,
     decode: DecodeTarget,
     requests: Vec<Request>,
 }
 
 #[derive(Clone, Copy)]
 struct DecodeTarget {
+    speculative: bool,
     publish_partial: bool,
     epoch: u64,
     generation: u64,
@@ -278,6 +288,8 @@ struct Completed {
 
 #[derive(Default)]
 struct Slots {
+    uploads: Vec<(Key, Frame)>,
+    upcoming: Arc<[Request]>,
     partial: Frames,
     pending: Option<Batch>,
     decoder_limit: Option<usize>,
@@ -285,10 +297,11 @@ struct Slots {
     stop: bool,
     working: bool,
     source_waker: Option<shrimply_visual_core::generated::SourceWake>,
+    observer: Option<crate::worker::PlaybackRenderObserver>,
 }
 
 const STILL_CACHE_MAX_BYTES: usize = 128 * 1024 * 1024;
-const WARM_INACTIVE_DECODERS_MAX: usize = 4;
+pub(super) const WARM_INACTIVE_DECODERS_MAX: usize = 4;
 const STILL_CACHE_MAX_ENTRIES: usize = 64;
 
 #[derive(Clone, PartialEq)]
@@ -421,6 +434,13 @@ impl Default for Media {
 }
 
 impl Media {
+    pub(super) fn set_playback_observer(
+        &self,
+        observer: Option<crate::worker::PlaybackRenderObserver>,
+    ) {
+        self.shared.lock().observer = observer;
+    }
+
     pub fn set_source_waker(&mut self, wake: Option<shrimply_visual_core::generated::SourceWake>) {
         self.shared.lock().source_waker = wake;
     }
@@ -428,7 +448,9 @@ impl Media {
     pub fn set_decoder_limit(&mut self, maximum: usize) {
         assert!(maximum > 0, "video decoder limit must be positive");
         if self.decoder_limit != Some(maximum) {
-            self.decoder_limit = Some(maximum);
+            if self.decoder_limit.replace(maximum).is_some() {
+                self.invalidate();
+            }
             self.shared.lock().decoder_limit = Some(maximum);
             self.shared.wake.notify_one();
         }
@@ -463,6 +485,8 @@ impl Media {
             .clear();
         let mut s = self.shared.lock();
         s.pending = None;
+        s.upcoming = Arc::default();
+        s.uploads.clear();
         s.completed = None;
         s.partial.clear();
         self.shared.wake.notify_one();
@@ -472,6 +496,7 @@ impl Media {
         &mut self,
         requests: Vec<Request>,
         playback_time: Option<Time>,
+        upcoming: Vec<Request>,
     ) -> Result<bool, String> {
         if self.worker.as_ref().is_some_and(JoinHandle::is_finished) {
             return Err("Preview media worker stopped unexpectedly".into());
@@ -568,7 +593,15 @@ impl Media {
             && slots.pending.is_none()
             && !slots.working
             && self.frames.values().any(|(_, f)| f.is_decode_progress());
+        let window_changed = *slots.upcoming != upcoming;
+        if window_changed {
+            slots
+                .uploads
+                .retain(|(key, _)| upcoming.iter().any(|r| r.id == *key));
+            slots.upcoming = upcoming.into();
+        }
         if changed
+            || window_changed
             || retry_progress
             || (!slots.working && slots.pending.is_none() && self.inputs_arrived())
         {
@@ -581,7 +614,9 @@ impl Media {
                 }
             }
             slots.pending = Some(Batch {
+                upcoming: slots.upcoming.clone(),
                 decode: DecodeTarget {
+                    speculative: false,
                     publish_partial: requests.len() > 1
                         && requests.iter().any(|r| !self.frames.contains_key(&r.id)),
                     epoch,
@@ -596,6 +631,33 @@ impl Media {
             return Err(error.clone());
         }
         Ok(ready)
+    }
+
+    /// Consume at most one completed image per idle gap between preview frames.
+    pub(super) fn next_upload(&self) -> Option<(u128, Raster)> {
+        let mut slots = self.shared.lock();
+        let index = slots
+            .uploads
+            .iter()
+            .position(|(_, f)| !matches!(f, Frame::Loading(input) if !input.ready()))?;
+        let (id, frame) = slots.uploads.remove(index);
+        let frame = match frame {
+            Frame::Loading(input) => {
+                let Input::Still(task) = input.as_ref() else {
+                    return None;
+                };
+                task.result()?.ok()?
+            }
+            frame => frame,
+        };
+        let Frame::Image(ImageFrame {
+            image: decode::DecodedImage::Raster(image),
+            ..
+        }) = frame
+        else {
+            return None;
+        };
+        Some((id.address.item_id().as_u128(), image))
     }
 
     /// Real-time playback may show progress or a previous batch while decoding.
@@ -698,7 +760,7 @@ impl Cached {
 
 fn worker(shared: Arc<Shared>) {
     let mut cache = HashMap::<Key, Cached>::new();
-    let mut secondary: Option<DecodeLane> = None;
+    let mut lanes = Vec::<DecodeLane>::new();
     let (mut epoch, mut decoder_limit) = (0, usize::MAX);
     loop {
         let mut batch = {
@@ -715,7 +777,7 @@ fn worker(shared: Arc<Shared>) {
             }
             if slots.stop {
                 drop(slots);
-                if let Some(lane) = &mut secondary {
+                for lane in &mut lanes {
                     lane.clear();
                 }
                 return;
@@ -728,10 +790,11 @@ fn worker(shared: Arc<Shared>) {
                 .filter(|b| b.decode.epoch == current_epoch);
             slots.working = batch.is_some();
             drop(slots);
-            if (current_epoch != epoch || maximum.is_some())
-                && let Some(lane) = &mut secondary
-            {
-                lane.clear();
+            if current_epoch != epoch || maximum.is_some() {
+                for lane in &mut lanes {
+                    lane.clear();
+                }
+                lanes.clear();
             }
             if current_epoch != epoch {
                 cache.clear();
@@ -748,48 +811,80 @@ fn worker(shared: Arc<Shared>) {
             .requests
             .iter()
             .any(|r| r.accuracy.continuous_playback());
-        let previous = secondary.as_ref().and_then(|l| l.source.as_ref());
+        // Keep decoders on their owning threads. A prepared lane becomes a
+        // foreground lane at the cut without moving native codec state.
         let lane_limit = if cfg!(target_os = "android") {
-            1
+            0
         } else {
-            decoder_limit
+            decoder_limit.saturating_sub(1).min(2)
         };
-        let parallel = secondary_request(&batch.requests, lane_limit, previous);
-        // Keep the secondary decoder warm across cuts, within the same pool budget.
-        let warm_limit = batch
-            .requests
-            .len()
-            .saturating_add(WARM_INACTIVE_DECODERS_MAX);
-        let primary_limit =
-            decoder_limit.min(warm_limit) - usize::from(parallel.is_some() || previous.is_some());
-        if let Some(index) = parallel {
-            let request = batch.requests.remove(index);
-            if !batch.requests.is_empty() {
-                shrimply_profiling::increment("Video media / Concurrent decode batches");
-            }
-            cache.remove(&request.id);
-            let lane = secondary.get_or_insert_with(|| DecodeLane::new(shared.clone()));
-            if lane.source.is_none() {
-                trim_decoders(&mut cache, primary_limit);
-            }
-            lane.source = Some(request.id.clone());
-            lane.jobs
-                .send(Some((batch.decode, request)))
-                .expect("second decoder stopped");
+        let budget = decoder_limit.min(
+            batch
+                .requests
+                .len()
+                .saturating_add(WARM_INACTIVE_DECODERS_MAX),
+        );
+        let mut active = 0;
+        for i in 0..lanes.len() {
+            let Some(index) =
+                secondary_request(&batch.requests, decoder_limit, Some(&lanes[i].source.id))
+            else {
+                continue;
+            };
+            lanes.swap(active, i);
+            let req = batch.requests.remove(index);
+            lanes[active].send(batch.decode, req);
+            active += 1;
         }
-        let mut result = decode_batch(&batch, &mut cache, &shared, primary_limit);
-        if parallel.is_some() {
-            let other = secondary
-                .as_ref()
-                .expect("active second decoder")
-                .results
-                .recv()
-                .expect("second decoder stopped");
+        if active == 0
+            && lane_limit > 0
+            && let Some(index) = secondary_request(&batch.requests, decoder_limit, None)
+        {
+            let req = batch.requests.remove(index);
+            cache.remove(&req.id);
+            if lanes.is_empty() {
+                trim_decoders(&mut cache, budget - 1);
+                lanes.push(DecodeLane::new(shared.clone(), &req));
+            }
+            lanes[0].send(batch.decode, req);
+            active = 1;
+        }
+        if active > 0 && (!batch.requests.is_empty() || active > 1) {
+            shrimply_profiling::increment("Video media / Concurrent decode batches");
+        }
+        let mut result = decode_batch(&batch, &mut cache, &shared, budget - lanes.len());
+        for lane in &lanes[..active] {
+            let other = lane.results.recv().expect("preview decoder stopped");
             result = result.and_then(|mut frames| {
-                let (req, frame) = other?.expect("second decode frame");
+                let (req, frame) = other?.expect("active decode frame");
                 frames.insert(req.id.clone(), (req, frame));
                 Ok(frames)
             });
+        }
+        if active < lane_limit
+            && batch.decode.is_current(&shared)
+            && let Some(next) = batch.upcoming.iter().find(|r| r.source.kind == Kind::Video)
+            && !lanes[..active].iter().any(|lane| lane.source.id == next.id)
+            && !batch.requests.iter().any(|r| r.id == next.id)
+        {
+            if active == lanes.len() {
+                trim_decoders(&mut cache, budget - active - 1);
+                lanes.push(DecodeLane::new(shared.clone(), next));
+            }
+            if let Some(i) = lanes[active..].iter().position(|l| l.source.id == next.id) {
+                lanes.swap(active, active + i);
+            }
+            let lane = &mut lanes[active];
+            if lane.preparing != Some(batch.decode.generation) || !lane.source.matches_decode(next)
+            {
+                cache.remove(&next.id);
+                let warm = DecodeTarget {
+                    publish_partial: false,
+                    speculative: true,
+                    ..batch.decode
+                };
+                lane.send(warm, next.clone());
+            }
         }
         let mut slots = shared.lock();
         slots.working = false;
@@ -834,28 +929,28 @@ fn secondary_request(requests: &[Request], limit: usize, previous: Option<&Key>)
     if limit < 2 {
         return None;
     }
-    let videos = || {
-        requests
-            .iter()
-            .enumerate()
-            .filter(|(_, r)| r.source.kind == Kind::Video && !r.source.is_raw_video())
-    };
-    previous
-        .and_then(|id| videos().find(|(_, r)| &r.id == id))
-        .or_else(|| videos().nth(1))
-        .map(|(index, _)| index)
+    let mut videos = requests
+        .iter()
+        .enumerate()
+        .filter(|(_, r)| r.source.kind == Kind::Video && !r.source.is_raw_video());
+    match previous {
+        Some(id) => videos.find(|(_, r)| &r.id == id),
+        None => videos.nth(1),
+    }
+    .map(|(index, _)| index)
 }
 
 type LaneResult = Result<Option<(Request, Frame)>, String>;
 
 struct DecodeLane {
-    source: Option<Key>,
+    source: Request,
+    preparing: Option<u64>,
     jobs: Sender<Option<(DecodeTarget, Request)>>,
     results: Receiver<LaneResult>,
 }
 
 impl DecodeLane {
-    fn new(shared: Arc<Shared>) -> Self {
+    fn new(shared: Arc<Shared>, source: &Request) -> Self {
         let (jobs, receive) = mpsc::channel::<Option<(DecodeTarget, Request)>>();
         let (send, results) = mpsc::channel();
         thread::Builder::new()
@@ -865,10 +960,33 @@ impl DecodeLane {
                 while let Ok(batch) = receive.recv() {
                     let result = match batch {
                         Some((decode, req)) => {
+                            if decode.speculative && !decode.is_current(&shared) {
+                                continue;
+                            }
                             reuse_split_decoder(&mut cache, &req, |_| false);
                             cache.retain(|k, _| k == &req.id);
-                            decode_request(&req, &mut cache, &shared, decode, 1)
-                                .map(|f| Some((req, f)))
+                            let frame = decode_request(&req, &mut cache, &shared, decode, 1);
+                            if decode.speculative {
+                                if matches!(&frame, Ok(Frame::Image(image)) if !image.decode_progress)
+                                    && decode.is_current(&shared)
+                                {
+                                    shrimply_profiling::increment(
+                                        "Video media / Clip warm-ups completed",
+                                    );
+                                    let observer = shared.lock().observer.clone();
+                                    if let Some(observer) = observer {
+                                        observer(
+                                            crate::worker::PlaybackRenderEvent::MediaPrepared {
+                                                item_id: req.id.address.item_id().as_u128(),
+                                            },
+                                        );
+                                    }
+                                } else {
+                                    cache.clear();
+                                }
+                                continue;
+                            }
+                            frame.map(|f| Some((req, f)))
                         }
                         None => {
                             cache.clear();
@@ -883,20 +1001,27 @@ impl DecodeLane {
             })
             .expect("start second preview decoder");
         Self {
-            source: None,
+            source: source.clone(),
+            preparing: None,
             jobs,
             results,
         }
     }
 
+    fn send(&mut self, target: DecodeTarget, req: Request) {
+        self.source = req.clone();
+        self.preparing = target.speculative.then_some(target.generation);
+        self.jobs
+            .send(Some((target, req)))
+            .expect("preview decoder stopped");
+    }
+
     fn clear(&mut self) {
-        if self.source.take().is_some() {
-            self.jobs.send(None).expect("second decoder stopped");
-            self.results
-                .recv()
-                .expect("second decoder stopped")
-                .expect("clear second decoder");
-        }
+        self.jobs.send(None).expect("preview decoder stopped");
+        self.results
+            .recv()
+            .expect("preview decoder stopped")
+            .expect("clear preview decoder");
     }
 }
 
@@ -904,6 +1029,7 @@ fn prepare_still(
     source: &Source,
     snapshot: &AssetSnapshot,
     shared: &Shared,
+    speculative: bool,
 ) -> Result<Frame, String> {
     let key = StillKey::new(source, snapshot);
     if let Some(frame) = shared
@@ -923,6 +1049,7 @@ fn prepare_still(
     let task = if source.kind == Kind::LayeredImage && !source.file.remote() {
         // Keep the seekable archive open. Only remote sources need a full download.
         queue::enqueue_cpu("Prepare layered image", move |_| {
+            let _decode = shrimply_profiling::measure("Video media / Open layered image");
             // PSD retains its compressed channel data. KRA keeps a seekable ZIP reader.
             let retained = if snapshot
                 .path()
@@ -936,15 +1063,17 @@ fn prepare_still(
             layered_frame(&snapshot, &key.source_key, retained)
         })
     } else {
-        if source.file.has_bound_reader() && !source.file.remote() {
+        if !speculative && source.file.has_bound_reader() && !source.file.remote() {
             return decode_still(source, &key, snapshot.read_bounded(limit)?);
         }
         let source = source.clone();
         let mut graph = AsyncScheduler::default();
         let bytes = graph.schedule("Read media", [], async move {
+            let _read = shrimply_profiling::measure("Video media / Read image");
             snapshot.read_bounded_async(limit).await
         });
         let frame = graph.then_cpu("Prepare image", bytes, move |bytes| {
+            let _decode = shrimply_profiling::measure("Video media / Decode image");
             decode_still(&source, &key, bytes)
         });
         graph.submit(frame)
@@ -989,6 +1118,9 @@ fn decode_still(source: &Source, key: &StillKey, bytes: Vec<u8>) -> Result<Frame
                     },
                 })
             } else {
+                // Materialize lazy color conversion and opacity on the decode worker.
+                image.rgba8()?;
+                image.is_opaque();
                 Frame::static_raster(image, None)
             }
         }
@@ -1103,7 +1235,35 @@ fn decode_batch(
             Ok((req.id.clone(), (req.clone(), frame)))
         })
         .collect();
-    cache.retain(|id, entry| !entry.source.is_still() || active.contains(id));
+    // Still preparation already runs on the async queue. Keep its task until
+    // the first real request so the cut can consume the completed result.
+    for req in batch.upcoming.iter().filter(|req| req.source.is_still()) {
+        if cache.contains_key(&req.id) || !batch.decode.is_current(shared) {
+            continue;
+        }
+        let warm = DecodeTarget {
+            speculative: true,
+            ..batch.decode
+        };
+        match load(req, cache, shared, warm, decoder_limit) {
+            Ok(frame) if matches!(req.source.kind, Kind::Image | Kind::Pdf(_)) => {
+                let mut slots = shared.lock();
+                if warm.is_current(shared) && slots.upcoming.iter().any(|r| r.matches_source(req)) {
+                    slots.uploads.push((req.id.clone(), frame));
+                }
+            }
+            Ok(_) => {}
+            Err(error) => {
+                tracing::debug!(%error, "Could not warm upcoming still");
+                cache.remove(&req.id);
+            }
+        }
+    }
+    cache.retain(|id, entry| {
+        !entry.source.is_still()
+            || active.contains(id)
+            || batch.upcoming.iter().any(|r| r.id == *id)
+    });
     result
 }
 
@@ -1271,7 +1431,7 @@ fn load(
                 };
                 task.result().expect("completed image setup")
             }
-            _ => prepare_still(source, &entry.snapshot, shared),
+            _ => prepare_still(source, &entry.snapshot, shared, decode.speculative),
         },
     };
     let result = if source.kind == Kind::Video && source.file.remote() {
@@ -1412,7 +1572,7 @@ mod playback_tests {
         clip.source.file = artwork("red");
         clip.source.kind = Kind::Svg;
         let mut render = |clip: &Request| {
-            assert!(!media.request(vec![clip.clone()], None).unwrap());
+            assert!(!media.request(vec![clip.clone()], None, Vec::new()).unwrap());
             let batch = shared.slots.lock().unwrap().pending.take().unwrap();
             let frames = decode_batch(&batch, &mut cache, &shared, 1);
             shared.slots.lock().unwrap().completed = Some(Completed {
@@ -1420,7 +1580,7 @@ mod playback_tests {
                 generation: batch.decode.generation,
                 frames,
             });
-            assert!(media.request(vec![clip.clone()], None).unwrap());
+            assert!(media.request(vec![clip.clone()], None, Vec::new()).unwrap());
             assert_eq!(cache.len(), 1);
             let Frame::Svg(svg) = &media.frames[&clip.id].1 else {
                 panic!("expected SVG")
@@ -1448,7 +1608,7 @@ mod playback_tests {
         request.time = Time::from_seconds(1);
         assert!(
             !media
-                .request(vec![request.clone()], Some(request.time))
+                .request(vec![request.clone()], Some(request.time), Vec::new())
                 .unwrap()
         );
         let first = shared.slots.lock().unwrap().pending.take().unwrap();
@@ -1470,7 +1630,7 @@ mod playback_tests {
             });
             assert!(
                 media
-                    .request(vec![request.clone()], Some(request.time))
+                    .request(vec![request.clone()], Some(request.time), Vec::new())
                     .unwrap()
             );
             assert_eq!(
@@ -1487,7 +1647,11 @@ mod playback_tests {
         let mut request = request("first.mp4");
         let later = Time::from_seconds(5);
         request.time = later;
-        assert!(!media.request(vec![request.clone()], Some(later)).unwrap());
+        assert!(
+            !media
+                .request(vec![request.clone()], Some(later), Vec::new())
+                .unwrap()
+        );
         let old_generation = shared.generation.load(Ordering::Relaxed);
         let frame = Frame::static_raster(Raster::from_rgba8([1, 1], [0; 4]).unwrap(), Some(later));
         shared.slots.lock().unwrap().completed = Some(Completed {
@@ -1501,7 +1665,7 @@ mod playback_tests {
         request.time = Time::ZERO;
         assert!(
             !media
-                .request(vec![request.clone()], Some(Time::ZERO))
+                .request(vec![request.clone()], Some(Time::ZERO), Vec::new())
                 .unwrap()
         );
         assert!(media.frame(&request.id.address, request.id.plane).is_none());
@@ -1516,14 +1680,14 @@ mod playback_tests {
         request.time = Time::from_seconds(1);
         assert!(
             !media
-                .request(vec![request.clone()], Some(Time::ZERO))
+                .request(vec![request.clone()], Some(Time::ZERO), Vec::new())
                 .unwrap()
         );
         let generation = shared.generation.load(Ordering::Relaxed);
         request.time = request.time.saturating_sub(Time::from_fraction(1, 60));
         assert!(
             !media
-                .request(vec![request], Some(Time::from_fraction(1, 60)))
+                .request(vec![request], Some(Time::from_fraction(1, 60)), Vec::new())
                 .unwrap()
         );
         assert_eq!(shared.generation.load(Ordering::Relaxed), generation);
@@ -1536,7 +1700,7 @@ mod playback_tests {
         let mut media = media_without_worker(shared.clone());
         assert!(
             !media
-                .request(vec![request.clone()], Some(Time::ZERO))
+                .request(vec![request.clone()], Some(Time::ZERO), Vec::new())
                 .unwrap()
         );
         let old_generation = shared.generation.load(Ordering::Relaxed);
@@ -1548,7 +1712,7 @@ mod playback_tests {
         let mut next = request;
         next.time = Time::from_fraction(1, 60);
         assert_eq!(
-            media.request(vec![next.clone()], Some(next.time)),
+            media.request(vec![next.clone()], Some(next.time), Vec::new()),
             Err("decoder failed".into())
         );
         let ItemAddress::Video { item_id, .. } = &mut next.id.address else {
@@ -1559,7 +1723,11 @@ mod playback_tests {
         next.time = Time::ZERO;
         assert!(
             !media
-                .request(vec![next.clone()], Some(Time::from_fraction(2, 60)))
+                .request(
+                    vec![next.clone()],
+                    Some(Time::from_fraction(2, 60)),
+                    Vec::new()
+                )
                 .unwrap()
         );
         let mut slots = shared.slots.lock().unwrap();
@@ -1574,7 +1742,7 @@ mod playback_tests {
         drop(slots);
         assert!(
             !media
-                .request(vec![next], Some(Time::from_fraction(3, 60)))
+                .request(vec![next], Some(Time::from_fraction(3, 60)), Vec::new())
                 .unwrap()
         );
     }
@@ -1586,12 +1754,12 @@ mod playback_tests {
         let mut req = request("first.mp4");
         req.accuracy = CompositeAccuracy::LOCAL_TIME_ACCURATE;
         req.time = Time::from_fraction(10, 60);
-        assert!(!media.request(vec![req.clone()], None).unwrap());
+        assert!(!media.request(vec![req.clone()], None, Vec::new()).unwrap());
         let scrub_gen = shared.generation.load(Ordering::Relaxed);
 
         // Moving within the same clip keeps the in-flight decode alive while coalescing pending.
         req.time = Time::from_fraction(15, 60);
-        assert!(!media.request(vec![req.clone()], None).unwrap());
+        assert!(!media.request(vec![req.clone()], None, Vec::new()).unwrap());
         assert_eq!(shared.generation.load(Ordering::Relaxed), scrub_gen);
 
         // Completing the earlier frame delivers a displayable scrub frame immediately.
@@ -1613,11 +1781,11 @@ mod playback_tests {
                 ),
             )])),
         });
-        assert!(media.request(vec![req.clone()], None).unwrap());
+        assert!(media.request(vec![req.clone()], None, Vec::new()).unwrap());
 
         // Settling to content-accurate bumps generation for exact decoding.
         req.accuracy = CompositeAccuracy::LOCAL_FULLY_ACCURATE;
-        assert!(!media.request(vec![req,], None).unwrap());
+        assert!(!media.request(vec![req,], None, Vec::new()).unwrap());
         assert_ne!(shared.generation.load(Ordering::Relaxed), scrub_gen);
     }
 }
