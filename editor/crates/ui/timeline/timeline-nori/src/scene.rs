@@ -29,6 +29,8 @@ pub use keyboard::{TimelineCommand, TrackDeletion};
 mod placement;
 pub(crate) use placement::ImportDrag;
 pub mod pointer;
+#[cfg(any(target_os = "linux", windows, target_os = "macos"))]
+mod screen_recording;
 mod scrolling;
 mod sequences;
 mod track_import;
@@ -112,8 +114,7 @@ pub struct Requests {
     track_toggle: Option<TrackKey>,
     open_sequence: Option<(uuid::Uuid, Option<Time>)>,
     pub track_add: Option<TrackAddMenuRequest>,
-    pub audio_record: Option<TrackRecordingRequest>,
-    pub video_record: Option<TrackRecordingRequest>,
+    pub track_record: Option<TrackRecordingRequest>,
     pause_playback: bool,
     seek: Option<Time>,
 }
@@ -197,11 +198,12 @@ pub struct Scene {
     touch: TouchState,
     view: TimelineViewState,
     pending: Requests,
-    pub(crate) recording_available: (bool, bool),
     audio_source: Option<String>,
     pub(crate) video_source: Option<String>,
     #[cfg(not(target_arch = "wasm32"))]
     active_audio_recording: Option<crate::recording::AudioRecording>,
+    #[cfg(any(target_os = "linux", windows, target_os = "macos"))]
+    screen_recording: Option<screen_recording::ScreenRecording>,
     pub(crate) active_caption_speech: Option<crate::caption_speech::Job>,
     pub(crate) caption_speech_update: Option<crate::caption_speech::Update>,
     track_layout: Option<rows::TrackLayout>,
@@ -299,10 +301,6 @@ impl Scene {
         selection_state::focused_video_address(&self.selection, &self.project.borrow())
     }
 
-    pub fn set_recording_available(&mut self, audio: bool, video: bool) {
-        self.recording_available = (audio, video);
-    }
-
     pub(super) fn cancel_scrollbars(&mut self) {
         self.scroll.horizontal.cancel_scroll();
         self.scroll.vertical.cancel_scroll();
@@ -389,14 +387,12 @@ impl Scene {
             touch: Default::default(),
             view,
             pending: Default::default(),
-            recording_available: (
-                cfg!(not(target_arch = "wasm32")),
-                cfg!(not(target_arch = "wasm32")),
-            ),
             audio_source: None,
             video_source: None,
             #[cfg(not(target_arch = "wasm32"))]
             active_audio_recording: None,
+            #[cfg(any(target_os = "linux", windows, target_os = "macos"))]
+            screen_recording: None,
             active_caption_speech: None,
             caption_speech_update: None,
             track_layout: None,
@@ -490,11 +486,18 @@ impl Scene {
             || self.source_events.pending()
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn recording_track(&self) -> bool {
+        #[cfg(any(target_os = "linux", windows, target_os = "macos"))]
+        if self.screen_recording.is_some() {
+            return true;
+        }
+        self.active_audio_recording.is_some()
+    }
+
     fn redraw_pending(&self) -> bool {
         #[cfg(not(target_arch = "wasm32"))]
-        if self.active_audio_recording.is_some()
-            || shrimply_editor_state::live_state::is_recording()
-        {
+        if self.recording_track() || shrimply_editor_state::live_state::is_recording() {
             return true;
         }
         self.media_refresh.redraw.get() || self.tracks_animating()

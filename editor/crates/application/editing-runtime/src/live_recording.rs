@@ -938,6 +938,13 @@ impl LiveRecordingCoordinator {
                 && !matches!(pass.phase, RecordingPhase::Finished(_))
             {
                 pass.phase = RecordingPhase::Finished(error.map_or(Ok(None), Err));
+            } else if self
+                .video_sessions
+                .get(&id)
+                .is_some_and(|entry| entry.key.is_screen)
+                && let Some(error) = error
+            {
+                live_state::finish_with_error(error);
             }
             self.video_sessions.remove(&id);
         }

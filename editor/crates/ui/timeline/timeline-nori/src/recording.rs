@@ -116,7 +116,7 @@ impl AudioRecording {
     }
 }
 
-fn ensure_duration(player: &SharedPlayerState, position: Time) {
+pub(crate) fn ensure_duration(player: &SharedPlayerState, position: Time) {
     let duration = position.saturating_add(Time::from_seconds(RECORDING_DURATION_HEADROOM_SECONDS));
     if duration > player_state::snapshot(player).duration {
         player_state::set_duration(player, duration);

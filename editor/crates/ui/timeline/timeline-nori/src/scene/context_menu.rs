@@ -129,6 +129,13 @@ impl ContextMenuAction {
     }
 }
 
+const VIDEO_RECORDING: bool = cfg!(any(
+    target_arch = "wasm32",
+    target_os = "linux",
+    windows,
+    target_os = "macos"
+));
+
 impl Scene {
     fn refresh_inspector(&self) {
         player_state::refresh_project(
@@ -243,10 +250,10 @@ impl Scene {
             f64::from(point.x),
             f64::from(point.y),
         ) {
-            Some((_, TrackLabelAction::AudioRecord)) if self.recording_available.0 => {
+            Some((_, TrackLabelAction::AudioRecord)) => {
                 Some((TrackKind::Audio, "Default Audio Input", &self.audio_source))
             }
-            Some((_, TrackLabelAction::VideoRecord)) if self.recording_available.1 => Some((
+            Some((_, TrackLabelAction::VideoRecord)) if VIDEO_RECORDING => Some((
                 TrackKind::Video,
                 if cfg!(target_arch = "wasm32") {
                     "Default Camera"
@@ -344,10 +351,10 @@ impl Scene {
                 {
                     self.context.playhead_track = Some(address.clone());
                     let mut actions = vec![A::AddToTrack];
-                    if key.kind == TrackKind::Audio && self.recording_available.0 {
+                    if key.kind == TrackKind::Audio {
                         actions.push(A::RecordAudio);
                     }
-                    if key.kind == TrackKind::Video && self.recording_available.1 {
+                    if key.kind == TrackKind::Video && VIDEO_RECORDING {
                         actions.push(A::RecordVideo);
                     }
                     sections.actions(&actions);
@@ -610,11 +617,11 @@ impl Scene {
                             position,
                         });
                     }
-                    A::RecordAudio if self.recording_available.0 => {
-                        self.pending.audio_record = Some(TrackRecordingRequest { key, position });
-                    }
-                    A::RecordVideo if self.recording_available.1 => {
-                        self.pending.video_record = Some(TrackRecordingRequest { key, position });
+                    A::RecordAudio | A::RecordVideo
+                        if key.kind == TrackKind::Audio
+                            || VIDEO_RECORDING && key.kind == TrackKind::Video =>
+                    {
+                        self.pending.track_record = Some(TrackRecordingRequest { key, position });
                     }
                     _ => return Err("recording service is unavailable".into()),
                 }

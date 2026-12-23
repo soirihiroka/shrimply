@@ -5,7 +5,7 @@ use uuid::Uuid;
 impl Scene {
     fn check_sequence_switch(&self) -> Result<(), String> {
         #[cfg(not(target_arch = "wasm32"))]
-        if self.active_audio_recording.is_some() || !self.external.imports.is_empty() {
+        if self.recording_track() || !self.external.imports.is_empty() {
             return Err("Finish recording or importing before switching sequences".into());
         }
         #[cfg(target_arch = "wasm32")]

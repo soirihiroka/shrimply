@@ -98,6 +98,12 @@ pub(super) fn draw(scene: &mut Scene, painter: &Painter, theme: &nori_ui::Resolv
             .as_ref()
             .and_then(|r| r.draw(waveform_chunks_per_second)),
         scene.active_audio_recording.as_ref().map(|r| r.key),
+        #[cfg(any(target_os = "linux", windows, target_os = "macos"))]
+        scene
+            .screen_recording
+            .as_ref()
+            .and_then(|r| selection_state::track_key(project, &r.track)),
+        #[cfg(not(any(target_os = "linux", windows, target_os = "macos")))]
         None,
     );
     #[cfg(target_arch = "wasm32")]

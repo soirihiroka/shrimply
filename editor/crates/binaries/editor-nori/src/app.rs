@@ -1860,6 +1860,10 @@ impl App {
             return Ok(());
         }
         if let Screen::Editor(editor) = &mut self.screen {
+            #[cfg(any(target_os = "linux", windows, target_os = "macos"))]
+            if editor.timeline.recording_track() {
+                return Err("Stop track recording before closing the editor".into());
+            }
             editor.finish_text(true)?;
             if let Err((path, error)) = editor.code.close(&editor.inspector) {
                 self.ui.dialog = Some(
@@ -2049,6 +2053,12 @@ impl App {
         #[cfg(not(target_arch = "wasm32"))]
         let active_job =
             active_job || self.capture.is_some() || !self.waiters.is_empty() || loading_project;
+        #[cfg(not(target_arch = "wasm32"))]
+        if matches!(&self.screen, Screen::Editor(editor) if editor.timeline.recording_track())
+            || shrimply_editor_state::live_state::is_recording()
+        {
+            return Some(ACTIVE_POLL);
+        }
         if self.ui.occluded {
             return active_job.then_some(EDITOR_IDLE_POLL);
         }

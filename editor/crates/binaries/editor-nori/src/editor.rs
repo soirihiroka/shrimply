@@ -285,7 +285,7 @@ impl Editor {
         let view = panel_layout.get();
         let (rail_visible, guides) = playback_visibility(runtime, &render_prefs);
         let tools = runtime.derive(&render_prefs, timeline::ToolState::from_preferences);
-        let mut timeline = Scene::new(
+        let timeline = Scene::new(
             session.project.clone(),
             session.player_state.clone(),
             session.selection_state.clone(),
@@ -299,8 +299,11 @@ impl Editor {
             session.playback_performance.clone(),
         );
         #[cfg(not(target_arch = "wasm32"))]
-        timeline.set_wake(wake.clone());
-        timeline.set_recording_available(true, cfg!(target_arch = "wasm32"));
+        let timeline = {
+            let mut timeline = timeline;
+            timeline.set_wake(wake.clone());
+            timeline
+        };
         let inspector = InspectorController::new(
             session.project.clone(),
             session.player_state.clone(),
@@ -414,7 +417,6 @@ impl Editor {
             || !self.retiring.is_empty()
             || (self.scopes_visible && self.scope.pending())
             || self.inspection.as_ref().is_some_and(|i| i.video.is_some())
-            || shrimply_editor_state::live_state::is_recording()
             || shrimply_project_document::project::has_unpublished_edits();
         #[cfg(target_arch = "wasm32")]
         let native = false;

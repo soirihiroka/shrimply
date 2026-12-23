@@ -45,11 +45,8 @@ fn activate_track_button(runtime: &mut Scene, (key, action): TrackButtonId, pos:
     let position = player_state::current_time(&runtime.player);
     match action {
         TrackLabelAction::Toggle => runtime.pending.track_toggle = Some(key),
-        TrackLabelAction::AudioRecord => {
-            runtime.pending.audio_record = Some(TrackRecordingRequest { key, position });
-        }
-        TrackLabelAction::VideoRecord => {
-            runtime.pending.video_record = Some(TrackRecordingRequest { key, position });
+        TrackLabelAction::AudioRecord | TrackLabelAction::VideoRecord => {
+            runtime.pending.track_record = Some(TrackRecordingRequest { key, position });
         }
         TrackLabelAction::Add => {
             let selected_tracks = selection_state::selected_tracks(&runtime.selection);

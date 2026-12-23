@@ -306,16 +306,17 @@ impl Scene {
     }
 
     #[cfg(not(target_arch = "wasm32"))]
-    pub fn toggle_audio_recording_at(
-        &mut self,
-        key: TrackKey,
-        position: Time,
-    ) -> Result<(), String> {
-        if !self.recording_available.0 {
-            return Err("Microphone recording is unavailable".into());
+    pub fn toggle_recording(&mut self, request: TrackRecordingRequest) -> Result<(), String> {
+        let TrackRecordingRequest { key, position } = request;
+        #[cfg(any(target_os = "linux", windows, target_os = "macos"))]
+        if self.screen_recording.is_some() || key.kind == TrackKind::Video {
+            if self.active_audio_recording.is_some() || key.kind != TrackKind::Video {
+                return Err("Stop the current track recording first".into());
+            }
+            return self.toggle_screen_recording(key, position);
         }
         if key.kind != TrackKind::Audio {
-            return Err("Microphone recording requires an audio track".into());
+            return Err("Recording is unavailable for this track".into());
         }
         if let Some(recording) = self.active_audio_recording.take() {
             player_state::set_playing(&self.player, false);
@@ -364,6 +365,10 @@ impl Scene {
                     self.finish_audio_recording();
                     changed = true;
                 }
+            }
+            #[cfg(any(target_os = "linux", windows, target_os = "macos"))]
+            {
+                changed |= self.poll_screen_recording();
             }
             changed |= self.sync_waveforms();
             if self.media_refresh.beats.replace(false) {

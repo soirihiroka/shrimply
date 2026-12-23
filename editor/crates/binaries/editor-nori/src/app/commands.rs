@@ -2213,18 +2213,13 @@ impl App {
             return false;
         };
         let requests = editor.timeline.take_requests();
-        #[cfg(target_arch = "wasm32")]
-        if let Some(request) = requests.audio_record.or(requests.video_record) {
+        if let Some(request) = requests.track_record {
+            #[cfg(target_arch = "wasm32")]
             self.record(request);
-            return true;
-        }
-        #[cfg(not(target_arch = "wasm32"))]
-        if let Some(request) = requests.audio_record
-            && let Err(error) = editor
-                .timeline
-                .toggle_audio_recording_at(request.key, request.position)
-        {
-            self.ui.toasts.push(error);
+            #[cfg(not(target_arch = "wasm32"))]
+            if let Err(error) = editor.timeline.toggle_recording(request) {
+                self.ui.toasts.push(error);
+            }
             return true;
         }
         if self.ui.dialog.is_some() {
@@ -2383,10 +2378,6 @@ impl App {
 
 fn context_supported(action: ContextMenuAction) -> bool {
     use ContextMenuAction::*;
-    #[cfg(not(target_arch = "wasm32"))]
-    if matches!(action, RecordVideo | SelectRecordingSource(_)) {
-        return false;
-    }
     !matches!(action, Transcribe | RemoveSilences)
 }
 
