@@ -382,6 +382,46 @@ opt-level = 2
 [profile.dev.package.usvg]
 opt-level = 2
 
+# Image/archive decompression and color conversion run on media playback hot paths.
+[profile.dev.package.shrimply-kra-parser]
+opt-level = 2
+
+[profile.dev.package.lzf]
+opt-level = 2
+
+[profile.dev.package.zip]
+opt-level = 2
+
+[profile.dev.package.flate2]
+opt-level = 2
+
+[profile.dev.package."miniz_oxide@0.8"]
+opt-level = 2
+
+[profile.dev.package."miniz_oxide@0.9"]
+opt-level = 2
+
+[profile.dev.package."moxcms@0.8"]
+opt-level = 2
+
+[profile.dev.package."moxcms@0.9"]
+opt-level = 2
+
+[profile.dev.package.png]
+opt-level = 2
+
+[profile.dev.package.zune-inflate]
+opt-level = 2
+
+[profile.dev.package.zune-jpeg]
+opt-level = 2
+
+[profile.dev.package.ika-image]
+opt-level = 2
+
+[profile.dev.package.image]
+opt-level = 2
+
 [patch.crates-io]
 winit = { path = "target/winit" }
 naga = { path = "target/wgpu/naga" }

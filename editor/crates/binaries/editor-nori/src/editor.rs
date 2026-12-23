@@ -1110,7 +1110,9 @@ impl ProjectPreview<'_> {
         #[cfg(not(target_arch = "wasm32"))]
         let image = self.video.view(
             gpu,
-            layout.fit.content_rect.size().max(self.minimum_extent),
+            content
+                .max(layout.fit.content_rect.size())
+                .max(self.minimum_extent),
             content,
             scale,
             prefs,

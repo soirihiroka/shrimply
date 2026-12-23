@@ -1037,17 +1037,14 @@ float4 sample_rgba_filtered_fast(StructuredBuffer<uint> rgba, uint stride,
 
 Color sample_rgba_fast(StructuredBuffer<uint> rgba, Nv12LayerParams p, float2 source) {
   if (!layer_contains(p, source)) return color(0.0f, 0.0f, 0.0f, 0.0f);
-  if (p.sample_method == VideoSampleMethod::Fsr1Easu ||
-      p.sample_method == VideoSampleMethod::Lanczos2 ||
-      p.sample_method == VideoSampleMethod::Lanczos3) {
-    float2 pos = source - 0.5f;
-    Color sample = p.sample_method == VideoSampleMethod::Fsr1Easu
-        ? fsr_rgba(rgba, p, pos.x, pos.y)
-        : sample_rgba_weighted_p(rgba, p, pos.x, pos.y, p.sample_method);
-    return finish_rgba_sample(float4(sample.r, sample.g, sample.b, sample.a));
-  }
-  if (p.kind == LayerKind::RgbaTiles)
+  if (p.kind == LayerKind::RgbaTiles) {
+    if (p.sample_method == VideoSampleMethod::Nearest) {
+      float2 pos = source - 0.5f;
+      return color_unpremultiply(
+          load_rgba(rgba, p, int(floor_f32(pos.x + 0.5f)), int(floor_f32(pos.y + 0.5f))));
+    }
     return color_unpremultiply(sample_rgba_bilinear_p(rgba, p, source.x - 0.5f, source.y - 0.5f));
+  }
   float left = float(p.source_width) * p.crop.w,
         right = float(p.source_width) * (1.0f - p.crop.y),
         top = float(p.source_height) * p.crop.x,
@@ -1122,6 +1119,48 @@ void composite_layer_rgba(uint3 id : SV_DispatchThreadID,
   }
 }
 
+
+[shader("compute")][numthreads(16, 8, 1)]
+void composite_layer_rgba_scaled(uint3 id : SV_DispatchThreadID,
+                                 StructuredBuffer<uint> rgba,
+                                 RWStructuredBuffer<uint> output,
+                                 uniform Nv12LayerParams p,
+                                 uniform uint width, uniform uint height,
+                                 uniform uint output_stride,
+                                 uniform uint dst_x, uniform uint dst_y,
+                                 uniform uint origin_x, uniform uint origin_y,
+                                 uniform uint clear_first, uniform uint background) {
+  if (id.x >= width || id.y >= height)
+    return;
+  uint ox = id.x + dst_x;
+  uint oy = id.y + dst_y;
+  uint idx = oy * output_stride + ox;
+  float canvas_x = float(ox + origin_x) + 0.5f;
+  float canvas_y = float(oy + origin_y) + 0.5f;
+  float2 source = float2(
+      p.inverse.x_axis.x * canvas_x + p.inverse.y_axis.x * canvas_y + p.inverse.z_axis.x,
+      p.inverse.x_axis.y * canvas_x + p.inverse.y_axis.y * canvas_y + p.inverse.z_axis.y);
+  if (!layer_contains(p, source)) {
+    if (clear_first != 0u)
+      output[idx] = background;
+    return;
+  }
+  float2 pos = source - 0.5f;
+  Color sample = p.sample_method == VideoSampleMethod::Fsr1Easu
+      ? fsr_rgba(rgba, p, pos.x, pos.y)
+      : sample_rgba_weighted_p(rgba, p, pos.x, pos.y, p.sample_method);
+  Color single = finish_rgba_sample(float4(sample.r, sample.g, sample.b, sample.a));
+  float alpha = clamp(single.a * p.opacity, 0.0f, 1.0f);
+  if (alpha >= 1.0f) {
+    output[idx] = color_to_rgba(color(single.r, single.g, single.b, 1.0f));
+    return;
+  }
+  if (clear_first != 0u || alpha > 0.0f) {
+    uint dst = clear_first != 0u ? background : output[idx];
+    output[idx] = color_to_rgba(blend_over(single, color_from_rgba(dst),
+                                           LayerBlendMode::Normal, alpha, true));
+  }
+}
 
 [shader("compute")][numthreads(16, 8, 1)]
 void composite_layer_rgba_normal(uint3 id : SV_DispatchThreadID,

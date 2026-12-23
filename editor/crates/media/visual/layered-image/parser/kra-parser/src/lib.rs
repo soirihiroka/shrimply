@@ -212,7 +212,7 @@ pub fn parse_reader(reader: Box<dyn ReadSeek>) -> Result<Document, String> {
             let attr = |key: &str| node.attribute(key).or_else(|| image.attribute(key));
             let spec = PixelSpec::parse(attr("colorspacename").unwrap_or("RGBA"))?;
             let profile = read_optional_entry(&mut archive, &format!("{base}.icc"))?;
-            let transform = color_transform(
+            let color_map = color_transform(
                 spec,
                 profile.as_deref().or(document_profile.as_deref()),
                 attr("profile"),
@@ -224,7 +224,7 @@ pub fn parse_reader(reader: Box<dyn ReadSeek>) -> Result<Document, String> {
             LayerContent::Paint(Box::new(Raster {
                 archive: shared.clone(),
                 spec,
-                transform,
+                color_map,
                 frames,
             }))
         };
@@ -256,19 +256,23 @@ fn read_entry(archive: &mut Archive, name: &str) -> Result<Vec<u8>, String> {
     read_optional_entry(archive, name)?.ok_or_else(|| format!("missing {name}"))
 }
 
+fn read_zip_file<R: Read>(
+    mut file: zip::read::ZipFile<'_, R>,
+    label: &str,
+) -> Result<Vec<u8>, String> {
+    let capacity = usize::try_from(file.size()).map_err(|_| format!("{label} is too large"))?;
+    let mut bytes = Vec::new();
+    bytes
+        .try_reserve_exact(capacity)
+        .map_err(|e| e.to_string())?;
+    file.read_to_end(&mut bytes)
+        .map_err(|error| format!("could not read {label}: {error}"))?;
+    Ok(bytes)
+}
+
 fn read_optional_entry(archive: &mut Archive, name: &str) -> Result<Option<Vec<u8>>, String> {
     match archive.by_name(name) {
-        Ok(mut file) => {
-            let capacity =
-                usize::try_from(file.size()).map_err(|_| format!("{name} is too large"))?;
-            let mut bytes = Vec::new();
-            bytes
-                .try_reserve_exact(capacity)
-                .map_err(|e| e.to_string())?;
-            file.read_to_end(&mut bytes)
-                .map_err(|error| format!("could not read {name}: {error}"))?;
-            Ok(Some(bytes))
-        }
+        Ok(file) => read_zip_file(file, name).map(Some),
         Err(zip::result::ZipError::FileNotFound) => Ok(None),
         Err(error) => Err(format!("could not open {name}: {error}")),
     }
@@ -331,9 +335,14 @@ fn decode_tiles(
     raster.convert(default_pixel, &mut background)?;
     let mut tiles = RgbaTiles::new(tile_count, background)?;
     let tile_bytes = TILE_EDGE * TILE_EDGE * pixel_size;
+    let fast_srgb_bgra = raster.is_direct_srgb_bgra();
     let mut header = String::new();
     let mut payload = Vec::new();
-    let mut tile = vec![0; tile_bytes];
+    let mut tile = if fast_srgb_bgra {
+        Vec::new()
+    } else {
+        vec![0; tile_bytes]
+    };
     for _ in 0..tile_count {
         header.clear();
         cursor
@@ -365,8 +374,15 @@ fn decode_tiles(
         cursor
             .read_exact(&mut payload)
             .map_err(|error| format!("truncated Krita tile: {error}"))?;
-        let tile_slice: &[u8] = match payload[0] {
-            0 if payload.len() == tile_bytes + 1 => &payload[1..],
+        let dst = tiles.push(tile_position)?;
+        match payload[0] {
+            0 if payload.len() == tile_bytes + 1 => {
+                if fast_srgb_bgra {
+                    bgra_to_rgba(&payload[1..], dst);
+                } else {
+                    raster.convert(&payload[1..], dst)?;
+                }
+            }
             0 => return Err("raw Krita tile has the wrong size".to_string()),
             1 => {
                 let linear = lzf::decompress(&payload[1..], tile_bytes)
@@ -374,12 +390,15 @@ fn decode_tiles(
                 if linear.len() != tile_bytes {
                     return Err("decompressed Krita tile has the wrong size".to_string());
                 }
-                delinearize_into(&linear, pixel_size, &mut tile);
-                &tile
+                if fast_srgb_bgra {
+                    delinearize_bgra_to_rgba(&linear, dst);
+                } else {
+                    delinearize_into(&linear, pixel_size, &mut tile);
+                    raster.convert(&tile, dst)?;
+                }
             }
             flag => return Err(format!("unknown Krita tile compression flag {flag}")),
-        };
-        raster.convert(tile_slice, tiles.push(tile_position)?)?;
+        }
     }
     if !cursor.fill_buf().map_err(|e| e.to_string())?.is_empty() {
         return Err("trailing Krita tile data".into());
@@ -409,6 +428,12 @@ fn read_header(
     Ok(value.to_string())
 }
 
+enum ColorMap {
+    Alpha,
+    SrgbDirect,
+    Icc(Arc<moxcms::Transform8BitExecutor>),
+}
+
 fn delinearize_into(linear: &[u8], pixel_size: usize, out: &mut [u8]) {
     let stride = linear.len() / pixel_size;
     for pixel in 0..stride {
@@ -418,29 +443,80 @@ fn delinearize_into(linear: &[u8], pixel_size: usize, out: &mut [u8]) {
     }
 }
 
+fn bgra_to_rgba(src: &[u8], dst: &mut [u8]) {
+    for (s, d) in src
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .zip(dst.as_chunks_mut::<4>().0)
+    {
+        *d = [s[2], s[1], s[0], s[3]];
+    }
+}
+
+fn delinearize_bgra_to_rgba(linear: &[u8], dst: &mut [u8]) {
+    let stride = linear.len() / 4;
+    let (b, rest) = linear.split_at(stride);
+    let (g, rest) = rest.split_at(stride);
+    let (r, a) = rest.split_at(stride);
+    for (i, d) in dst.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+        *d = [r[i], g[i], b[i], a[i]];
+    }
+}
+
 impl Raster {
+    fn is_direct_srgb_bgra(&self) -> bool {
+        matches!(self.color_map, ColorMap::SrgbDirect)
+            && self.spec.model == Model::Rgb
+            && self.spec.depth == Depth::U8
+    }
+
     fn convert(&self, native: &[u8], rgba: &mut [u8]) -> Result<(), String> {
+        if self.is_direct_srgb_bgra() {
+            bgra_to_rgba(native, rgba);
+            return Ok(());
+        }
         let source = normalize_u8(native, self.spec)?;
-        if let Some(transform) = &self.transform {
-            transform
+        match &self.color_map {
+            ColorMap::Icc(transform) => transform
                 .transform(&source, rgba)
-                .map_err(|e| format!("ICC transform failed: {e:?}"))?;
-        } else {
-            for (&gray, pixel) in source.iter().zip(rgba.as_chunks_mut::<4>().0) {
-                *pixel = [gray, gray, gray, u8::MAX];
+                .map_err(|e| format!("ICC transform failed: {e:?}"))?,
+            ColorMap::SrgbDirect => rgba.copy_from_slice(&source),
+            ColorMap::Alpha => {
+                for (&gray, pixel) in source.iter().zip(rgba.as_chunks_mut::<4>().0) {
+                    *pixel = [gray, gray, gray, u8::MAX];
+                }
             }
         }
         Ok(())
     }
 }
 
+fn is_identity_rgba8(transform: &Arc<moxcms::Transform8BitExecutor>) -> bool {
+    // Verify identity across a 9x9x9 RGB cube plus the full 256-step gray ramp.
+    const STEPS: [u8; 9] = [0, 32, 64, 96, 128, 160, 192, 224, 255];
+    let mut input = Vec::with_capacity((9 * 9 * 9 + 256) * 4);
+    for r in STEPS {
+        for g in STEPS {
+            for b in STEPS {
+                input.extend_from_slice(&[r, g, b, 255]);
+            }
+        }
+    }
+    for v in 0..=255u8 {
+        input.extend_from_slice(&[v, v, v, 255]);
+    }
+    let mut output = vec![0u8; input.len()];
+    transform.transform(&input, &mut output).is_ok() && output == input
+}
+
 fn color_transform(
     spec: PixelSpec,
     profile: Option<&[u8]>,
     profile_name: Option<&str>,
-) -> Result<Option<Arc<moxcms::Transform8BitExecutor>>, String> {
+) -> Result<ColorMap, String> {
     if spec.model == Model::Alpha {
-        return Ok(None);
+        return Ok(ColorMap::Alpha);
     }
     let source_profile = if let Some(profile) = profile {
         ColorProfile::new_from_slice(profile)
@@ -449,7 +525,7 @@ fn color_transform(
         && profile_name
             .is_none_or(|name| name.is_empty() || name.to_ascii_lowercase().contains("srgb"))
     {
-        ColorProfile::new_srgb()
+        return Ok(ColorMap::SrgbDirect);
     } else {
         return Err(format!(
             "{:?} pixels require an embedded ICC profile",
@@ -470,7 +546,10 @@ fn color_transform(
             TransformOptions::default(),
         )
         .map_err(|error| format!("could not create ICC transform: {error:?}"))?;
-    Ok(Some(transform))
+    if spec.model == Model::Rgb && is_identity_rgba8(&transform) {
+        return Ok(ColorMap::SrgbDirect);
+    }
+    Ok(ColorMap::Icc(transform))
 }
 
 fn normalize_u8(native: &[u8], spec: PixelSpec) -> Result<Cow<'_, [u8]>, String> {

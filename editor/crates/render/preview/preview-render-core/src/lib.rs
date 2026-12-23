@@ -429,6 +429,10 @@ mod native {
             self.ebi_video_backend = Some(backend);
         }
 
+        pub fn source_waker(&self) -> Option<&shrimply_visual_core::generated::SourceWake> {
+            self.source_waker.as_ref()
+        }
+
         pub fn set_source_waker(
             &mut self,
             wake: Option<shrimply_visual_core::generated::SourceWake>,
@@ -523,23 +527,28 @@ mod native {
 
         // Share one bounded look-ahead scan between scene compilation and media decoding.
         fn upcoming(&mut self, project: &Project, time: Time) -> Vec<media::Request> {
-            const LOOKAHEAD_SECONDS: i64 = 3;
+            const LOOKAHEAD_SECONDS: i64 = 8;
+            const MAX_FAR_VIDEO_SECONDS: i64 = 20;
+            const UPCOMING_VIDEO_MAX: usize = 6;
+            const UPCOMING_STILL_MAX: usize = 12;
             let horizon = time.saturating_add(Time::from_seconds(LOOKAHEAD_SECONDS));
+            let far_horizon = time.saturating_add(Time::from_seconds(MAX_FAR_VIDEO_SECONDS));
             let mut next_ebi = None;
-            let mut candidates = Vec::new();
+            let mut video_candidates = Vec::new();
+            let mut far_video: Option<(Time, uuid::Uuid, &shrimply_project_document::VideoItem)> =
+                None;
+            let mut still_candidates = Vec::new();
             for track in project.video_tracks.iter().filter(|track| track.enabled) {
                 let first = track.items.partition_point(|item| item.start <= time);
-                for (index, item) in track
-                    .items
-                    .iter()
-                    .enumerate()
-                    .skip(first)
-                    .take_while(|(_, item)| item.start <= horizon)
-                {
+                for (index, item) in track.items.iter().enumerate().skip(first) {
+                    if item.start > far_horizon {
+                        break;
+                    }
                     if Some(item.id) == self.excluded_item_id {
                         continue;
                     }
-                    if matches!(item.content, VideoItemContent::Ebi(_)) {
+                    let within_horizon = item.start <= horizon;
+                    if within_horizon && matches!(item.content, VideoItemContent::Ebi(_)) {
                         if next_ebi.is_none_or(|best: &shrimply_project_document::VideoItem| {
                             item.start < best.start
                         }) && !self
@@ -549,15 +558,29 @@ mod native {
                         {
                             next_ebi = Some(item);
                         }
-                    } else if self.requested_accuracy.realtime_playback()
+                    } else if self.requested_accuracy.continuous_playback()
                         && !item.file.as_os_str().is_empty()
                     {
                         let start = crate::math::clip_entry(&track.items, index);
-                        if start > time {
-                            candidates.push((start, track.id, item));
+                        if start <= time {
+                            continue;
+                        }
+                        if item.is_video_media() {
+                            if within_horizon {
+                                video_candidates.push((start, track.id, item));
+                            } else if far_video.is_none_or(|(best, _, _)| start < best) {
+                                far_video = Some((start, track.id, item));
+                            }
+                        } else if within_horizon {
+                            still_candidates.push((start, track.id, item));
                         }
                     }
                 }
+            }
+            if video_candidates.is_empty()
+                && let Some(next) = far_video
+            {
+                video_candidates.push(next);
             }
             if let Some(item) = next_ebi {
                 let files = item.project_text_path().map(|_| project.project_sources());
@@ -571,40 +594,54 @@ mod native {
                     );
                 }
             }
-            candidates.sort_by_key(|(start, _, _)| *start);
-            candidates
-                .into_iter()
-                .filter_map(|(start, track_id, item)| {
-                    let item = shrimply_visual_core::clip_transition::held_item(
-                        item,
-                        start,
-                        start < item.start,
-                    );
-                    let time = if item.is_video_media() {
-                        let position = shrimply_visual_core::transparent_fill::render_position(
-                            project,
-                            &item,
-                            item.playback_sample_time(start),
-                        );
-                        video_source_time_at(&item, position)?
-                    } else {
-                        Time::ZERO
-                    };
-                    media::Request::new(
+            let make_request = |(start, track_id, item): (
+                Time,
+                uuid::Uuid,
+                &shrimply_project_document::VideoItem,
+            )| {
+                let item = shrimply_visual_core::clip_transition::held_item(
+                    item,
+                    start,
+                    start < item.start,
+                );
+                let time = if item.is_video_media() {
+                    let position = shrimply_visual_core::transparent_fill::render_position(
+                        project,
                         &item,
-                        ItemAddress::Video {
-                            sequence_path: Vec::new(),
-                            track_id,
-                            item_id: item.id,
-                        },
-                        time,
-                        self.requested_accuracy,
-                        media::Plane::Content(0),
-                    )
-                })
+                        item.playback_sample_time(start),
+                    );
+                    video_source_time_at(&item, position)?
+                } else {
+                    Time::ZERO
+                };
+                media::Request::new(
+                    &item,
+                    ItemAddress::Video {
+                        sequence_path: Vec::new(),
+                        track_id,
+                        item_id: item.id,
+                    },
+                    time,
+                    self.requested_accuracy,
+                    media::Plane::Content(0),
+                )
+            };
+            video_candidates.sort_by_key(|(start, _, _)| *start);
+            still_candidates.sort_by_key(|(start, _, _)| *start);
+            let mut result: Vec<_> = video_candidates
+                .into_iter()
+                .filter_map(&make_request)
                 .filter(media::Request::can_warm)
-                .take(media::WARM_INACTIVE_DECODERS_MAX)
-                .collect()
+                .take(UPCOMING_VIDEO_MAX)
+                .collect();
+            result.extend(
+                still_candidates
+                    .into_iter()
+                    .filter_map(&make_request)
+                    .filter(media::Request::can_warm)
+                    .take(UPCOMING_STILL_MAX),
+            );
+            result
         }
 
         pub fn still_upcoming(&self, id: u128) -> bool {

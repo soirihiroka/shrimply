@@ -442,17 +442,18 @@ pub fn run_gpu_worker<C, F>(
         compositor.schedule_analysis(&project, &mut channels);
     }
     let mut retry_wait = false;
+    let mut continue_warming = false;
     'worker: loop {
         let can_submit = !retry_wait
             && request.is_some_and(|current| {
-                !(current.accuracy.realtime_playback() && !pending.is_empty())
-                    && pending.len() < PREVIEW_DISPLAY_SURFACES
+                pending.len() < PREVIEW_DISPLAY_SURFACES
                     && !pending.iter().any(|p| p.request.id == current.id)
             });
         let next = if pending
             .front()
             .is_some_and(|s| matches!(s.output, PreviewSubmission::Clear(_)))
             || can_submit
+            || continue_warming
         {
             match channels.command_rx.try_recv() {
                 Ok(cmd) => Some(cmd),
@@ -642,10 +643,12 @@ pub fn run_gpu_worker<C, F>(
                 }
             }
         }
+        continue_warming = false;
         let Some(current) = request else {
-            if pending.is_empty() {
+            if pending.len() < PREVIEW_DISPLAY_SURFACES {
                 match compositor.warm_next(&project) {
                     Ok(Some(item_id)) => {
+                        continue_warming = true;
                         if let Some(observer) = &channels.playback_observer {
                             observer(PlaybackRenderEvent::MediaPrepared { item_id });
                         }
@@ -656,8 +659,8 @@ pub fn run_gpu_worker<C, F>(
             }
             continue;
         };
+
         if retry_wait
-            || (current.accuracy.realtime_playback() && !pending.is_empty())
             || pending.len() >= PREVIEW_DISPLAY_SURFACES
             || pending.iter().any(|p| p.request.id == current.id)
         {

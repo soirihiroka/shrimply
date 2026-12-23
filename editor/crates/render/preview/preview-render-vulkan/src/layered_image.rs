@@ -15,8 +15,8 @@ use std::{
     sync::Arc,
 };
 
-const LAYER_CACHE_ENTRIES: usize = 128;
-const FLAT_CACHE_ENTRIES: usize = 16;
+const LAYER_CACHE_ENTRIES: usize = 512;
+const FLAT_CACHE_ENTRIES: usize = 64;
 
 #[derive(Clone, PartialEq, Eq, Hash)]
 struct FlatKey {
@@ -57,8 +57,7 @@ struct LayerKey {
 struct Warm {
     id: u128,
     plan: Box<Prepared>,
-    next: usize,
-    decoding: Option<ProcessTask<DecodedLayer>>,
+    tasks: Vec<(LayerKey, ProcessTask<DecodedLayer>)>,
 }
 
 impl FlatKey {
@@ -121,6 +120,25 @@ impl SourceCache {
     }
 }
 
+fn spawn_layer_decode(
+    plan: &Prepared,
+    layer: &shrimply_visual_core::layered_image::Layer,
+    predecode: bool,
+) -> ProcessTask<DecodedLayer> {
+    let document = plan.document.clone();
+    let (index, cel) = (layer.source, layer.cel);
+    let label = if predecode {
+        "Prepare image layer"
+    } else {
+        "Decode image layer"
+    };
+    shrimply_dependency_queue::enqueue_cpu(label, move |_| {
+        let _decode =
+            predecode.then(|| shrimply_profiling::measure("Video media / Predecode image layer"));
+        document.layers[index].decode(cel)
+    })
+}
+
 fn upload(
     compositor: &mut Compositor,
     key: LayerKey,
@@ -159,21 +177,23 @@ fn upload(
     Ok(uploaded)
 }
 
-// One CPU decode in flight and at most one layer upload per idle turn.
-// Drop stale work on seek and let ready raster uploads pass a long document.
+// Decode all uncached layers of an upcoming layered document in parallel on the
+// CPU queue, waking the GPU worker as soon as decoded pixels arrive.
 pub(super) fn warm_next(
     compositor: &mut Compositor,
     project: &Project,
 ) -> Result<Option<u128>, String> {
     compositor.layered_sources.sync_budget();
-    let pending = &mut compositor.layered_sources.warm;
-    if pending
+    if compositor
+        .layered_sources
+        .warm
         .as_ref()
         .is_some_and(|w| !compositor.scene.still_upcoming(w.id))
     {
-        *pending = None;
+        compositor.layered_sources.warm = None;
     }
-    if let Some((id, source)) = compositor.scene.next_upload(project, pending.is_some()) {
+    let has_warm = compositor.layered_sources.warm.is_some();
+    if let Some((id, source)) = compositor.scene.next_upload(project, has_warm) {
         match source {
             Source::Image(image) => {
                 return Ok(compositor
@@ -193,63 +213,66 @@ pub(super) fn warm_next(
                 {
                     return Ok(None);
                 }
-                *pending = Some(Warm {
-                    id,
-                    plan,
-                    next: 0,
-                    decoding: None,
-                });
+                let mut tasks = Vec::new();
+                for layer in &plan.layers {
+                    let key = LayerKey::new(&plan, layer);
+                    if compositor.layered_sources.layers.contains_key(&key)
+                        || tasks.iter().any(|(k, _)| k == &key)
+                    {
+                        continue;
+                    }
+                    tasks.push((key, spawn_layer_decode(&plan, layer, true)));
+                }
+                compositor.layered_sources.warm = Some(Warm { id, plan, tasks });
             }
             _ => unreachable!("only still images queued for upload"),
         }
     }
-    let Some(mut warm) = pending.take() else {
+    let Some(mut warm) = compositor.layered_sources.warm.take() else {
         return Ok(None);
     };
-    let plan = &warm.plan;
-    let mut uploaded = false;
-    while let Some(layer) = plan.layers.get(warm.next) {
-        let key = LayerKey::new(plan, layer);
-        if !compositor.layered_sources.layers.contains_key(&key) {
-            let task = warm.decoding.get_or_insert_with(|| {
-                let document = plan.document.clone();
-                let (index, cel) = (layer.source, layer.cel);
-                shrimply_dependency_queue::enqueue_cpu("Prepare image layer", move |_| {
-                    let _decode =
-                        shrimply_profiling::measure("Video media / Predecode image layer");
-                    document.layers[index].decode(cel)
-                })
-            });
-            let Some(decoded) = (!uploaded).then(|| task.try_take()).flatten() else {
-                compositor.layered_sources.warm = Some(warm);
-                return Ok(None);
-            };
-            let decoded = decoded?;
-            if let DecodedLayer::Pixels(pixels) = &decoded
-                && !compositor
-                    .layered_sources
-                    .layers
-                    .can_fit(pixels.bytes.len())
-            {
-                return Ok(None);
-            }
-            upload(compositor, key, plan, decoded, &mut Vec::new())?;
-            compositor.renderer.queue().submit([]);
-            uploaded = true;
+    let wake = compositor.scene.source_waker().cloned();
+    let mut remaining = Vec::with_capacity(warm.tasks.len());
+    let mut uploaded_any = false;
+    for (key, task) in warm.tasks {
+        if compositor.layered_sources.layers.contains_key(&key) {
+            continue;
         }
-        warm.decoding = None;
-        warm.next += 1;
+        match task.poll_with_wake(wake.as_ref()) {
+            std::task::Poll::Ready(Ok(decoded)) => {
+                if let DecodedLayer::Pixels(pixels) = &decoded
+                    && !compositor
+                        .layered_sources
+                        .layers
+                        .can_fit(pixels.bytes.len())
+                {
+                    return Ok(None);
+                }
+                upload(compositor, key, &warm.plan, decoded, &mut Vec::new())?;
+                uploaded_any = true;
+            }
+            std::task::Poll::Ready(Err(error)) => return Err(error),
+            std::task::Poll::Pending => remaining.push((key, task)),
+        }
+    }
+    if uploaded_any {
+        compositor.renderer.queue().submit([]);
+    }
+    if !remaining.is_empty() {
+        warm.tasks = remaining;
+        compositor.layered_sources.warm = Some(warm);
+        return Ok(None);
     }
     // Eviction during preparation must never turn into an idle synchronous decode.
-    if !plan.layers.iter().all(|l| {
+    if !warm.plan.layers.iter().all(|l| {
         compositor
             .layered_sources
             .layers
-            .contains_key(&LayerKey::new(plan, l))
+            .contains_key(&LayerKey::new(&warm.plan, l))
     }) {
         return Ok(None);
     }
-    composite(compositor, plan, &mut Vec::new())?;
+    composite(compositor, &warm.plan, &mut Vec::new())?;
     shrimply_profiling::increment("Preview / Layered images prepared");
     Ok(Some(warm.id))
 }
@@ -266,6 +289,39 @@ pub(crate) fn composite(
         return Ok(cached.clone());
     }
 
+    // Parallel-decode any missing layers when entering a cold layered image synchronously.
+    let mut pending_sync: Vec<(LayerKey, ProcessTask<DecodedLayer>)> = Vec::new();
+    for layer in &plan.layers {
+        let key = LayerKey::new(plan, layer);
+        if compositor.layered_sources.layers.contains_key(&key)
+            || pending_sync.iter().any(|(k, _)| k == &key)
+        {
+            continue;
+        }
+        let existing = compositor.layered_sources.warm.as_mut().and_then(|warm| {
+            let pos = warm.tasks.iter().position(|(k, _)| k == &key)?;
+            Some(warm.tasks.remove(pos).1)
+        });
+        let task = existing.unwrap_or_else(|| spawn_layer_decode(plan, layer, false));
+        pending_sync.push((key, task));
+    }
+    let wait_task = |task: ProcessTask<DecodedLayer>| -> Result<DecodedLayer, String> {
+        let current = std::thread::current();
+        let wake: shrimply_resource_pipeline::process::Wake = Arc::new(move || current.unpark());
+        loop {
+            match task.poll_with_wake(Some(&wake)) {
+                std::task::Poll::Ready(result) => return result,
+                std::task::Poll::Pending => std::thread::park(),
+            }
+        }
+    };
+    for (key, task) in pending_sync {
+        let _decode =
+            shrimply_profiling::measure("Vulkan rendering / Decode and upload image layer");
+        let decoded = wait_task(task)?;
+        upload(compositor, key, plan, decoded, submissions)?;
+    }
+
     let mut layers = Vec::with_capacity(plan.layers.len());
     for layer in &plan.layers {
         let key = LayerKey::new(plan, layer);
@@ -274,15 +330,7 @@ pub(crate) fn composite(
         } else {
             let _decode =
                 shrimply_profiling::measure("Vulkan rendering / Decode and upload image layer");
-            let ready = compositor.layered_sources.warm.as_ref().and_then(|warm| {
-                let pending = warm.plan.layers.get(warm.next)?;
-                if LayerKey::new(&warm.plan, pending) != key {
-                    return None;
-                }
-                warm.decoding.as_ref()?.try_take()
-            });
-            let decoded =
-                ready.unwrap_or_else(|| plan.document.layers[layer.source].decode(layer.cel))?;
+            let decoded = plan.document.layers[layer.source].decode(layer.cel)?;
             upload(compositor, key, plan, decoded, submissions)?
         };
         let mut p = layer.params;

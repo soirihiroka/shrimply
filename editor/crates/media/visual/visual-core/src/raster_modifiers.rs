@@ -762,10 +762,12 @@ pub fn resample_passes(
         params.address_mode = TextureAddressMode::ClampToEdge;
         params
     };
-    [
-        pass(size, grid, VideoSampleMethod::Bilinear),
-        pass(grid, size, method),
-    ]
+    let downsample = if method == VideoSampleMethod::Nearest {
+        VideoSampleMethod::Nearest
+    } else {
+        VideoSampleMethod::Bilinear
+    };
+    [pass(size, grid, downsample), pass(grid, size, method)]
 }
 
 pub fn resample_filter(

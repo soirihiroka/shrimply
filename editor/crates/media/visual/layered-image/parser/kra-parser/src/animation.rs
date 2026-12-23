@@ -94,7 +94,7 @@ impl Cel {
 pub struct Raster {
     pub(super) archive: Arc<Mutex<Archive>>,
     pub(super) spec: PixelSpec,
-    pub(super) transform: Option<Arc<moxcms::Transform8BitExecutor>>,
+    pub(super) color_map: ColorMap,
     pub(super) frames: BTreeMap<u32, Cel>,
 }
 
@@ -104,18 +104,22 @@ impl Raster {
     }
 
     pub fn decode(&self, cel: Cel) -> Result<LayerPixels, String> {
-        let mut archive = self.archive.lock().expect("Krita archive lock poisoned");
-        let mut default_pixel = vec![0; self.spec.pixel_size()];
-        if let Some(index) = cel.default_pixel {
-            let mut file = archive.by_index(index).map_err(|e| e.to_string())?;
-            if file.size() != default_pixel.len() as u64 {
-                return Err("invalid Krita default pixel size".into());
+        let (default_pixel, bytes) = {
+            let mut archive = self.archive.lock().expect("Krita archive lock poisoned");
+            let mut default_pixel = vec![0; self.spec.pixel_size()];
+            if let Some(index) = cel.default_pixel {
+                let mut file = archive.by_index(index).map_err(|e| e.to_string())?;
+                if file.size() != default_pixel.len() as u64 {
+                    return Err("invalid Krita default pixel size".into());
+                }
+                file.read_exact(&mut default_pixel)
+                    .map_err(|e| e.to_string())?;
             }
-            file.read_exact(&mut default_pixel)
-                .map_err(|e| e.to_string())?;
-        }
-        let file = archive.by_index(cel.data).map_err(|e| e.to_string())?;
-        decode_tiles(BufReader::new(file), self, cel.offset, &default_pixel)
+            let file = archive.by_index(cel.data).map_err(|e| e.to_string())?;
+            let bytes = crate::read_zip_file(file, "Krita layer")?;
+            (default_pixel, bytes)
+        };
+        decode_tiles(Cursor::new(bytes), self, cel.offset, &default_pixel)
     }
 }
 

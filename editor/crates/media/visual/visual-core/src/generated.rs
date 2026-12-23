@@ -17,11 +17,11 @@ pub fn sampling(
     configured: shrimply_render_core::VideoSampleMethod,
     content_accurate: bool,
 ) -> shrimply_render_core::VideoSampleMethod {
-    use shrimply_render_core::VideoSampleMethod;
-    if content_accurate || configured == VideoSampleMethod::Nearest {
+    use shrimply_render_core::VideoSampleMethod::*;
+    if content_accurate || matches!(configured, Nearest | Bilinear | Bicubic | Mitchell) {
         configured
     } else {
-        VideoSampleMethod::Bilinear
+        Bilinear
     }
 }
 

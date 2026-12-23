@@ -288,7 +288,8 @@ impl DecoderOptions<'_> {
             let reference = device.ffmpeg_reference()?;
             unsafe {
                 (*context.as_mut_ptr()).hw_device_ctx = reference;
-                (*context.as_mut_ptr()).extra_hw_frames = 4;
+                (*context.as_mut_ptr()).extra_hw_frames =
+                    if cfg!(target_os = "android") { 4 } else { 16 };
                 (*context.as_mut_ptr()).get_format = Some(if prefer_hardware {
                     preferred_format
                 } else {

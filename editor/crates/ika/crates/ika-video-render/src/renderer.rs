@@ -59,8 +59,13 @@ impl SubmissionState {
         })
     }
 
-    fn mark_done(&self) {
+    pub(crate) fn mark_done(&self) {
         self.done.store(true, Ordering::Release);
+    }
+
+    #[cfg(any(target_os = "linux", windows))]
+    pub(crate) fn set_index(&self, index: Option<wgpu::SubmissionIndex>) {
+        *self.index.lock().expect("submission index lock poisoned") = index;
     }
 
     pub(crate) fn attach_submit<K: Send + 'static>(
@@ -204,7 +209,7 @@ impl Frame {
     }
 }
 
-const UNIFORM_ARENA_SLOTS: usize = 3;
+const UNIFORM_ARENA_SLOTS: usize = 8;
 
 struct UniformSlot {
     buffer: wgpu::Buffer,
@@ -1115,6 +1120,19 @@ impl Renderer {
                         arguments::BindingValue::Buffer(buf) => {
                             wgpu_util::bg_buf(spec.binding, buf.raw())
                         }
+                        #[cfg(any(target_os = "linux", windows))]
+                        arguments::BindingValue::BufferSlice {
+                            buffer,
+                            offset,
+                            size,
+                        } => wgpu_util::bg_entry(
+                            spec.binding,
+                            wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                                buffer,
+                                offset: *offset,
+                                size: NonZeroU64::new(*size),
+                            }),
+                        ),
                         arguments::BindingValue::Texture(view) => {
                             wgpu_util::bg_tex(spec.binding, view)
                         }
@@ -1364,8 +1382,9 @@ impl Renderer {
                             | VideoSampleMethod::Anime4kSrgan
                     ));
             let mut args = if use_fast_rgba && params.motion_sample_count == 0 {
-                let normal = normal_affine && !scaled_rgba;
-                let mut args = self.arguments(if normal {
+                let mut args = self.arguments(if scaled_rgba {
+                    "composite_layer_rgba_scaled"
+                } else if normal_affine {
                     "composite_layer_rgba_normal"
                 } else {
                     "composite_layer_rgba"
@@ -1373,7 +1392,7 @@ impl Renderer {
                 args.set_buffer("rgba", buffer)?
                     .set_buffer("output", &output)?;
                 let mut p = *params;
-                if !normal {
+                if !normal_affine {
                     let clip = p
                         .clipping_base
                         .checked_sub(1)

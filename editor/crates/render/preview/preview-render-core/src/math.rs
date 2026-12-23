@@ -68,6 +68,8 @@ pub fn playback_extent(plan: &crate::FramePlan, bounds: Option<[u32; 2]>) -> (u3
                     crate::Source::Generated(frame) => frame.canvas_bounds_supported(),
                     _ => false,
                 }
+                && layer.parameters.sample_method
+                    != shrimply_render_core::VideoSampleMethod::Nearest
                 && shrimply_render_core::normal_rgba_layer(&layer.parameters)
         })
     {

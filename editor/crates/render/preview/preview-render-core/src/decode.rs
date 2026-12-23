@@ -45,9 +45,23 @@ impl DecodedImage {
     }
 }
 
+#[cfg(target_os = "android")]
 const SCRUB_CACHE_BYTES_PER_DECODER: u64 = 32 * 1024 * 1024;
+#[cfg(not(target_os = "android"))]
+const SCRUB_CACHE_BYTES_PER_DECODER: u64 = 128 * 1024 * 1024;
 // Retained hardware surfaces also consume slots in the codec's native frame pool.
+#[cfg(target_os = "android")]
 const SCRUB_CACHE_FRAME_LIMIT: usize = 4;
+#[cfg(not(target_os = "android"))]
+const SCRUB_CACHE_FRAME_LIMIT: usize = 8;
+#[cfg(target_os = "android")]
+const PREFETCH_AHEAD_FRAMES: usize = 2;
+#[cfg(not(target_os = "android"))]
+const PREFETCH_AHEAD_FRAMES: usize = 6;
+#[cfg(target_os = "android")]
+const ENTRY_CACHE_FRAMES: usize = 1;
+#[cfg(not(target_os = "android"))]
+const ENTRY_CACHE_FRAMES: usize = 3;
 #[cfg(target_os = "android")]
 const ANDROID_DECODER_POOL_IMAGES: u32 = SCRUB_CACHE_FRAME_LIMIT as u32 + 6;
 
@@ -63,6 +77,7 @@ struct CachedFrame {
 #[derive(Clone, Copy)]
 struct PlaybackTarget {
     time: Time,
+    accuracy: CompositeAccuracy,
     generation: u64,
     advancing: bool,
 }
@@ -72,6 +87,7 @@ pub struct Decoder {
     scaler: Option<RgbFrameConverter>,
     current: Option<(DecodedVisual, DecodedImage)>,
     cancellation: DecodeControl,
+    entry_frames: Vec<CachedFrame>,
     history: VecDeque<CachedFrame>,
     history_bytes: u64,
     playback_target: Option<PlaybackTarget>,
@@ -111,17 +127,18 @@ impl Decoder {
             scaler: None,
             current: None,
             cancellation,
+            entry_frames: Vec::new(),
             history: VecDeque::new(),
             history_bytes: 0,
             playback_target: None,
         })
     }
 
-    pub(crate) fn discard_frames(&mut self) {
-        self.current = None;
-        self.history.clear();
-        self.history_bytes = 0;
-        self.playback_target = None;
+    pub(super) fn cached_frames(&self) -> impl Iterator<Item = (Time, Time, &DecodedImage, bool)> {
+        self.entry_frames
+            .iter()
+            .chain(self.history.iter())
+            .map(|f| (f.start, f.end, &f.image, f.content_accurate))
     }
 
     // Use the decoder's verified PTS intervals, including variable-rate video.
@@ -132,8 +149,9 @@ impl Decoder {
         latest: &Arc<AtomicU64>,
         generation: u64,
         at_cut: bool,
-        realtime: bool,
+        allow_frames: bool,
         idle: impl Fn() -> bool,
+        mut on_frame: impl FnMut(&Self),
     ) -> Result<(), String> {
         let Some(target) = self.playback_target.filter(|p| p.generation == generation) else {
             return Ok(());
@@ -142,47 +160,75 @@ impl Decoder {
             return Ok(());
         }
         self.session.prefetch_raw_packet()?;
-        if !realtime {
+        if !allow_frames {
             return Ok(());
         }
-        // Reserve at least half of the surface history for recent pictures.
-        for _ in 0..SCRUB_CACHE_FRAME_LIMIT / 2 {
-            let Some(next) = self.session.next_frame_time() else {
-                break;
-            };
-            let Some(current) = self
-                .history
-                .iter()
-                .rposition(|f| f.start <= target.time && target.time < f.end)
-            else {
-                break;
-            };
-            let protected = self.history.range(current..);
-            if protected.len() > SCRUB_CACHE_FRAME_LIMIT / 2
-                || self.history.back().is_none_or(|f| {
-                    f.end != next
-                        || f.bytes + protected.map(|f| f.bytes).sum::<u64>()
-                            > SCRUB_CACHE_BYTES_PER_DECODER
-                })
-                || !idle()
-            {
+        // If we just hit the retained entry frame after a loop/cut, seek the
+        // decoder to `entry_frame.end` so subsequent frames are already decoded.
+        for _ in 0..PREFETCH_AHEAD_FRAMES {
+            if !idle() || self.cancellation.superseded() {
                 break;
             }
-            let frame = self.image(
-                next,
-                CompositeAccuracy::CONTINUOUS_TIME_ACCURATE,
-                latest,
-                generation,
-            );
+            let current_pos = self
+                .history
+                .iter()
+                .rposition(|f| f.start <= target.time && target.time < f.end);
+            let next = if let Some(current) = current_pos {
+                let protected = self.history.range(current..);
+                let ahead = protected.len().saturating_sub(1);
+                let Some(next) = self.session.next_frame_time() else {
+                    break;
+                };
+                if ahead >= PREFETCH_AHEAD_FRAMES
+                    || self.history.back().is_none_or(|f| {
+                        f.end != next
+                            || f.bytes + protected.map(|f| f.bytes).sum::<u64>()
+                                > SCRUB_CACHE_BYTES_PER_DECODER
+                    })
+                {
+                    break;
+                }
+                next
+            } else if self
+                .entry_frames
+                .iter()
+                .any(|e| e.start <= target.time && target.time < e.end)
+                && let Some(last_entry) = self.entry_frames.last()
+            {
+                if let Some(tail_start) =
+                    self.history.iter().rposition(|f| f.start == last_entry.end)
+                {
+                    let protected = self.history.range(tail_start..);
+                    let ahead = protected.len();
+                    let Some(next) = self.session.next_frame_time() else {
+                        break;
+                    };
+                    if ahead >= PREFETCH_AHEAD_FRAMES
+                        || self.history.back().is_none_or(|f| {
+                            f.end != next
+                                || f.bytes + protected.map(|f| f.bytes).sum::<u64>()
+                                    > SCRUB_CACHE_BYTES_PER_DECODER
+                        })
+                    {
+                        break;
+                    }
+                    next
+                } else {
+                    last_entry.end
+                }
+            } else {
+                break;
+            };
+            let frame = self.image(next, target.accuracy, latest, generation);
             self.playback_target = Some(target);
             if !matches!(frame?, Some((_, _, false))) {
                 break;
             }
-            let Some(f) = self.history.back_mut().filter(|f| f.start == next) else {
-                break;
-            };
-            f.prefetched = true;
+            if let Some(f) = self.history.back_mut().filter(|f| f.start == next) {
+                f.prefetched = true;
+            }
             shrimply_profiling::increment("Video decode / Frames decoded ahead");
+            on_frame(self);
         }
         Ok(())
     }
@@ -207,6 +253,7 @@ impl Decoder {
         if accuracy.continuous_playback() {
             self.playback_target = Some(PlaybackTarget {
                 time,
+                accuracy,
                 generation,
                 advancing,
             });
@@ -218,6 +265,12 @@ impl Decoder {
                 shrimply_profiling::increment("Video decode / Prefetched frames used");
             }
             return Ok(Some((cached.start, cached.image.clone(), false)));
+        }
+        if let Some(entry) = self.entry_frames.iter().find(|f| {
+            f.start <= time && time < f.end && (f.content_accurate || !accuracy.content_accurate())
+        }) {
+            shrimply_profiling::increment("Video decode / Prefetched frames used");
+            return Ok(Some((entry.start, entry.image.clone(), false)));
         }
         let mode = if accuracy.continuous_playback() {
             if accuracy.content_accurate() {
@@ -290,14 +343,42 @@ impl Decoder {
         {
             self.history_bytes -= self.history.pop_front().expect("scrub cache frame").bytes;
         }
-        self.history.push_back(CachedFrame {
+        let entry = CachedFrame {
             start,
             end,
             image: image.clone(),
             bytes,
             content_accurate,
             prefetched: false,
-        });
+        };
+        if self
+            .entry_frames
+            .first()
+            .is_some_and(|first| start < first.start)
+        {
+            self.entry_frames.clear();
+        }
+        if let Some(existing) = self.entry_frames.iter_mut().find(|e| e.start == start) {
+            if content_accurate && !existing.content_accurate {
+                existing.image = entry.image.clone();
+                existing.content_accurate = true;
+            }
+        } else if self.entry_frames.len() < ENTRY_CACHE_FRAMES
+            && self
+                .entry_frames
+                .last()
+                .is_none_or(|last| last.end == start)
+        {
+            self.entry_frames.push(CachedFrame {
+                start: entry.start,
+                end: entry.end,
+                image: entry.image.clone(),
+                bytes: entry.bytes,
+                content_accurate: entry.content_accurate,
+                prefetched: false,
+            });
+        }
+        self.history.push_back(entry);
         self.history_bytes += bytes;
     }
 

@@ -206,6 +206,8 @@ pub struct Device {
     pub(crate) warmed: AtomicBool,
     #[cfg(feature = "renderer")]
     pub(crate) min_uniform_align: u64,
+    #[cfg(all(feature = "renderer", any(target_os = "linux", windows)))]
+    pub(crate) min_storage_align: u64,
     #[cfg(feature = "renderer")]
     max_storage_binding_size: u64,
     #[cfg(feature = "renderer")]
@@ -271,6 +273,8 @@ impl Device {
             warmed: AtomicBool::new(false),
             #[cfg(feature = "renderer")]
             min_uniform_align: u64::from(limits.min_uniform_buffer_offset_alignment.max(4)),
+            #[cfg(all(feature = "renderer", any(target_os = "linux", windows)))]
+            min_storage_align: u64::from(limits.min_storage_buffer_offset_alignment.max(4)),
             #[cfg(feature = "renderer")]
             max_storage_binding_size: limits
                 .max_buffer_size
@@ -297,14 +301,21 @@ impl Device {
 
     pub fn pipeline(&self, name: &'static str, wgsl: &str) -> Arc<CompiledPipeline> {
         let mut cache = self.pipelines.lock().expect("pipeline cache poisoned");
-        cache
+        let mut compiled_lazy = false;
+        let stage = cache
             .entry(name)
             .or_insert_with(|| {
                 let _compile = shrimply_profiling::measure(name);
                 let module = wgpu_util::wgsl_module(&self.device, name, wgsl);
+                compiled_lazy = self.warmed.load(Ordering::Acquire);
                 Arc::new(Stage::compute(&self.device, &module, name, 0))
             })
-            .clone()
+            .clone();
+        drop(cache);
+        if compiled_lazy {
+            wgpu_util::flush_pipeline_cache();
+        }
+        stage
     }
 
     #[cfg(feature = "renderer")]
