@@ -397,6 +397,28 @@ fn build_builtins() -> Vec<Builtin> {
         pure "TracedPath"("target": Element, ?"window": Type::duration(), ?"samples": num.clone(), ?"width": length.clone(), ?"fill": ebi_core::Paint::ty(), ?"opacity": num.clone(), ?"cap": LineCap::ty(), ?"join": LineJoin::ty(), ?"id": String)
             -> Element, native::element, "Draw the recent positions of a centered sibling over a sliding window of time.";
         pure "Path"(..path_params) -> Element, native::element, "Draw a continuous stroke of connected straight and circular segments.";
+        pure "Outline"("path": Type::union_of([String, ebi_core::math::outline::part_type(), ebi_core::math::outline::glyph_type()]), ..common(), ?"cap": LineCap::ty(), ?"join": LineJoin::ty())
+            -> Element, native::element, concat!(
+                "Draw a closed vector outline from an SVG path string or a shaped text part or glyph. ",
+                "When given a ShapedPart or ShapedGlyph, position defaults to its shaped center and position_mode defaults to \"absolute\".\n",
+                "@param path SVG path data (`d`) or a ShapedPart / ShapedGlyph returned by shape_text."
+            );
+        pure "shape_text"("text": String, ?"font": Font, ?"font_size": length.clone(), ?"font_weight": num.clone(), ?"italic": Bool, ?"width": length.clone(), ?"white_space": ebi_core::text::WhiteSpace::ty(), ?"overflow_wrap": ebi_core::text::OverflowWrap::ty(), ?"tracking": length.clone(), ?"line_spacing": num.clone(), ?"align": ebi_core::math::outline::TextAlign::ty(), ?"split": ebi_core::math::outline::SplitMode::ty())
+            -> ebi_core::math::outline::shaped_text_type(), native::shape_text, concat!(
+                "Shape text into positioned glyph and sub-character vector outlines.\n",
+                "@param text Source text to shape.\n",
+                "@param font Font file path or ordered list of font families.\n",
+                "@param font_size Size of the glyphs in points (default 24pt).\n",
+                "@param font_weight Weight from 1 to 1000 (default 400).\n",
+                "@param italic Use italic style when available (default false).\n",
+                "@param width Optional wrapping width in points.\n",
+                "@param white_space Whitespace handling (\"normal\", \"nowrap\", \"pre\", \"pre-wrap\", \"pre-line\").\n",
+                "@param overflow_wrap Wrapping policy (\"normal\", \"break-word\", \"anywhere\").\n",
+                "@param tracking Additional letter spacing in points (default 0pt).\n",
+                "@param line_spacing Relative line height multiplier (default 1).\n",
+                "@param align Horizontal line alignment: \"left\", \"center\", or \"right\".\n",
+                "@param split Use \"components\" (default) to keep holes attached to their outer ink piece, or \"contours\" for raw font contours."
+            );
         pure "Text"("text": String, ?"font": Font, ..common(), ?"font_size": length.clone(), ?"font_weight": num.clone(), ?"cursors": ebi_core::text::Cursor::list_type())
             -> Element, native::element, concat!(
                 "Render styled text with font, wrapping, and layout options.\n",
@@ -757,6 +779,9 @@ pub fn types() -> &'static std::collections::BTreeMap<&'static str, TypeDeclarat
             ("MeshIndex", Plain(crate::textures::mesh_context(ebi_core::math::mesh_shader::Stage::GenerateVertices)), "The output index and vertex and triangle counts for a GPU mesh generator."),
             ("MeshVertex", Plain(crate::textures::ShaderTarget::Mesh(ebi_core::math::mesh_shader::Stage::GenerateVertices).result()), "The object-space position and normal produced by a mesh generator."),
             ("ShaderContext", Plain(crate::textures::context_type()), "The current texel's normalized coordinates u, v, and uv, the texture resolution in pixels, the width-to-height aspect ratio, and the Ebi viewport DPI."),
+            ("ShapedText", Plain(ebi_core::math::outline::shaped_text_type()), "Shaped text layout metrics together with per-glyph and sub-character vector outlines."),
+            ("ShapedGlyph", Plain(ebi_core::math::outline::glyph_type()), "One shaped glyph with its source cluster text, position, advance, SVG path, and sub-character parts."),
+            ("ShapedPart", Plain(ebi_core::math::outline::part_type()), "One sub-character vector part of a shaped glyph with centered SVG path data and bounds."),
         ] {
             out.insert(name, TypeDeclaration::new(definition, documentation));
         }

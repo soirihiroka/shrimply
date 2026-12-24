@@ -432,8 +432,21 @@ pub(crate) fn relationship(
 pub(crate) fn element(
     name: &str,
     args: &crate::prelude::ArgMap,
-    context: Context<'_>,
+    mut context: Context<'_>,
 ) -> Result<Value, String> {
+    if name == "Outline"
+        && let Some(path) = args.get("path")
+    {
+        let len = match path {
+            Value::String(d) => d.len(),
+            Value::Record(fields) => fields
+                .get("path")
+                .and_then(|v| v.string().ok())
+                .map_or(1, str::len),
+            _ => 1,
+        };
+        context.charge_work(len.max(1))?;
+    }
     make_element(name, args, context.module, context.identity, context.span)
 }
 
@@ -449,7 +462,36 @@ pub(crate) fn make_element(
         .get("font_weight")
         .map(text::parse_font_weight)
         .transpose()?;
+    let mut shaped_position = None;
     let geometry = match name {
+        "Outline" => {
+            let (d, default_pos) = match a.req("path")? {
+                Value::String(d) => (d.as_ref(), None),
+                Value::Record(fields) => {
+                    let rec = Args::named(fields, "Outline");
+                    let pos = rec.vec2("position")?;
+                    if !matches!(pos.unit, Unit::Length | Unit::Percent) {
+                        return Err(
+                            "position requires a two-element numeric List with matching pt or % units"
+                                .into(),
+                        );
+                    }
+                    (rec.str("path")?, Some(pos))
+                }
+                _ => {
+                    return Err(
+                        "Outline requires an SVG path String, ShapedPart, or ShapedGlyph".into(),
+                    );
+                }
+            };
+            let segments = math::outline::parse_svg_path(d, math::outline::MAX_OUTLINE_SEGMENTS)?;
+            let bounds = math::outline::bounds(&segments);
+            shaped_position = default_pos;
+            Geometry::Outline {
+                outline: Arc::new(segments),
+                bounds,
+            }
+        }
         "TracedPath" => Geometry::Polyline {
             points: Arc::new(vec![a.element("target")?.position]),
             width: positive(args, "width", 1.into())?,
@@ -501,10 +543,19 @@ pub(crate) fn make_element(
         _ => return Err(format!("native '{name}' has no implementation")),
     };
     let mut result = make_element_with_geometry(name, args, geometry, module, identity, span)?;
-    if let Some(weight) = font_weight
-        && let Value::Element(element) = &mut result
-    {
-        Arc::make_mut(element).layout.text.font_weight = Some(weight);
+    if let Value::Element(element) = &mut result {
+        if let Some(weight) = font_weight {
+            Arc::make_mut(element).layout.text.font_weight = Some(weight);
+        }
+        if let Some(pos) = shaped_position {
+            let el = Arc::make_mut(element);
+            if !args.contains_key("position") {
+                el.position = pos;
+            }
+            if !args.contains_key("position_mode") {
+                el.layout.position_mode = PositionMode::Absolute;
+            }
+        }
     }
     Ok(result)
 }
@@ -871,4 +922,149 @@ pub(crate) fn lerp(
     let delta = combine("-", a.req("b")?.clone(), start.clone())?;
     let delta = combine("*", delta, a.req("progress")?.clone())?;
     combine("+", start, delta)
+}
+
+pub(crate) fn shape_text(
+    _name: &str,
+    args: &crate::prelude::ArgMap,
+    mut context: Context<'_>,
+) -> Result<Value, String> {
+    let a = Args::named(args, "shape_text");
+    let text = a.str("text")?;
+    let Value::Font(font) = a.req("font")? else {
+        return Err(
+            "shape_text requires Font(\"file.ttf\") or Font([\"Family\", \"sans-serif\"])".into(),
+        );
+    };
+    let size = positive(args, "font_size", 24.into())?;
+    let weight = a
+        .get("font_weight")
+        .map(text::parse_font_weight)
+        .transpose()?
+        .unwrap_or_else(|| text::NORMAL_FONT_WEIGHT.into());
+    let italic = a.bool_or("italic", false)?;
+    let width = a
+        .opt_number("width")?
+        .map(|n| {
+            if n.unit != Unit::Length || !math::finite(&n.value) || n.value <= 0.into() {
+                Err("shape_text width must be a positive Length".to_owned())
+            } else {
+                Ok(n.value)
+            }
+        })
+        .transpose()?;
+    let white_space = a.parsed(
+        "white_space",
+        text::WhiteSpace::Normal,
+        text::WhiteSpace::parse,
+    )?;
+    let overflow_wrap = a.parsed(
+        "overflow_wrap",
+        text::OverflowWrap::Normal,
+        text::OverflowWrap::parse,
+    )?;
+    let tracking = match a.opt_number("tracking")? {
+        Some(n) => {
+            if n.unit != Unit::Length || !math::finite(&n.value) {
+                return Err("shape_text tracking must be a finite Length".into());
+            }
+            n.value
+        }
+        None => 0.into(),
+    };
+    let line_spacing = positive(args, "line_spacing", 1.into())?;
+    let align = a.parsed(
+        "align",
+        math::outline::TextAlign::Left,
+        math::outline::TextAlign::parse,
+    )?;
+    let split = a.parsed(
+        "split",
+        math::outline::SplitMode::Components,
+        math::outline::SplitMode::parse,
+    )?;
+    context.charge_work(text.len().max(1))?;
+    let options = ebi_data::font::ShapeTextOptions {
+        size,
+        weight,
+        italic,
+        recipe: text::Recipe {
+            white_space,
+            overflow_wrap,
+            width,
+        },
+        tracking,
+        line_spacing,
+        align,
+        split,
+    };
+    let shaped = ebi_data::font::shape_text(font, text, &options, context.limits.data.max_bytes)?;
+    let path_work = shaped
+        .glyphs
+        .iter()
+        .map(|g| g.path.len())
+        .chain(shaped.parts.iter().map(|p| p.path.len()))
+        .fold(0usize, usize::saturating_add);
+    context.charge_work(
+        shaped
+            .glyphs
+            .len()
+            .saturating_add(shaped.parts.len())
+            .saturating_add(path_work / 16)
+            .max(1),
+    )?;
+
+    let (mut bytes, mut items) = context.value_budget();
+    let pt = |v: [f64; 2]| Value::from_vector(v.to_vec(), Unit::Length);
+    let part_ty = math::outline::part_type();
+    let glyph_ty = math::outline::glyph_type();
+    let mut glyphs = Vec::with_capacity(shaped.glyphs.len());
+    let mut all_parts = Vec::with_capacity(shaped.parts.len());
+
+    for g in &shaped.glyphs {
+        let mut glyph_parts = Vec::with_capacity(g.parts.len());
+        for p in &g.parts {
+            let value = Value::record([
+                ("text", Value::String(p.text.clone())),
+                ("glyph_index", Value::scalar(p.glyph_index)),
+                ("part_index", Value::scalar(p.part_index)),
+                ("position", pt(p.position)?),
+                ("size", pt(p.size)?),
+                (
+                    "bounds",
+                    Value::record([("min", pt(p.bounds_min)?), ("max", pt(p.bounds_max)?)]),
+                ),
+                ("path", Value::String(p.path.clone())),
+                ("contours", Value::scalar(p.contours)),
+            ]);
+            context.charge_value(&value, &mut bytes, &mut items)?;
+            all_parts.push(value.clone());
+            glyph_parts.push(value);
+        }
+        let glyph = Value::record([
+            ("text", Value::String(g.text.clone())),
+            ("index", Value::scalar(g.index)),
+            ("character", Value::scalar(g.character)),
+            ("line", Value::scalar(g.line)),
+            ("position", pt(g.position)?),
+            ("size", pt(g.size)?),
+            ("advance", Value::length(math::from_f64(g.advance)?)),
+            ("path", Value::String(g.path.clone())),
+            (
+                "parts",
+                Value::List(List::typed(part_ty.clone(), glyph_parts)),
+            ),
+        ]);
+        context.charge_value(&glyph, &mut bytes, &mut items)?;
+        glyphs.push(glyph);
+    }
+
+    let result = Value::record([
+        ("width", Value::length(math::from_f64(shaped.width)?)),
+        ("height", Value::length(math::from_f64(shaped.height)?)),
+        ("baseline", Value::length(math::from_f64(shaped.baseline)?)),
+        ("glyphs", Value::List(List::typed(glyph_ty, glyphs))),
+        ("parts", Value::List(List::typed(part_ty, all_parts))),
+    ]);
+    Ok(result)
 }

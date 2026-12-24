@@ -147,14 +147,15 @@ impl Runtime<'_, '_> {
                 self.load_resource(&src, ResourceKind::Data(&Type::Code(language)), span)?;
             args.insert(if is_code { "document" } else { "to" }.into(), document);
         }
-        if builtin.result == Type::Element && !args.contains_key("font") {
+        if !args.contains_key("font") {
             if is_code || name == "Asciinema" {
                 #[cfg(all(feature = "native-text", not(target_arch = "wasm32")))]
                 self.prepare_default_font(true, span);
-            } else if builtin
-                .parameters
-                .iter()
-                .any(|p| p.name == "font" && p.ty == Type::Font && !p.required)
+            } else if (builtin.result == Type::Element || name == "shape_text")
+                && builtin
+                    .parameters
+                    .iter()
+                    .any(|p| p.name == "font" && p.ty == Type::Font && !p.required)
             {
                 #[cfg(all(feature = "native-text", not(target_arch = "wasm32")))]
                 self.prepare_default_font(false, span);

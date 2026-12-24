@@ -8,8 +8,9 @@ use std::{
 fn check(element: &Element, context: &mut Context<'_>) -> Result<(), String> {
     let cost = match element.geometry.as_ref() {
         Geometry::Path { segments, .. } => segments.len(),
+        Geometry::Outline { outline, .. } => outline.len(),
         Geometry::Box { children, .. } if children.is_empty() => 1,
-        _ => return Err("transform requires Paths or empty Boxes".into()),
+        _ => return Err("transform requires Paths, Outlines, or empty Boxes".into()),
     };
     context.charge_work(cost)?;
     if element.layout.material.is_some()

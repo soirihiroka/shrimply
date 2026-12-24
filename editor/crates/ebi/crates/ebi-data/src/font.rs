@@ -27,6 +27,14 @@ mod portable {
     pub(super) fn resolve_pending(_: &mut ebi_core::Element) -> Result<(), String> {
         Err(UNAVAILABLE.into())
     }
+    pub(super) fn shape_text(
+        _: &Font,
+        _: &str,
+        _: &super::ShapeTextOptions,
+        _: usize,
+    ) -> Result<Arc<super::ShapedTextResult>, String> {
+        Err(UNAVAILABLE.into())
+    }
 }
 use ebi_core::{Font, Fraction, Geometry, TextSegment, Vec2, verify::Bounds};
 pub use ika_fonts::{FontChange, FontEpoch, ShapedText, subscribe};
@@ -100,4 +108,60 @@ pub fn resolve_pending(element: &mut ebi_core::Element) -> Result<(), String> {
         return Ok(());
     }
     portable::resolve_pending(element)
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct ShapeTextOptions {
+    pub size: Fraction,
+    pub weight: Fraction,
+    pub italic: bool,
+    pub recipe: ebi_core::text::Recipe,
+    pub tracking: Fraction,
+    pub line_spacing: Fraction,
+    pub align: ebi_core::math::outline::TextAlign,
+    pub split: ebi_core::math::outline::SplitMode,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct ShapedGlyphPart {
+    pub text: Arc<str>,
+    pub glyph_index: usize,
+    pub part_index: usize,
+    pub position: [f64; 2],
+    pub size: [f64; 2],
+    pub bounds_min: [f64; 2],
+    pub bounds_max: [f64; 2],
+    pub path: Arc<str>,
+    pub contours: usize,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct ShapedGlyph {
+    pub text: Arc<str>,
+    pub index: usize,
+    pub character: usize,
+    pub line: usize,
+    pub position: [f64; 2],
+    pub size: [f64; 2],
+    pub advance: f64,
+    pub path: Arc<str>,
+    pub parts: Vec<ShapedGlyphPart>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct ShapedTextResult {
+    pub width: f64,
+    pub height: f64,
+    pub baseline: f64,
+    pub glyphs: Vec<ShapedGlyph>,
+    pub parts: Vec<ShapedGlyphPart>,
+}
+
+pub fn shape_text(
+    font: &Font,
+    text: &str,
+    options: &ShapeTextOptions,
+    max_bytes: usize,
+) -> Result<Arc<ShapedTextResult>, String> {
+    portable::shape_text(font, text, options, max_bytes)
 }

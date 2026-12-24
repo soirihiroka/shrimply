@@ -50,7 +50,7 @@ pub(crate) fn target_type() -> Type {
 }
 
 animations! {
-    TransformTo => "Element.transform_to", "Morph Paths or empty Boxes into target shapes, keeping the original identities. Lists pair in order unless match_shapes is true.", Smootherstep,
+    TransformTo => "Element.transform_to", "Morph Paths, Outlines, or empty Boxes into target shapes, keeping the original identities. Lists pair in order unless match_shapes is true.", Smootherstep,
         to: target_type(), extra: [opt("match_shapes", Type::Bool)];
     TransformFromCopy => "Element.transform_from_copy", "Reveal each destination by morphing a copy of a source shape. The source stays visible.", Smootherstep,
         from: target_type(), extra: [opt("match_shapes", Type::Bool)];

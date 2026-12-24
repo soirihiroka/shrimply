@@ -20,6 +20,7 @@ panko-core.workspace = true
 panko-interpolation.workspace = true
 image.workspace = true
 usvg.workspace = true
+svgtypes = "0.16"
 ratex-layout = "0.1"
 ratex-parser = "0.1"
 ratex-svg = { version = "0.1", features = ["embed-fonts"] }

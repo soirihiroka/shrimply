@@ -1927,6 +1927,7 @@ dependencies = [
  "serde",
  "serde_json",
  "shrimply-resource-pipeline",
+ "svgtypes",
  "usvg",
 ]
 

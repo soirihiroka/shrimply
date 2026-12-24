@@ -17,6 +17,7 @@ pub mod mesh_shader;
 pub mod morph;
 mod noise;
 pub mod operations;
+pub mod outline;
 pub mod paint;
 pub mod path;
 pub mod projection;

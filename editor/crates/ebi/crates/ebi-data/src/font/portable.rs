@@ -171,10 +171,7 @@ pub(super) fn shape(
                 let shape = shape_outlines(font, &layout, max_bytes)?;
                 let retained = text.len()
                     + std::mem::size_of_val(shape.outline.as_slice())
-                    + match font {
-                        Font::Asset(bytes) => bytes.len(),
-                        Font::Family(names) => names.iter().map(String::len).sum(),
-                    };
+                    + font_retained_bytes(font);
                 Ok((Arc::new((font.clone(), shape, full_width)), retained))
             })
         };
@@ -188,6 +185,45 @@ pub(super) fn shape(
         }
     }
     lookup_or_shape(recipe).map(|entry| entry.1.clone())
+}
+
+fn font_retained_bytes(font: &Font) -> usize {
+    match font {
+        Font::Asset(bytes) => bytes.len(),
+        Font::Family(names) => names.iter().map(String::len).sum(),
+    }
+}
+
+// Parley shapes tabs as missing glyphs. Plain text uses eight-column tab stops.
+fn expand_tabs(
+    text: &str,
+    max_bytes: usize,
+    mut on_char: impl FnMut(usize, char, usize),
+) -> Result<String, String> {
+    const TEXT_TAB_SIZE: usize = 8;
+    let mut line_column = 0;
+    let mut output = String::with_capacity(text.len());
+    for (offset, ch) in text.char_indices() {
+        if ch == '\t' {
+            let columns = ebi_core::text::tab_columns(TEXT_TAB_SIZE, line_column);
+            if output.len() + columns > max_bytes {
+                return Err("tab expansion exceeds the text byte budget".into());
+            }
+            output.extend(std::iter::repeat_n(' ', columns));
+            on_char(offset, ch, columns);
+            line_column += columns;
+        } else {
+            let start = output.len();
+            output.push(ch);
+            on_char(offset, ch, output.len() - start);
+            if matches!(ch, '\n' | '\r') {
+                line_column = 0;
+            } else {
+                line_column += 1;
+            }
+        }
+    }
+    Ok(output)
 }
 
 fn paragraph_layout(
@@ -204,34 +240,14 @@ fn paragraph_layout(
         .and_then(|recipe| recipe.width)
         .map(to_f64)
         .transpose()?;
-    // Parley shapes tabs as missing glyphs. Plain text uses eight-column tab
-    // stops. Code measures its own tab widths before calling the same layout.
-    const TEXT_TAB_SIZE: usize = 8;
     let expanded;
     let displayed = if text.contains('\t') {
-        let mut line_column = 0;
-        let mut output = String::with_capacity(text.len());
         let mut tabs = Vec::new();
-        for (offset, character) in text.char_indices() {
-            if character == '\t' {
-                let columns = ebi_core::text::tab_columns(TEXT_TAB_SIZE, line_column);
-                if output.len() + columns > max_bytes {
-                    return Err("tab expansion exceeds the text byte budget".into());
-                }
-                if !carets.is_empty() {
-                    tabs.push((offset, columns - 1));
-                }
-                output.extend(std::iter::repeat_n(' ', columns));
-                line_column += columns;
-            } else {
-                output.push(character);
-                if matches!(character, '\n' | '\r') {
-                    line_column = 0;
-                } else {
-                    line_column += 1;
-                }
+        expanded = expand_tabs(text, max_bytes, |offset, _, columns| {
+            if !carets.is_empty() && columns > 1 {
+                tabs.push((offset, columns - 1));
             }
-        }
+        })?;
         for caret in carets {
             *caret += tabs
                 .iter()
@@ -239,7 +255,6 @@ fn paragraph_layout(
                 .map(|(_, extra)| *extra)
                 .sum::<usize>();
         }
-        expanded = output;
         &expanded
     } else {
         text
@@ -480,6 +495,245 @@ fn normalized_text(
             Ok((Arc::new((source.clone(), normalized)), bytes))
         })
         .map(|entry| entry.1.clone())
+}
+
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct ShapedTextKey {
+    font: FontKey,
+    epoch: Option<FontEpoch>,
+    text: String,
+    options: super::ShapeTextOptions,
+}
+
+pub(super) fn shape_text(
+    font: &Font,
+    text: &str,
+    options: &super::ShapeTextOptions,
+    max_bytes: usize,
+) -> Result<Arc<super::ShapedTextResult>, String> {
+    static CACHE: SharedCache<ShapedTextKey, (Font, Arc<super::ShapedTextResult>)> =
+        SharedCache::new(crate::Limits::DEFAULT.max_bytes, 512);
+    let budget = max_bytes.min(crate::Limits::DEFAULT.max_bytes);
+    if text.len() > budget {
+        return Err("text exceeds its source byte budget".into());
+    }
+    let mut opts = options.clone();
+    if !opts.recipe.white_space.wraps() {
+        opts.recipe.width = None;
+        opts.recipe.overflow_wrap = ebi_core::text::OverflowWrap::Normal;
+    }
+    let key = ShapedTextKey {
+        font: FontKey::of(font),
+        epoch: matches!(font, Font::Family(_)).then(portable::epoch),
+        text: text.to_owned(),
+        options: opts.clone(),
+    };
+    CACHE
+        .get_or_try_insert_with(key, || {
+            let result = compute_shape_text(font, text, &opts, budget)?;
+            let mut retained = text.len()
+                + font_retained_bytes(font)
+                + std::mem::size_of::<super::ShapedTextResult>()
+                + result.glyphs.len() * std::mem::size_of::<super::ShapedGlyph>()
+                + result.parts.len() * std::mem::size_of::<super::ShapedGlyphPart>() * 2;
+            for g in &result.glyphs {
+                retained = retained.saturating_add(g.path.len() + g.text.len());
+            }
+            for p in &result.parts {
+                retained = retained.saturating_add(p.path.len());
+            }
+            Ok((Arc::new((font.clone(), Arc::new(result))), retained))
+        })
+        .map(|entry| entry.1.clone())
+}
+
+fn compute_shape_text(
+    font: &Font,
+    text: &str,
+    options: &super::ShapeTextOptions,
+    max_bytes: usize,
+) -> Result<super::ShapedTextResult, String> {
+    use ebi_core::math::outline::{self, TextAlign};
+    use parley::{Alignment, LineHeight};
+
+    // Map each original UTF-8 byte boundary to its 0-based Unicode scalar index.
+    let mut byte_to_char = vec![0usize; text.len() + 1];
+    let mut char_count = 0usize;
+    for (byte, ch) in text.char_indices() {
+        for slot in &mut byte_to_char[byte..byte + ch.len_utf8()] {
+            *slot = char_count;
+        }
+        char_count += 1;
+    }
+    byte_to_char[text.len()] = char_count;
+
+    // Normalize whitespace while preserving each emitted character's original char index.
+    let mut norm_chars = Vec::with_capacity(text.len());
+    let normalized = ebi_core::text::normalize_with(text, options.recipe.white_space, |orig, _| {
+        norm_chars.push(byte_to_char[orig]);
+    });
+
+    let mut norm_idx = 0usize;
+    let mut disp_byte_to_char = Vec::with_capacity(normalized.len() + 1);
+    let displayed = expand_tabs(&normalized, max_bytes, |_, _, byte_len| {
+        let orig_char = norm_chars.get(norm_idx).copied().unwrap_or(char_count);
+        norm_idx += 1;
+        disp_byte_to_char.extend(std::iter::repeat_n(orig_char, byte_len));
+    })?;
+    disp_byte_to_char.push(char_count);
+
+    let width = options.recipe.width.map(to_f64).transpose()?;
+    let weight = FontWeight::new(to_f64(options.weight)? as f32);
+    let tracking = to_f64(options.tracking)? as f32;
+    let line_spacing = to_f64(options.line_spacing)?;
+    if !tracking.is_finite() {
+        return Err("tracking must be finite and within renderer range".into());
+    }
+    if !line_spacing.is_finite() || line_spacing <= 0. || line_spacing > 1000. {
+        return Err("line_spacing must be positive and at most 1000".into());
+    }
+    let alignment = match options.align {
+        TextAlign::Left => Alignment::Left,
+        TextAlign::Center => Alignment::Center,
+        TextAlign::Right => Alignment::Right,
+    };
+
+    let mut para = layout(
+        font,
+        &displayed,
+        options.size,
+        width,
+        Some(options.recipe),
+        |builder| {
+            builder.push_default(StyleProperty::FontWeight(weight));
+            if options.italic {
+                builder.push_default(StyleProperty::FontStyle(FontStyle::Italic));
+            }
+            if tracking != 0. {
+                builder.push_default(StyleProperty::LetterSpacing(tracking));
+            }
+            if (line_spacing - 1.).abs() > f64::EPSILON {
+                builder.push_default(StyleProperty::LineHeight(LineHeight::FontSizeRelative(
+                    line_spacing as f32,
+                )));
+            }
+        },
+    )?;
+    if alignment != Alignment::Left {
+        let align_w = width
+            .map(|w| w as f32)
+            .unwrap_or_else(|| para.calculate_content_widths().max.ceil() + 1.);
+        para.set_alignment(alignment, Default::default());
+        para.break_all_lines(Some(align_w));
+    }
+
+    let block_width = width.unwrap_or_else(|| f64::from(para.full_width()));
+    let block_height = f64::from(para.height());
+    let baseline = f64::from(first_baseline(&para));
+    let block_center = [block_width * 0.5, block_height * 0.5];
+
+    let mut glyphs = Vec::new();
+    let mut all_parts = Vec::new();
+    let mut path_bytes = 0usize;
+
+    for (line_idx, line) in para.lines().enumerate() {
+        for item in line.items() {
+            let parley::PositionedLayoutItem::GlyphRun(run) = item else {
+                continue;
+            };
+            let mut raw_glyphs = run.positioned_glyphs();
+            let visit_result = portable::visit_clusters(&run, |range, positioned| {
+                let raw = raw_glyphs
+                    .next()
+                    .ok_or_else(|| "missing positioned glyph metadata".to_owned())?;
+                if raw.id == 0 {
+                    return Err(
+                        "font has a missing glyph; choose an outline font with the necessary glyphs"
+                            .into(),
+                    );
+                }
+                let advance = f64::from(raw.advance);
+                let glyph = match positioned {
+                    portable::PositionedGlyph::Outline(glyph) => glyph,
+                    portable::PositionedGlyph::Raster(_) => {
+                        return Err("color and bitmap glyphs require an outline font".into());
+                    }
+                };
+                let local_outline = glyph.outline()?;
+                if local_outline.is_empty() {
+                    return Ok(());
+                }
+                let shifted = outline::translate(
+                    &local_outline,
+                    [
+                        f64::from(glyph.position[0]) - block_center[0],
+                        f64::from(glyph.position[1]) - block_center[1],
+                    ],
+                );
+                let decomposed = outline::decompose(&shifted, options.split)?;
+                if decomposed.is_empty() {
+                    return Ok(());
+                }
+                let (glyph_centered, glyph_center, glyph_size) = outline::center_segments(&shifted);
+                let glyph_d: Arc<str> = outline::format_svg_path(&glyph_centered).into();
+                path_bytes = path_bytes.saturating_add(glyph_d.len());
+                if path_bytes > max_bytes {
+                    return Err("shaped text outlines exceed the host byte budget".into());
+                }
+
+                let cluster_text: Arc<str> =
+                    displayed.get(range.clone()).unwrap_or_default().into();
+                let character = disp_byte_to_char.get(range.start).copied().unwrap_or(0);
+                let glyph_index = glyphs.len();
+                let mut glyph_parts = Vec::with_capacity(decomposed.len());
+                for (part_index, part) in decomposed.into_iter().enumerate() {
+                    let part_d: Arc<str> = outline::format_svg_path(&part.segments).into();
+                    path_bytes = path_bytes.saturating_add(part_d.len());
+                    if path_bytes > max_bytes {
+                        return Err("shaped text outlines exceed the host byte budget".into());
+                    }
+                    let [w, h] = part.size;
+                    let record = super::ShapedGlyphPart {
+                        text: cluster_text.clone(),
+                        glyph_index,
+                        part_index,
+                        position: part.center,
+                        size: part.size,
+                        bounds_min: [part.center[0] - w * 0.5, part.center[1] - h * 0.5],
+                        bounds_max: [part.center[0] + w * 0.5, part.center[1] + h * 0.5],
+                        path: part_d,
+                        contours: part.contours,
+                    };
+                    all_parts.push(record.clone());
+                    glyph_parts.push(record);
+                }
+
+                glyphs.push(super::ShapedGlyph {
+                    text: cluster_text,
+                    index: glyph_index,
+                    character,
+                    line: line_idx,
+                    position: glyph_center,
+                    size: glyph_size,
+                    advance,
+                    path: glyph_d,
+                    parts: glyph_parts,
+                });
+                Ok(())
+            });
+            #[cfg(target_arch = "wasm32")]
+            let visit_result = visit_result.map_err(|error| require_web_fallback(font, error));
+            visit_result?;
+        }
+    }
+
+    Ok(super::ShapedTextResult {
+        width: block_width,
+        height: block_height,
+        baseline,
+        glyphs,
+        parts: all_parts,
+    })
 }
 
 #[cfg(all(test, feature = "native-text"))]
