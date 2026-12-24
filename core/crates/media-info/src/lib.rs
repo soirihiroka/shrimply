@@ -24,7 +24,34 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use shrimply_asset::{Asset, AssetSnapshot};
 
-type Cache = Mutex<HashMap<String, Arc<FileInfo>>>;
+const MAX_CACHE_ENTRIES: usize = 256;
+
+#[derive(Default)]
+struct FileInfoCache {
+    map: HashMap<String, Arc<FileInfo>>,
+    order: std::collections::VecDeque<String>,
+}
+
+impl FileInfoCache {
+    fn get(&self, key: &str) -> Option<&Arc<FileInfo>> {
+        self.map.get(key)
+    }
+
+    fn insert(&mut self, key: String, value: Arc<FileInfo>) {
+        if self.map.insert(key.clone(), value).is_none() {
+            self.order.push_back(key);
+            while self.map.len() > MAX_CACHE_ENTRIES {
+                if let Some(old) = self.order.pop_front() {
+                    self.map.remove(&old);
+                } else {
+                    break;
+                }
+            }
+        }
+    }
+}
+
+type Cache = Mutex<FileInfoCache>;
 
 static CACHE: OnceLock<Cache> = OnceLock::new();
 #[cfg(not(target_arch = "wasm32"))]

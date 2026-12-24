@@ -191,6 +191,219 @@ impl GpuRenderer {
         )
     }
 
+    /// Render a recording directly as vector under canvas operations (transforms,
+    /// repeat, opacity, HSV, motion blur, and canvas scaling) without pre-rasterizing.
+    /// Returns `Ok(false)` if any operation is non-affine (perspective).
+    #[allow(clippy::too_many_arguments)]
+    pub fn encode_with_operations_into(
+        &mut self,
+        encoder: &mut wgpu::CommandEncoder,
+        recording: &std::sync::Arc<Recording>,
+        render_size: [u32; 2],
+        canvas_size: [u32; 2],
+        operations: &[ika::gpu::canvas::Operation],
+        target: &wgpu::TextureView,
+        inputs: impl IntoIterator<Item = (u64, wgpu::TextureView)>,
+    ) -> Result<bool, String> {
+        use ika::gpu::canvas::{Operation, repeat_offsets};
+        fn affine_from_mat3(m: panko::Mat3) -> Option<panko::Affine2> {
+            let cols = m.to_cols_array();
+            if !cols.iter().all(|v| v.is_finite())
+                || cols[2].abs() > 1e-6
+                || cols[5].abs() > 1e-6
+                || (cols[8] - 1.0).abs() > 1e-6
+            {
+                return None;
+            }
+            Some(panko::Affine2 {
+                matrix2: panko::Mat2::from_cols(
+                    panko::Vec2::new(cols[0], cols[1]),
+                    panko::Vec2::new(cols[3], cols[4]),
+                ),
+                translation: panko::Vec2::new(cols[6], cols[7]),
+            })
+        }
+        fn needs_raster_fallback(commands: &[crate::draw::Command]) -> bool {
+            commands.iter().any(|cmd| match cmd {
+                crate::draw::Command::Layer {
+                    effect, commands, ..
+                } => {
+                    !matches!(effect, scene::LayerEffect::Normal)
+                        || needs_raster_fallback(commands)
+                }
+                crate::draw::Command::Draw(draw) => {
+                    matches!(draw.payload, crate::draw::Payload::Surface(_))
+                }
+                crate::draw::Command::Canvas { .. } => true,
+                crate::draw::Command::Replay(rec) => needs_raster_fallback(&rec.commands),
+                crate::draw::Command::Transform { commands, .. } => {
+                    needs_raster_fallback(commands)
+                }
+                _ => false,
+            })
+        }
+        if needs_raster_fallback(&recording.commands) {
+            return Ok(false);
+        }
+        for op in operations {
+            match op {
+                Operation::Transform(m) if affine_from_mat3(*m).is_none() => return Ok(false),
+                Operation::MotionBlur(ms) if ms.iter().any(|m| affine_from_mat3(*m).is_none()) => {
+                    return Ok(false);
+                }
+                _ => {}
+            }
+        }
+        let make_leaf = |world: panko::Affine2| -> Vec<crate::draw::Command> {
+            let [w, h] = [recording.width as f32, recording.height as f32];
+            let bounds = ika::draw::rect([0., 0., w, h]);
+            let mut cmds = Vec::with_capacity(2);
+            if recording.clear[3] > 0.0 {
+                let mesh = std::sync::Arc::new(ika::draw::Mesh {
+                    vertices: [[0., 0.], [w, 0.], [w, h], [0., h]].into(),
+                    indices: [0, 1, 2, 0, 2, 3].into(),
+                });
+                let [r, g, b, a] = recording.clear;
+                cmds.push(crate::draw::Command::Draw(Box::new(
+                    crate::draw::Primitive {
+                        geometry: scene::Geometry {
+                            mesh,
+                            outline: None,
+                            depth: None,
+                            normal: None,
+                            transform: panko::Affine2::IDENTITY,
+                            clips: std::sync::Arc::new(Vec::new()),
+                            brush: scene::Brush::solid(panko::Color::from([r, g, b, a])),
+                            opacity: 1.0,
+                            bounds,
+                        },
+                        payload: crate::draw::Payload::Plain,
+                        stroke_hit: false,
+                        hit: None,
+                    },
+                )));
+            }
+            cmds.push(crate::draw::Command::Replay(std::sync::Arc::clone(
+                recording,
+            )));
+            vec![crate::draw::Command::Transform {
+                transform: world,
+                clip: Some(scene::Clip {
+                    inverse: panko::Affine2::IDENTITY,
+                    bounds,
+                    corners: ika::draw::Corners::from(0.),
+                    exclude: false,
+                }),
+                commands: cmds,
+            }]
+        };
+        // Propagate accumulated affine transforms down to the leaf so intermediate
+        // MotionBlur/Opacity/Hsv layers render at full render_size without cropping
+        // off-canvas content brought into view by outer transforms or repeats.
+        let full_region = scene::Region::full(render_size);
+        let root_world = if render_size != canvas_size {
+            panko::Affine2::from_scale(panko::Vec2::new(
+                render_size[0] as f32 / canvas_size[0].max(1) as f32,
+                render_size[1] as f32 / canvas_size[1].max(1) as f32,
+            ))
+        } else {
+            panko::Affine2::IDENTITY
+        };
+        fn wrap(
+            ops: &[Operation],
+            world: panko::Affine2,
+            full_region: scene::Region,
+            make_leaf: &impl Fn(panko::Affine2) -> Vec<crate::draw::Command>,
+        ) -> Vec<crate::draw::Command> {
+            let Some((op, preceding)) = ops.split_last() else {
+                return make_leaf(world);
+            };
+            match op {
+                Operation::Transform(m) => {
+                    let transform = affine_from_mat3(*m).expect("verified affine");
+                    wrap(preceding, world * transform, full_region, make_leaf)
+                }
+                Operation::MotionBlur(transforms) => {
+                    let weight = 1.0 / transforms.len().max(1) as f32;
+                    transforms
+                        .iter()
+                        .map(|m| {
+                            let transform = affine_from_mat3(*m).expect("verified affine");
+                            crate::draw::Command::Layer {
+                                depth: false,
+                                commands: wrap(
+                                    preceding,
+                                    world * transform,
+                                    full_region,
+                                    make_leaf,
+                                ),
+                                opacity: weight,
+                                region: full_region,
+                                backdrop: false,
+                                effect: scene::LayerEffect::Add,
+                            }
+                        })
+                        .collect()
+                }
+                Operation::Opacity(opacity) => {
+                    let commands = wrap(preceding, world, full_region, make_leaf);
+                    let backdrop = commands
+                        .iter()
+                        .any(ika::gpu::scene::DrawCommand::reads_backdrop);
+                    vec![crate::draw::Command::Layer {
+                        depth: false,
+                        commands,
+                        opacity: *opacity,
+                        region: full_region,
+                        backdrop,
+                        effect: scene::LayerEffect::Normal,
+                    }]
+                }
+                Operation::Hsv {
+                    hue_turns,
+                    saturation,
+                    value,
+                } => vec![crate::draw::Command::Layer {
+                    depth: false,
+                    commands: wrap(preceding, world, full_region, make_leaf),
+                    opacity: 1.0,
+                    region: full_region,
+                    backdrop: false,
+                    effect: scene::LayerEffect::Hsv {
+                        hue_turns: *hue_turns,
+                        saturation: *saturation,
+                        value: *value,
+                    },
+                }],
+                Operation::Repeat {
+                    copies_x,
+                    copies_y,
+                    step,
+                    row_offset,
+                } => repeat_offsets((*copies_x).max(1), (*copies_y).max(1), *step, *row_offset)
+                    .flat_map(|offset| {
+                        wrap(
+                            preceding,
+                            world * panko::Affine2::from_translation(offset),
+                            full_region,
+                            make_leaf,
+                        )
+                    })
+                    .collect(),
+            }
+        }
+        let commands = wrap(operations, root_world, full_region, &make_leaf);
+        self.0.encode_with_inputs_into(
+            encoder,
+            render_size,
+            &commands,
+            target,
+            wgpu::Color::TRANSPARENT,
+            inputs,
+        )?;
+        Ok(true)
+    }
+
     /// Present an inspector's text layer using the shared portable font and Ika paths.
     pub fn render_inspector(
         &mut self,

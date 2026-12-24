@@ -205,15 +205,22 @@ fn mouth_audio_revision(project: &Project) -> u64 {
 impl MouthAnalysisService {
     fn set_project(&self, track_ids: &Arc<[Uuid]>, audio_revision: u64) {
         let mut state = self.cache.lock().expect("mouth analysis cache poisoned");
+        if state.latest_audio_revisions.len() >= 4
+            && !state.latest_audio_revisions.contains_key(track_ids)
+        {
+            state.latest_audio_revisions.clear();
+        }
         state
             .latest_audio_revisions
             .insert(Arc::clone(track_ids), audio_revision);
-        state
-            .values
-            .retain(|k, _| k.track_ids != *track_ids || k.audio_revision == audio_revision);
-        state
-            .latest_ranges
-            .retain(|_, k| k.track_ids != *track_ids || k.audio_revision == audio_revision);
+        let MouthAnalysisCacheState {
+            latest_audio_revisions,
+            latest_ranges,
+            values,
+        } = &mut *state;
+        values.retain(|k, _| latest_audio_revisions.get(&k.track_ids) == Some(&k.audio_revision));
+        latest_ranges
+            .retain(|_, k| latest_audio_revisions.get(&k.track_ids) == Some(&k.audio_revision));
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -249,13 +256,10 @@ impl MouthAnalysisService {
             .insert((item_id, indices.to_vec()), key.clone())
             && prev != key
             && !state.latest_ranges.values().any(|latest| latest == &prev)
-            && state
-                .values
-                .get(&prev)
-                .is_some_and(|task| !task.has_result())
         {
             state.values.remove(&prev);
         }
+
         let task = state.values.entry(key.clone()).or_insert_with(|| {
             let project = Arc::clone(project);
             let mut samples = Vec::new();

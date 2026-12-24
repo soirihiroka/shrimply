@@ -65,6 +65,7 @@ pub struct Request {
     id: Key,
     source: Source,
     time: Time,
+    clip_span: (Time, Time),
     accuracy: CompositeAccuracy,
 }
 
@@ -135,6 +136,7 @@ impl Request {
         item: &VideoItem,
         address: ItemAddress,
         time: Time,
+        clip_span: (Time, Time),
         accuracy: CompositeAccuracy,
         plane: Plane,
     ) -> Option<Self> {
@@ -168,6 +170,7 @@ impl Request {
                 }),
             },
             time,
+            clip_span,
             accuracy,
         })
     }
@@ -273,6 +276,8 @@ struct Batch {
     upcoming: Arc<[Request]>,
     decode: DecodeTarget,
     requests: Vec<Request>,
+    playhead: Time,
+    forward: bool,
     delivered_sync: bool,
 }
 
@@ -354,13 +359,13 @@ struct Slots {
     observer: Option<crate::worker::PlaybackRenderObserver>,
 }
 
-#[cfg(target_os = "android")]
-const STILL_CACHE_MAX_BYTES: usize = 128 * 1024 * 1024;
-#[cfg(not(target_os = "android"))]
-const STILL_CACHE_MAX_BYTES: usize = 512 * 1024 * 1024;
+fn still_cache_max_bytes() -> usize {
+    ika_video_render::device::host_cache_budget().still_cache_bytes
+}
+
 const MAX_PERSISTENT_LANES: usize = 12;
 const RETAIN_IDLE_VIDEO_LANES: usize = 8;
-const STILL_CACHE_MAX_ENTRIES: usize = 256;
+const STILL_CACHE_MAX_ENTRIES: usize = 1024;
 
 #[derive(Clone, PartialEq)]
 struct StillKey {
@@ -396,6 +401,9 @@ struct StillEntry {
 struct StillCache {
     entries: Vec<StillEntry>,
     by_request: HashMap<Key, (Request, StillKey)>,
+    protected: HashSet<Key>,
+    playhead: Time,
+    forward: bool,
     bytes: usize,
     clock: u64,
 }
@@ -404,7 +412,79 @@ impl StillCache {
     fn clear(&mut self) {
         self.entries.clear();
         self.by_request.clear();
+        self.protected.clear();
         self.bytes = 0;
+    }
+
+    fn set_context(
+        &mut self,
+        playhead: Time,
+        forward: bool,
+        requests: &[Request],
+        upcoming: &[Request],
+    ) -> bool {
+        self.playhead = playhead;
+        self.forward = forward;
+        self.protected.clear();
+        self.protected.extend(requests.iter().map(|r| r.id.clone()));
+        self.protected.extend(upcoming.iter().map(|r| r.id.clone()));
+        self.trim_to_budget()
+    }
+
+    fn evict_one(&mut self, min_rank: Option<(bool, (u8, Time, u64))>, changed: &mut bool) -> bool {
+        let Some((idx, victim_rank)) = self
+            .entries
+            .iter()
+            .enumerate()
+            .map(|(i, e)| (i, self.entry_rank(e)))
+            .max_by_key(|(_, rank)| *rank)
+        else {
+            return false;
+        };
+        if let Some(min_rank) = min_rank
+            && victim_rank <= min_rank
+        {
+            return false;
+        }
+        let removed = self.entries.swap_remove(idx);
+        self.bytes = self.bytes.saturating_sub(removed.bytes);
+        let before = self.by_request.len();
+        self.by_request.retain(|_, (_, sk)| sk != &removed.key);
+        *changed |= self.by_request.len() != before;
+        true
+    }
+
+    fn trim_to_budget(&mut self) -> bool {
+        let max_bytes = still_cache_max_bytes();
+        let mut changed = false;
+        while (self.bytes > max_bytes || self.entries.len() > STILL_CACHE_MAX_ENTRIES)
+            && self.evict_one(None, &mut changed)
+        {}
+        changed
+    }
+
+    fn entry_rank(&self, entry: &StillEntry) -> (bool, (u8, Time, u64)) {
+        let mut best: Option<(bool, (u8, Time, u64))> = None;
+        for (req_key, (req, sk)) in &self.by_request {
+            if sk != &entry.key {
+                continue;
+            }
+            let unprotected = !self.protected.contains(req_key);
+            let rank = crate::eviction_rank(
+                Some(req.clip_span),
+                self.playhead,
+                self.forward,
+                entry.stamp,
+            );
+            let candidate = (unprotected, rank);
+            if best.is_none_or(|cur| candidate < cur) {
+                best = Some(candidate);
+            }
+        }
+        best.unwrap_or((
+            true,
+            crate::eviction_rank(None, self.playhead, self.forward, entry.stamp),
+        ))
     }
 
     fn get(&mut self, key: &StillKey) -> Option<Frame> {
@@ -416,15 +496,24 @@ impl StillCache {
     }
 
     fn get_ready(&mut self, req: &Request) -> Option<Frame> {
-        let still_key = self
-            .by_request
-            .get(&req.id)
-            .filter(|(done, _)| done.matches_source(req))
-            .map(|(_, sk)| sk.clone())?;
+        let still_key = {
+            let (done, sk) = self.by_request.get_mut(&req.id)?;
+            if !done.matches_source(req) {
+                return None;
+            }
+            done.clip_span = req.clip_span;
+            sk.clone()
+        };
         self.get(&still_key)
     }
 
-    fn insert(&mut self, key: StillKey, req: Option<&Request>, frame: Frame) -> bool {
+    fn insert(
+        &mut self,
+        key: StillKey,
+        req: Option<&Request>,
+        frame: Frame,
+        speculative: bool,
+    ) -> bool {
         if self.entries.iter().any(|e| e.key == key) {
             return req.is_some_and(|req| {
                 self.by_request
@@ -432,21 +521,45 @@ impl StillCache {
                     .is_none()
             });
         }
+        let max_bytes = still_cache_max_bytes();
         let bytes = frame.estimated_bytes().max(1);
-        if bytes > STILL_CACHE_MAX_BYTES {
+        if bytes > max_bytes {
             return false;
         }
+        // Use stamp=0 (age=u64::MAX) so speculative warming only evicts strictly
+        // worse (protected, tier, distance) entries and never thrashes same-cut clips.
+        let incoming_rank = (
+            req.is_none_or(|r| !self.protected.contains(&r.id)),
+            crate::eviction_rank(req.map(|r| r.clip_span), self.playhead, self.forward, 0),
+        );
+        if speculative
+            && (self.bytes + bytes > max_bytes || self.entries.len() >= STILL_CACHE_MAX_ENTRIES)
+        {
+            let mut evictable_count = 0usize;
+            let mut evictable_bytes = 0usize;
+            for entry in &self.entries {
+                if self.entry_rank(entry) > incoming_rank {
+                    evictable_count += 1;
+                    evictable_bytes = evictable_bytes.saturating_add(entry.bytes);
+                }
+            }
+            if self.entries.len().saturating_sub(evictable_count) >= STILL_CACHE_MAX_ENTRIES
+                || self
+                    .bytes
+                    .saturating_sub(evictable_bytes)
+                    .saturating_add(bytes)
+                    > max_bytes
+            {
+                return false;
+            }
+        }
         let mut changed = false;
-        while (self.bytes + bytes > STILL_CACHE_MAX_BYTES
-            || self.entries.len() >= STILL_CACHE_MAX_ENTRIES)
+        let min_rank = speculative.then_some(incoming_rank);
+        while (self.bytes + bytes > max_bytes || self.entries.len() >= STILL_CACHE_MAX_ENTRIES)
             && !self.entries.is_empty()
         {
-            if let Some((idx, _)) = self.entries.iter().enumerate().min_by_key(|(_, e)| e.stamp) {
-                let removed = self.entries.swap_remove(idx);
-                self.bytes = self.bytes.saturating_sub(removed.bytes);
-                let before = self.by_request.len();
-                self.by_request.retain(|_, (_, sk)| sk != &removed.key);
-                changed |= self.by_request.len() != before;
+            if !self.evict_one(min_rank, &mut changed) {
+                return changed;
             }
         }
         self.clock = self.clock.wrapping_add(1);
@@ -465,6 +578,18 @@ impl StillCache {
         });
         changed
     }
+
+    fn prune_requests(&mut self, project: &shrimply_project_document::project::Project) -> bool {
+        let before = self.by_request.len();
+        self.by_request.retain(|key, (req, _)| {
+            let Some(span) = project.projected_item_times(&key.address) else {
+                return false;
+            };
+            req.clip_span = span;
+            true
+        });
+        self.by_request.len() != before
+    }
 }
 
 #[derive(Default)]
@@ -476,6 +601,7 @@ struct ReadyVideos {
 #[derive(Default)]
 struct CacheStateTracker {
     scene_states: Vec<(u128, ClipCacheState)>,
+    gpu_cached_items: Vec<u128>,
     warming_videos: HashSet<Key>,
     last_emitted: Vec<(u128, ClipCacheState)>,
     scratch: Vec<(u128, ClipCacheState)>,
@@ -491,12 +617,18 @@ fn publish_clip_cache_states(shared: &Shared) {
         .expect("preview clip cache states poisoned");
     let CacheStateTracker {
         scene_states,
+        gpu_cached_items,
         warming_videos,
         last_emitted,
         scratch,
     } = &mut *tracker;
     scratch.clear();
     scratch.extend_from_slice(scene_states);
+    scratch.extend(
+        gpu_cached_items
+            .iter()
+            .map(|&id| (id, ClipCacheState::Cached)),
+    );
     scratch.extend(
         warming_videos
             .iter()
@@ -529,12 +661,17 @@ fn publish_clip_cache_states(shared: &Shared) {
     }
     {
         let stills = shared.stills.lock().expect("preview still cache poisoned");
-        scratch.extend(
-            stills
-                .by_request
-                .keys()
-                .map(|k| (k.address.item_id().as_u128(), ClipCacheState::Cached)),
-        );
+        scratch.extend(stills.by_request.iter().map(|(k, (req, _))| {
+            // Image and LayeredImage still require GPU upload/flatten before they are
+            // truly ready for zero-stall playback; report CPU-only readiness as Warming
+            // so the timeline reflects real GPU cache residency and eviction.
+            let state = match req.source.kind {
+                Kind::Image if req.source.vectorize.is_none() => ClipCacheState::Warming,
+                Kind::Pdf(_) | Kind::LayeredImage => ClipCacheState::Warming,
+                _ => ClipCacheState::Cached,
+            };
+            (k.address.item_id().as_u128(), state)
+        }));
     }
     shrimply_profiling::normalize_clip_cache(scratch);
     if *scratch == *last_emitted {
@@ -672,12 +809,13 @@ impl Media {
     }
 
     pub(super) fn clear_scene_cache_states(&self) {
-        self.shared
+        let mut tracker = self
+            .shared
             .cache_states
             .lock()
-            .expect("preview clip cache states poisoned")
-            .scene_states
-            .clear();
+            .expect("preview clip cache states poisoned");
+        tracker.scene_states.clear();
+        tracker.gpu_cached_items.clear();
     }
 
     pub(super) fn update_scene_cache_states(&self, states: &[(u128, ClipCacheState)]) {
@@ -691,6 +829,38 @@ impl Media {
             tracker.scene_states.extend_from_slice(states);
         }
         publish_clip_cache_states(&self.shared);
+    }
+
+    pub(super) fn prune_stills(&self, project: &shrimply_project_document::project::Project) {
+        let changed = self
+            .shared
+            .stills
+            .lock()
+            .expect("preview still cache poisoned")
+            .prune_requests(project);
+        if changed {
+            publish_clip_cache_states(&self.shared);
+        }
+    }
+
+    pub(super) fn update_gpu_cache_states(&self, cached_items: &[u128]) {
+        let changed = {
+            let mut tracker = self
+                .shared
+                .cache_states
+                .lock()
+                .expect("preview clip cache states poisoned");
+            if tracker.gpu_cached_items.as_slice() == cached_items {
+                false
+            } else {
+                tracker.gpu_cached_items.clear();
+                tracker.gpu_cached_items.extend_from_slice(cached_items);
+                true
+            }
+        };
+        if changed {
+            publish_clip_cache_states(&self.shared);
+        }
     }
 
     pub fn set_source_waker(&mut self, wake: Option<shrimply_visual_core::generated::SourceWake>) {
@@ -759,12 +929,14 @@ impl Media {
     pub fn request(
         &mut self,
         requests: Vec<Request>,
-        playback_time: Option<Time>,
+        playhead: Time,
+        forward_playback: bool,
         upcoming: Vec<Request>,
     ) -> Result<bool, String> {
         if self.worker.as_ref().is_some_and(JoinHandle::is_finished) {
             return Err("Preview media worker stopped unexpectedly".into());
         }
+        let playback_time = forward_playback.then_some(playhead);
         let rewound = self
             .playback_time
             .zip(playback_time)
@@ -871,6 +1043,7 @@ impl Media {
         };
         // Zero-wait fast path: satisfy requests directly from prefetched video
         // rings and warmed stills without blocking on the media worker thread.
+        let mut stills_trimmed = false;
         if self.error.is_none() {
             let needs_video = requests
                 .iter()
@@ -905,15 +1078,14 @@ impl Media {
                     }
                 }
             }
-            let needs_still = requests
-                .iter()
-                .any(|req| req.source.is_still() && !has_exact_frame(&self.frames, req));
-            if needs_still {
+            {
                 let mut stills = self
                     .shared
                     .stills
                     .lock()
                     .expect("preview still cache poisoned");
+                stills_trimmed =
+                    stills.set_context(playhead, forward_playback, &requests, &upcoming);
                 for req in requests.iter().filter(|r| r.source.is_still()) {
                     if has_exact_frame(&self.frames, req) {
                         continue;
@@ -986,12 +1158,14 @@ impl Media {
                     reduced_raw: self.reduced_raw,
                 },
                 requests,
+                playhead,
+                forward: forward_playback,
                 delivered_sync,
             });
             self.shared.wake.notify_one();
         }
         drop(slots);
-        if window_changed {
+        if window_changed || stills_trimmed {
             publish_clip_cache_states(&self.shared);
         }
         if let Some(error) = &self.error {
@@ -1218,6 +1392,8 @@ fn worker(shared: Arc<Shared>) {
                     budget,
                     retiring: retiring_lanes.len(),
                     use_seq: lane_use_seq,
+                    playhead: batch.playhead,
+                    forward: batch.forward,
                 },
                 &req,
                 &shared,
@@ -1259,6 +1435,8 @@ fn worker(shared: Arc<Shared>) {
                         budget,
                         retiring: retiring_lanes.len(),
                         use_seq: lane_use_seq,
+                        playhead: batch.playhead,
+                        forward: batch.forward,
                     },
                     next,
                     &shared,
@@ -1304,6 +1482,8 @@ fn worker(shared: Arc<Shared>) {
                 &mut retiring_lanes,
                 reserved,
                 lane_limit,
+                batch.playhead,
+                batch.forward,
                 &shared,
             );
             let mut slots = shared.lock();
@@ -1345,6 +1525,8 @@ fn worker(shared: Arc<Shared>) {
             &mut retiring_lanes,
             reserved,
             lane_limit,
+            batch.playhead,
+            batch.forward,
             &shared,
         );
         if continuous {
@@ -1360,12 +1542,32 @@ fn worker(shared: Arc<Shared>) {
     clear_published_videos(&shared);
 }
 
-fn oldest_lane_index(lanes: &[DecodeLane], start: usize) -> Option<usize> {
+fn eviction_victim_lane_index(
+    lanes: &[DecodeLane],
+    start: usize,
+    playhead: Time,
+    forward: bool,
+) -> Option<usize> {
     lanes[start..]
         .iter()
         .enumerate()
-        .min_by_key(|(_, lane)| lane.last_used_seq)
+        .max_by_key(|(_, lane)| {
+            crate::eviction_rank(
+                Some(lane.source.clip_span),
+                playhead,
+                forward,
+                lane.last_used_seq,
+            )
+        })
         .map(|(i, _)| i + start)
+}
+
+fn idle_lane_limit() -> usize {
+    match ika_video_render::device::vram_pressure() {
+        ika_video_render::device::MemoryPressure::None => RETAIN_IDLE_VIDEO_LANES,
+        ika_video_render::device::MemoryPressure::Moderate => 2,
+        ika_video_render::device::MemoryPressure::Critical => 0,
+    }
 }
 
 fn evict_idle_lanes(
@@ -1373,12 +1575,14 @@ fn evict_idle_lanes(
     retiring: &mut Vec<JoinHandle<()>>,
     reserved: usize,
     lane_limit: usize,
+    playhead: Time,
+    forward: bool,
     shared: &Shared,
 ) {
-    let idle_limit = RETAIN_IDLE_VIDEO_LANES.min(lane_limit.saturating_sub(reserved));
+    let idle_limit = idle_lane_limit().min(lane_limit.saturating_sub(reserved));
     let max_lanes = reserved + idle_limit;
     while lanes.len() > max_lanes {
-        let Some(victim) = oldest_lane_index(lanes, reserved) else {
+        let Some(victim) = eviction_victim_lane_index(lanes, reserved, playhead, forward) else {
             break;
         };
         let evicted = lanes.remove(victim);
@@ -1586,6 +1790,8 @@ struct LaneSlot {
     budget: usize,
     retiring: usize,
     use_seq: u64,
+    playhead: Time,
+    forward: bool,
 }
 
 fn assign_lane<'a>(
@@ -1601,10 +1807,12 @@ fn assign_lane<'a>(
         .position(|lane| lane.source.matches_source(req))
         .map(|i| i + target.slot)
         .unwrap_or_else(|| {
-            cache.remove(&req.id);
+            if cache.remove(&req.id).is_some() {
+                remove_published_video(shared, &req.id, 0);
+            }
             let max_live = target
                 .limit
-                .min(target.slot.saturating_add(1 + RETAIN_IDLE_VIDEO_LANES));
+                .min(target.slot.saturating_add(1 + idle_lane_limit()));
             let can_spawn = lanes.len() < max_live
                 && lanes.len().saturating_add(target.retiring) < target.limit;
             if can_spawn || lanes.len() <= target.slot {
@@ -1620,7 +1828,9 @@ fn assign_lane<'a>(
                 lanes.push(DecodeLane::new(shared.clone(), req, id, target.use_seq));
                 lanes.len() - 1
             } else {
-                let victim = oldest_lane_index(lanes, target.slot).unwrap_or(lanes.len() - 1);
+                let victim =
+                    eviction_victim_lane_index(lanes, target.slot, target.playhead, target.forward)
+                        .unwrap_or(lanes.len() - 1);
                 remove_published_video(shared, &lanes[victim].source.id, lanes[victim].id);
                 victim
             }
@@ -1686,7 +1896,7 @@ impl DecodeLane {
                     if !decode.expect_reply && !decode.is_current(&shared) {
                         continue;
                     }
-                    reuse_split_decoder(&mut cache, &req, |_| false);
+                    reuse_split_decoder(&mut cache, &shared, id, &req, |_| false);
                     cache.retain(|k, _| {
                         if k == &req.id {
                             true
@@ -1925,6 +2135,8 @@ fn format_render_error(source: &Source, error: String) -> String {
 // when the next clip continues the same stream, even if playback skipped a frame.
 fn reuse_split_decoder(
     cache: &mut HashMap<Key, Cached>,
+    shared: &Shared,
+    owner: u64,
     req: &Request,
     active: impl Fn(&Key) -> bool,
 ) {
@@ -1950,6 +2162,7 @@ fn reuse_split_decoder(
         .then(|| key.clone())
     });
     if let Some(key) = previous {
+        remove_published_video(shared, &key, owner);
         let entry = cache.remove(&key).expect("matching decoder");
         cache.insert(req.id.clone(), entry);
         shrimply_profiling::increment("Video media / Reused split decoder");
@@ -1964,7 +2177,7 @@ fn decode_batch(
 ) -> Result<Frames, String> {
     let active: HashSet<_> = batch.requests.iter().map(|r| &r.id).collect();
     for req in &batch.requests {
-        reuse_split_decoder(cache, req, |id| active.contains(id));
+        reuse_split_decoder(cache, shared, 0, req, |id| active.contains(id));
     }
     let warm_raw = cache
         .iter()
@@ -1972,10 +2185,14 @@ fn decode_batch(
         .max_by_key(|(_, e)| e.last_used)
         .map(|(id, _)| id.clone());
     cache.retain(|id, entry| {
-        if active.contains(id) || entry.source.is_still() {
-            return true;
+        let keep = active.contains(id)
+            || entry.source.is_still()
+            || (entry.decoder.is_some()
+                && (!entry.source.is_raw_video() || Some(id) == warm_raw.as_ref()));
+        if !keep {
+            remove_published_video(shared, id, 0);
         }
-        entry.decoder.is_some() && (!entry.source.is_raw_video() || Some(id) == warm_raw.as_ref())
+        keep
     });
     trim_decoders(cache, shared, decoder_limit);
 
@@ -1988,11 +2205,6 @@ fn decode_batch(
         })
         .collect();
     warm_upcoming_stills(batch, cache, shared, decoder_limit);
-    cache.retain(|id, entry| {
-        !entry.source.is_still()
-            || active.contains(id)
-            || batch.upcoming.iter().any(|r| r.id == *id)
-    });
     result
 }
 
@@ -2002,6 +2214,11 @@ fn warm_upcoming_stills(
     shared: &Shared,
     decoder_limit: usize,
 ) {
+    if ika_video_render::device::host_ram_pressure()
+        == ika_video_render::device::MemoryPressure::Critical
+    {
+        return;
+    }
     // Still preparation already runs on the async queue. Keep its task until
     // the first real request so the cut can consume the completed result.
     for req in batch.upcoming.iter().filter(|req| req.source.is_still()) {
@@ -2032,12 +2249,21 @@ fn warm_upcoming_stills(
                     Kind::Image | Kind::Pdf(_) | Kind::LayeredImage
                 ) =>
             {
-                let mut slots = shared.lock();
-                if warm.is_current(shared)
-                    && slots.upcoming.iter().any(|r| r.matches_source(req))
-                    && !slots.uploads.iter().any(|(k, _)| k == &req.id)
-                {
-                    slots.uploads.push((req.id.clone(), frame));
+                let wake = {
+                    let mut slots = shared.lock();
+                    if warm.is_current(shared)
+                        && slots.upcoming.iter().any(|r| r.matches_source(req))
+                        && !slots.uploads.iter().any(|(k, _)| k == &req.id)
+                    {
+                        let ready = !matches!(frame, Frame::Loading(_));
+                        slots.uploads.push((req.id.clone(), frame));
+                        ready.then(|| slots.source_waker.clone()).flatten()
+                    } else {
+                        None
+                    }
+                };
+                if let Some(wake) = wake {
+                    wake();
                 }
             }
             Ok(_) => {}
@@ -2047,6 +2273,11 @@ fn warm_upcoming_stills(
             }
         }
     }
+    cache.retain(|id, entry| {
+        !entry.source.is_still()
+            || batch.requests.iter().any(|r| r.id == *id)
+            || batch.upcoming.iter().any(|r| r.id == *id)
+    });
 }
 
 enum LoadOutcome {
@@ -2077,7 +2308,13 @@ fn decode_request(
     ) {
         Ok(LoadOutcome::Frame(frame)) => frame,
         Ok(LoadOutcome::Superseded) => return Err("preview request superseded".into()),
-        Err(error) => Frame::Offline(format_render_error(&request.source, error)),
+        Err(error) => {
+            let lower = error.to_ascii_lowercase();
+            if lower.contains("out of memory") || lower.contains("cannot allocate memory") {
+                ika_video_render::device::report_vram_pressure_critical();
+            }
+            Frame::Offline(format_render_error(&request.source, error))
+        }
     };
     decode.publish(shared, request, &frame);
     Ok(frame)
@@ -2095,6 +2332,32 @@ fn trim_decoders(cache: &mut HashMap<Key, Cached>, shared: &Shared, maximum: usi
             entry.decoder = None;
             remove_published_video(shared, key, 0);
         }
+    }
+}
+
+fn cache_still(
+    shared: &Shared,
+    source: &Source,
+    snapshot: &AssetSnapshot,
+    request: &Request,
+    frame: &Frame,
+    decode: DecodeTarget,
+) {
+    if !decode.is_current(shared) || matches!(frame, Frame::Loading(_)) {
+        return;
+    }
+    let changed = {
+        let mut stills = shared.stills.lock().expect("preview still cache poisoned");
+        decode.is_current(shared)
+            && stills.insert(
+                StillKey::new(source, snapshot),
+                Some(request),
+                frame.clone(),
+                decode.speculative,
+            )
+    };
+    if changed {
+        publish_clip_cache_states(shared);
     }
 }
 
@@ -2160,6 +2423,18 @@ fn load(
                 }
                 if !decode.speculative && std::mem::take(&mut entry.prepared) {
                     shrimply_profiling::increment("Video media / Prepared clip handoffs");
+                }
+                if source.is_still()
+                    && let Ok(cached_frame) = frame
+                {
+                    cache_still(
+                        shared,
+                        source,
+                        &entry.snapshot,
+                        request,
+                        cached_frame,
+                        decode,
+                    );
                 }
                 return frame.clone().map(LoadOutcome::Frame);
             }
@@ -2299,20 +2574,8 @@ fn load(
     if decode.is_current(shared) {
         if source.is_still()
             && let Ok(LoadOutcome::Frame(frame)) = &result
-            && !matches!(frame, Frame::Loading(_))
         {
-            let changed = {
-                let mut stills = shared.stills.lock().expect("preview still cache poisoned");
-                decode.is_current(shared)
-                    && stills.insert(
-                        StillKey::new(source, &entry.snapshot),
-                        Some(request),
-                        frame.clone(),
-                    )
-            };
-            if changed {
-                publish_clip_cache_states(shared);
-            }
+            cache_still(shared, source, &entry.snapshot, request, frame, decode);
         } else if source.kind == Kind::Video
             && let Ok(LoadOutcome::Frame(Frame::Image(img))) = &result
             && !img.decode_progress
@@ -2370,6 +2633,7 @@ mod playback_tests {
                 native_pixels: false,
             },
             time: Time::ZERO,
+            clip_span: (Time::ZERO, Time::from_seconds(10)),
             accuracy: CompositeAccuracy::CONTINUOUS_TIME_ACCURATE,
         }
     }
@@ -2428,7 +2692,11 @@ mod playback_tests {
         clip.source.file = artwork("red");
         clip.source.kind = Kind::Svg;
         let mut render = |clip: &Request| {
-            assert!(!media.request(vec![clip.clone()], None, Vec::new()).unwrap());
+            assert!(
+                !media
+                    .request(vec![clip.clone()], Time::ZERO, false, Vec::new())
+                    .unwrap()
+            );
             let batch = shared.slots.lock().unwrap().pending.take().unwrap();
             let frames = decode_batch(&batch, &mut cache, &shared, 1);
             shared.slots.lock().unwrap().completed = Some(Completed {
@@ -2437,7 +2705,11 @@ mod playback_tests {
                 request_seq: batch.decode.request_seq,
                 frames,
             });
-            assert!(media.request(vec![clip.clone()], None, Vec::new()).unwrap());
+            assert!(
+                media
+                    .request(vec![clip.clone()], Time::ZERO, false, Vec::new())
+                    .unwrap()
+            );
             assert_eq!(cache.len(), 1);
             let Frame::Svg(svg) = &media.frames[&clip.id].1 else {
                 panic!("expected SVG")
@@ -2465,7 +2737,7 @@ mod playback_tests {
         request.time = Time::from_seconds(1);
         assert!(
             !media
-                .request(vec![request.clone()], Some(request.time), Vec::new())
+                .request(vec![request.clone()], request.time, true, Vec::new())
                 .unwrap()
         );
         let first = shared.slots.lock().unwrap().pending.take().unwrap();
@@ -2488,7 +2760,7 @@ mod playback_tests {
             });
             assert!(
                 media
-                    .request(vec![request.clone()], Some(request.time), Vec::new())
+                    .request(vec![request.clone()], request.time, true, Vec::new())
                     .unwrap()
             );
             assert_eq!(
@@ -2507,7 +2779,7 @@ mod playback_tests {
         request.time = later;
         assert!(
             !media
-                .request(vec![request.clone()], Some(later), Vec::new())
+                .request(vec![request.clone()], later, true, Vec::new())
                 .unwrap()
         );
         let old_generation = shared.generation.load(Ordering::Relaxed);
@@ -2524,7 +2796,7 @@ mod playback_tests {
         request.time = Time::ZERO;
         assert!(
             !media
-                .request(vec![request.clone()], Some(Time::ZERO), Vec::new())
+                .request(vec![request.clone()], Time::ZERO, true, Vec::new())
                 .unwrap()
         );
         assert!(media.frame(&request.id.address, request.id.plane).is_none());
@@ -2539,14 +2811,14 @@ mod playback_tests {
         request.time = Time::from_seconds(1);
         assert!(
             !media
-                .request(vec![request.clone()], Some(Time::ZERO), Vec::new())
+                .request(vec![request.clone()], Time::ZERO, true, Vec::new())
                 .unwrap()
         );
         let generation = shared.generation.load(Ordering::Relaxed);
         request.time = request.time.saturating_sub(Time::from_fraction(1, 60));
         assert!(
             !media
-                .request(vec![request], Some(Time::from_fraction(1, 60)), Vec::new())
+                .request(vec![request], Time::from_fraction(1, 60), true, Vec::new())
                 .unwrap()
         );
         assert_eq!(shared.generation.load(Ordering::Relaxed), generation);
@@ -2559,7 +2831,7 @@ mod playback_tests {
         let mut media = media_without_worker(shared.clone());
         assert!(
             !media
-                .request(vec![request.clone()], Some(Time::ZERO), Vec::new())
+                .request(vec![request.clone()], Time::ZERO, true, Vec::new())
                 .unwrap()
         );
         let old_generation = shared.generation.load(Ordering::Relaxed);
@@ -2573,7 +2845,7 @@ mod playback_tests {
         let mut next = request;
         next.time = Time::from_fraction(1, 60);
         assert_eq!(
-            media.request(vec![next.clone()], Some(next.time), Vec::new()),
+            media.request(vec![next.clone()], next.time, true, Vec::new()),
             Err("decoder failed".into())
         );
         let ItemAddress::Video { item_id, .. } = &mut next.id.address else {
@@ -2586,7 +2858,8 @@ mod playback_tests {
             !media
                 .request(
                     vec![next.clone()],
-                    Some(Time::from_fraction(2, 60)),
+                    Time::from_fraction(2, 60),
+                    true,
                     Vec::new()
                 )
                 .unwrap()
@@ -2604,7 +2877,7 @@ mod playback_tests {
         drop(slots);
         assert!(
             !media
-                .request(vec![next], Some(Time::from_fraction(3, 60)), Vec::new())
+                .request(vec![next], Time::from_fraction(3, 60), true, Vec::new())
                 .unwrap()
         );
     }
@@ -2616,12 +2889,20 @@ mod playback_tests {
         let mut req = request("first.mp4");
         req.accuracy = CompositeAccuracy::LOCAL_TIME_ACCURATE;
         req.time = Time::from_fraction(10, 60);
-        assert!(!media.request(vec![req.clone()], None, Vec::new()).unwrap());
+        assert!(
+            !media
+                .request(vec![req.clone()], Time::ZERO, false, Vec::new())
+                .unwrap()
+        );
         let scrub_gen = shared.generation.load(Ordering::Relaxed);
 
         // Moving within the same clip keeps the in-flight decode alive while coalescing pending.
         req.time = Time::from_fraction(15, 60);
-        assert!(!media.request(vec![req.clone()], None, Vec::new()).unwrap());
+        assert!(
+            !media
+                .request(vec![req.clone()], Time::ZERO, false, Vec::new())
+                .unwrap()
+        );
         assert_eq!(shared.generation.load(Ordering::Relaxed), scrub_gen);
 
         // Completing the earlier frame delivers a displayable scrub frame immediately.
@@ -2644,11 +2925,19 @@ mod playback_tests {
                 ),
             )])),
         });
-        assert!(media.request(vec![req.clone()], None, Vec::new()).unwrap());
+        assert!(
+            media
+                .request(vec![req.clone()], Time::ZERO, false, Vec::new())
+                .unwrap()
+        );
 
         // Settling to content-accurate bumps generation for exact decoding.
         req.accuracy = CompositeAccuracy::LOCAL_FULLY_ACCURATE;
-        assert!(!media.request(vec![req,], None, Vec::new()).unwrap());
+        assert!(
+            !media
+                .request(vec![req,], Time::ZERO, false, Vec::new())
+                .unwrap()
+        );
         assert_ne!(shared.generation.load(Ordering::Relaxed), scrub_gen);
     }
 }

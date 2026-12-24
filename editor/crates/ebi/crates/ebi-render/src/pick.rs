@@ -211,6 +211,25 @@ fn hit(
             Command::Layer {
                 commands, depth, ..
             } if !depth_test => hit(commands, point, tolerance, *depth)?.map(|h| (h, 0.)),
+            Command::Transform {
+                transform,
+                clip,
+                commands,
+            } if !depth_test => {
+                let inv = transform.inverse();
+                if inv.is_finite() {
+                    let local = inv.transform_point2(point);
+                    if clip.as_ref().is_some_and(|c| !c.contains(local)) {
+                        None
+                    } else {
+                        let m = inv.matrix2;
+                        let scale = m.x_axis.length().max(m.y_axis.length());
+                        hit(commands, local, tolerance * scale, false)?.map(|h| (h, 0.))
+                    }
+                } else {
+                    None
+                }
+            }
             Command::Canvas { list, hit } => list
                 .depth_at(point)
                 .map(|z| (Cow::Borrowed(hit.as_ref()), z)),

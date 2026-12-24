@@ -138,6 +138,40 @@ impl BufferPool {
         found
     }
 
+    fn evict_oldest(&mut self) -> bool {
+        let Some(oldest_key) = self
+            .buckets
+            .iter()
+            .filter_map(|(&key, list)| list.first().map(|(_, stamp)| (key, *stamp)))
+            .min_by_key(|&(_, stamp)| stamp)
+            .map(|(key, _)| key)
+        else {
+            return false;
+        };
+        if let Some(list) = self.buckets.get_mut(&oldest_key) {
+            list.remove(0);
+            self.total_bytes = self.total_bytes.saturating_sub(oldest_key);
+            self.total_count = self.total_count.saturating_sub(1);
+            if list.is_empty() {
+                self.buckets.remove(&oldest_key);
+            }
+            return true;
+        }
+        false
+    }
+
+    fn trim_to_budget(&mut self) -> bool {
+        let (max_bytes, max_count) = buffer_pool_limits();
+        let mut evicted = false;
+        while self.total_count > max_count || self.total_bytes > max_bytes {
+            if !self.evict_oldest() {
+                break;
+            }
+            evicted = true;
+        }
+        evicted
+    }
+
     fn recycle(&mut self, buffer: PooledBuffer) -> bool {
         let (max_bytes, max_count) = buffer_pool_limits();
         let size = buffer.raw.size();
@@ -146,24 +180,10 @@ impl BufferPool {
         }
         let mut evicted = false;
         while self.total_count >= max_count || self.total_bytes.saturating_add(size) > max_bytes {
-            let Some(oldest_key) = self
-                .buckets
-                .iter()
-                .filter_map(|(&key, list)| list.first().map(|(_, stamp)| (key, *stamp)))
-                .min_by_key(|&(_, stamp)| stamp)
-                .map(|(key, _)| key)
-            else {
+            if !self.evict_oldest() {
                 break;
-            };
-            if let Some(list) = self.buckets.get_mut(&oldest_key) {
-                list.remove(0);
-                self.total_bytes = self.total_bytes.saturating_sub(oldest_key);
-                self.total_count = self.total_count.saturating_sub(1);
-                evicted = true;
-                if list.is_empty() {
-                    self.buckets.remove(&oldest_key);
-                }
             }
+            evicted = true;
         }
         self.clock = self.clock.wrapping_add(1);
         self.buckets
@@ -191,7 +211,10 @@ pub fn set_shared_device(device: wgpu::Device, queue: wgpu::Queue) {
 }
 
 pub use ika_compositing::wgpu_util::{
-    GpuCacheBudget, gpu_cache_budget, gpu_cache_budget_generation, set_user_gpu_memory_budget_bytes,
+    GpuCacheBudget, HostCacheBudget, MemoryPressure, gpu_cache_budget, gpu_cache_budget_generation,
+    host_cache_budget, host_cache_budget_generation, host_ram_pressure, poll_host_ram_pressure,
+    poll_vram_pressure, register_host_memory_bytes, report_vram_pressure_critical,
+    set_user_gpu_memory_budget_bytes, vram_pressure,
 };
 
 pub type CompiledPipeline = Stage<wgpu::ComputePipeline>;
@@ -383,6 +406,24 @@ impl Device {
             .recycle(buffer);
         if evicted {
             self.pool_eviction_gen.fetch_add(1, Ordering::Release);
+        }
+    }
+
+    #[cfg(feature = "renderer")]
+    pub fn trim_buffer_pool(&self) {
+        let evicted = self
+            .buffer_pool
+            .lock()
+            .expect("buffer pool poisoned")
+            .trim_to_budget();
+        if evicted {
+            self.pool_eviction_gen.fetch_add(1, Ordering::Release);
+        }
+        if wgpu_util::vram_pressure() == wgpu_util::MemoryPressure::Critical {
+            *self
+                .readback_staging
+                .lock()
+                .expect("readback staging poisoned") = None;
         }
     }
 }

@@ -85,9 +85,41 @@ mod native {
         time::Instant,
     };
 
+    /// Playhead-proximity eviction priority. Larger values are evicted first.
+    ///
+    /// - Clips overlapping `playhead` are protected (tier 0).
+    /// - During continuous forward playback (`forward == true`), clips behind the playhead are
+    ///   evicted before clips ahead (furthest behind first, then furthest ahead).
+    /// - When paused or scrubbing (`forward == false`), active clips stay protected (tier 0)
+    ///   and non-active clips evict by recency (`stamp`) so random jumps across distant regions
+    ///   of the timeline keep the recently visited working set hot instead of thrashing.
+    /// - Ties break by recency (`stamp`, older evicted first).
+    pub fn eviction_rank(
+        span: Option<(Time, Time)>,
+        playhead: Time,
+        forward: bool,
+        stamp: u64,
+    ) -> (u8, Time, u64) {
+        let age = u64::MAX - stamp;
+        let Some((start, end)) = span else {
+            return (3, Time::ZERO, age);
+        };
+        if start <= playhead && playhead < end {
+            (0, Time::ZERO, age)
+        } else if !forward {
+            (1, Time::ZERO, age)
+        } else if end <= playhead {
+            (2, playhead.saturating_sub(end), age)
+        } else {
+            (1, start.saturating_sub(playhead), age)
+        }
+    }
+
     pub struct Layer {
         // Grouping hint only. Retention always uses the evaluated drawing and opacity.
         pub(crate) animated: bool,
+        pub item_id: Option<u128>,
+        pub clip_span: Option<(Time, Time)>,
         pub scope_source: Option<ScopeSource>,
         pub parameters: Nv12LayerParams,
         pub transform: Mat3,
@@ -119,6 +151,8 @@ mod native {
         ) -> Self {
             Self {
                 animated: false,
+                item_id: None,
+                clip_span: None,
                 scope_source: None,
                 parameters,
                 transform,
@@ -133,6 +167,10 @@ mod native {
                 video_mask: None,
                 stabilization: None,
             }
+        }
+
+        pub fn cache_tag(&self) -> Option<(u128, (Time, Time))> {
+            Some((self.item_id?, self.clip_span?))
         }
 
         pub fn has_effects(&self) -> bool {
@@ -311,6 +349,7 @@ mod native {
         loading_delay: shrimply_components_nori::LoadingDelay,
         pub expressions: TransformExpressionCache,
         pub(crate) requested_accuracy: CompositeAccuracy,
+        prune_stills: bool,
         prepared: Option<(Time, u64, CompositeAccuracy, Option<u64>)>,
         pub(crate) excluded_item_id: Option<uuid::Uuid>,
         pub(crate) capture_target: Option<CaptureTarget>,
@@ -323,11 +362,14 @@ mod native {
         pub(crate) manim: HashMap<uuid::Uuid, shrimply_manim_wgpu::Source>,
         pub(crate) ebi: HashMap<uuid::Uuid, shrimply_visual_core::ebi::Source>,
         ebi_last_used: HashMap<uuid::Uuid, u64>,
+        ebi_spans: HashMap<uuid::Uuid, (Time, Time)>,
         ebi_use_seq: u64,
         ebi_upcoming: HashSet<uuid::Uuid>,
         pub(crate) ebi_video_backend: Option<shrimply_visual_core::ebi::VideoBackend>,
         pub(crate) ebi_errors: Vec<String>,
         pub(crate) ebi_active: HashSet<uuid::Uuid>,
+        pub(crate) active_backgrounds: HashSet<uuid::Uuid>,
+        playhead: Time,
         pub(crate) ebi_sources: shrimply_visual_core::ebi::inspection::FrameSources,
         last_scene_cache_states: Vec<(u128, shrimply_profiling::ClipCacheState)>,
         cache_states_scratch: Vec<(u128, shrimply_profiling::ClipCacheState)>,
@@ -511,11 +553,13 @@ mod native {
             &mut self,
             project: &Project,
             item: &shrimply_project_document::VideoItem,
+            span: (Time, Time),
             files: Option<&shrimply_project_document::project::ProjectSources>,
         ) -> Result<&mut shrimply_visual_core::ebi::Source, String> {
             use std::collections::hash_map::Entry;
             self.ebi_use_seq = self.ebi_use_seq.wrapping_add(1);
             self.ebi_last_used.insert(item.id, self.ebi_use_seq);
+            self.ebi_spans.insert(item.id, span);
             Ok(match self.ebi.entry(item.id) {
                 Entry::Occupied(entry) => entry.into_mut(),
                 Entry::Vacant(entry) => {
@@ -547,22 +591,34 @@ mod native {
                 }
             }
             self.ebi_last_used.retain(|id, _| self.ebi.contains_key(id));
+            self.ebi_spans.retain(|id, _| self.ebi.contains_key(id));
             if self.ebi.len() <= MAX_WARM_EBI_SOURCES {
                 return;
             }
-            let mut idle: Vec<(u64, uuid::Uuid)> = self
+            let playhead = self.playhead;
+            let forward = self.requested_accuracy.continuous_playback();
+            let mut idle: Vec<((u8, Time, u64), uuid::Uuid)> = self
                 .ebi
                 .keys()
                 .copied()
                 .filter(|id| !self.ebi_active.contains(id) && !self.ebi_upcoming.contains(id))
-                .map(|id| (self.ebi_last_used.get(&id).copied().unwrap_or(0), id))
+                .map(|id| {
+                    let seq = self.ebi_last_used.get(&id).copied().unwrap_or(0);
+                    let span = self.ebi_spans.get(&id).copied();
+                    (eviction_rank(span, playhead, forward, seq), id)
+                })
                 .collect();
-            idle.sort_unstable_by_key(|&(seq, _)| seq);
+            idle.sort_unstable_by_key(|a| std::cmp::Reverse(a.0));
             let excess = self.ebi.len().saturating_sub(MAX_WARM_EBI_SOURCES);
             for (_, id) in idle.into_iter().take(excess) {
                 self.ebi.remove(&id);
                 self.ebi_last_used.remove(&id);
+                self.ebi_spans.remove(&id);
             }
+        }
+
+        pub fn update_gpu_cache_states(&mut self, cached_items: &[u128]) {
+            self.media.update_gpu_cache_states(cached_items);
         }
 
         fn sync_clip_cache_states(
@@ -599,6 +655,10 @@ mod native {
                     ClipCacheState::Warming
                 };
                 self.cache_states_scratch.push((id.as_u128(), state));
+            }
+            for &id in &self.active_backgrounds {
+                self.cache_states_scratch
+                    .push((id.as_u128(), ClipCacheState::Active));
             }
             for &id in &self.ebi_upcoming {
                 if !self.ebi.contains_key(&id) {
@@ -687,7 +747,9 @@ mod native {
                 .then(|| project.project_sources());
             for item in unready_ebi {
                 let item_files = item.project_text_path().and(files.as_ref());
-                if let Ok(source) = self.ebi_source_mut(project, item, item_files) {
+                if let Ok(source) =
+                    self.ebi_source_mut(project, item, (item.start, item.end), item_files)
+                {
                     let _ = source.prewarm_in_project(
                         item,
                         item.start,
@@ -725,6 +787,7 @@ mod native {
                         item_id: item.id,
                     },
                     time,
+                    (item.start, item.end),
                     self.requested_accuracy,
                     media::Plane::Content(0),
                 )
@@ -767,15 +830,18 @@ mod native {
             &mut self,
             project: &Project,
             raster_only: bool,
-        ) -> Option<(u128, Source)> {
+        ) -> Option<(u128, (Time, Time), Source)> {
             let (address, frame) = self.media.next_upload(raster_only)?;
+            let item = project.video_item(&address)?;
+            let span = project
+                .projected_item_times(&address)
+                .unwrap_or((item.start, item.end));
             let source = match frame {
                 media::Frame::Image(media::ImageFrame {
                     image: DecodedImage::Raster(image),
                     ..
                 }) => Source::Image(image),
                 media::Frame::LayeredImage(frame) => {
-                    let item = project.video_item(&address)?;
                     let VideoItemContent::LayeredImage(layered) = &item.content else {
                         return None;
                     };
@@ -793,7 +859,7 @@ mod native {
                 }
                 _ => return None,
             };
-            Some((address.item_id().as_u128(), source))
+            Some((address.item_id().as_u128(), span, source))
         }
 
         fn generated_needs_update(&self) -> bool {
@@ -828,6 +894,7 @@ mod native {
                 self.sampled_audio.clear();
             }
             self.morphs.clear();
+            self.prune_stills = true;
             self.request_frame();
         }
 
@@ -836,6 +903,13 @@ mod native {
                 return;
             }
             let files = project.project_sources();
+            for item in project.video_tracks.iter().flat_map(|track| &track.items) {
+                if matches!(item.content, VideoItemContent::Ebi(_))
+                    && self.ebi.contains_key(&item.id)
+                {
+                    self.ebi_spans.insert(item.id, (item.start, item.end));
+                }
+            }
             for item in project.video_items() {
                 if matches!(item.content, VideoItemContent::Ebi(_))
                     && let Some(source) = self.ebi.get_mut(&item.id)
@@ -854,6 +928,7 @@ mod native {
 
         pub fn invalidate(&mut self) {
             self.ebi_upcoming.clear();
+            self.active_backgrounds.clear();
             self.last_scene_cache_states.clear();
             self.media.clear_scene_cache_states();
             self.media.invalidate();
@@ -888,6 +963,7 @@ mod native {
                 matches!(i.content, VideoItemContent::Ebi(_))
             });
             self.ebi_last_used.retain(|id, _| self.ebi.contains_key(id));
+            self.ebi_spans.retain(|id, _| self.ebi.contains_key(id));
             retain_items(&mut self.manim, project, |i, _| {
                 matches!(i.content, VideoItemContent::Manim(_))
             });
@@ -899,7 +975,17 @@ mod native {
                 matches!(i.content, VideoItemContent::Obj(_))
             });
 
+            if self.prune_stills {
+                self.prune_stills = false;
+                self.media.prune_stills(project);
+            }
+            let media_rev = self.media.revision();
+            self.morphs.retain(|k, _| k.content_revision == media_rev);
+            if self.morphs.len() > 32 {
+                self.morphs.clear();
+            }
             self.requested_accuracy = accuracy;
+            self.playhead = time;
             let audio = self
                 .audio_sampler
                 .sample(project, time, self.audio_revision);
@@ -955,11 +1041,9 @@ mod native {
                 self.ebi_upcoming.clear();
                 Vec::new()
             };
-            let samples_ready = self.media.request(
-                requests,
-                accuracy.continuous_playback().then_some(time),
-                upcoming,
-            )?;
+            let samples_ready =
+                self.media
+                    .request(requests, time, accuracy.continuous_playback(), upcoming)?;
             if !samples_ready && (self.strict_sources || self.media.awaiting_sample()) {
                 self.sync_clip_cache_states(project.canvas_size);
                 return Ok(None);
@@ -1000,6 +1084,7 @@ mod native {
             self.stabilization_pending = false;
             self.web_active.clear();
             self.ebi_active.clear();
+            self.active_backgrounds.clear();
             self.ebi_sources = Default::default();
             let mut external_layers = Vec::with_capacity(dependency_records.len());
             self.unavailable_inputs.clear();

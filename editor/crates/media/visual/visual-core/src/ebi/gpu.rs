@@ -140,7 +140,47 @@ impl Renderer {
     ) -> Result<(wgpu::TextureView, bool), String> {
         let recording = &visual.recording;
         let size = [recording.width, recording.height];
-        let mut premultiplied = self.main.view(&self.device, size);
+        let out_size = generated::size(render_size);
+        let canvas_px = generated::size(canvas_size);
+        if !operations.is_empty() || size != out_size || render_size != canvas_size {
+            let canvas_ops = generated::canvas_operations(operations)?;
+            let premultiplied = self.main.view(&self.device, out_size);
+            if self.renderer.encode_with_operations_into(
+                encoder,
+                recording,
+                out_size,
+                canvas_px,
+                &canvas_ops,
+                &premultiplied,
+                inputs.iter().map(|(id, view)| (*id, view.clone())),
+            )? {
+                return Ok((premultiplied, false));
+            }
+            // Fallback for non-affine (perspective) transforms.
+            let raw = self.effected.view(&self.device, size);
+            if inputs.is_empty() {
+                self.renderer.encode_into(encoder, recording, &raw)?;
+            } else {
+                self.renderer
+                    .encode_with_inputs_into(encoder, recording, &raw, inputs)?;
+            }
+            let straight = self.straight.view(&self.device, size);
+            self.compositor
+                .straight_alpha(&self.device, encoder, &raw, &straight);
+            self.canvas.reset(out_size);
+            let canvas = &self.canvas;
+            generated::scale_canvas(canvas, canvas_size);
+            let [width, height] = size.map(|side| side as f32);
+            let bounds = ika::draw::rect([0., 0., width, height]);
+            generated::draw_ika_operations(canvas, operations, &mut || {
+                canvas.image_view(bounds, &straight, 1., scene::ImageSampling::Linear);
+                Ok(())
+            })?;
+            self.renderer
+                .encode_canvas_into(encoder, canvas, &premultiplied)?;
+            return Ok((premultiplied, false));
+        }
+        let premultiplied = self.main.view(&self.device, size);
         if inputs.is_empty() {
             self.renderer
                 .encode_into(encoder, recording, &premultiplied)?;
@@ -148,31 +188,7 @@ impl Renderer {
             self.renderer
                 .encode_with_inputs_into(encoder, recording, &premultiplied, inputs)?;
         }
-        let mut opaque = recording.is_opaque();
-        if !operations.is_empty()
-            || size != generated::size(render_size)
-            || render_size != canvas_size
-        {
-            opaque = false;
-            let straight = self.straight.view(&self.device, size);
-            self.compositor
-                .straight_alpha(&self.device, encoder, &premultiplied, &straight);
-            self.canvas.reset(generated::size(render_size));
-            let canvas = &self.canvas;
-            generated::scale_canvas(canvas, canvas_size);
-            let [width, height] = size.map(|side| side as f32);
-            let bounds = ika::draw::rect([0., 0., width, height]);
-            generated::draw_ika_operations(canvas, operations, &mut || {
-                canvas.image_view(bounds, &straight, 1., scene::ImageSampling::Nearest);
-                Ok(())
-            })?;
-            premultiplied = self
-                .effected
-                .view(&self.device, generated::size(render_size));
-            self.renderer
-                .encode_canvas_into(encoder, canvas, &premultiplied)?;
-        }
-        Ok((premultiplied, opaque))
+        Ok((premultiplied, recording.is_opaque()))
     }
 
     pub fn encode_canvas_region(

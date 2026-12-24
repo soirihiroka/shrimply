@@ -340,6 +340,14 @@ pub enum PreviewSubmission<P> {
     Clear(FrameAudioAnalysis),
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum WarmProgress {
+    Idle,
+    /// Completed a bounded background step; re-poll commands before continuing.
+    Stepped,
+    Prepared(u128),
+}
+
 pub trait GpuCompositor {
     type Pending: PendingGpuFrame;
     fn scene(&mut self) -> &mut crate::Scene;
@@ -350,7 +358,7 @@ pub trait GpuCompositor {
         self.scene().needs_update()
     }
     fn take_manim_updates(&mut self) -> Vec<shrimply_manim_state::Update>;
-    fn warm_next(&mut self, project: &Project) -> Result<Option<u128>, String>;
+    fn warm_next(&mut self, project: &Project) -> Result<WarmProgress, String>;
     fn poll_deferred(&mut self) -> Result<(), String> {
         Ok(())
     }
@@ -646,13 +654,16 @@ pub fn run_gpu_worker<C, F>(
         let Some(current) = request else {
             if pending.len() < PREVIEW_DISPLAY_SURFACES {
                 match compositor.warm_next(&project) {
-                    Ok(Some(item_id)) => {
+                    Ok(WarmProgress::Prepared(item_id)) => {
                         continue_warming = true;
                         if let Some(observer) = &channels.playback_observer {
                             observer(PlaybackRenderEvent::MediaPrepared { item_id });
                         }
                     }
-                    Ok(None) => {}
+                    Ok(WarmProgress::Stepped) => {
+                        continue_warming = true;
+                    }
+                    Ok(WarmProgress::Idle) => {}
                     Err(error) => tracing::debug!(%error, "Could not pre-upload preview image"),
                 }
             }
@@ -667,6 +678,7 @@ pub fn run_gpu_worker<C, F>(
         }
         if channels.cancel_generation.load(Ordering::Acquire) != current.generation {
             request = None;
+            continue_warming = true;
             continue;
         }
         let render_started = Instant::now();
@@ -730,6 +742,7 @@ pub fn run_gpu_worker<C, F>(
                     retry_wait = true;
                 } else {
                     request = None;
+                    continue_warming = true;
                 }
             }
             Err(error) => {
@@ -738,6 +751,7 @@ pub fn run_gpu_worker<C, F>(
                     render_generation: current.generation,
                 });
                 request = None;
+                continue_warming = true;
             }
         }
     }
@@ -781,8 +795,8 @@ mod cancellation_tests {
 
     impl GpuCompositor for TestCompositor {
         type Pending = TestFrame;
-        fn warm_next(&mut self, _: &Project) -> Result<Option<u128>, String> {
-            Ok(None)
+        fn warm_next(&mut self, _: &Project) -> Result<WarmProgress, String> {
+            Ok(WarmProgress::Idle)
         }
         fn scene(&mut self) -> &mut crate::Scene {
             &mut self.scene

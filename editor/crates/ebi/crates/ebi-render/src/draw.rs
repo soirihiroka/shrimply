@@ -385,9 +385,14 @@ pub(crate) enum Command {
         opacity: f32,
         region: Region,
         backdrop: bool,
-        filter: Option<ika::compositing::PixelEffect>,
+        effect: render::LayerEffect,
     },
     Replay(Arc<Recording>),
+    Transform {
+        transform: Affine2,
+        clip: Option<Clip>,
+        commands: Vec<Command>,
+    },
 }
 
 impl Command {
@@ -396,6 +401,7 @@ impl Command {
             Self::Draw(draw) => !matches!(&draw.payload, Payload::Surface(_)),
             Self::Canvas { .. } | Self::Mesh(..) | Self::Layer { .. } => true,
             Self::Replay(recording) => recording.preserves_opaque_alpha,
+            Self::Transform { commands, .. } => commands.iter().all(Self::preserves_opaque_alpha),
         }
     }
 }
@@ -448,14 +454,14 @@ impl render::DrawCommand for Command {
                 commands,
                 opacity,
                 region,
-                filter,
+                effect,
                 ..
             } => render::Command::Layer {
                 depth: *depth,
                 commands,
                 opacity: *opacity,
                 region: *region,
-                effect: filter.map_or(render::LayerEffect::Normal, render::LayerEffect::Pixel),
+                effect: effect.clone(),
             },
             Self::Mesh(draw, ..) => {
                 let (geometry, projection, mesh) = draw.as_ref();
@@ -497,6 +503,15 @@ impl render::DrawCommand for Command {
                 }
             }
             Self::Replay(recording) => render::Command::Replay(&recording.commands),
+            Self::Transform {
+                transform,
+                clip,
+                commands,
+            } => render::Command::Transform {
+                transform: *transform,
+                clip: clip.clone(),
+                commands,
+            },
             Self::Canvas { list, .. } => render::Command::Canvas(list),
         }
     }
@@ -508,6 +523,7 @@ impl render::DrawCommand for Command {
             }
             Self::Layer { backdrop, .. } => *backdrop,
             Self::Replay(recording) => recording.backdrop,
+            Self::Transform { commands, .. } => commands.iter().any(Self::reads_backdrop),
             Self::Mesh(..) => false,
             Self::Canvas { list, .. } => list.reads_backdrop(),
         }
@@ -555,7 +571,9 @@ impl Command {
         for command in commands {
             emit(command);
             match command {
-                Self::Layer { commands, .. } => Self::visit(commands, recurse_replay, emit),
+                Self::Layer { commands, .. } | Self::Transform { commands, .. } => {
+                    Self::visit(commands, recurse_replay, emit)
+                }
                 Self::Replay(rec) if recurse_replay(rec) => {
                     Self::visit(&rec.commands, recurse_replay, emit)
                 }
@@ -584,6 +602,15 @@ impl Command {
             Self::Layer { region, .. } => region_rect(*region),
             Self::Canvas { list, .. } => region_rect(list.bounds().expect("visible canvas")),
             Self::Replay(rec) => rect_size([rec.width as f32, rec.height as f32]),
+            Self::Transform {
+                transform,
+                commands,
+                ..
+            } => commands
+                .iter()
+                .map(|c| transformed_rect(*transform, c.pixel_bounds()))
+                .reduce(|a, b| a.union(&b))
+                .unwrap_or_default(),
         }
     }
 
@@ -648,7 +675,7 @@ impl Command {
                             .map_or(0, |g| g.vertices.bytes() + g.triangles.bytes())
                 }
                 Self::Canvas { list, hit } => list.bytes() + hit.bytes(),
-                Self::Layer { commands, .. } => {
+                Self::Layer { commands, .. } | Self::Transform { commands, .. } => {
                     commands.iter().map(|c| c.bytes_dedup(seen_textures)).sum()
                 }
                 Self::Replay(recording) => recording.bytes(),
@@ -1152,7 +1179,7 @@ impl<'a> Drawing<'a> {
             opacity,
             region: Region { origin, size },
             backdrop,
-            filter,
+            effect: filter.map_or(render::LayerEffect::Normal, render::LayerEffect::Pixel),
         });
         Ok(())
     }

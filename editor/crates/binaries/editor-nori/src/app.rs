@@ -1189,17 +1189,22 @@ pub fn run(
             .and_then(|value| panko::parse_css_color(&value))
             .filter(|color| color.a == 255)
     });
-    let apply_gpu_budget = |snap: &preferences::PreferencesSnapshot| {
-        let gib = snap.gpu_host_memory_gib;
-        let bytes = gib
-            .numer()
+    let gib_to_bytes = |gib: panko_core::Fraction| {
+        gib.numer()
             .zip(gib.denom())
             .filter(|&(n, d)| *n > 0 && *d > 0)
             .map(|(n, d)| {
                 (u128::from(*n).saturating_mul(1024 * 1024 * 1024) / u128::from(*d))
                     .min(u128::from(u64::MAX)) as u64
-            });
-        ika::gpu::wgpu_util::set_user_gpu_memory_budget_bytes(bytes);
+            })
+    };
+    if let Some(host_bytes) = gib_to_bytes(preferences::physical_system_memory_gib()) {
+        ika::gpu::wgpu_util::register_host_memory_bytes(host_bytes);
+    }
+    let apply_gpu_budget = move |snap: &preferences::PreferencesSnapshot| {
+        ika::gpu::wgpu_util::set_user_gpu_memory_budget_bytes(gib_to_bytes(
+            snap.gpu_host_memory_gib,
+        ));
         #[cfg(target_arch = "wasm32")]
         ika::video::set_decoder_limit(snap.temporal_decoder_pool_size as usize);
     };

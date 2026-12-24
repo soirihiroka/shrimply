@@ -47,7 +47,7 @@ struct JobMeta {
 }
 
 static JOBS: LazyLock<AnalysisRegistry<AnalysisTarget, Status, JobMeta>> =
-    LazyLock::new(AnalysisRegistry::new);
+    LazyLock::new(|| AnalysisRegistry::with_max_terminal(256));
 
 struct ClaimWake {
     pending: AtomicBool,

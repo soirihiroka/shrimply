@@ -89,6 +89,7 @@ fn uses_preview_cache(content: &VideoItemContent) -> bool {
             | VideoItemContent::Live(_)
             | VideoItemContent::Image
             | VideoItemContent::LayeredImage(_)
+            | VideoItemContent::Background(_)
             | VideoItemContent::Svg
             | VideoItemContent::Pdf(_)
             | VideoItemContent::Gif

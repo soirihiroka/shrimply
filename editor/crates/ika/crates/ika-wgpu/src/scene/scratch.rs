@@ -216,13 +216,14 @@ impl Scratch {
             view,
             texture,
         });
-        // Transient attachments are memoryless on TBDR GPUs and should never
-        // evict real retained scratch attachments on any platform.
-        let charged_samples = if usage.contains(TextureUsages::TRANSIENT_ATTACHMENT) {
-            0
-        } else {
-            samples as usize
-        };
+        // Transient attachments are memoryless on TBDR GPUs (mobile / Apple Silicon),
+        // but allocate real VRAM on desktop Vulkan/DX12 GPUs and must count against budget.
+        let memoryless = cfg!(any(
+            target_os = "android",
+            target_os = "ios",
+            target_os = "macos"
+        )) && usage.contains(TextureUsages::TRANSIENT_ATTACHMENT);
+        let charged_samples = if memoryless { 0 } else { samples as usize };
         let bytes_per_texel = format.block_copy_size(None).expect("Ika attachment format") as usize;
         let bytes = (0..levels)
             .map(|level| {

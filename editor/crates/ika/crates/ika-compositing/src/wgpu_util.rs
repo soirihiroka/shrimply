@@ -803,17 +803,63 @@ pub struct GpuCacheBudget {
     pub ebi_target_bytes: usize,
 }
 
+/// Chrome-style 3-tier memory pressure level with hysteresis.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[repr(u8)]
+pub enum MemoryPressure {
+    None = 0,
+    Moderate = 1,
+    Critical = 2,
+}
+
+impl MemoryPressure {
+    fn from_u8(v: u8) -> Self {
+        match v {
+            1 => Self::Moderate,
+            2 => Self::Critical,
+            _ => Self::None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct HostCacheBudget {
+    pub still_cache_bytes: usize,
+    pub layered_host_bytes: usize,
+}
+
+impl HostCacheBudget {
+    pub fn from_host_ram(total_ram_bytes: u64) -> Self {
+        const MIB: u64 = 1024 * 1024;
+        let cap = |bytes: u64, lo: u64, hi: u64| {
+            usize::try_from(bytes.clamp(lo, hi)).unwrap_or(usize::MAX)
+        };
+        if cfg!(target_os = "android") {
+            return Self {
+                still_cache_bytes: cap(128 * MIB, 128 * MIB, 128 * MIB),
+                layered_host_bytes: cap(128 * MIB, 128 * MIB, 128 * MIB),
+            };
+        }
+        Self {
+            still_cache_bytes: cap(total_ram_bytes / 12, 512 * MIB, 4 * 1024 * MIB),
+            layered_host_bytes: cap(total_ram_bytes / 24, 256 * MIB, 2 * 1024 * MIB),
+        }
+    }
+}
+
 impl GpuCacheBudget {
     pub fn from_total(total_bytes: u64) -> Self {
         const MIB: u64 = 1024 * 1024;
         let total = total_bytes.clamp(128 * MIB, 8 * 1024 * MIB);
         let clamp_u = |v: u64, lo: u64, hi: u64| v.clamp(lo, hi) as usize;
-        let buffer_pool_bytes = (total / 3).clamp(64 * MIB, 2 * 1024 * MIB);
+        // Partition sub-caches so their sum stays near 1x total_bytes rather than >2x,
+        // leaving headroom for NVDEC hardware surfaces, swapchain, and desktop apps.
+        let buffer_pool_bytes = (total / 5).clamp(64 * MIB, 1024 * MIB);
         let buffer_pool_count = ((buffer_pool_bytes / (4 * MIB)) as usize).clamp(24, 128);
-        let scratch_bytes = clamp_u(total / 4, 64 * MIB, 1024 * MIB);
-        let scratch_textures = (scratch_bytes / (2 * 1024 * 1024)).clamp(32, 128);
-        let image_cache_bytes = clamp_u(total / 4, 64 * MIB, 1024 * MIB);
-        let image_cache_entries = (image_cache_bytes / (2 * 1024 * 1024)).clamp(32, 128);
+        let scratch_bytes = clamp_u(total / 6, 48 * MIB, 512 * MIB);
+        let scratch_textures = (scratch_bytes / (2 * 1024 * 1024)).clamp(24, 96);
+        let image_cache_bytes = clamp_u(total / 6, 48 * MIB, 512 * MIB);
+        let image_cache_entries = (image_cache_bytes / (2 * 1024 * 1024)).clamp(24, 128);
         Self {
             total_bytes: total,
             buffer_pool_bytes,
@@ -822,27 +868,69 @@ impl GpuCacheBudget {
             scratch_textures,
             image_cache_bytes,
             image_cache_entries,
-            background_cache_bytes: clamp_u(total / 16, 16 * MIB, 256 * MIB),
-            retained_layers_bytes: clamp_u(total / 8, 32 * MIB, 512 * MIB),
-            shader_targets_bytes: clamp_u(total / 16, 16 * MIB, 256 * MIB),
-            layered_doc_bytes: clamp_u(total / 4, 64 * MIB, 1024 * MIB),
-            layered_flat_bytes: clamp_u(total / 4, 64 * MIB, 1024 * MIB),
-            ebi_target_bytes: clamp_u(total / 12, 24 * MIB, 256 * MIB),
+            background_cache_bytes: clamp_u(total / 24, 16 * MIB, 128 * MIB),
+            retained_layers_bytes: clamp_u(total / 12, 24 * MIB, 256 * MIB),
+            shader_targets_bytes: clamp_u(total / 24, 16 * MIB, 128 * MIB),
+            layered_doc_bytes: clamp_u(total / 6, 48 * MIB, 512 * MIB),
+            layered_flat_bytes: clamp_u(total / 8, 48 * MIB, 512 * MIB),
+            ebi_target_bytes: clamp_u(total / 16, 24 * MIB, 192 * MIB),
         }
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+fn monotonic_ms() -> u64 {
+    static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    START
+        .get_or_init(std::time::Instant::now)
+        .elapsed()
+        .as_millis() as u64
+}
+
 mod gpu_budget_store {
-    use super::GpuCacheBudget;
-    use std::sync::atomic::{AtomicU64, Ordering};
+    use super::{GpuCacheBudget, MemoryPressure};
+    use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
 
     const MIB: u64 = 1024 * 1024;
     // Conservative default before any adapter is registered.
     const FALLBACK_AUTO_BYTES: u64 = 512 * MIB;
+    const POLL_INTERVAL_MS: u64 = 500;
+    const REACTIVE_COOLDOWN_MS: u64 = 4_000;
+    #[cfg(not(target_arch = "wasm32"))]
+    const STEP_DOWN_COOLDOWN_MS: u64 = 5_000;
+    const EMERGENCY_CAP_BYTES: u64 = 128 * MIB;
+    const QUANTIZE_BYTES: u64 = 64 * MIB;
 
     static AUTO_BYTES: AtomicU64 = AtomicU64::new(FALLBACK_AUTO_BYTES);
     static USER_BYTES: AtomicU64 = AtomicU64::new(0);
+    static PRESSURE_CAP_BYTES: AtomicU64 = AtomicU64::new(0);
+    static PRESSURE_LEVEL: AtomicU8 = AtomicU8::new(0);
     static GENERATION: AtomicU64 = AtomicU64::new(1);
+    #[cfg(not(target_arch = "wasm32"))]
+    static LAST_POLL_MS: AtomicU64 = AtomicU64::new(0);
+    #[cfg(not(target_arch = "wasm32"))]
+    static REACTIVE_CRITICAL_UNTIL_MS: AtomicU64 = AtomicU64::new(0);
+    #[cfg(not(target_arch = "wasm32"))]
+    static STEP_DOWN_NOT_BEFORE_MS: AtomicU64 = AtomicU64::new(0);
+    #[cfg(any(target_os = "android", target_os = "linux", windows))]
+    static ADAPTER: std::sync::Mutex<Option<wgpu::Adapter>> = std::sync::Mutex::new(None);
+
+    fn base_total_bytes() -> u64 {
+        let user = USER_BYTES.load(Ordering::Acquire);
+        if user > 0 {
+            user
+        } else {
+            AUTO_BYTES.load(Ordering::Acquire)
+        }
+    }
+
+    fn commit_pressure(level: MemoryPressure, cap: u64) {
+        let level_changed = PRESSURE_LEVEL.swap(level as u8, Ordering::AcqRel) != level as u8;
+        let cap_changed = PRESSURE_CAP_BYTES.swap(cap, Ordering::AcqRel) != cap;
+        if level_changed || cap_changed {
+            GENERATION.fetch_add(1, Ordering::Release);
+        }
+    }
 
     pub fn register_adapter(adapter: &wgpu::Adapter) {
         let info = adapter.get_info();
@@ -857,8 +945,18 @@ mod gpu_budget_store {
             }
             _ => 384 * MIB,
         };
+        #[cfg(any(target_os = "android", target_os = "linux", windows))]
+        if let Ok(mut slot) = ADAPTER.lock() {
+            *slot = Some(adapter.clone());
+        }
         if AUTO_BYTES.swap(auto, Ordering::AcqRel) != auto {
             GENERATION.fetch_add(1, Ordering::Release);
+        }
+        // Probe live VRAM budget immediately so cache ceilings adapt before first upload.
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            LAST_POLL_MS.store(0, Ordering::Release);
+            let _ = poll_pressure();
         }
     }
 
@@ -873,13 +971,168 @@ mod gpu_budget_store {
         GENERATION.load(Ordering::Acquire)
     }
 
+    pub fn pressure() -> MemoryPressure {
+        MemoryPressure::from_u8(PRESSURE_LEVEL.load(Ordering::Acquire))
+    }
+
+    pub fn report_critical() {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let now = super::monotonic_ms().max(1);
+            REACTIVE_CRITICAL_UNTIL_MS
+                .fetch_max(now.saturating_add(REACTIVE_COOLDOWN_MS), Ordering::AcqRel);
+            STEP_DOWN_NOT_BEFORE_MS
+                .fetch_max(now.saturating_add(STEP_DOWN_COOLDOWN_MS), Ordering::AcqRel);
+        }
+        commit_pressure(MemoryPressure::Critical, EMERGENCY_CAP_BYTES);
+    }
+
+    #[cfg(any(target_os = "android", target_os = "linux", windows))]
+    fn query_vulkan_vram_budget() -> Option<(u64, u64)> {
+        let adapter = ADAPTER.lock().ok()?.clone()?;
+        let hal_adapter = unsafe { adapter.as_hal::<wgpu::hal::api::Vulkan>() }?;
+        let shared = hal_adapter.shared_instance();
+        if shared.instance_api_version() < ash::vk::API_VERSION_1_1
+            || !hal_adapter
+                .physical_device_capabilities()
+                .supports_extension(ash::ext::memory_budget::NAME)
+        {
+            return None;
+        }
+        let raw_instance = shared.raw_instance();
+        let phys = hal_adapter.raw_physical_device();
+        let dev_props = unsafe { raw_instance.get_physical_device_properties(phys) };
+        if dev_props.api_version < ash::vk::API_VERSION_1_1 {
+            return None;
+        }
+        let mut budget = ash::vk::PhysicalDeviceMemoryBudgetPropertiesEXT::default();
+        let mut props = ash::vk::PhysicalDeviceMemoryProperties2::default().push_next(&mut budget);
+        unsafe {
+            raw_instance.get_physical_device_memory_properties2(phys, &mut props);
+        }
+        let mp = props.memory_properties;
+        let heap_count = (mp.memory_heap_count as usize).min(mp.memory_heaps.len());
+        let mut total_budget = 0u64;
+        let mut total_usage = 0u64;
+        for i in 0..heap_count {
+            if mp.memory_heaps[i]
+                .flags
+                .contains(ash::vk::MemoryHeapFlags::DEVICE_LOCAL)
+            {
+                total_budget = total_budget.saturating_add(budget.heap_budget[i]);
+                total_usage = total_usage.saturating_add(budget.heap_usage[i]);
+            }
+        }
+        (total_budget > 0).then_some((total_budget, total_usage))
+    }
+
+    pub fn poll_pressure() -> MemoryPressure {
+        #[cfg(target_arch = "wasm32")]
+        {
+            return pressure();
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let now = super::monotonic_ms().max(1);
+            let prev_poll = LAST_POLL_MS.load(Ordering::Acquire);
+            if prev_poll != 0 && now.saturating_sub(prev_poll) < POLL_INTERVAL_MS {
+                return pressure();
+            }
+            if LAST_POLL_MS
+                .compare_exchange(prev_poll, now, Ordering::AcqRel, Ordering::Acquire)
+                .is_err()
+            {
+                return pressure();
+            }
+
+            #[cfg(any(target_os = "android", target_os = "linux", windows))]
+            let queried = query_vulkan_vram_budget();
+            #[cfg(not(any(target_os = "android", target_os = "linux", windows)))]
+            let queried: Option<(u64, u64)> = None;
+
+            // Re-read after the Vulkan query so a concurrent report_critical() is never clobbered.
+            let commit_now = super::monotonic_ms().max(1);
+            let reactive = commit_now < REACTIVE_CRITICAL_UNTIL_MS.load(Ordering::Acquire);
+            let current_level = pressure();
+            let base = base_total_bytes();
+
+            let (raw_level, ceiling) = if let Some((total_budget, total_usage)) = queried {
+                let headroom = total_budget.saturating_sub(total_usage);
+                let usage_pct = total_usage.saturating_mul(100) / total_budget;
+                let level = if reactive
+                    || headroom <= 256 * MIB
+                    || usage_pct >= 88
+                    || (current_level == MemoryPressure::Critical
+                        && (headroom < 384 * MIB || usage_pct > 80))
+                {
+                    MemoryPressure::Critical
+                } else if headroom <= 512 * MIB
+                    || usage_pct >= 75
+                    || (current_level >= MemoryPressure::Moderate
+                        && (headroom < 768 * MIB || usage_pct > 65))
+                {
+                    MemoryPressure::Moderate
+                } else {
+                    MemoryPressure::None
+                };
+                // Never size caches above half of the OS/driver VRAM heap budget
+                // available to this process, leaving room for NVDEC + swapchain.
+                let ceiling = ((total_budget / 2) / QUANTIZE_BYTES * QUANTIZE_BYTES)
+                    .clamp(EMERGENCY_CAP_BYTES, 8 * 1024 * MIB);
+                (level, Some(ceiling))
+            } else if reactive {
+                (MemoryPressure::Critical, None)
+            } else {
+                (MemoryPressure::None, None)
+            };
+
+            // Dwell before stepping down and recover at most one tier per cooldown
+            // so trimming caches cannot cause sawtooth oscillation on 2-4 GiB GPUs.
+            let next_level = if raw_level > current_level {
+                STEP_DOWN_NOT_BEFORE_MS.fetch_max(
+                    commit_now.saturating_add(STEP_DOWN_COOLDOWN_MS),
+                    Ordering::AcqRel,
+                );
+                raw_level
+            } else if raw_level < current_level {
+                if commit_now < STEP_DOWN_NOT_BEFORE_MS.load(Ordering::Acquire) {
+                    current_level
+                } else {
+                    STEP_DOWN_NOT_BEFORE_MS.fetch_max(
+                        commit_now.saturating_add(STEP_DOWN_COOLDOWN_MS),
+                        Ordering::AcqRel,
+                    );
+                    match current_level {
+                        MemoryPressure::Critical => MemoryPressure::Moderate,
+                        MemoryPressure::Moderate | MemoryPressure::None => MemoryPressure::None,
+                    }
+                }
+            } else {
+                current_level
+            };
+
+            let next_cap = match next_level {
+                MemoryPressure::Critical => EMERGENCY_CAP_BYTES,
+                MemoryPressure::Moderate => {
+                    let half = ((base / 2) / QUANTIZE_BYTES * QUANTIZE_BYTES).max(256 * MIB);
+                    let capped = ceiling.map_or(half, |c| half.min(c));
+                    capped.max(EMERGENCY_CAP_BYTES)
+                }
+                MemoryPressure::None => match ceiling {
+                    Some(c) if c < base => c,
+                    _ => 0,
+                },
+            };
+
+            commit_pressure(next_level, next_cap);
+            next_level
+        }
+    }
+
     pub fn current() -> GpuCacheBudget {
-        let user = USER_BYTES.load(Ordering::Acquire);
-        let total = if user > 0 {
-            user
-        } else {
-            AUTO_BYTES.load(Ordering::Acquire)
-        };
+        let base = base_total_bytes();
+        let cap = PRESSURE_CAP_BYTES.load(Ordering::Acquire);
+        let total = if cap > 0 { base.min(cap) } else { base };
         GpuCacheBudget::from_total(total)
     }
 }
@@ -898,6 +1151,155 @@ pub fn gpu_cache_budget() -> GpuCacheBudget {
 
 pub fn gpu_cache_budget_generation() -> u64 {
     gpu_budget_store::generation()
+}
+
+pub fn vram_pressure() -> MemoryPressure {
+    gpu_budget_store::pressure()
+}
+
+pub fn poll_vram_pressure() -> MemoryPressure {
+    gpu_budget_store::poll_pressure()
+}
+
+pub fn report_vram_pressure_critical() {
+    gpu_budget_store::report_critical();
+}
+
+mod host_budget_store {
+    use super::{HostCacheBudget, MemoryPressure};
+    use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
+
+    const MIB: u64 = 1024 * 1024;
+    #[cfg(target_os = "linux")]
+    const POLL_INTERVAL_MS: u64 = 1_000;
+
+    static HOST_RAM_BYTES: AtomicU64 = AtomicU64::new(0);
+    static PRESSURE_LEVEL: AtomicU8 = AtomicU8::new(0);
+    static GENERATION: AtomicU64 = AtomicU64::new(1);
+    #[cfg(target_os = "linux")]
+    static LAST_POLL_MS: AtomicU64 = AtomicU64::new(0);
+
+    #[cfg(target_os = "linux")]
+    fn parse_meminfo_kib(meminfo: &str, prefix: &str) -> Option<u64> {
+        let line = meminfo.lines().find(|l| l.starts_with(prefix))?;
+        let kib = line.split_whitespace().nth(1)?.parse::<u64>().ok()?;
+        kib.checked_mul(1024)
+    }
+
+    #[cfg(target_os = "linux")]
+    fn detect_linux_ram_bytes() -> Option<u64> {
+        let meminfo = std::fs::read_to_string("/proc/meminfo").ok()?;
+        parse_meminfo_kib(&meminfo, "MemTotal:")
+    }
+
+    pub fn register(bytes: u64) {
+        if bytes > 0 && HOST_RAM_BYTES.swap(bytes, Ordering::AcqRel) != bytes {
+            GENERATION.fetch_add(1, Ordering::Release);
+        }
+    }
+
+    pub fn generation() -> u64 {
+        GENERATION.load(Ordering::Acquire)
+    }
+
+    pub fn pressure() -> MemoryPressure {
+        MemoryPressure::from_u8(PRESSURE_LEVEL.load(Ordering::Acquire))
+    }
+
+    pub fn poll_pressure() -> MemoryPressure {
+        #[cfg(not(target_os = "linux"))]
+        {
+            pressure()
+        }
+        #[cfg(target_os = "linux")]
+        {
+            let now = super::monotonic_ms().max(1);
+            let prev = LAST_POLL_MS.load(Ordering::Acquire);
+            if prev != 0 && now.saturating_sub(prev) < POLL_INTERVAL_MS {
+                return pressure();
+            }
+            if LAST_POLL_MS
+                .compare_exchange(prev, now, Ordering::AcqRel, Ordering::Acquire)
+                .is_err()
+            {
+                return pressure();
+            }
+            let Ok(meminfo) = std::fs::read_to_string("/proc/meminfo") else {
+                return pressure();
+            };
+            let Some(avail) = parse_meminfo_kib(&meminfo, "MemAvailable:") else {
+                return pressure();
+            };
+            let current = pressure();
+            let next = if avail < 1536 * MIB
+                || (current == MemoryPressure::Critical && avail < 2560 * MIB)
+            {
+                MemoryPressure::Critical
+            } else if avail < 4096 * MIB
+                || (current >= MemoryPressure::Moderate && avail < 6144 * MIB)
+            {
+                MemoryPressure::Moderate
+            } else {
+                MemoryPressure::None
+            };
+            if PRESSURE_LEVEL.swap(next as u8, Ordering::AcqRel) != next as u8 {
+                GENERATION.fetch_add(1, Ordering::Release);
+            }
+            next
+        }
+    }
+
+    pub fn current() -> HostCacheBudget {
+        let mut bytes = HOST_RAM_BYTES.load(Ordering::Acquire);
+        if bytes == 0 {
+            #[cfg(target_os = "linux")]
+            if let Some(detected) = detect_linux_ram_bytes() {
+                HOST_RAM_BYTES.store(detected, Ordering::Release);
+                bytes = detected;
+            }
+            if bytes == 0 {
+                bytes = 8 * 1024 * MIB;
+            }
+        }
+        let base = HostCacheBudget::from_host_ram(bytes);
+        let min_still = (128 * MIB) as usize;
+        let min_layered = (128 * MIB) as usize;
+        match pressure() {
+            MemoryPressure::None => base,
+            MemoryPressure::Moderate => HostCacheBudget {
+                still_cache_bytes: (base.still_cache_bytes / 2)
+                    .max(256 * 1024 * 1024)
+                    .min(base.still_cache_bytes),
+                layered_host_bytes: (base.layered_host_bytes / 2)
+                    .max(min_layered)
+                    .min(base.layered_host_bytes),
+            },
+            MemoryPressure::Critical => HostCacheBudget {
+                still_cache_bytes: base.still_cache_bytes.min(min_still),
+                layered_host_bytes: base.layered_host_bytes.min(min_layered),
+            },
+        }
+    }
+}
+
+pub fn register_host_memory_bytes(bytes: u64) {
+    host_budget_store::register(bytes);
+}
+
+pub fn host_cache_budget() -> HostCacheBudget {
+    host_budget_store::current()
+}
+
+pub fn host_cache_budget_generation() -> u64 {
+    host_budget_store::generation()
+}
+
+pub fn host_ram_pressure() -> MemoryPressure {
+    host_budget_store::pressure()
+}
+
+pub fn poll_host_ram_pressure() -> MemoryPressure {
+    host_budget_store::poll_pressure()
 }
 
 /// Open a wgpu device, enabling multi-planar NV12 and Android external
@@ -959,6 +1361,7 @@ fn open_platform_vulkan_device(
     let candidates: &[&std::ffi::CStr] = &[
         ash::android::external_memory_android_hardware_buffer::NAME,
         ash::ext::queue_family_foreign::NAME,
+        ash::ext::memory_budget::NAME,
         ash::khr::external_memory::NAME,
         ash::khr::dedicated_allocation::NAME,
         ash::khr::get_memory_requirements2::NAME,
@@ -970,6 +1373,7 @@ fn open_platform_vulkan_device(
         ash::khr::external_memory_fd::NAME,
         ash::ext::external_memory_dma_buf::NAME,
         ash::ext::image_drm_format_modifier::NAME,
+        ash::ext::memory_budget::NAME,
         ash::khr::image_format_list::NAME,
         ash::ext::queue_family_foreign::NAME,
         ash::khr::dedicated_allocation::NAME,
@@ -980,6 +1384,7 @@ fn open_platform_vulkan_device(
     let candidates: &[&std::ffi::CStr] = &[
         ash::khr::external_memory::NAME,
         ash::khr::external_memory_win32::NAME,
+        ash::ext::memory_budget::NAME,
         ash::khr::dedicated_allocation::NAME,
         ash::khr::get_memory_requirements2::NAME,
         ash::khr::bind_memory2::NAME,

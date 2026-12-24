@@ -242,6 +242,19 @@ pub fn scale_canvas(canvas: &Canvas, logical: CanvasSize) {
     canvas.transform(Affine2::from_scale(scale));
 }
 
+pub fn canvas_operations(
+    operations: &[VectorOperation],
+) -> Result<Vec<ika::gpu::canvas::Operation>, String> {
+    operations
+        .iter()
+        .filter_map(|op| match op {
+            VectorOperation::Canvas(op) => Some(Ok(op.clone())),
+            VectorOperation::ShakyPath { .. } => None,
+            VectorOperation::TextMask(_) => Some(Err("TextMask requires a text source".into())),
+        })
+        .collect()
+}
+
 pub fn draw_ika_operations(
     canvas: &Canvas,
     operations: &[VectorOperation],
@@ -250,14 +263,7 @@ pub fn draw_ika_operations(
     if operations.is_empty() {
         return draw();
     }
-    let ops = operations
-        .iter()
-        .filter_map(|op| match op {
-            VectorOperation::Canvas(op) => Some(Ok(op.clone())),
-            VectorOperation::ShakyPath { .. } => None,
-            VectorOperation::TextMask(_) => Some(Err("TextMask requires a text source".into())),
-        })
-        .collect::<Result<Vec<_>, String>>()?;
+    let ops = canvas_operations(operations)?;
     if ops.is_empty() {
         draw()
     } else {

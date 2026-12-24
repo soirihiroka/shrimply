@@ -208,23 +208,46 @@ pub(crate) fn draw_performance_ranges(
 ) {
     let painter = painter.with_clip_rect(rect(timeline_x, 0.0, timeline_width, RULER_HEIGHT));
     let y = RULER_HEIGHT - PERFORMANCE_MARKER_HEIGHT;
-    let draw = |start: Time, end: Time, color| {
-        let left = time_to_x(start.as_secs_f64(), timeline_x, view);
-        let right = time_to_x(end.as_secs_f64(), timeline_x, view);
-        if right > left {
+    let draw_coalesced = |spans: &mut dyn Iterator<Item = (Time, Time)>, color| {
+        let mut active: Option<(f64, f64)> = None;
+        for (start, end) in spans {
+            let left = time_to_x(start.as_secs_f64(), timeline_x, view);
+            let right = time_to_x(end.as_secs_f64(), timeline_x, view);
+            if right <= left {
+                continue;
+            }
+            let end_x = left + (right - left).max(1.0);
+            match active {
+                Some((cur_left, cur_right)) if left <= cur_right + 0.5 => {
+                    active = Some((cur_left, cur_right.max(end_x)));
+                }
+                Some((cur_left, cur_right)) => {
+                    painter.rect_filled(
+                        rect(cur_left, y, cur_right - cur_left, PERFORMANCE_MARKER_HEIGHT),
+                        0.,
+                        color,
+                    );
+                    active = Some((left, end_x));
+                }
+                None => active = Some((left, end_x)),
+            }
+        }
+        if let Some((cur_left, cur_right)) = active {
             painter.rect_filled(
-                rect(left, y, (right - left).max(1.0), PERFORMANCE_MARKER_HEIGHT),
+                rect(cur_left, y, cur_right - cur_left, PERFORMANCE_MARKER_HEIGHT),
                 0.,
                 color,
             );
         }
     };
     let visual = view_fg.alpha_multiply(PERFORMANCE_VISUAL_ALPHA);
-    for range in crate::math::visible_markers(&snapshot.visual_ranges, view, timeline_width, |r| {
-        (r.start, r.end)
-    }) {
-        draw(range.start, range.end, visual);
-    }
+    let mut visual_iter =
+        crate::math::visible_markers(&snapshot.visual_ranges, view, timeline_width, |r| {
+            (r.start, r.end)
+        })
+        .iter()
+        .map(|r| (r.start, r.end));
+    draw_coalesced(&mut visual_iter, visual);
     let ranges =
         crate::math::visible_markers(&snapshot.performance_ranges, view, timeline_width, |r| {
             (r.start, r.end)
@@ -234,9 +257,11 @@ pub(crate) fn draw_performance_ranges(
         (playback_performance::PerformanceLevel::Low, Color::YELLOW3),
         (playback_performance::PerformanceLevel::Slow, Color::RED3),
     ] {
-        for range in ranges.iter().filter(|r| r.level == level) {
-            draw(range.start, range.end, color);
-        }
+        let mut level_iter = ranges
+            .iter()
+            .filter(|r| r.level == level)
+            .map(|r| (r.start, r.end));
+        draw_coalesced(&mut level_iter, color);
     }
 }
 

@@ -134,6 +134,7 @@ impl Scene {
                 project.canvas_size.height,
             ),
             VideoItemContent::Background(background) => {
+                self.active_backgrounds.insert(item.id);
                 let background = shrimply_visual_core::background::resolve(
                     background,
                     evaluation,
@@ -169,8 +170,11 @@ impl Scene {
                     VideoMode::Scrub
                 };
                 let strict = self.strict_sources;
+                let span = project
+                    .projected_item_times(address)
+                    .unwrap_or((item.start, item.end));
                 let (status, error, token) = {
-                    let source = self.ebi_source_mut(project, item, files.as_ref())?;
+                    let source = self.ebi_source_mut(project, item, span, files.as_ref())?;
                     source.set_video_mode(mode);
                     let status = {
                         let _m = shrimply_profiling::measure("Prepare scene / Ebi poll");
@@ -648,10 +652,20 @@ impl Scene {
             )
             .clamp(0.0, 1.0);
             use shrimply_visual_core::transition;
+            let is_ebi_vector = matches!(item.content, VideoItemContent::Ebi(_))
+                && !capture_host
+                && shrimply_visual_core::modifiers::plan(item)
+                    .is_ok_and(|plan| plan.rasterize.is_none() && plan.pixels.is_empty());
+            let mut ebi_extra_ops: Vec<shrimply_visual_core::generated::VectorOperation> =
+                Vec::new();
             if let Some(vector) = vector.as_mut().filter(|v| v.is_vector)
                 && let Some(samples) = motion_blur.take()
             {
                 vector.frame.operations.push(
+                    Operation::MotionBlur(samples.into_iter().map(|s| s.matrix).collect()).into(),
+                );
+            } else if is_ebi_vector && let Some(samples) = motion_blur.take() {
+                ebi_extra_ops.push(
                     Operation::MotionBlur(samples.into_iter().map(|s| s.matrix).collect()).into(),
                 );
             }
@@ -699,7 +713,12 @@ impl Scene {
                 &mut opacity,
             )
             .map(|mut stage| {
-                stage.transform = push_transition_transform(&mut vector, stage.transform);
+                if is_ebi_vector && stage.transform != Mat3::IDENTITY {
+                    ebi_extra_ops.push(Operation::Transform(stage.transform).into());
+                    stage.transform = Mat3::IDENTITY;
+                } else {
+                    stage.transform = push_transition_transform(&mut vector, stage.transform);
+                }
                 stage
             })
             .collect();
@@ -770,7 +789,12 @@ impl Scene {
                     scale: panko::Vec2::ONE,
                     raster_transform_extra: None,
                 }
-            } else if let Some(resolved) = resolved {
+            } else if let Some(mut resolved) = resolved {
+                if !ebi_extra_ops.is_empty()
+                    && let Source::Generated(frame) = &mut resolved.source
+                {
+                    frame.operations.extend(ebi_extra_ops);
+                }
                 resolved
             } else {
                 continue;
@@ -834,6 +858,12 @@ impl Scene {
                 sample_method,
             );
             let layer = Layer {
+                item_id: Some(item.id.as_u128()),
+                clip_span: Some(
+                    project
+                        .projected_item_times(&address)
+                        .unwrap_or((item.start, item.end)),
+                ),
                 animated: matches!(resolved.source, Source::Video(_) | Source::RasterFrame(_))
                     || item.transform.has_keyframes()
                     || item.compositing.opacity.has_keyframes(),

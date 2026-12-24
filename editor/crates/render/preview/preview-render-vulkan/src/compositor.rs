@@ -345,9 +345,12 @@ fn render_layer(
     let mut generated_opaque = false;
     let buffer = match &layer.source {
         Source::Image(_) | Source::RasterFrame(_) | Source::Video(_) | Source::Background(_) => {
-            compositor
-                .sources
-                .raster(&mut compositor.renderer, &layer.source, submissions)?
+            compositor.sources.raster(
+                &mut compositor.renderer,
+                &layer.source,
+                layer.cache_tag(),
+                submissions,
+            )?
         }
         Source::LivePreview(frame) => match &frame.pixels {
             LivePreviewPixels::Rgba(rgba) => {
@@ -395,7 +398,7 @@ fn render_layer(
             composite_into(&mut compositor.renderer, &children, size, 0, submissions)?
         }
         Source::LayeredImage(plan) => {
-            crate::layered_image::composite(compositor, plan, submissions)?
+            crate::layered_image::composite(compositor, plan, layer.cache_tag(), submissions)?
         }
         Source::Gaussian(plan) => {
             compositor

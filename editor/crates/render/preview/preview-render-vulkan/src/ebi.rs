@@ -100,7 +100,12 @@ impl Drawing<'_> {
                     if let LayerSource::Generated(frame) = &layer.source {
                         frame.draw_on(canvas, opacity)?;
                     } else {
-                        let pixels = sources.raster(renderer, &layer.source, submissions)?;
+                        let pixels = sources.raster(
+                            renderer,
+                            &layer.source,
+                            layer.cache_tag(),
+                            submissions,
+                        )?;
                         // All textures in this display list must survive until encoding.
                         let view = if textures < super::gpu::UNPACK_POOL_SLOTS {
                             renderer.unpack_to_texture(&pixels, [width, height], false)
@@ -136,6 +141,15 @@ const MAX_PREPARED_ANIMATIONS: usize = 128;
 pub(super) fn invalidate(output: &mut Option<Output>) {
     if let Some(state) = output.as_mut() {
         state.prepared_animations.clear();
+        state.canvases.clear();
+    }
+}
+
+pub(super) fn trim_if_critical(output: &mut Option<Output>) {
+    if ika_video_render::device::vram_pressure()
+        == ika_video_render::device::MemoryPressure::Critical
+        && let Some(state) = output.as_mut()
+    {
         state.canvases.clear();
     }
 }

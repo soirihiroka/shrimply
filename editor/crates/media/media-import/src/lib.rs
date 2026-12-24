@@ -168,7 +168,12 @@ pub fn request_inspection(
     default_visual_duration: Time,
 ) -> Arc<Inspection> {
     static ACTIVE: OnceLock<Mutex<HashMap<InspectionKey, Weak<Inspection>>>> = OnceLock::new();
-    static CACHE: OnceLock<Mutex<HashMap<InspectionKey, Arc<MediaInfo>>>> = OnceLock::new();
+    const MAX_INSPECTION_CACHE: usize = 256;
+    type InspectionCache = (
+        HashMap<InspectionKey, Arc<MediaInfo>>,
+        std::collections::VecDeque<InspectionKey>,
+    );
+    static CACHE: OnceLock<Mutex<InspectionCache>> = OnceLock::new();
     let key = InspectionKey {
         path,
         canvas_width: canvas_size.width,
@@ -198,6 +203,7 @@ pub fn request_inspection(
                 let cached = cache
                     .lock()
                     .expect("inspection cache poisoned")
+                    .0
                     .get(&request)
                     .cloned();
                 if let Some(info) = cached
@@ -212,10 +218,17 @@ pub fn request_inspection(
                 default_visual_duration,
             )?);
             if reusable && !shrimply_dependency_queue::pending() {
-                cache
-                    .lock()
-                    .expect("inspection cache poisoned")
-                    .insert(request.clone(), info.clone());
+                let mut guard = cache.lock().expect("inspection cache poisoned");
+                if guard.0.insert(request.clone(), info.clone()).is_none() {
+                    guard.1.push_back(request.clone());
+                    while guard.0.len() > MAX_INSPECTION_CACHE {
+                        if let Some(old) = guard.1.pop_front() {
+                            guard.0.remove(&old);
+                        } else {
+                            break;
+                        }
+                    }
+                }
             }
             Ok(info)
         },

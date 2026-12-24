@@ -243,6 +243,9 @@ impl Scene {
                 _ => Time::ZERO,
             };
             let mut lane = scope.lane;
+            let clip_span = project
+                .projected_item_times(&address)
+                .unwrap_or((item.start, item.end));
             let children = if let VideoItemContent::FoldedSequence(reference) = item.content {
                 let Some((sequence, time)) = shrimply_visual_core::sequence::resolve(
                     project,
@@ -281,6 +284,7 @@ impl Scene {
                     &item,
                     address.clone(),
                     source_time,
+                    clip_span,
                     self.requested_accuracy,
                     media::Plane::Content(lane),
                 ) {
@@ -307,6 +311,7 @@ impl Scene {
                         &source,
                         address.clone(),
                         source_time,
+                        clip_span,
                         self.requested_accuracy,
                         media::Plane::Alpha(lane),
                     )

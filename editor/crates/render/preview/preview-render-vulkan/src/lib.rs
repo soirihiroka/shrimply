@@ -89,6 +89,10 @@ pub struct Compositor {
     #[cfg(not(target_os = "android"))]
     manim: manim::Cache,
     manim_updates: Vec<shrimply_manim_state::Update>,
+    gpu_cache_versions: (u64, u64, u64),
+    gpu_cache_scratch: Vec<u128>,
+    vram_budget_gen: u64,
+    prune_gpu_items: bool,
 }
 
 impl Compositor {
@@ -105,6 +109,10 @@ impl Compositor {
             #[cfg(not(target_os = "android"))]
             manim: manim::Cache::default(),
             manim_updates: Vec::new(),
+            gpu_cache_versions: (0, 0, 0),
+            gpu_cache_scratch: Vec::new(),
+            vram_budget_gen: ika_video_render::device::gpu_cache_budget_generation(),
+            prune_gpu_items: false,
         })
     }
 
@@ -139,6 +147,7 @@ impl Compositor {
     pub fn request_project_frame(&mut self, audio_changed: bool) {
         self.scene.request_project_frame(audio_changed);
         self.morphs.clear();
+        self.prune_gpu_items = true;
     }
 
     pub fn invalidate(&mut self) {
@@ -147,6 +156,8 @@ impl Compositor {
         self.renderer.clear_video_contexts();
         self.sources = sources::Sources::default();
         self.layered_sources.clear();
+        self.gpu_cache_versions = (0, 0, 0);
+        self.prune_gpu_items = false;
         ebi::invalidate(&mut self.ebi_gpu);
         #[cfg(not(target_os = "android"))]
         self.manim.invalidate();
@@ -164,6 +175,38 @@ impl Compositor {
         time: Time,
         accuracy: CompositeAccuracy,
     ) -> Result<Option<FramePlan>, String> {
+        let _ = ika_video_render::device::poll_vram_pressure();
+        let _ = ika_video_render::device::poll_host_ram_pressure();
+        let forward = accuracy.continuous_playback();
+        self.sources.set_playhead(time, forward);
+        self.layered_sources.set_playhead(time, forward);
+        self.sources.sync_budget();
+        self.layered_sources.sync_budget();
+        let vram_gen = ika_video_render::device::gpu_cache_budget_generation();
+        if self.vram_budget_gen != vram_gen {
+            self.vram_budget_gen = vram_gen;
+            self.renderer.trim_buffer_pool();
+            ebi::trim_if_critical(&mut self.ebi_gpu);
+            self.sync_gpu_cache_states();
+        }
+        if self.prune_gpu_items {
+            self.prune_gpu_items = false;
+            let mut keep = |id: u128, existing: (Time, Time)| {
+                let uuid = uuid::Uuid::from_u128(id);
+                if let Some(item) = project
+                    .video_tracks
+                    .iter()
+                    .flat_map(|track| &track.items)
+                    .find(|item| item.id == uuid)
+                {
+                    return Some((item.start, item.end));
+                }
+                project.video_item_by_id(uuid).map(|_| existing)
+            };
+            self.sources.prune_items(&mut keep);
+            self.layered_sources.prune_items(&mut keep);
+            self.sync_gpu_cache_states();
+        }
         self.scene.prepare(project, time, accuracy)
     }
 
@@ -272,7 +315,7 @@ impl Compositor {
         let direct = !scaled_preview
             && shrimply_preview_render_core::math::can_use_layer_buffer(&plan, background);
         let mut submissions = Vec::new();
-        self.begin_frame(plan.time);
+        self.begin_frame(plan.time, plan.accuracy.continuous_playback());
         for external in &mut plan.external_layers {
             Layer::share_canvases(&mut external.layers, size, false);
         }
@@ -287,6 +330,7 @@ impl Compositor {
             _ => None,
         };
         self.retain_used_sources();
+        self.sync_gpu_cache_states();
         Ok(Rendered {
             ebi_sources: plan.ebi_sources,
             buffer,
@@ -433,8 +477,27 @@ impl Compositor {
         Ok((buffer, scope))
     }
 
-    fn begin_frame(&mut self, time: Time) {
-        self.sources.begin_frame(time);
+    pub(crate) fn sync_gpu_cache_states(&mut self) {
+        let (img_v, bg_v) = self.sources.cache_versions();
+        let flat_v = self.layered_sources.flattened_version();
+        let versions = (img_v, bg_v, flat_v);
+        if self.gpu_cache_versions == versions {
+            return;
+        }
+        self.gpu_cache_versions = versions;
+        self.gpu_cache_scratch.clear();
+        self.sources
+            .collect_cached_items(&mut self.gpu_cache_scratch);
+        self.layered_sources
+            .collect_cached_items(&mut self.gpu_cache_scratch);
+        self.gpu_cache_scratch.sort_unstable();
+        self.gpu_cache_scratch.dedup();
+        self.scene.update_gpu_cache_states(&self.gpu_cache_scratch);
+    }
+
+    fn begin_frame(&mut self, time: Time, forward: bool) {
+        self.sources.begin_frame(time, forward);
+        self.layered_sources.set_playhead(time, forward);
         self.morphs.begin_frame();
         #[cfg(not(target_os = "android"))]
         self.manim.begin_frame();

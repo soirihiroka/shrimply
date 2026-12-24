@@ -115,7 +115,10 @@ impl GpuCompositor for Compositor {
     fn take_manim_updates(&mut self) -> Vec<shrimply_manim_state::Update> {
         Compositor::take_manim_updates(self)
     }
-    fn warm_next(&mut self, project: &Project) -> Result<Option<u128>, String> {
+    fn warm_next(
+        &mut self,
+        project: &Project,
+    ) -> Result<shrimply_preview_render_core::worker::WarmProgress, String> {
         for (item_id, fingerprint, animation) in self.scene.ready_ebi_animations() {
             if matches!(
                 crate::ebi::prepare_animation_pipelines(
@@ -126,7 +129,7 @@ impl GpuCompositor for Compositor {
                 ),
                 Ok(true)
             ) {
-                return Ok(Some(item_id));
+                return Ok(shrimply_preview_render_core::worker::WarmProgress::Prepared(item_id));
             }
         }
         crate::layered_image::warm_next(self, project)
@@ -155,8 +158,9 @@ impl GpuCompositor for Compositor {
             return Ok(None);
         };
         if plan.can_clear_preview() {
-            self.begin_frame(plan.time);
+            self.begin_frame(plan.time, plan.accuracy.continuous_playback());
             self.retain_used_sources();
+            self.sync_gpu_cache_states();
             return Ok(Some(PreviewSubmission::Clear(plan.audio_analysis)));
         }
         let _measurement = shrimply_profiling::measure("Vulkan compositor / Submit frame");

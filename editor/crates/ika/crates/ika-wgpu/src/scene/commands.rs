@@ -688,7 +688,9 @@ pub trait DrawCommand: Sized {
                 (effect.is_normal() || effect.is_filter())
                     && commands.iter().any(Self::reads_backdrop)
             }
-            Command::Replay(commands) => commands.iter().any(Self::reads_backdrop),
+            Command::Replay(commands) | Command::Transform { commands, .. } => {
+                commands.iter().any(Self::reads_backdrop)
+            }
             Command::Canvas(list) => list.reads_backdrop(),
             Command::Draw { .. }
             | Command::Discs { .. }
@@ -743,6 +745,11 @@ pub enum Command<'a, C> {
         effect: LayerEffect,
     },
     Replay(&'a [C]),
+    Transform {
+        transform: Affine2,
+        clip: Option<Clip>,
+        commands: &'a [C],
+    },
 }
 
 impl DrawCommand for Geometry {

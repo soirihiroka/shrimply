@@ -251,6 +251,7 @@ struct FrameData {
     area: area::AreaScratch,
     last_clips: Option<(usize, [u32; 2], [u32; 2])>,
     clip_ranges: HashMap<(usize, [u32; 2]), [u32; 2]>,
+    skip_clip_cache: bool,
     passes: Vec<Pass>,
 }
 
@@ -275,6 +276,7 @@ impl FrameData {
         self.edges.clear();
         self.last_clips = None;
         self.clip_ranges.clear();
+        self.skip_clip_cache = false;
         self.passes.clear();
     }
 }
@@ -771,8 +773,18 @@ impl GpuRenderer {
         self.meshes.begin_frame();
         // Child render passes resolve before the parent draws their textures.
         let mut root = Vec::with_capacity(commands.len());
+        let mut extra_clips = Vec::new();
         let uses_backdrop = commands.iter().any(DrawCommand::reads_backdrop);
-        self.collect(commands, region, uses_backdrop, frame, &mut root, encoder)?;
+        self.collect(
+            commands,
+            region,
+            Affine2::IDENTITY,
+            &mut extra_clips,
+            uses_backdrop,
+            frame,
+            &mut root,
+            encoder,
+        )?;
         check_pass_draws(None, false, &root)?;
         frame.passes.push(Pass {
             depth: None,
@@ -1083,755 +1095,881 @@ impl GpuRenderer {
         Ok((readback, submission))
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn collect(
         &mut self,
         commands: &[impl DrawCommand],
         region: Region,
+        world: Affine2,
+        extra_clips: &mut Vec<Clip>,
         uses_backdrop: bool,
         frame: &mut FrameData,
         draws: &mut Vec<Draw>,
         encoder: &mut wgpu::CommandEncoder,
     ) -> Result<(), String> {
-        for command in commands {
-            let mut command = command.draw_command();
-            let mut mixer = None;
-            if let Command::Layer {
-                depth: false,
-                commands: [child],
-                opacity,
-                region: child_region,
-                effect:
-                    LayerEffect::Pixel(ika_compositing::PixelEffect::ChannelMixer { red, green, blue }),
-            } = &command
-                && matches!(self.format, RGBA | wgpu::TextureFormat::Bgra8Unorm)
-                && [red, green, blue]
-                    .into_iter()
-                    .flatten()
-                    .all(|value| value.is_finite())
-            {
-                let child = child.draw_command();
-                if let Command::Draw {
-                    geometry,
-                    projection: None,
-                    image: Some(image),
-                } = &child
-                    && self.image_has_normalized_color(image)
-                    && geometry.depth.is_none()
-                    && (0. ..=1.).contains(&geometry.opacity)
-                    && quad_fits_layer(geometry, *child_region, region)
+        let world_inv = if world == Affine2::IDENTITY {
+            Affine2::IDENTITY
+        } else {
+            let inv = world.inverse();
+            if !inv.is_finite() {
+                return Ok(());
+            }
+            inv
+        };
+        let prev_skip_clip_cache = frame.skip_clip_cache;
+        frame.skip_clip_cache = world != Affine2::IDENTITY || !extra_clips.is_empty();
+        let result = (|| -> Result<(), String> {
+            for command in commands {
+                let mut command = command.draw_command();
+                let mut mixer = None;
+                if world == Affine2::IDENTITY
+                    && extra_clips.is_empty()
+                    && let Command::Layer {
+                        depth: false,
+                        commands: [child],
+                        opacity,
+                        region: child_region,
+                        effect:
+                            LayerEffect::Pixel(ika_compositing::PixelEffect::ChannelMixer {
+                                red,
+                                green,
+                                blue,
+                            }),
+                    } = &command
+                    && matches!(self.format, RGBA | wgpu::TextureFormat::Bgra8Unorm)
+                    && [red, green, blue]
+                        .into_iter()
+                        .flatten()
+                        .all(|value| value.is_finite())
                 {
-                    // A single textured quad can be cropped and graded as it is drawn.
-                    mixer = Some((*red, *green, *blue, *opacity));
-                    command = child;
-                }
-            }
-            #[cfg(ika_webgl)]
-            if self.webgl.is_some() {
-                match &command {
-                    Command::Mesh { .. } => return Err("Programmable meshes require WebGPU".into()),
-                    Command::Layer { effect, .. } if !effect.is_normal() => {
-                        return Err("Layer effects require WebGPU".into());
+                    let child = child.draw_command();
+                    if let Command::Draw {
+                        geometry,
+                        projection: None,
+                        image: Some(image),
+                    } = &child
+                        && self.image_has_normalized_color(image)
+                        && geometry.depth.is_none()
+                        && (0. ..=1.).contains(&geometry.opacity)
+                        && quad_fits_layer(geometry, *child_region, region)
+                    {
+                        // A single textured quad can be cropped and graded as it is drawn.
+                        mixer = Some((*red, *green, *blue, *opacity));
+                        command = child;
                     }
-                    _ => {}
                 }
-            }
-            match command {
-                Command::Replay(commands) => {
-                    self.collect(commands, region, uses_backdrop, frame, draws, encoder)?
+                #[cfg(ika_webgl)]
+                if self.webgl.is_some() {
+                    match &command {
+                        Command::Mesh { .. } => {
+                            return Err("Programmable meshes require WebGPU".into());
+                        }
+                        Command::Layer { effect, .. } if !effect.is_normal() => {
+                            return Err("Layer effects require WebGPU".into());
+                        }
+                        _ => {}
+                    }
                 }
-                Command::Canvas(list) => {
-                    self.collect(list.items(), region, uses_backdrop, frame, draws, encoder)?
-                }
-                Command::Draw {
-                    geometry,
-                    projection,
-                    image,
-                } => {
-                    if let Some(outline) = &geometry.outline {
-                        let indices = frame.area_fill(geometry, outline, region)?;
+                match command {
+                    Command::Replay(commands) => self.collect(
+                        commands,
+                        region,
+                        world,
+                        extra_clips,
+                        uses_backdrop,
+                        frame,
+                        draws,
+                        encoder,
+                    )?,
+                    Command::Transform {
+                        transform,
+                        clip,
+                        commands,
+                    } => {
+                        let next = world * transform;
+                        let pushed = if let Some(clip) = clip {
+                            let next_inv = next.inverse();
+                            if !next_inv.is_finite() {
+                                continue;
+                            }
+                            extra_clips.push(Clip {
+                                inverse: clip.inverse * next_inv,
+                                ..clip
+                            });
+                            true
+                        } else {
+                            false
+                        };
+                        let res = self.collect(
+                            commands,
+                            region,
+                            next,
+                            extra_clips,
+                            uses_backdrop,
+                            frame,
+                            draws,
+                            encoder,
+                        );
+                        if pushed {
+                            extra_clips.pop();
+                        }
+                        res?;
+                    }
+                    Command::Canvas(list) => self.collect(
+                        list.items(),
+                        region,
+                        world,
+                        extra_clips,
+                        uses_backdrop,
+                        frame,
+                        draws,
+                        encoder,
+                    )?,
+                    Command::Draw {
+                        geometry,
+                        projection,
+                        image,
+                    } => {
+                        let geometry = transform_geometry(geometry, world, world_inv, extra_clips);
+                        let geometry = geometry.as_ref();
+                        if let Some(outline) = &geometry.outline {
+                            let indices = frame.area_fill(geometry, outline, region)?;
+                            let coverage = if geometry.depth.is_none() {
+                                Coverage::Opaque
+                            } else if geometry.opacity >= 1.
+                                && geometry.brush.stops.iter().any(|stop| stop[3] >= 1.)
+                            {
+                                Coverage::Mixed
+                            } else {
+                                Coverage::Translucent
+                            };
+                            append_draw(
+                                draws,
+                                indices,
+                                self.white.clone(),
+                                coverage,
+                                GeometryPipeline::Standard,
+                                materials::geometry_screen_rect(geometry, region),
+                                [0; 4],
+                            );
+                            continue;
+                        }
+                        let unprojected = projection.is_none();
+                        let push = |frame: &mut FrameData, mode, uv| -> Result<_, String> {
+                            let indices = frame.push(geometry, projection, region, mode, uv)?;
+                            if let Some((red, green, blue, opacity)) = mixer {
+                                let paint = frame.paints.last_mut().expect("textured quad paint");
+                                paint.image[3] = 1;
+                                for axis in 0..3 {
+                                    paint.projection[axis] =
+                                        [red[axis], green[axis], blue[axis], 0.];
+                                }
+                                // The fourth row's w remains zero for flat geometry.
+                                paint.projection[3][0] = opacity;
+                            }
+                            Ok(indices)
+                        };
+                        let (image, mode, uv) = match image {
+                            #[cfg(target_arch = "wasm32")]
+                            Some(Image::ExternalVideo(video, sampling)) => {
+                                let (layout, pipeline) = self.external_pipeline.get_or_init(|| {
+                                    let module = gpu::wgsl_module(
+                                        &self.device,
+                                        "Ika WebGPU video",
+                                        include_str!(concat!(
+                                            env!("OUT_DIR"),
+                                            "/geometry_external.wgsl"
+                                        )),
+                                    );
+                                    let (image_layout, _, pipeline) = image_pipeline(
+                                        &self.device,
+                                        &self.scene_layout,
+                                        &module,
+                                        self.format,
+                                        wgpu::BindingType::ExternalTexture,
+                                    );
+                                    (image_layout, pipeline)
+                                });
+                                let image = bind_resource(
+                                    &self.device,
+                                    layout,
+                                    self.image_sampler(sampling),
+                                    wgpu::BindingResource::ExternalTexture(video),
+                                );
+                                let indices = push(frame, sampling.mode(), None)?;
+                                draws.push(Draw {
+                                    indices,
+                                    kind: DrawKind::External {
+                                        image,
+                                        pipeline: pipeline.clone(),
+                                    },
+                                    screen_bounds: materials::geometry_screen_rect(
+                                        geometry, region,
+                                    ),
+                                    opaque_bounds: [0; 4],
+                                });
+                                continue;
+                            }
+                            None => (self.white.clone(), 0, None),
+                            Some(Image::Bitmap {
+                                revision,
+                                size,
+                                pixels,
+                                sampling,
+                                premultiplied,
+                            }) => (
+                                self.image(
+                                    revision,
+                                    size,
+                                    pixels,
+                                    false,
+                                    sampling,
+                                    &mut frame.used_images,
+                                )?,
+                                image_flags(sampling, premultiplied),
+                                None,
+                            ),
+                            Some(Image::Texture {
+                                view,
+                                sampling,
+                                premultiplied,
+                            }) => (
+                                self.texture_binding(view, sampling, &mut frame.texture_bindings),
+                                image_flags(sampling, premultiplied),
+                                None,
+                            ),
+                            Some(Image::Input(id)) => {
+                                let view = self
+                                    .input_textures
+                                    .get(&id)
+                                    .map(|(view, _)| view.clone())
+                                    .ok_or("Ika render input was not imported")?;
+                                (
+                                    self.texture_binding(
+                                        &view,
+                                        ImageSampling::Linear,
+                                        &mut frame.texture_bindings,
+                                    ),
+                                    image_flags(ImageSampling::Linear, true),
+                                    None,
+                                )
+                            }
+                            #[cfg(target_arch = "wasm32")]
+                            Some(Image::WebVideo {
+                                frame: pixels,
+                                id,
+                                sampling,
+                            }) => (
+                                self.web_video(pixels, id, sampling, &mut frame.video_images)?,
+                                sampling.mode(),
+                                None,
+                            ),
+                            Some(Image::GlyphMask {
+                                blend,
+                                revision,
+                                size,
+                                pixels,
+                            }) => {
+                                let mask = self.cached_image(
+                                    (revision, wgpu::TextureFormat::R8Unorm, true),
+                                    size,
+                                    pixels,
+                                    &mut frame.used_images,
+                                )?;
+                                (
+                                    self.image_binding(&mask, false, ImageSampling::Linear),
+                                    match blend {
+                                        GlyphBlend::Tinted(Some(rgb))
+                                            if geometry.depth.is_none() =>
+                                        {
+                                            16 | (rgb << 8)
+                                        }
+                                        GlyphBlend::PlusDarker if geometry.depth.is_none() => 14,
+                                        GlyphBlend::Prominent if geometry.depth.is_none() => 15,
+                                        _ => 13,
+                                    },
+                                    None,
+                                )
+                            }
+                            Some(Image::AlphaPattern {
+                                revision,
+                                size,
+                                pixels,
+                                uv,
+                            }) => (
+                                self.image(
+                                    revision,
+                                    size,
+                                    pixels,
+                                    true,
+                                    ImageSampling::Nearest,
+                                    &mut frame.used_images,
+                                )?,
+                                3,
+                                Some(uv),
+                            ),
+                            Some(Image::Shader { identity, shader }) => {
+                                let slot = frame.shader_images.len();
+                                let group = match frame.shader_images.entry(identity) {
+                                    std::collections::hash_map::Entry::Occupied(entry) => {
+                                        entry.get().clone()
+                                    }
+                                    std::collections::hash_map::Entry::Vacant(entry) => entry
+                                        .insert(self.render_shader(encoder, shader, slot)?)
+                                        .clone(),
+                                };
+                                (group, 1, None)
+                            }
+                        };
+                        let indices = push(frame, mode, uv)?;
+                        let flat = mode == 13
+                            || (mode == 0
+                                && geometry.brush.stops.len() == 1
+                                && geometry.normal.is_none());
+                        let coverage = if matches!(mode, 3 | 13) && geometry.depth.is_some() {
+                            Coverage::Mixed
+                        } else {
+                            Coverage::from_primitive(geometry)
+                        };
+                        let opaque_bounds = if mode == 0
+                            && unprojected
+                            && geometry.depth.is_none()
+                            && geometry.opacity >= 1.
+                            && !geometry.brush.stops.is_empty()
+                            && geometry.brush.stops.iter().all(|s| s[3] >= 1.)
+                        {
+                            materials::opaque_interior_rect(geometry, region)
+                        } else {
+                            [0; 4]
+                        };
+                        append_draw(
+                            draws,
+                            indices,
+                            image,
+                            coverage,
+                            if flat {
+                                GeometryPipeline::Flat
+                            } else if mode == 14 {
+                                GeometryPipeline::PlusDarker
+                            } else {
+                                GeometryPipeline::Standard
+                            },
+                            materials::geometry_screen_rect(geometry, region),
+                            opaque_bounds,
+                        );
+                    }
+                    Command::Discs { geometry, discs } => {
+                        let geometry = transform_geometry(geometry, world, world_inv, extra_clips);
+                        let geometry = geometry.as_ref();
+                        let indices = frame.discs(geometry, discs, region)?;
+                        append_draw(
+                            draws,
+                            indices,
+                            self.white.clone(),
+                            Coverage::Opaque,
+                            GeometryPipeline::Standard,
+                            materials::geometry_screen_rect(geometry, region),
+                            [0; 4],
+                        );
+                    }
+                    Command::Mesh { geometry, mesh } => {
+                        let geometry = transform_geometry(geometry, world, world_inv, extra_clips);
+                        let geometry = geometry.as_ref();
+                        let draw = frame.push_paint(geometry, Some(&mesh.projection), region, 0);
+                        let paint = &mut frame.paints[draw as usize];
+                        [paint.radial[0], paint.radial[1], paint.depth] = mesh.camera;
+                        if let Some(surface) = mesh.surface {
+                            if surface.colors.len() != mesh.projection.positions.len()
+                                || (!mesh.textures.is_empty()
+                                    && surface.uvs.len() != surface.colors.len())
+                            {
+                                return Err(
+                                    "Mesh surface attributes do not match its vertices".into()
+                                );
+                            }
+                            // Imported surfaces use the gradient and normal slots for atlas metadata.
+                            paint.image = [
+                                1,
+                                if mesh.textures.is_empty() {
+                                    0
+                                } else if surface.nearest {
+                                    2
+                                } else {
+                                    1
+                                },
+                                surface.wrap[0],
+                                surface.wrap[1],
+                            ];
+                            paint.normal = surface.atlas;
+                            paint.axis_opacity[0] = surface.alpha_cutoff.unwrap_or(-1.);
+                        }
+                        let vertices = mesh
+                            .projection
+                            .positions
+                            .iter()
+                            .zip(mesh.projection.normals)
+                            .enumerate()
+                            .map(|(i, (&position, &normal))| {
+                                // Two exact u16 values reuse the otherwise unused local coordinates.
+                                let color = mesh.surface.map_or(0, |s| s.colors[i]);
+                                Vertex {
+                                    position,
+                                    local: [(color & 0xffff) as f32, (color >> 16) as f32],
+                                    uv: mesh
+                                        .surface
+                                        .and_then(|s| s.uvs.get(i))
+                                        .copied()
+                                        .unwrap_or_default(),
+                                    draw,
+                                    normal: pack_normal(normal),
+                                }
+                            });
+                        let indices = frame.mesh(vertices, mesh.indices)?;
+                        if mesh.textures.len() > mesh::TEXTURE_BINDINGS.len() {
+                            return Err("too many mesh fragment textures".into());
+                        }
+                        let mut textures: [Option<Arc<CachedImage>>; mesh::TEXTURE_BINDINGS.len()] =
+                            Default::default();
+                        for (slot, texture) in textures.iter_mut().zip(mesh.textures) {
+                            let (pixels, format) = match texture.pixels {
+                                MeshPixels::Srgb8(pixels) => {
+                                    (pixels, wgpu::TextureFormat::Rgba8UnormSrgb)
+                                }
+                                MeshPixels::Linear16(pixels) => {
+                                    (pixels, wgpu::TextureFormat::Rgba16Float)
+                                }
+                            };
+                            *slot = Some(self.cached_image(
+                                (texture.revision, format, false),
+                                texture.size,
+                                pixels,
+                                &mut frame.used_images,
+                            )?);
+                        }
+                        let mut program = self.meshes.prepare(
+                            (&self.device, &self.queue),
+                            &self.scene_layout,
+                            self.format,
+                            [mesh.vertex, mesh.fragment],
+                            &textures,
+                            mesh.opaque && geometry.opacity >= 1. && !has_rounded_clip(geometry),
+                        )?;
+                        if let Some(generator) = mesh.generator {
+                            program.generated = Some(self.meshes.generate(
+                                &self.device,
+                                encoder,
+                                generator,
+                                draw,
+                            )?);
+                        }
+                        draws.push(Draw {
+                            indices,
+                            kind: DrawKind::Mesh(program),
+                            screen_bounds: materials::geometry_screen_rect(geometry, region),
+                            opaque_bounds: [0; 4],
+                        });
+                    }
+                    Command::Stroke { geometry, stroke } => {
+                        if stroke.points.len() < 2 {
+                            continue;
+                        }
+                        let geometry = transform_geometry(geometry, world, world_inv, extra_clips);
+                        let geometry = geometry.as_ref();
+                        if !geometry.supports_retained_stroke() {
+                            return Err(
+                            "a retained stroke requires a single opaque color and square clips in a depth layer".into()
+                        );
+                        }
+                        let points = u32::try_from(stroke.points.len())
+                            .map_err(|_| "too many points in a retained stroke")?;
+                        self.prepare_strokes();
+                        let path = self.stroke_buffer(stroke.points)?;
+                        let paint = frame.stroke(geometry, stroke, region)?;
+                        let start = paint * Stroke::VERTICES_PER_POINT;
+                        draws.push(Draw {
+                            indices: start..start + Stroke::VERTICES_PER_POINT,
+                            kind: DrawKind::Stroke { path, points },
+                            screen_bounds: materials::geometry_screen_rect(geometry, region),
+                            opaque_bounds: [0; 4],
+                        });
+                    }
+                    Command::Tile {
+                        geometry,
+                        commands,
+                        size,
+                        identity,
+                        replaces,
+                        uv,
+                        sampling,
+                    } => {
+                        let geometry = transform_geometry(geometry, world, world_inv, extra_clips);
+                        let geometry = geometry.as_ref();
+                        let key = (identity, sampling);
+                        let retained = sampling.is_retained();
+                        let image = if let Some(image) = frame.tiles.get(&key) {
+                            image.clone()
+                        } else if let Some(image) = if retained {
+                            self.retained_layers
+                                .get(&key)
+                                .map(|layer| layer.image.clone())
+                        } else {
+                            self.sampled_tiles.get(&key)
+                        } {
+                            frame.tiles.insert(key, image.clone());
+                            image
+                        } else {
+                            let area = (size[0] as usize).saturating_mul(size[1] as usize);
+                            if retained {
+                                frame.retained_pixels = frame.retained_pixels.saturating_add(area);
+                                // Allow one full-screen layer and one overlapping sheet,
+                                // including on high-DPI windows.
+                                if frame.retained_pixels > 2 * TileSampling::FRAME_PIXEL_LIMIT {
+                                    return Err(
+                                        "Ika retained surfaces exceed the frame budget".into()
+                                    );
+                                }
+                            } else {
+                                frame.tile_pixels = frame.tile_pixels.saturating_add(area);
+                            }
+                            if frame.tile_pixels > TileSampling::FRAME_PIXEL_LIMIT {
+                                return Err(
+                                    "Ika vector tiles exceed the 16-megapixel frame budget".into(),
+                                );
+                            }
+                            let tile = Region {
+                                origin: [0; 2],
+                                size,
+                            };
+                            let retain = retained
+                                || matches!(
+                                    sampling,
+                                    TileSampling::CachedMask | TileSampling::CachedMask4x
+                                ) && area <= TileSampling::CACHE_PIXEL_LIMIT;
+                            // A prior submission is ordered before this one by the queue.
+                            // Within one submission all child passes precede their parent:
+                            // never repaint a texture already referenced by a sibling.
+                            // Removing the old key before descending also lets a nested
+                            // replay of that revision resolve to its own texture.
+                            let reuse = replaces
+                                .filter(|_| retained)
+                                .map(|id| (id, sampling))
+                                .filter(|old| !frame.tiles.contains_key(old))
+                                .and_then(|old| self.retained_layers.remove(&old))
+                                .filter(|layer| {
+                                    let texture = layer.view.texture();
+                                    [texture.width(), texture.height()] == size
+                                });
+                            let (_, view, _) = self.collect_layer(
+                                commands,
+                                tile,
+                                Affine2::IDENTITY,
+                                &[],
+                                LayerOptions {
+                                    retain,
+                                    reuse: reuse.as_ref().map(|layer| layer.view.clone()),
+                                    ..Default::default()
+                                },
+                                frame,
+                                encoder,
+                            )?;
+                            let binding = || {
+                                let sampler = match sampling {
+                                    TileSampling::Retained | TileSampling::RetainedMask => {
+                                        &self.sampler
+                                    }
+                                    TileSampling::Repeat => &self.repeat_sampler,
+                                    _ => &self.linear_sampler,
+                                };
+                                Arc::new(self.bind_image(sampler, &view))
+                            };
+                            let bytes =
+                                area * self.format.block_copy_size(None).unwrap_or(4) as usize;
+                            let image = if retained {
+                                tracing::trace!(
+                                    width = size[0],
+                                    height = size[1],
+                                    recycled = reuse.is_some(),
+                                    "Ika retained repaint"
+                                );
+                                let layer = reuse.unwrap_or_else(|| {
+                                    Arc::new(RetainedLayer {
+                                        image: binding(),
+                                        view: view.clone(),
+                                    })
+                                });
+                                let image = layer.image.clone();
+                                self.retained_layers.insert(key, layer, bytes);
+                                image
+                            } else {
+                                let image = binding();
+                                if retain {
+                                    self.sampled_tiles.insert(key, image.clone(), bytes);
+                                }
+                                image
+                            };
+                            frame.tiles.insert(key, image.clone());
+                            image
+                        };
+                        let mode = match sampling {
+                            TileSampling::Retained => image_flags(ImageSampling::Nearest, true),
+                            TileSampling::RetainedLinear => {
+                                image_flags(ImageSampling::Linear, true)
+                            }
+                            TileSampling::CachedMask4x => 7,
+                            TileSampling::RetainedMask | TileSampling::CachedMask => 8,
+                            TileSampling::Repeat => 2,
+                        };
+                        let indices = frame.push(geometry, None, region, mode, uv)?;
                         let coverage = if geometry.depth.is_none() {
                             Coverage::Opaque
-                        } else if geometry.opacity >= 1.
-                            && geometry.brush.stops.iter().any(|stop| stop[3] >= 1.)
-                        {
-                            Coverage::Mixed
                         } else {
                             Coverage::Translucent
                         };
                         append_draw(
                             draws,
                             indices,
-                            self.white.clone(),
+                            image,
                             coverage,
-                            GeometryPipeline::Standard,
+                            if matches!(
+                                sampling,
+                                TileSampling::Retained
+                                    | TileSampling::RetainedLinear
+                                    | TileSampling::CachedMask
+                            ) {
+                                GeometryPipeline::Flat
+                            } else {
+                                GeometryPipeline::Standard
+                            },
                             materials::geometry_screen_rect(geometry, region),
                             [0; 4],
                         );
-                        continue;
                     }
-                    let unprojected = projection.is_none();
-                    let push = |frame: &mut FrameData, mode, uv| -> Result<_, String> {
-                        let indices = frame.push(geometry, projection, region, mode, uv)?;
-                        if let Some((red, green, blue, opacity)) = mixer {
-                            let paint = frame.paints.last_mut().expect("textured quad paint");
-                            paint.image[3] = 1;
-                            for axis in 0..3 {
-                                paint.projection[axis] = [red[axis], green[axis], blue[axis], 0.];
+                    Command::Material {
+                        geometry,
+                        material,
+                        values,
+                    } => {
+                        let geometry = transform_geometry(geometry, world, world_inv, extra_clips);
+                        let geometry = geometry.as_ref();
+                        let indices = if let Some(outline) = &geometry.outline {
+                            frame.area_fill(geometry, outline, region)?
+                        } else {
+                            frame.push(geometry, None, region, 1, None)?
+                        };
+                        let prepared = self.materials.prepare(
+                            &self.device,
+                            self.format,
+                            material,
+                            values,
+                            geometry,
+                            region,
+                        )?;
+                        if !indices.is_empty() {
+                            let screen_bounds = prepared.bounds.unwrap_or_else(|| {
+                                materials::geometry_screen_rect(geometry, region)
+                            });
+                            if screen_bounds[2] > 0 && screen_bounds[3] > 0 {
+                                draws.push(Draw {
+                                    indices,
+                                    kind: DrawKind::Material(Box::new(prepared)),
+                                    screen_bounds,
+                                    opaque_bounds: [0; 4],
+                                });
                             }
-                            // The fourth row's w remains zero for flat geometry.
-                            paint.projection[3][0] = opacity;
                         }
-                        Ok(indices)
-                    };
-                    let (image, mode, uv) = match image {
-                        #[cfg(target_arch = "wasm32")]
-                        Some(Image::ExternalVideo(video, sampling)) => {
-                            let (layout, pipeline) = self.external_pipeline.get_or_init(|| {
-                                let module = gpu::wgsl_module(
-                                    &self.device,
-                                    "Ika WebGPU video",
-                                    include_str!(concat!(
-                                        env!("OUT_DIR"),
-                                        "/geometry_external.wgsl"
-                                    )),
-                                );
-                                let (image_layout, _, pipeline) = image_pipeline(
-                                    &self.device,
-                                    &self.scene_layout,
-                                    &module,
-                                    self.format,
-                                    wgpu::BindingType::ExternalTexture,
-                                );
-                                (image_layout, pipeline)
-                            });
-                            let image = bind_resource(
-                                &self.device,
-                                layout,
-                                self.image_sampler(sampling),
-                                wgpu::BindingResource::ExternalTexture(video),
-                            );
-                            let indices = push(frame, sampling.mode(), None)?;
-                            draws.push(Draw {
-                                indices,
-                                kind: DrawKind::External {
-                                    image,
-                                    pipeline: pipeline.clone(),
-                                },
-                                screen_bounds: materials::geometry_screen_rect(geometry, region),
-                                opaque_bounds: [0; 4],
-                            });
-                            continue;
-                        }
-                        None => (self.white.clone(), 0, None),
-                        Some(Image::Bitmap {
-                            revision,
-                            size,
-                            pixels,
-                            sampling,
-                            premultiplied,
-                        }) => (
-                            self.image(
-                                revision,
-                                size,
-                                pixels,
-                                false,
-                                sampling,
-                                &mut frame.used_images,
-                            )?,
-                            image_flags(sampling, premultiplied),
-                            None,
-                        ),
-                        Some(Image::Texture {
-                            view,
-                            sampling,
-                            premultiplied,
-                        }) => (
-                            self.texture_binding(view, sampling, &mut frame.texture_bindings),
-                            image_flags(sampling, premultiplied),
-                            None,
-                        ),
-                        Some(Image::Input(id)) => {
-                            let view = self
-                                .input_textures
-                                .get(&id)
-                                .map(|(view, _)| view.clone())
-                                .ok_or("Ika render input was not imported")?;
-                            (
-                                self.texture_binding(
-                                    &view,
-                                    ImageSampling::Linear,
-                                    &mut frame.texture_bindings,
-                                ),
-                                image_flags(ImageSampling::Linear, true),
-                                None,
-                            )
-                        }
-                        #[cfg(target_arch = "wasm32")]
-                        Some(Image::WebVideo {
-                            frame: pixels,
-                            id,
-                            sampling,
-                        }) => (
-                            self.web_video(pixels, id, sampling, &mut frame.video_images)?,
-                            sampling.mode(),
-                            None,
-                        ),
-                        Some(Image::GlyphMask {
-                            blend,
-                            revision,
-                            size,
-                            pixels,
-                        }) => {
-                            let mask = self.cached_image(
-                                (revision, wgpu::TextureFormat::R8Unorm, true),
-                                size,
-                                pixels,
-                                &mut frame.used_images,
-                            )?;
-                            (
-                                self.image_binding(&mask, false, ImageSampling::Linear),
-                                match blend {
-                                    GlyphBlend::Tinted(Some(rgb)) if geometry.depth.is_none() => {
-                                        16 | (rgb << 8)
-                                    }
-                                    GlyphBlend::PlusDarker if geometry.depth.is_none() => 14,
-                                    GlyphBlend::Prominent if geometry.depth.is_none() => 15,
-                                    _ => 13,
-                                },
-                                None,
-                            )
-                        }
-                        Some(Image::AlphaPattern {
-                            revision,
-                            size,
-                            pixels,
-                            uv,
-                        }) => (
-                            self.image(
-                                revision,
-                                size,
-                                pixels,
-                                true,
-                                ImageSampling::Nearest,
-                                &mut frame.used_images,
-                            )?,
-                            3,
-                            Some(uv),
-                        ),
-                        Some(Image::Shader { identity, shader }) => {
-                            let slot = frame.shader_images.len();
-                            let group = match frame.shader_images.entry(identity) {
-                                std::collections::hash_map::Entry::Occupied(entry) => {
-                                    entry.get().clone()
-                                }
-                                std::collections::hash_map::Entry::Vacant(entry) => entry
-                                    .insert(self.render_shader(encoder, shader, slot)?)
-                                    .clone(),
+                    }
+                    Command::Layer {
+                        depth,
+                        commands,
+                        opacity,
+                        region: child_region,
+                        effect,
+                    } => {
+                        let child_region = if world == Affine2::IDENTITY {
+                            child_region
+                        } else {
+                            let Some(transformed) = transform_region(child_region, world, region)
+                            else {
+                                continue;
                             };
-                            (group, 1, None)
-                        }
-                    };
-                    let indices = push(frame, mode, uv)?;
-                    let flat = mode == 13
-                        || (mode == 0
-                            && geometry.brush.stops.len() == 1
-                            && geometry.normal.is_none());
-                    let coverage = if matches!(mode, 3 | 13) && geometry.depth.is_some() {
-                        Coverage::Mixed
-                    } else {
-                        Coverage::from_primitive(geometry)
-                    };
-                    let opaque_bounds = if mode == 0
-                        && unprojected
-                        && geometry.depth.is_none()
-                        && geometry.opacity >= 1.
-                        && !geometry.brush.stops.is_empty()
-                        && geometry.brush.stops.iter().all(|s| s[3] >= 1.)
-                    {
-                        materials::opaque_interior_rect(geometry, region)
-                    } else {
-                        [0; 4]
-                    };
-                    append_draw(
-                        draws,
-                        indices,
-                        image,
-                        coverage,
-                        if flat {
-                            GeometryPipeline::Flat
-                        } else if mode == 14 {
-                            GeometryPipeline::PlusDarker
+                            transformed
+                        };
+                        let inherited = (effect.is_normal() || effect.is_filter())
+                            && uses_backdrop
+                            && commands.iter().any(DrawCommand::reads_backdrop);
+                        // Preserve the entire parent sampling domain, including
+                        // the pixels outside the group's output rectangle.
+                        let child_target = if inherited {
+                            crate::check_dimensions(&self.device, child_region.size)?;
+                            region
+                        } else if effect.is_normal() {
+                            crate::check_dimensions(&self.device, child_region.size)?;
+                            // Animated crops change constantly. Bucket scratch attachments
+                            // and sample only the exact crop UVs (scissored when depth is active).
+                            Region {
+                                size: std::array::from_fn(|axis| {
+                                    let side = child_region.size[axis];
+                                    let limit = region.size[axis].max(side);
+                                    side.next_power_of_two().min(limit)
+                                }),
+                                ..child_region
+                            }
                         } else {
-                            GeometryPipeline::Standard
-                        },
-                        materials::geometry_screen_rect(geometry, region),
-                        opaque_bounds,
-                    );
-                }
-                Command::Discs { geometry, discs } => {
-                    let indices = frame.discs(geometry, discs, region)?;
-                    append_draw(
-                        draws,
-                        indices,
-                        self.white.clone(),
-                        Coverage::Opaque,
-                        GeometryPipeline::Standard,
-                        materials::geometry_screen_rect(geometry, region),
-                        [0; 4],
-                    );
-                }
-                Command::Mesh { geometry, mesh } => {
-                    let draw = frame.push_paint(geometry, Some(&mesh.projection), region, 0);
-                    let paint = &mut frame.paints[draw as usize];
-                    [paint.radial[0], paint.radial[1], paint.depth] = mesh.camera;
-                    if let Some(surface) = mesh.surface {
-                        if surface.colors.len() != mesh.projection.positions.len()
-                            || (!mesh.textures.is_empty()
-                                && surface.uvs.len() != surface.colors.len())
-                        {
-                            return Err("Mesh surface attributes do not match its vertices".into());
-                        }
-                        // Imported surfaces use the gradient and normal slots for atlas metadata.
-                        paint.image = [
-                            1,
-                            if mesh.textures.is_empty() {
-                                0
-                            } else if surface.nearest {
-                                2
+                            child_region
+                        };
+                        let mut references = Vec::new();
+                        let mut commands = commands;
+                        let source_region = if let LayerEffect::Compute(filter) = &effect {
+                            filter.validate(&self.device, child_target.size)?;
+                            crate::check_dimensions(&self.device, filter.input_size)?;
+                            // save_sampled_layer reserves one leading child per reference.
+                            // Resolve each in isolation, excluding it from the main draw.
+                            let (samples, content) = commands
+                                .split_at_checked(filter.reference_count())
+                                .ok_or("Missing compute reference layers")?;
+                            for sample in samples {
+                                let Command::Layer {
+                                    commands: input,
+                                    effect: LayerEffect::Normal,
+                                    ..
+                                } = sample.draw_command()
+                                else {
+                                    return Err("Invalid compute reference layer".into());
+                                };
+                                let (_, view, _) = self.collect_layer(
+                                    input,
+                                    child_target,
+                                    Affine2::IDENTITY,
+                                    &[],
+                                    LayerOptions::default(),
+                                    frame,
+                                    encoder,
+                                )?;
+                                references.push(view);
+                            }
+                            commands = content;
+                            Region::full(filter.input_size)
+                        } else {
+                            child_target
+                        };
+                        let (layer_world, layer_clips): (Affine2, &[Clip]) =
+                            if matches!(effect, LayerEffect::Compute(_)) {
+                                (Affine2::IDENTITY, &[])
                             } else {
-                                1
-                            },
-                            surface.wrap[0],
-                            surface.wrap[1],
-                        ];
-                        paint.normal = surface.atlas;
-                        paint.axis_opacity[0] = surface.alpha_cutoff.unwrap_or(-1.);
-                    }
-                    let vertices = mesh
-                        .projection
-                        .positions
-                        .iter()
-                        .zip(mesh.projection.normals)
-                        .enumerate()
-                        .map(|(i, (&position, &normal))| {
-                            // Two exact u16 values reuse the otherwise unused local coordinates.
-                            let color = mesh.surface.map_or(0, |s| s.colors[i]);
-                            Vertex {
-                                position,
-                                local: [(color & 0xffff) as f32, (color >> 16) as f32],
-                                uv: mesh
-                                    .surface
-                                    .and_then(|s| s.uvs.get(i))
-                                    .copied()
-                                    .unwrap_or_default(),
-                                draw,
-                                normal: pack_normal(normal),
-                            }
-                        });
-                    let indices = frame.mesh(vertices, mesh.indices)?;
-                    if mesh.textures.len() > mesh::TEXTURE_BINDINGS.len() {
-                        return Err("too many mesh fragment textures".into());
-                    }
-                    let mut textures: [Option<Arc<CachedImage>>; mesh::TEXTURE_BINDINGS.len()] =
-                        Default::default();
-                    for (slot, texture) in textures.iter_mut().zip(mesh.textures) {
-                        let (pixels, format) = match texture.pixels {
-                            MeshPixels::Srgb8(pixels) => {
-                                (pixels, wgpu::TextureFormat::Rgba8UnormSrgb)
-                            }
-                            MeshPixels::Linear16(pixels) => {
-                                (pixels, wgpu::TextureFormat::Rgba16Float)
-                            }
-                        };
-                        *slot = Some(self.cached_image(
-                            (texture.revision, format, false),
-                            texture.size,
-                            pixels,
-                            &mut frame.used_images,
-                        )?);
-                    }
-                    let mut program = self.meshes.prepare(
-                        (&self.device, &self.queue),
-                        &self.scene_layout,
-                        self.format,
-                        [mesh.vertex, mesh.fragment],
-                        &textures,
-                        mesh.opaque && geometry.opacity >= 1. && !has_rounded_clip(geometry),
-                    )?;
-                    if let Some(generator) = mesh.generator {
-                        program.generated =
-                            Some(
-                                self.meshes
-                                    .generate(&self.device, encoder, generator, draw)?,
-                            );
-                    }
-                    draws.push(Draw {
-                        indices,
-                        kind: DrawKind::Mesh(program),
-                        screen_bounds: materials::geometry_screen_rect(geometry, region),
-                        opaque_bounds: [0; 4],
-                    });
-                }
-                Command::Stroke { geometry, stroke } => {
-                    if stroke.points.len() < 2 {
-                        continue;
-                    }
-                    if !geometry.supports_retained_stroke() {
-                        return Err(
-                            "a retained stroke requires a single opaque color and square clips in a depth layer".into()
-                        );
-                    }
-                    let points = u32::try_from(stroke.points.len())
-                        .map_err(|_| "too many points in a retained stroke")?;
-                    self.prepare_strokes();
-                    let path = self.stroke_buffer(stroke.points)?;
-                    let paint = frame.stroke(geometry, stroke, region)?;
-                    let start = paint * Stroke::VERTICES_PER_POINT;
-                    draws.push(Draw {
-                        indices: start..start + Stroke::VERTICES_PER_POINT,
-                        kind: DrawKind::Stroke { path, points },
-                        screen_bounds: materials::geometry_screen_rect(geometry, region),
-                        opaque_bounds: [0; 4],
-                    });
-                }
-                Command::Tile {
-                    geometry,
-                    commands,
-                    size,
-                    identity,
-                    replaces,
-                    uv,
-                    sampling,
-                } => {
-                    let key = (identity, sampling);
-                    let retained = sampling.is_retained();
-                    let image = if let Some(image) = frame.tiles.get(&key) {
-                        image.clone()
-                    } else if let Some(image) = if retained {
-                        self.retained_layers
-                            .get(&key)
-                            .map(|layer| layer.image.clone())
-                    } else {
-                        self.sampled_tiles.get(&key)
-                    } {
-                        frame.tiles.insert(key, image.clone());
-                        image
-                    } else {
-                        let area = (size[0] as usize).saturating_mul(size[1] as usize);
-                        if retained {
-                            frame.retained_pixels = frame.retained_pixels.saturating_add(area);
-                            // Allow one full-screen layer and one overlapping sheet,
-                            // including on high-DPI windows.
-                            if frame.retained_pixels > 2 * TileSampling::FRAME_PIXEL_LIMIT {
-                                return Err("Ika retained surfaces exceed the frame budget".into());
-                            }
-                        } else {
-                            frame.tile_pixels = frame.tile_pixels.saturating_add(area);
-                        }
-                        if frame.tile_pixels > TileSampling::FRAME_PIXEL_LIMIT {
-                            return Err(
-                                "Ika vector tiles exceed the 16-megapixel frame budget".into()
-                            );
-                        }
-                        let tile = Region {
-                            origin: [0; 2],
-                            size,
-                        };
-                        let retain = retained
-                            || matches!(
-                                sampling,
-                                TileSampling::CachedMask | TileSampling::CachedMask4x
-                            ) && area <= TileSampling::CACHE_PIXEL_LIMIT;
-                        // A prior submission is ordered before this one by the queue.
-                        // Within one submission all child passes precede their parent:
-                        // never repaint a texture already referenced by a sibling.
-                        // Removing the old key before descending also lets a nested
-                        // replay of that revision resolve to its own texture.
-                        let reuse = replaces
-                            .filter(|_| retained)
-                            .map(|id| (id, sampling))
-                            .filter(|old| !frame.tiles.contains_key(old))
-                            .and_then(|old| self.retained_layers.remove(&old))
-                            .filter(|layer| {
-                                let texture = layer.view.texture();
-                                [texture.width(), texture.height()] == size
-                            });
-                        let (_, view, _) = self.collect_layer(
+                                (world, extra_clips.as_slice())
+                            };
+                        let (pass, mut view, mut scratch) = self.collect_layer(
                             commands,
-                            tile,
+                            source_region,
+                            layer_world,
+                            layer_clips,
                             LayerOptions {
-                                retain,
-                                reuse: reuse.as_ref().map(|layer| layer.view.clone()),
+                                inherited,
+                                depth: depth.then_some(child_region.size),
                                 ..Default::default()
                             },
                             frame,
                             encoder,
                         )?;
-                        let binding = || {
-                            let sampler = match sampling {
-                                TileSampling::Retained | TileSampling::RetainedMask => {
-                                    &self.sampler
-                                }
-                                TileSampling::Repeat => &self.repeat_sampler,
-                                _ => &self.linear_sampler,
-                            };
-                            Arc::new(self.bind_image(sampler, &view))
-                        };
-                        let bytes = area * self.format.block_copy_size(None).unwrap_or(4) as usize;
-                        let image = if retained {
-                            tracing::trace!(
-                                width = size[0],
-                                height = size[1],
-                                recycled = reuse.is_some(),
-                                "Ika retained repaint"
-                            );
-                            let layer = reuse.unwrap_or_else(|| {
-                                Arc::new(RetainedLayer {
-                                    image: binding(),
-                                    view: view.clone(),
-                                })
-                            });
-                            let image = layer.image.clone();
-                            self.retained_layers.insert(key, layer, bytes);
-                            image
-                        } else {
-                            let image = binding();
-                            if retain {
-                                self.sampled_tiles.insert(key, image.clone(), bytes);
+                        if effect.is_filter() {
+                            if let LayerEffect::Pixel(pixel) = &effect {
+                                pixel.validate()?;
                             }
-                            image
-                        };
-                        frame.tiles.insert(key, image.clone());
-                        image
-                    };
-                    let mode = match sampling {
-                        TileSampling::Retained => image_flags(ImageSampling::Nearest, true),
-                        TileSampling::RetainedLinear => image_flags(ImageSampling::Linear, true),
-                        TileSampling::CachedMask4x => 7,
-                        TileSampling::RetainedMask | TileSampling::CachedMask => 8,
-                        TileSampling::Repeat => 2,
-                    };
-                    let indices = frame.push(geometry, None, region, mode, uv)?;
-                    let coverage = if geometry.depth.is_none() {
-                        Coverage::Opaque
-                    } else {
-                        Coverage::Translucent
-                    };
-                    append_draw(
-                        draws,
-                        indices,
-                        image,
-                        coverage,
-                        if matches!(
-                            sampling,
-                            TileSampling::Retained
-                                | TileSampling::RetainedLinear
-                                | TileSampling::CachedMask
-                        ) {
-                            GeometryPipeline::Flat
-                        } else {
-                            GeometryPipeline::Standard
-                        },
-                        materials::geometry_screen_rect(geometry, region),
-                        [0; 4],
-                    );
-                }
-                Command::Material {
-                    geometry,
-                    material,
-                    values,
-                } => {
-                    let indices = if let Some(outline) = &geometry.outline {
-                        frame.area_fill(geometry, outline, region)?
-                    } else {
-                        frame.push(geometry, None, region, 1, None)?
-                    };
-                    let prepared = self.materials.prepare(
-                        &self.device,
-                        self.format,
-                        material,
-                        values,
-                        geometry,
-                        region,
-                    )?;
-                    if !indices.is_empty() {
-                        let screen_bounds = prepared
-                            .bounds
-                            .unwrap_or_else(|| materials::geometry_screen_rect(geometry, region));
-                        if screen_bounds[2] > 0 && screen_bounds[3] > 0 {
+                            let filter_slot = frame
+                                .layer_slots
+                                .entry((scratch::Kind::FilteredLayer, child_target.size))
+                                .and_modify(|s| *s += 1)
+                                .or_insert(0);
+                            let filtered = self.scratch_target(
+                                scratch::Kind::FilteredLayer,
+                                child_target.size,
+                                *filter_slot,
+                            );
+                            view = filtered.view.clone();
+                            scratch = Some(filtered);
+                            frame.passes[pass].filter = Some((effect, view.clone(), references));
+                        } else if !effect.is_normal() {
+                            let prepared = self.materials.prepare_layer(
+                                &self.device,
+                                self.format,
+                                region,
+                                child_region,
+                                &effect,
+                                opacity,
+                                (child_target.origin, view),
+                            )?;
+                            let screen_bounds =
+                                materials::region_rect_in_pass(region, child_region, 2);
                             draws.push(Draw {
-                                indices,
+                                indices: frame.composite(1., region, child_region, child_target)?,
                                 kind: DrawKind::Material(Box::new(prepared)),
                                 screen_bounds,
                                 opaque_bounds: [0; 4],
                             });
+                            continue;
                         }
-                    }
-                }
-                Command::Layer {
-                    depth,
-                    commands,
-                    opacity,
-                    region: child_region,
-                    effect,
-                } => {
-                    let inherited = (effect.is_normal() || effect.is_filter())
-                        && uses_backdrop
-                        && commands.iter().any(DrawCommand::reads_backdrop);
-                    // Preserve the entire parent sampling domain, including
-                    // the pixels outside the group's output rectangle.
-                    let child_target = if inherited {
-                        crate::check_dimensions(&self.device, child_region.size)?;
-                        region
-                    } else if effect.is_normal() {
-                        crate::check_dimensions(&self.device, child_region.size)?;
-                        // Animated crops change constantly. Bucket scratch attachments
-                        // and sample only the exact crop UVs (scissored when depth is active).
-                        Region {
-                            size: std::array::from_fn(|axis| {
-                                let side = child_region.size[axis];
-                                let limit = region.size[axis].max(side);
-                                side.next_power_of_two().min(limit)
-                            }),
-                            ..child_region
-                        }
-                    } else {
-                        child_region
-                    };
-                    let mut references = Vec::new();
-                    let mut commands = commands;
-                    let source_region = if let LayerEffect::Compute(filter) = &effect {
-                        filter.validate(&self.device, child_target.size)?;
-                        crate::check_dimensions(&self.device, filter.input_size)?;
-                        // save_sampled_layer reserves one leading child per reference.
-                        // Resolve each in isolation, excluding it from the main draw.
-                        let (samples, content) = commands
-                            .split_at_checked(filter.reference_count())
-                            .ok_or("Missing compute reference layers")?;
-                        for sample in samples {
-                            let Command::Layer {
-                                commands: input,
-                                effect: LayerEffect::Normal,
-                                ..
-                            } = sample.draw_command()
-                            else {
-                                return Err("Invalid compute reference layer".into());
+                        let image = match &scratch {
+                            Some(target) => {
+                                target.image_bind(|| self.bind_image(&self.sampler, &view))
+                            }
+                            None => Arc::new(self.bind_image(&self.sampler, &view)),
+                        };
+                        if inherited {
+                            let bounds = materials::region_rect_in_pass(region, child_region, 2);
+                            // Keep the parent's coordinate system, but seed only pixels
+                            // the group composites or any nested material can sample.
+                            let child = &frame.passes[pass];
+                            let copy_bounds = if child.filter.is_some() {
+                                [0, 0, region.size[0], region.size[1]]
+                            } else {
+                                child.draws.iter().fold(bounds, |area, draw| {
+                                    materials::rect_union(area, draw.backdrop_copy_bounds())
+                                })
                             };
-                            let (_, view, _) = self.collect_layer(
-                                input,
-                                child_target,
-                                LayerOptions::default(),
-                                frame,
-                                encoder,
-                            )?;
-                            references.push(view);
-                        }
-                        commands = content;
-                        Region::full(filter.input_size)
-                    } else {
-                        child_target
-                    };
-                    let (pass, mut view, mut scratch) = self.collect_layer(
-                        commands,
-                        source_region,
-                        LayerOptions {
-                            inherited,
-                            depth: depth.then_some(child_region.size),
-                            ..Default::default()
-                        },
-                        frame,
-                        encoder,
-                    )?;
-                    if effect.is_filter() {
-                        if let LayerEffect::Pixel(pixel) = &effect {
-                            pixel.validate()?;
-                        }
-                        let filter_slot = frame
-                            .layer_slots
-                            .entry((scratch::Kind::FilteredLayer, child_target.size))
-                            .and_modify(|s| *s += 1)
-                            .or_insert(0);
-                        let filtered = self.scratch_target(
-                            scratch::Kind::FilteredLayer,
-                            child_target.size,
-                            *filter_slot,
-                        );
-                        view = filtered.view.clone();
-                        scratch = Some(filtered);
-                        frame.passes[pass].filter = Some((effect, view.clone(), references));
-                    } else if !effect.is_normal() {
-                        let prepared = self.materials.prepare_layer(
-                            &self.device,
-                            self.format,
-                            region,
-                            child_region,
-                            &effect,
-                            opacity,
-                            (child_target.origin, view),
-                        )?;
-                        let screen_bounds = materials::region_rect_in_pass(region, child_region, 2);
-                        draws.push(Draw {
-                            indices: frame.composite(1., region, child_region, child_target)?,
-                            kind: DrawKind::Material(Box::new(prepared)),
-                            screen_bounds,
-                            opaque_bounds: [0; 4],
-                        });
-                        continue;
-                    }
-                    let image = match &scratch {
-                        Some(target) => target.image_bind(|| self.bind_image(&self.sampler, &view)),
-                        None => Arc::new(self.bind_image(&self.sampler, &view)),
-                    };
-                    if inherited {
-                        let bounds = materials::region_rect_in_pass(region, child_region, 2);
-                        // Keep the parent's coordinate system, but seed only pixels
-                        // the group composites or any nested material can sample.
-                        let child = &frame.passes[pass];
-                        let copy_bounds = if child.filter.is_some() {
-                            [0, 0, region.size[0], region.size[1]]
+                            let [x, y, width, height] = copy_bounds;
+                            let seed = Region {
+                                origin: [region.origin[0] + x, region.origin[1] + y],
+                                size: [width, height],
+                            };
+                            draws.push(Draw {
+                                indices: frame.composite(1., region, child_region, child_target)?,
+                                kind: DrawKind::BackdropLayer {
+                                    pass,
+                                    seed: frame.composite(1., region, seed, region)?,
+                                    texture: image,
+                                    opacity,
+                                    copy_bounds,
+                                },
+                                screen_bounds: bounds,
+                                opaque_bounds: [0; 4],
+                            });
                         } else {
-                            child.draws.iter().fold(bounds, |area, draw| {
-                                materials::rect_union(area, draw.backdrop_copy_bounds())
-                            })
-                        };
-                        let [x, y, width, height] = copy_bounds;
-                        let seed = Region {
-                            origin: [region.origin[0] + x, region.origin[1] + y],
-                            size: [width, height],
-                        };
-                        draws.push(Draw {
-                            indices: frame.composite(1., region, child_region, child_target)?,
-                            kind: DrawKind::BackdropLayer {
-                                pass,
-                                seed: frame.composite(1., region, seed, region)?,
-                                texture: image,
-                                opacity,
-                                copy_bounds,
-                            },
-                            screen_bounds: bounds,
-                            opaque_bounds: [0; 4],
-                        });
-                    } else {
-                        append_draw(
-                            draws,
-                            frame.composite(opacity, region, child_region, child_target)?,
-                            image,
-                            Coverage::Opaque,
-                            GeometryPipeline::Standard,
-                            materials::region_rect_in_pass(region, child_region, 2),
-                            [0; 4],
-                        );
+                            append_draw(
+                                draws,
+                                frame.composite(opacity, region, child_region, child_target)?,
+                                image,
+                                Coverage::Opaque,
+                                GeometryPipeline::Standard,
+                                materials::region_rect_in_pass(region, child_region, 2),
+                                [0; 4],
+                            );
+                        }
                     }
                 }
             }
-        }
-        Ok(())
+            Ok(())
+        })();
+        frame.skip_clip_cache = prev_skip_clip_cache;
+        result
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn collect_layer(
         &mut self,
         commands: &[impl DrawCommand],
         target: Region,
+        world: Affine2,
+        extra_clips: &[Clip],
         LayerOptions {
             inherited,
             depth,
@@ -1843,7 +1981,17 @@ impl GpuRenderer {
     ) -> Result<(usize, wgpu::TextureView, Option<Arc<scratch::Target>>), String> {
         crate::check_dimensions(&self.device, target.size)?;
         let mut draws = Vec::with_capacity(commands.len());
-        self.collect(commands, target, inherited, frame, &mut draws, encoder)?;
+        let mut layer_clips = extra_clips.to_vec();
+        self.collect(
+            commands,
+            target,
+            world,
+            &mut layer_clips,
+            inherited,
+            frame,
+            &mut draws,
+            encoder,
+        )?;
         check_pass_draws(depth, inherited, &draws)?;
         let pass = frame.passes.len();
         let (view, scratch) = if let Some(view) = reuse {
@@ -2634,12 +2782,15 @@ impl FrameData {
         let clips_ptr = Arc::as_ptr(&primitive.clips) as usize;
         let clips_range = if primitive.clips.is_empty() {
             [0, 0]
-        } else if let Some((ptr, prev_origin, range)) = self.last_clips
+        } else if !self.skip_clip_cache
+            && let Some((ptr, prev_origin, range)) = self.last_clips
             && ptr == clips_ptr
             && prev_origin == region.origin
         {
             range
-        } else if let Some(&range) = self.clip_ranges.get(&(clips_ptr, region.origin)) {
+        } else if !self.skip_clip_cache
+            && let Some(&range) = self.clip_ranges.get(&(clips_ptr, region.origin))
+        {
             self.last_clips = Some((clips_ptr, region.origin, range));
             range
         } else {
@@ -2677,8 +2828,10 @@ impl FrameData {
                 }
             }));
             let range = [start, self.clips.len() as u32];
-            self.last_clips = Some((clips_ptr, region.origin, range));
-            self.clip_ranges.insert((clips_ptr, region.origin), range);
+            if !self.skip_clip_cache {
+                self.last_clips = Some((clips_ptr, region.origin, range));
+                self.clip_ranges.insert((clips_ptr, region.origin), range);
+            }
             range
         };
         let (axis, radial, radial_mode) = match primitive.brush.gradient {
@@ -2819,6 +2972,75 @@ impl FrameData {
             .extend(indices.iter().map(|&index| index + base));
         Ok(start..end)
     }
+}
+
+fn transform_geometry<'a>(
+    geometry: &'a Geometry,
+    world: Affine2,
+    world_inv: Affine2,
+    extra_clips: &[Clip],
+) -> std::borrow::Cow<'a, Geometry> {
+    if world == Affine2::IDENTITY && extra_clips.is_empty() {
+        return std::borrow::Cow::Borrowed(geometry);
+    }
+    let mut transformed = geometry.clone();
+    if world != Affine2::IDENTITY {
+        transformed.transform = world * geometry.transform;
+    }
+    if !geometry.clips.is_empty() || !extra_clips.is_empty() {
+        let mut clips = Vec::with_capacity(geometry.clips.len() + extra_clips.len());
+        if world == Affine2::IDENTITY {
+            clips.extend(geometry.clips.iter().cloned());
+        } else {
+            clips.extend(geometry.clips.iter().map(|clip| Clip {
+                inverse: clip.inverse * world_inv,
+                ..clip.clone()
+            }));
+        }
+        clips.extend(extra_clips.iter().cloned());
+        transformed.clips = Arc::new(clips);
+    }
+    std::borrow::Cow::Owned(transformed)
+}
+
+fn transform_region(child: Region, world: Affine2, parent: Region) -> Option<Region> {
+    let x0 = child.origin[0] as f32;
+    let y0 = child.origin[1] as f32;
+    let x1 = x0 + child.size[0] as f32;
+    let y1 = y0 + child.size[1] as f32;
+    let corners = [
+        world.transform_point2(Vec2::new(x0, y0)),
+        world.transform_point2(Vec2::new(x1, y0)),
+        world.transform_point2(Vec2::new(x0, y1)),
+        world.transform_point2(Vec2::new(x1, y1)),
+    ];
+    let min_x = corners.iter().map(|p| p.x).fold(f32::INFINITY, f32::min);
+    let min_y = corners.iter().map(|p| p.y).fold(f32::INFINITY, f32::min);
+    let max_x = corners
+        .iter()
+        .map(|p| p.x)
+        .fold(f32::NEG_INFINITY, f32::max);
+    let max_y = corners
+        .iter()
+        .map(|p| p.y)
+        .fold(f32::NEG_INFINITY, f32::max);
+    if !min_x.is_finite() || !min_y.is_finite() || !max_x.is_finite() || !max_y.is_finite() {
+        return None;
+    }
+    let p_min_x = parent.origin[0] as i64;
+    let p_min_y = parent.origin[1] as i64;
+    let p_max_x = p_min_x + parent.size[0] as i64;
+    let p_max_y = p_min_y + parent.size[1] as i64;
+    let left = (min_x.floor() as i64).clamp(p_min_x, p_max_x);
+    let top = (min_y.floor() as i64).clamp(p_min_y, p_max_y);
+    let right = (max_x.ceil() as i64).clamp(p_min_x, p_max_x);
+    let bottom = (max_y.ceil() as i64).clamp(p_min_y, p_max_y);
+    let width = u32::try_from(right - left).ok().filter(|&v| v > 0)?;
+    let height = u32::try_from(bottom - top).ok().filter(|&v| v > 0)?;
+    Some(Region {
+        origin: [left as u32, top as u32],
+        size: [width, height],
+    })
 }
 
 fn quad_fits_layer(geometry: &Geometry, layer: Region, target: Region) -> bool {

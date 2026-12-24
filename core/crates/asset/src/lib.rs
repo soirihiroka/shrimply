@@ -286,6 +286,14 @@ impl Asset {
         self.source = Source::Remote(Arc::new(remote::Ranges::new(length, block_bytes, fetch)));
     }
 
+    /// Reuse an already-bound remote reader and metadata source so repeated snapshot
+    /// syncs share one `remote::Ranges` cache and stable `bound_reader_identity()`.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn share_remote_binding_from(&mut self, other: &Self) {
+        self.source = other.source.clone();
+        self.metadata = other.metadata.clone();
+    }
+
     #[cfg(not(target_arch = "wasm32"))]
     pub fn remote(&self) -> bool {
         matches!(self.source, Source::Remote(_))

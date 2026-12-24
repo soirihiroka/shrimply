@@ -123,6 +123,7 @@ pub fn project_argument(argument: &OsStr) -> Result<PathBuf, String> {
 pub struct SharedWorkspace {
     link: ProjectLink,
     media: Arc<Mutex<BTreeMap<String, MediaBlob>>>,
+    bound: Arc<Mutex<BTreeMap<String, Asset>>>,
     http: Arc<Mutex<BTreeMap<String, Asset>>>,
 }
 
@@ -131,6 +132,7 @@ impl SharedWorkspace {
         Self {
             link,
             media: Default::default(),
+            bound: Default::default(),
             http: Default::default(),
         }
     }
@@ -177,7 +179,7 @@ impl SharedWorkspace {
         client: &ProjectClient,
         cache: &MediaCache,
     ) -> Result<(), String> {
-        self.bind_document_media(project, client, cache)?;
+        self.bind_document_media(project, client, cache, true)?;
         let project_id = self.link.target.project_id;
         let (http, client, cache) = (self.http.clone(), client.clone(), cache.clone());
         project.project_http_assets =
@@ -206,7 +208,7 @@ impl SharedWorkspace {
                 .map_err(text)?
                 .project,
         );
-        self.bind_document_media(&mut project, &client, &cache)?;
+        self.bind_document_media(&mut project, &client, &cache, false)?;
         let assets = run_async(self.captured_assets(&client, &cache)).map_err(text)?;
         project.project_http_assets = Some(ProjectHttpAssets::new(
             format!("{}@{revision}", self.link.argument()),
@@ -227,6 +229,7 @@ impl SharedWorkspace {
         project: &mut Project,
         client: &ProjectClient,
         cache: &MediaCache,
+        prune_bound: bool,
     ) -> Result<(), String> {
         let id = self.link.target.project_id;
         let mut missing = BTreeSet::new();
@@ -267,12 +270,22 @@ impl SharedWorkspace {
             }
         }
         let media = self.media.lock().expect("shared media indexes poisoned");
+        let mut bound = self.bound.lock().expect("shared bound media poisoned");
+        let mut active_digests = BTreeSet::new();
         project.visit_assets_mut(|asset| {
             if let Some(digest) = crate::blob_digest(asset.path()) {
-                let blob = media[digest].clone();
-                client.bind_asset(asset, id, blob, cache);
+                active_digests.insert(digest.to_owned());
+                let template = bound.entry(digest.to_owned()).or_insert_with(|| {
+                    let mut template = Asset::new(asset.path());
+                    client.bind_asset(&mut template, id, media[digest].clone(), cache);
+                    template
+                });
+                asset.share_remote_binding_from(template);
             }
         });
+        if prune_bound {
+            bound.retain(|digest, _| active_digests.contains(digest));
+        }
         Ok(())
     }
 

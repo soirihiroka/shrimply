@@ -522,6 +522,10 @@ impl Renderer {
         &self.device.device
     }
 
+    pub fn trim_buffer_pool(&self) {
+        self.device.trim_buffer_pool();
+    }
+
     pub fn queue(&self) -> &wgpu::Queue {
         &self.device.queue
     }
@@ -553,6 +557,8 @@ impl Renderer {
             "clear_canvas",
             "composite_layer_rgba_normal",
             "composite_layer_rgba",
+            "composite_layer_rgba_scaled",
+            "point_pipeline",
             "video_420_to_rgba",
             "video_nv12_texture_to_rgba",
         ] {
@@ -563,7 +569,7 @@ impl Renderer {
         let _ = self.device.compositor();
         let _ = self.device.unpack_pipelines();
         self.device.warmed.store(true, Ordering::Release);
-        wgpu_util::flush_pipeline_cache();
+        wgpu_util::flush_pipeline_cache_async();
         Ok(())
     }
 
