@@ -148,7 +148,7 @@ jobs:
 
       - name: Free space for native build dependencies
         if: matrix.platform == 'linux'
-        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL /opt/hostedtoolcache/boost /usr/local/share/boost
       - if: matrix.platform == 'linux'
         uses: ./.github/actions/cache-cargo
         with:
@@ -187,7 +187,7 @@ jobs:
           CHECK_ABI: ${{ steps.windows.outputs.native-cache-key || steps.android.outputs.native-cache-key || format('{0}-{1}', steps.linux.outputs.ffmpeg, hashFiles('flake.nix', 'flake.lock', 'pkgs/**/*.nix', 'packaging/ffmpeg-nvenc-alpha.patch')) }}
           CHECK_TOOLCHAIN: ${{ hashFiles('rust-toolchain.toml', '.cargo/config.toml', 'Makefile') }}
         with:
-          scope: ${{ matrix.platform }}-check-target-${{ runner.arch }}
+          scope: ${{ matrix.platform }}-check-target-v2-${{ runner.arch }}
           root: ${{ env.CARGO_TARGET_DIR || 'target' }}
           paths: |
             ${{ matrix.platform == 'android' && 'release' || 'debug' }}
@@ -206,6 +206,17 @@ jobs:
 
       - name: Check
         run: ${{ matrix.command }}
+
+      - name: Prune stale compiled check artifacts
+        shell: bash
+        run: |
+          py="${{ runner.os == 'Windows' && 'python' || 'python3' }}"
+          target_dir="${CARGO_TARGET_DIR:-target}"
+          if [[ "${{ matrix.platform }}" == "android" ]]; then
+            "$py" .github/scripts/prune-cargo-target.py "$target_dir/release" "$target_dir/aarch64-linux-android/release"
+          else
+            "$py" .github/scripts/prune-cargo-target.py "$target_dir/debug"
+          fi
 
       - name: Upload build diagnostics
         if: always() && matrix.platform == 'windows'
