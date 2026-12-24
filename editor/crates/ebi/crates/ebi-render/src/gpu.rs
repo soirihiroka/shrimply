@@ -34,6 +34,23 @@ impl Recording {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Clone, Hash, Eq, PartialEq)]
+struct MeshSpec {
+    vertex: Option<std::sync::Arc<str>>,
+    fragment: Option<std::sync::Arc<str>>,
+    opaque: bool,
+}
+
+struct AnimationPipelines<'a> {
+    surfaces: Vec<crate::draw::Surface>,
+    shaders: Vec<&'a str>,
+    #[cfg(not(target_arch = "wasm32"))]
+    meshes: Vec<MeshSpec>,
+    #[cfg(not(target_arch = "wasm32"))]
+    generators: Vec<std::sync::Arc<str>>,
+}
+
 pub struct GpuRenderer(scene::GpuRenderer);
 
 impl GpuRenderer {
@@ -41,12 +58,14 @@ impl GpuRenderer {
         Self(scene::GpuRenderer::new(device, queue, format))
     }
 
-    /// Compile built-in materials, custom material shaders, and live shader textures
-    /// that can appear in a scene before playback.
-    pub fn prepare_material_pipelines(
-        &mut self,
+    pub fn trim_critical(&mut self) {
+        self.0.trim_critical();
+    }
+
+    fn collect_animation_pipelines(
         animation: &ebi_core::Animation,
-    ) -> Result<bool, String> {
+        #[cfg(not(target_arch = "wasm32"))] include_meshes: bool,
+    ) -> AnimationPipelines<'_> {
         let roots = animation
             .layers
             .iter()
@@ -56,6 +75,15 @@ impl GpuRenderer {
             std::collections::HashSet::new();
         let mut shaders: Vec<&str> = Vec::new();
         let mut seen_shaders = std::collections::HashSet::new();
+        #[cfg(not(target_arch = "wasm32"))]
+        let mut meshes = Vec::new();
+        #[cfg(not(target_arch = "wasm32"))]
+        let mut seen_meshes: std::collections::HashSet<MeshSpec> = std::collections::HashSet::new();
+        #[cfg(not(target_arch = "wasm32"))]
+        let mut generators = Vec::new();
+        #[cfg(not(target_arch = "wasm32"))]
+        let mut seen_generators: std::collections::HashSet<std::sync::Arc<str>> =
+            std::collections::HashSet::new();
         animation.list_views.visit_reachable(roots, |reachable| {
             let el = reachable.element;
             if let Some(mat) = el.layout.material.as_deref()
@@ -92,12 +120,90 @@ impl GpuRenderer {
                     shaders.push(wgsl);
                 }
             }
+            #[cfg(not(target_arch = "wasm32"))]
+            if include_meshes
+                && let Some(ebi_core::math::projection::Plot::Scene(scene_3d)) =
+                    el.layout.plot.as_deref()
+            {
+                for mat in scene_3d.shader_material_specs() {
+                    let spec = MeshSpec {
+                        vertex: mat.vertex.map(|s| s.source.clone()),
+                        fragment: mat.fragment.map(|s| s.source.clone()),
+                        opaque: mat.opaque,
+                    };
+                    if seen_meshes.insert(spec.clone()) {
+                        meshes.push(spec);
+                    }
+                    if let Some(generator) = mat.generator {
+                        for prog in [&generator.vertices.source, &generator.triangles.source] {
+                            if seen_generators.insert(prog.clone()) {
+                                generators.push(prog.clone());
+                            }
+                        }
+                    }
+                }
+            }
         });
-        let compiled_materials = self
-            .0
-            .prepare_material_pipelines(surfaces.iter().map(crate::draw::Surface::material))?;
-        let compiled_shaders = self.0.prepare_shader_pipelines(shaders)?;
+        AnimationPipelines {
+            surfaces,
+            shaders,
+            #[cfg(not(target_arch = "wasm32"))]
+            meshes,
+            #[cfg(not(target_arch = "wasm32"))]
+            generators,
+        }
+    }
+
+    /// Compile built-in materials, custom material shaders, and live shader textures
+    /// that can appear in a scene before playback.
+    pub fn prepare_material_pipelines(
+        &mut self,
+        animation: &ebi_core::Animation,
+    ) -> Result<bool, String> {
+        let pipelines = Self::collect_animation_pipelines(
+            animation,
+            #[cfg(not(target_arch = "wasm32"))]
+            false,
+        );
+        let compiled_materials = self.0.prepare_material_pipelines(
+            pipelines
+                .surfaces
+                .iter()
+                .map(crate::draw::Surface::material),
+        )?;
+        let compiled_shaders = self.0.prepare_shader_pipelines(pipelines.shaders)?;
         Ok(compiled_materials || compiled_shaders)
+    }
+
+    /// Enqueue uncached material, shader texture, and 3D mesh pipelines for off-thread
+    /// background compilation so playback never stalls on cold shader builds.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn enqueue_animation_pipelines(
+        &mut self,
+        animation: &ebi_core::Animation,
+        wake: Option<std::sync::Arc<dyn Fn() + Send + Sync>>,
+    ) -> bool {
+        let pipelines = Self::collect_animation_pipelines(animation, true);
+        self.0.enqueue_pipeline_warmup(
+            pipelines
+                .surfaces
+                .iter()
+                .map(crate::draw::Surface::material),
+            pipelines.shaders,
+            pipelines.meshes.iter().map(|spec| scene::MeshPipelineSpec {
+                vertex: spec.vertex.as_deref(),
+                fragment: spec.fragment.as_deref(),
+                opaque: spec.opaque,
+            }),
+            pipelines.generators.iter().map(|g| g.as_ref()),
+            wake,
+        )
+    }
+
+    /// Install any background-compiled pipelines into GPU caches.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn poll_compiled_pipelines(&mut self) -> bool {
+        self.0.poll_compiled_pipelines()
     }
 
     pub fn render(
@@ -228,17 +334,14 @@ impl GpuRenderer {
                 crate::draw::Command::Layer {
                     effect, commands, ..
                 } => {
-                    !matches!(effect, scene::LayerEffect::Normal)
-                        || needs_raster_fallback(commands)
+                    !matches!(effect, scene::LayerEffect::Normal) || needs_raster_fallback(commands)
                 }
                 crate::draw::Command::Draw(draw) => {
                     matches!(draw.payload, crate::draw::Payload::Surface(_))
                 }
                 crate::draw::Command::Canvas { .. } => true,
                 crate::draw::Command::Replay(rec) => needs_raster_fallback(&rec.commands),
-                crate::draw::Command::Transform { commands, .. } => {
-                    needs_raster_fallback(commands)
-                }
+                crate::draw::Command::Transform { commands, .. } => needs_raster_fallback(commands),
                 _ => false,
             })
         }

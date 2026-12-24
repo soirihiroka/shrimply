@@ -583,7 +583,7 @@ mod native {
         }
 
         fn evict_idle_ebi(&mut self) {
-            const MAX_WARM_EBI_SOURCES: usize = 8;
+            const MAX_WARM_EBI_SOURCES: usize = 16;
             for &id in self.ebi_active.iter().chain(self.ebi_upcoming.iter()) {
                 if self.ebi.contains_key(&id) {
                     self.ebi_use_seq = self.ebi_use_seq.wrapping_add(1);
@@ -680,7 +680,7 @@ mod native {
         fn upcoming(&mut self, project: &Project, time: Time) -> Vec<media::Request> {
             const LOOKAHEAD_SECONDS: i64 = 8;
             const MAX_FAR_VIDEO_SECONDS: i64 = 20;
-            const UPCOMING_EBI_MAX: usize = 4;
+            const UPCOMING_EBI_MAX: usize = 6;
             const UPCOMING_VIDEO_MAX: usize = 6;
             const UPCOMING_STILL_MAX: usize = 12;
             let horizon = time.saturating_add(Time::from_seconds(LOOKAHEAD_SECONDS));
@@ -750,7 +750,7 @@ mod native {
                 if let Ok(source) =
                     self.ebi_source_mut(project, item, (item.start, item.end), item_files)
                 {
-                    let _ = source.prewarm_in_project(
+                    let _ = source.start_prewarm_in_project(
                         item,
                         item.start,
                         project.canvas_size,
@@ -810,16 +810,85 @@ mod native {
             result
         }
 
-        pub fn ready_ebi_animations(
-            &self,
-        ) -> impl Iterator<Item = (u128, &str, &shrimply_visual_core::ebi::Animation)> {
-            self.ebi.iter().filter_map(|(id, source)| {
-                Some((
-                    id.as_u128(),
-                    source.prepared_fingerprint()?,
-                    source.prepared_animation()?,
-                ))
-            })
+        /// Record the initial frame of at most one already-built upcoming Ebi scene
+        /// during idle gaps between playback frames so `prepare()` stays non-blocking.
+        pub fn prewarm_next_ebi(&mut self, project: &Project) -> bool {
+            let canvas = project.canvas_size;
+            let mut candidates: Vec<_> = project
+                .video_tracks
+                .iter()
+                .filter(|track| track.enabled)
+                .flat_map(|track| &track.items)
+                .filter(|item| {
+                    self.ebi_upcoming.contains(&item.id)
+                        && self
+                            .ebi
+                            .get(&item.id)
+                            .is_some_and(|src| src.can_finish_prewarm(canvas))
+                })
+                .collect();
+            candidates.sort_by_key(|item| item.start);
+            if candidates.is_empty() {
+                return false;
+            }
+            let files = candidates
+                .iter()
+                .any(|item| item.project_text_path().is_some())
+                .then(|| project.project_sources());
+            let mut state_changed = false;
+            for item in candidates {
+                let item_files = item.project_text_path().and(files.as_ref());
+                let Some(source) = self.ebi.get_mut(&item.id) else {
+                    continue;
+                };
+                match source.finish_prewarm_in_project(
+                    item,
+                    item.start,
+                    canvas,
+                    project.fps,
+                    item_files,
+                ) {
+                    Ok(true) => {
+                        self.sync_clip_cache_states(canvas);
+                        return true;
+                    }
+                    Ok(false) => {
+                        state_changed |= source.is_scene_ready(canvas);
+                    }
+                    Err(error) => {
+                        tracing::debug!(item_id = %item.id, %error, "Could not prewarm Ebi clip");
+                        let progressed = !source.can_finish_prewarm(canvas);
+                        self.sync_clip_cache_states(canvas);
+                        if progressed {
+                            return true;
+                        }
+                    }
+                }
+            }
+            if state_changed {
+                self.sync_clip_cache_states(canvas);
+            }
+            false
+        }
+
+        pub fn ready_ebi_animations(&self) -> Vec<(&str, &shrimply_visual_core::ebi::Animation)> {
+            let mut ready: Vec<_> = self
+                .ebi
+                .iter()
+                .filter_map(|(id, source)| {
+                    let start = self
+                        .ebi_spans
+                        .get(id)
+                        .map_or(Time::ZERO, |(start, _)| *start);
+                    Some((
+                        start,
+                        source.prepared_fingerprint()?,
+                        source.prepared_animation()?,
+                    ))
+                })
+                .collect();
+            ready.sort_by_key(|(start, _, _)| *start);
+            ready.into_iter().map(|(_, fp, anim)| (fp, anim)).collect()
         }
 
         pub fn still_upcoming(&self, id: u128) -> bool {

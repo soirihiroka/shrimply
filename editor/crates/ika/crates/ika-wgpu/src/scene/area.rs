@@ -27,6 +27,7 @@ struct AreaCacheKey {
     matrix: [u32; 4],
     translation: [u32; 2],
     region_size: [u32; 2],
+    clip_rect: [u32; 4],
     subpixel: [u32; 2],
     even_odd: bool,
 }
@@ -664,6 +665,7 @@ fn bin_tiled(
     m: panko::Mat2,
     t: Vec2,
     bounds_y: (f32, f32),
+    min_x_px: usize,
     target_size: [usize; 2],
     rows: usize,
     pad_x: f32,
@@ -671,6 +673,8 @@ fn bin_tiled(
     vertical_shift: Option<f32>,
     scratch: &mut AreaScratch,
 ) -> Result<usize, String> {
+    let min_x_px = (min_x_px / WIDTH * WIDTH).min(target_size[0]);
+    let min_x_f = min_x_px as f32;
     let size = Vec2::new(target_size[0] as f32, target_size[1] as f32);
     let max_row_limit = target_size[1].div_ceil(rows);
     if max_row_limit > u16::MAX as usize
@@ -682,9 +686,11 @@ fn bin_tiled(
 
     let row_base = ((bounds_y.0 - pad_y).max(0.) as usize / rows).min(max_row_limit);
     let row_cap = (ceil_nonneg((bounds_y.1 + pad_y).min(size.y)).div_ceil(rows)).min(max_row_limit);
-    if row_base >= row_cap {
+    if row_base >= row_cap || min_x_px >= target_size[0] {
         return Ok(edges_out.len());
     }
+    let row_y0 = (row_base * rows) as f32;
+    let row_y1 = (row_cap * rows) as f32;
     let num_rows = row_cap - row_base;
     scratch.row_counts.resize(num_rows, 0);
     scratch.row_first_col.resize(num_rows, u32::MAX);
@@ -695,9 +701,9 @@ fn bin_tiled(
         let a = m.x_axis * ax + m.y_axis * ay + t;
         let b = m.x_axis * bx + m.y_axis * by + t;
         if a.y == b.y
-            || a.x.max(b.x) + pad_x <= 0.
-            || a.y.max(b.y) + pad_y <= 0.
-            || a.y.min(b.y) - pad_y >= size.y
+            || a.x.max(b.x) + pad_x <= min_x_f
+            || a.y.max(b.y) + pad_y <= row_y0
+            || a.y.min(b.y) - pad_y >= row_y1
         {
             continue;
         }
@@ -713,8 +719,8 @@ fn bin_tiled(
         let packed_base = edge_idx << 2;
         if first + 1 == end {
             let row = first;
-            let left = (a.x.min(b.x) - pad_x).clamp(0., size.x) as usize / WIDTH;
-            let right = ceil_nonneg((a.x.max(b.x) + pad_x).clamp(0., size.x)).div_ceil(WIDTH);
+            let left = (a.x.min(b.x) - pad_x).clamp(min_x_f, size.x) as usize / WIDTH;
+            let right = ceil_nonneg((a.x.max(b.x) + pad_x).clamp(min_x_f, size.x)).div_ceil(WIDTH);
             let count = right.saturating_sub(left).max(1);
             remaining = remaining
                 .checked_sub(right.saturating_sub(left) + 1)
@@ -757,8 +763,8 @@ fn bin_tiled(
             let t1 = ((top + rows_f + pad_y - a.y) * inv_dy).clamp(0., 1.);
             let x0 = a.x + t0 * dx;
             let x1 = a.x + t1 * dx;
-            let left = (x0.min(x1) - pad_x).clamp(0., size.x) as usize / WIDTH;
-            let right = ceil_nonneg((x0.max(x1) + pad_x).clamp(0., size.x)).div_ceil(WIDTH);
+            let left = (x0.min(x1) - pad_x).clamp(min_x_f, size.x) as usize / WIDTH;
+            let right = ceil_nonneg((x0.max(x1) + pad_x).clamp(min_x_f, size.x)).div_ceil(WIDTH);
             let count = right.saturating_sub(left).max(1);
             remaining = remaining
                 .checked_sub(right.saturating_sub(left) + 1)
@@ -922,7 +928,7 @@ fn bin_tiled(
             }
             right = left;
         }
-        if right > 0 && winding.iter().any(|&v| v.abs() > 0.001) {
+        if right > min_x_px && winding.iter().any(|&v| v.abs() > 0.001) {
             if edges_out.len() + 1 > MAX_EDGES {
                 edges_out.truncate(base_edge);
                 return Err("Ika outline exceeds frame edge budget".into());
@@ -931,7 +937,7 @@ fn bin_tiled(
             edges_out.push(winding);
             scratch.strips.push(AreaStrip {
                 row: row as u16,
-                x0: 0,
+                x0: min_x_px as u16,
                 x1: right as u16,
                 rel_base,
                 edge_count: 0,
@@ -939,6 +945,46 @@ fn bin_tiled(
         }
     }
     Ok(base_edge)
+}
+
+fn clip_visible_rect(clips: &[super::Clip], region: Region) -> Option<[f32; 4]> {
+    let origin = gpu::u32_vec2(region.origin);
+    let size = gpu::u32_vec2(region.size);
+    let mut min_x = 0.0f32;
+    let mut min_y = 0.0f32;
+    let mut max_x = size.x;
+    let mut max_y = size.y;
+    'clips: for clip in clips {
+        if clip.exclude {
+            continue;
+        }
+        let forward = clip.inverse.inverse();
+        if !forward.is_finite() {
+            continue;
+        }
+        let mut cx0 = f32::INFINITY;
+        let mut cy0 = f32::INFINITY;
+        let mut cx1 = f32::NEG_INFINITY;
+        let mut cy1 = f32::NEG_INFINITY;
+        for p in gpu::transformed_corners(clip.bounds, forward) {
+            let q = p - origin;
+            if !q.is_finite() {
+                continue 'clips;
+            }
+            cx0 = cx0.min(q.x);
+            cy0 = cy0.min(q.y);
+            cx1 = cx1.max(q.x);
+            cy1 = cy1.max(q.y);
+        }
+        min_x = min_x.max(cx0 - 1.0);
+        min_y = min_y.max(cy0 - 1.0);
+        max_x = max_x.min(cx1 + 1.0);
+        max_y = max_y.min(cy1 + 1.0);
+        if min_x >= max_x || min_y >= max_y {
+            return None;
+        }
+    }
+    Some([min_x, min_y, max_x, max_y])
 }
 
 impl FrameData {
@@ -1004,10 +1050,13 @@ impl FrameData {
         let u3 = m.x_axis * b.min.x + m.y_axis * b.max.y;
         let local_min = u0.min(u1).min(u2).min(u3);
         let local_max = u0.max(u1).max(u2).max(u3);
+        let Some([vis_x0, vis_y0, vis_x1, vis_y1]) = clip_visible_rect(&shape.clips, region) else {
+            return Ok(start..start);
+        };
         let min_y = local_min.y + t.y;
         let max_y = local_max.y + t.y;
         let max_x = local_max.x + t.x;
-        if max_x + pad_x <= 0. || max_y + pad_y <= 0. || min_y - pad_y >= size.y {
+        if max_x + pad_x <= vis_x0 || max_y + pad_y <= vis_y0 || min_y - pad_y >= vis_y1 {
             return Ok(start..start);
         }
 
@@ -1094,8 +1143,14 @@ impl FrameData {
             return Ok(start..self.indices.len() as u32);
         }
 
-        // 2. Translation-invariant tiled path for large non-subpixel shapes/text blocks:
-        // invariant to arbitrary fractional X translation and integer Y translation!
+        // 2. Translation-invariant tiled path for moderate non-subpixel outlines
+        // (and integer-Y scrolling): deterministic per (extent, visible rect, fy)
+        // so repeated frames are bit-exact while tall fractional-Y scrolling text
+        // always takes the viewport/clip-culled device-space path below.
+        let vis_w = vis_x1 - vis_x0;
+        let vis_h = vis_y1 - vis_y0;
+        let sy_base = shift.y.floor();
+        let fy = shift.y - sy_base;
         if subpixel.is_none()
             && local_w.is_finite()
             && local_h.is_finite()
@@ -1103,10 +1158,9 @@ impl FrameData {
             && local_h > 0.
             && local_w <= 8192.
             && local_h <= 8192.
+            && (fy == 0. || (local_w <= vis_w * 1.5 && local_h <= vis_h * 1.5))
         {
             let sx_base = shift.x.floor();
-            let sy_base = shift.y.floor();
-            let fy = shift.y - sy_base;
             let tiled_key = TiledLocalKey {
                 edges_ptr: Arc::as_ptr(&fill.edges) as usize,
                 edges_len: fill.edges.len(),
@@ -1163,6 +1217,7 @@ impl FrameData {
                 m,
                 local_t,
                 (0., local_h + 1. + 1e-3),
+                0,
                 [local_tw, local_th],
                 ROWS,
                 1.0,
@@ -1214,13 +1269,25 @@ impl FrameData {
             return Ok(start..self.indices.len() as u32);
         }
 
-        // 3. Fallback device-space tiled path (subpixel or huge outlines).
+        // 3. Device-space tiled path clipped to both the viewport and shape clips
+        // (subpixel outlines, huge documents, and smoothly scrolling tall text).
+        let min_x_px =
+            (vis_x0.floor().max(0.) as usize / WIDTH * WIDTH).min(region.size[0] as usize);
+        let target_w = (ceil_nonneg(vis_x1).div_ceil(WIDTH) * WIDTH).min(region.size[0] as usize);
+        let clipped_y = (min_y.max(vis_y0), max_y.min(vis_y1));
+        let clip_rect = [
+            min_x_px as u32,
+            ((vis_y0 - pad_y).max(0.) as usize / rows) as u32,
+            target_w as u32,
+            ceil_nonneg((vis_y1 + pad_y).min(size.y)).div_ceil(rows) as u32,
+        ];
         let key = AreaCacheKey {
             edges_ptr: Arc::as_ptr(&fill.edges) as usize,
             edges_len: fill.edges.len(),
             matrix: matrix_bits,
             translation: [f32_bits(t.x), f32_bits(t.y)],
             region_size: region.size,
+            clip_rect,
             subpixel: subpixel.map_or([0, 0], |s| [f32_bits(s.axis.x), f32_bits(s.axis.y)]),
             even_odd: fill.even_odd,
         };
@@ -1264,8 +1331,9 @@ impl FrameData {
             fill,
             m,
             t,
-            (min_y, max_y),
-            [region.size[0] as usize, region.size[1] as usize],
+            clipped_y,
+            min_x_px,
+            [target_w, region.size[1] as usize],
             rows,
             pad_x,
             pad_y,

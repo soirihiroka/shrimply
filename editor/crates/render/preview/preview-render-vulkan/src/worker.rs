@@ -119,18 +119,19 @@ impl GpuCompositor for Compositor {
         &mut self,
         project: &Project,
     ) -> Result<shrimply_preview_render_core::worker::WarmProgress, String> {
-        for (item_id, fingerprint, animation) in self.scene.ready_ebi_animations() {
-            if matches!(
-                crate::ebi::prepare_animation_pipelines(
-                    &self.renderer,
-                    &mut self.ebi_gpu,
-                    fingerprint,
-                    animation,
-                ),
-                Ok(true)
-            ) {
-                return Ok(shrimply_preview_render_core::worker::WarmProgress::Prepared(item_id));
-            }
+        let _ = crate::ebi::poll_compiled_pipelines(&mut self.ebi_gpu);
+        let wake = self.scene.source_waker().cloned();
+        for (fingerprint, animation) in self.scene.ready_ebi_animations() {
+            let _ = crate::ebi::enqueue_animation_pipelines(
+                &self.renderer,
+                &mut self.ebi_gpu,
+                fingerprint,
+                animation,
+                wake.clone(),
+            );
+        }
+        if self.scene.prewarm_next_ebi(project) {
+            return Ok(shrimply_preview_render_core::worker::WarmProgress::Stepped);
         }
         crate::layered_image::warm_next(self, project)
     }

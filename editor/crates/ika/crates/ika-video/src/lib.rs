@@ -39,7 +39,7 @@ mod vendor_cuda;
 #[cfg(not(target_arch = "wasm32"))]
 pub use session::{
     DecodeControl, DecodeControls, DecodeMode, DecodeOutcome, DecodedVisual, NextFrame,
-    VideoDecoderSession, braw_uses_sdk_sidecar,
+    VideoDecoderSession, braw_uses_sdk_sidecar, hw_fallback_generation,
 };
 
 pub const LOCAL_FORWARD_DECODE_SECONDS: i64 = 1;

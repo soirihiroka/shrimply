@@ -338,6 +338,12 @@ impl Source {
         self.scene.as_ref().map(|(fp, _, _)| fp.as_str())
     }
 
+    fn has_scene_error(&self, fingerprint: &str, canvas: CanvasSize) -> bool {
+        self.scene_error
+            .as_ref()
+            .is_some_and(|(fp, size, _)| *size == canvas && fp == fingerprint)
+    }
+
     pub fn has_error(&self, canvas: CanvasSize) -> bool {
         let state = self.runtime.snapshot();
         if state.preparing {
@@ -346,9 +352,15 @@ impl Source {
         let Some(prepared) = state.prepared.as_deref() else {
             return state.diagnostic.is_some();
         };
-        self.scene_error
-            .as_ref()
-            .is_some_and(|(fp, size, _)| *size == canvas && fp == &prepared.fingerprint)
+        self.has_scene_error(&prepared.fingerprint, canvas)
+    }
+
+    fn is_prewarmed(&self, fingerprint: &str, canvas: CanvasSize) -> bool {
+        self.prewarmed.as_ref().is_some_and(|warm| {
+            warm.canvas == canvas
+                && warm.fingerprint == fingerprint
+                && (!warm.has_scene || self.scene_matches(fingerprint, canvas))
+        })
     }
 
     pub fn is_scene_ready(&self, canvas: CanvasSize) -> bool {
@@ -359,25 +371,49 @@ impl Source {
         let Some(prepared) = state.prepared.as_deref() else {
             return state.diagnostic.is_some();
         };
-        self.prewarmed.as_ref().is_some_and(|warm| {
-            warm.canvas == canvas
-                && warm.fingerprint == prepared.fingerprint
-                && (!warm.has_scene || self.scene_matches(&prepared.fingerprint, canvas))
-        }) || self
-            .scene_error
-            .as_ref()
-            .is_some_and(|(fp, size, _)| *size == canvas && fp == &prepared.fingerprint)
+        self.is_prewarmed(&prepared.fingerprint, canvas)
+            || self.has_scene_error(&prepared.fingerprint, canvas)
     }
 
-    /// Non-blocking lookahead warm-up for an upcoming Ebi clip during continuous playback.
-    pub fn prewarm_in_project(
+    /// True when this upcoming source has a built scene (or a finished background `ScenePrep`
+    /// ready to harvest) and has not yet completed its initial-frame prewarm.
+    pub fn can_finish_prewarm(&self, canvas: CanvasSize) -> bool {
+        let state = self.runtime.snapshot();
+        if state.preparing {
+            return false;
+        }
+        let Some(prepared) = state.prepared.as_deref() else {
+            return false;
+        };
+        if self.has_scene_error(&prepared.fingerprint, canvas)
+            || self.is_prewarmed(&prepared.fingerprint, canvas)
+        {
+            return false;
+        }
+        let scene_ready_to_use = self.scene_matches(&prepared.fingerprint, canvas)
+            || self.scene_prep.as_ref().is_some_and(|prep| {
+                prep.fingerprint == prepared.fingerprint
+                    && prep.canvas == canvas
+                    && prep.task.has_result()
+            });
+        if !scene_ready_to_use {
+            return false;
+        }
+        // Avoid busy-spinning while waiting for an embedded video frame to arrive;
+        // the video waker will notify us when a frame is ready.
+        !(self.renderer.video_missing_frame()
+            && self.renderer.video_pending()
+            && !self.renderer.video_changed())
+    }
+
+    fn poll_prewarm_scene(
         &mut self,
         item: &VideoItem,
         position: Time,
         canvas: CanvasSize,
         rate: ebi_core::Fraction,
         files: Option<&ProjectSources>,
-    ) -> Result<(), String> {
+    ) -> Result<Option<(Arc<Prepared>, ebi_core::Fraction)>, String> {
         let (prepared_export, refreshed_state) =
             self.refresh_project_inner(item, canvas, rate, false, files)?;
         let prepared = match prepared_export {
@@ -385,10 +421,10 @@ impl Source {
             None => {
                 let state = refreshed_state.unwrap_or_else(|| self.runtime.snapshot());
                 if state.preparing {
-                    return Ok(());
+                    return Ok(None);
                 }
                 let Some(prepared) = state.prepared else {
-                    return Ok(());
+                    return Ok(None);
                 };
                 prepared
             }
@@ -400,24 +436,57 @@ impl Source {
                 position,
                 has_scene: false,
             });
-            return Ok(());
+            return Ok(None);
         };
         if !self.poll_scene(&prepared, canvas)? {
-            return Ok(());
+            return Ok(None);
         }
+        Ok(Some((prepared, time)))
+    }
+
+    /// Strictly non-blocking background preparation launch/poll for upcoming Ebi clips.
+    /// Never runs synchronous frame recording on the foreground prepare path.
+    pub fn start_prewarm_in_project(
+        &mut self,
+        item: &VideoItem,
+        position: Time,
+        canvas: CanvasSize,
+        rate: ebi_core::Fraction,
+        files: Option<&ProjectSources>,
+    ) -> Result<(), String> {
+        let _ = self.poll_prewarm_scene(item, position, canvas, rate, files)?;
+        Ok(())
+    }
+
+    /// Record the first frame of an already-built upcoming Ebi scene during idle gaps
+    /// between playback frames. Returns `Ok(true)` if recording work was performed.
+    pub fn finish_prewarm_in_project(
+        &mut self,
+        item: &VideoItem,
+        position: Time,
+        canvas: CanvasSize,
+        rate: ebi_core::Fraction,
+        files: Option<&ProjectSources>,
+    ) -> Result<bool, String> {
+        let Some((prepared, time)) =
+            self.poll_prewarm_scene(item, position, canvas, rate, files)?
+        else {
+            return Ok(false);
+        };
         if self.prewarmed.as_ref().is_some_and(|warm| {
             warm.canvas == canvas
                 && warm.position == position
                 && warm.fingerprint == prepared.fingerprint
                 && warm.has_scene
         }) {
-            return Ok(());
+            return Ok(false);
         }
         let result = self.record_frame(&prepared, time, VideoMode::Playback, &Default::default());
-        // If embedded video is still decoding asynchronously, leave prewarmed unset so
-        // lookahead finishes once the video frame arrives; otherwise mark warm to avoid retries.
+        // If embedded video is still decoding asynchronously, leave prewarmed unset
+        // (can_finish_prewarm stays false until the video waker triggers video_changed),
+        // but return Ok(true) since record_frame ran so the worker yields to playback frames.
         if result.is_ok() && self.renderer.video_missing_frame() && self.renderer.video_pending() {
-            return Ok(());
+            return Ok(true);
         }
         self.prewarmed = Some(Prewarmed {
             fingerprint: prepared.fingerprint.clone(),
@@ -425,7 +494,7 @@ impl Source {
             position,
             has_scene: true,
         });
-        result.map(|_| ())
+        result.map(|_| true)
     }
 
     pub fn poll_in_project(

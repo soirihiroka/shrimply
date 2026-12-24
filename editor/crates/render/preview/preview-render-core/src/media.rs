@@ -355,6 +355,7 @@ struct Slots {
     completed: Option<Completed>,
     stop: bool,
     working: bool,
+    warm_ready: bool,
     source_waker: Option<shrimply_visual_core::generated::SourceWake>,
     observer: Option<crate::worker::PlaybackRenderObserver>,
 }
@@ -364,7 +365,7 @@ fn still_cache_max_bytes() -> usize {
 }
 
 const MAX_PERSISTENT_LANES: usize = 12;
-const RETAIN_IDLE_VIDEO_LANES: usize = 8;
+const RETAIN_IDLE_VIDEO_LANES: usize = 4;
 const STILL_CACHE_MAX_ENTRIES: usize = 1024;
 
 #[derive(Clone, PartialEq)]
@@ -709,7 +710,6 @@ impl WarmGuard {
 
 impl Drop for WarmGuard {
     fn drop(&mut self) {
-        self.shared.warm_in_flight.fetch_sub(1, Ordering::AcqRel);
         let removed = self
             .shared
             .cache_states
@@ -717,8 +717,13 @@ impl Drop for WarmGuard {
             .expect("preview clip cache states poisoned")
             .warming_videos
             .remove(&self.key);
+        let finished = self.shared.warm_in_flight.fetch_sub(1, Ordering::AcqRel) == 1;
         if removed {
             publish_clip_cache_states(&self.shared);
+        }
+        if finished {
+            self.shared.lock().warm_ready = true;
+            self.shared.wake.notify_one();
         }
     }
 }
@@ -1312,10 +1317,21 @@ fn worker(shared: Arc<Shared>) {
     let mut lane_use_seq = 0u64;
     let mut next_lane_id = 1u64;
     let (mut epoch, mut decoder_limit) = (0, usize::MAX);
+    #[derive(Clone)]
+    struct UpcomingContext {
+        active_keys: Vec<Key>,
+        upcoming: Arc<[Request]>,
+        decode: DecodeTarget,
+        playhead: Time,
+        forward: bool,
+    }
+    let mut last_upcoming: Option<UpcomingContext> = None;
     loop {
+        let mut pinned_active: Vec<Key> = Vec::new();
         let mut batch = {
             let mut slots = shared.lock();
             while slots.pending.is_none()
+                && !slots.warm_ready
                 && slots.decoder_limit.is_none()
                 && !slots.stop
                 && shared.epoch.load(Ordering::Relaxed) == epoch
@@ -1329,11 +1345,37 @@ fn worker(shared: Arc<Shared>) {
                 break;
             }
             let maximum = slots.decoder_limit.take();
+            let wake_warm = std::mem::take(&mut slots.warm_ready);
             let current_epoch = shared.epoch.load(Ordering::Relaxed);
-            let batch = slots
+            let mut batch = slots
                 .pending
                 .take()
                 .filter(|b| b.decode.epoch == current_epoch);
+            if let Some(ref b) = batch {
+                last_upcoming = (!b.upcoming.is_empty()).then(|| UpcomingContext {
+                    active_keys: b.requests.iter().map(|r| r.id.clone()).collect(),
+                    upcoming: b.upcoming.clone(),
+                    decode: b.decode,
+                    playhead: b.playhead,
+                    forward: b.forward,
+                });
+            } else if wake_warm
+                && current_epoch == epoch
+                && shared.warm_in_flight.load(Ordering::Acquire) == 0
+                && let Some(ctx) = last_upcoming.clone()
+                && ctx.decode.epoch == current_epoch
+                && ctx.decode.is_current(&shared)
+            {
+                pinned_active = ctx.active_keys;
+                batch = Some(Batch {
+                    requests: Vec::new(),
+                    upcoming: ctx.upcoming,
+                    decode: ctx.decode,
+                    playhead: ctx.playhead,
+                    forward: ctx.forward,
+                    delivered_sync: true,
+                });
+            }
             slots.working = batch.is_some();
             drop(slots);
             if current_epoch != epoch || maximum.is_some() {
@@ -1349,6 +1391,7 @@ fn worker(shared: Arc<Shared>) {
             if current_epoch != epoch {
                 cache.clear();
                 clear_published_videos(&shared);
+                last_upcoming = None;
                 epoch = current_epoch;
             }
             if let Some(maximum) = maximum {
@@ -1370,10 +1413,25 @@ fn worker(shared: Arc<Shared>) {
         } else {
             decoder_limit.min(MAX_PERSISTENT_LANES)
         };
+        let _ = ika_video_render::device::poll_vram_pressure();
         let budget = decoder_limit;
         // Keep the active lanes first, followed by upcoming cuts, then idle
         // decoders in recency order. Never evict an active clip to stage a cut.
         let mut active = 0;
+        if !pinned_active.is_empty() {
+            for key in &pinned_active {
+                if active == lane_limit {
+                    break;
+                }
+                if let Some(rel) = lanes[active..]
+                    .iter()
+                    .position(|lane| lane.source.id == *key)
+                {
+                    lanes[active..=active + rel].rotate_right(1);
+                    active += 1;
+                }
+            }
+        }
         while active < lane_limit {
             let Some(index) = lanes[active..]
                 .iter()
@@ -1386,11 +1444,11 @@ fn worker(shared: Arc<Shared>) {
             lane_use_seq = lane_use_seq.wrapping_add(1);
             let lane = assign_lane(
                 &mut lanes,
+                &mut retiring_lanes,
                 LaneSlot {
                     slot: active,
                     limit: lane_limit,
                     budget,
-                    retiring: retiring_lanes.len(),
                     use_seq: lane_use_seq,
                     playhead: batch.playhead,
                     forward: batch.forward,
@@ -1404,12 +1462,16 @@ fn worker(shared: Arc<Shared>) {
             active += 1;
         }
         let mut reserved = active;
+        let upcoming_limit = upcoming_video_limit();
         for next in batch
             .upcoming
             .iter()
             .filter(|r| r.source.kind == Kind::Video)
         {
-            if reserved == lane_limit || !batch.decode.is_current(&shared) {
+            if reserved == lane_limit
+                || reserved.saturating_sub(active) >= upcoming_limit
+                || !batch.decode.is_current(&shared)
+            {
                 break;
             }
             if lanes[..reserved].iter().any(|l| l.source.id == next.id)
@@ -1429,11 +1491,11 @@ fn worker(shared: Arc<Shared>) {
             } else if shared.warm_in_flight.load(Ordering::Acquire) == 0 {
                 assign_lane(
                     &mut lanes,
+                    &mut retiring_lanes,
                     LaneSlot {
                         slot: reserved,
                         limit: lane_limit,
                         budget,
-                        retiring: retiring_lanes.len(),
                         use_seq: lane_use_seq,
                         playhead: batch.playhead,
                         forward: batch.forward,
@@ -1475,7 +1537,7 @@ fn worker(shared: Arc<Shared>) {
                     prefetch_playback(&mut cache, &shared, batch.decode, 0, None, || true);
                 }
             } else {
-                warm_upcoming_stills(&batch, &mut cache, &shared, coord_budget);
+                warm_upcoming_stills(&batch, &pinned_active, &mut cache, &shared, coord_budget);
             }
             evict_idle_lanes(
                 &mut lanes,
@@ -1562,12 +1624,46 @@ fn eviction_victim_lane_index(
         .map(|(i, _)| i + start)
 }
 
+const VRAM_CRITICAL_HEADROOM_BYTES: u64 = 1024 * 1024 * 1024;
+const VRAM_TIGHT_HEADROOM_BYTES: u64 = 2048 * 1024 * 1024;
+const VRAM_COMFORTABLE_HEADROOM_BYTES: u64 = 3072 * 1024 * 1024;
+
+fn vram_headroom_tight() -> bool {
+    ika_video_render::device::vram_pressure() >= ika_video_render::device::MemoryPressure::Moderate
+        || ika_video_render::device::vram_headroom_bytes()
+            .is_some_and(|headroom| headroom < VRAM_TIGHT_HEADROOM_BYTES)
+}
+
 fn idle_lane_limit() -> usize {
-    match ika_video_render::device::vram_pressure() {
-        ika_video_render::device::MemoryPressure::None => RETAIN_IDLE_VIDEO_LANES,
-        ika_video_render::device::MemoryPressure::Moderate => 2,
-        ika_video_render::device::MemoryPressure::Critical => 0,
+    if ika_video_render::device::vram_pressure()
+        == ika_video_render::device::MemoryPressure::Critical
+        || ika_video_render::device::vram_headroom_bytes()
+            .is_some_and(|h| h < VRAM_CRITICAL_HEADROOM_BYTES)
+    {
+        return 0;
     }
+    if vram_headroom_tight() {
+        return 1;
+    }
+    match ika_video_render::device::vram_headroom_bytes() {
+        Some(h) if h < VRAM_COMFORTABLE_HEADROOM_BYTES => 2,
+        _ => RETAIN_IDLE_VIDEO_LANES,
+    }
+}
+
+fn upcoming_video_limit() -> usize {
+    if vram_headroom_tight() {
+        return 1;
+    }
+    match ika_video_render::device::vram_headroom_bytes() {
+        Some(h) if h < VRAM_COMFORTABLE_HEADROOM_BYTES => 2,
+        _ => 3,
+    }
+}
+
+fn is_oom_error(error: &str) -> bool {
+    let lower = error.to_ascii_lowercase();
+    lower.contains("out of memory") || lower.contains("cannot allocate memory")
 }
 
 fn evict_idle_lanes(
@@ -1579,6 +1675,7 @@ fn evict_idle_lanes(
     forward: bool,
     shared: &Shared,
 ) {
+    let tight = vram_headroom_tight();
     let idle_limit = idle_lane_limit().min(lane_limit.saturating_sub(reserved));
     let max_lanes = reserved + idle_limit;
     while lanes.len() > max_lanes {
@@ -1588,12 +1685,21 @@ fn evict_idle_lanes(
         let evicted = lanes.remove(victim);
         let owner = evicted.id;
         let key = evicted.source.id.clone();
-        retiring.push(evicted.retire());
+        let handle = evicted.retire();
+        if tight {
+            let _ = handle.join();
+        } else {
+            retiring.push(handle);
+        }
         remove_published_video(shared, &key, owner);
     }
+    reap_retiring(retiring, tight);
+}
+
+fn reap_retiring(retiring: &mut Vec<JoinHandle<()>>, join_all: bool) {
     let mut i = 0;
     while i < retiring.len() {
-        if retiring[i].is_finished() {
+        if join_all || retiring[i].is_finished() {
             let _ = retiring.swap_remove(i).join();
         } else {
             i += 1;
@@ -1761,6 +1867,9 @@ fn prefetch_playback(
             advance()
         };
         if let Err(error) = result {
+            if is_oom_error(&error) {
+                ika_video_render::device::report_vram_pressure_critical();
+            }
             tracing::debug!(%error, "Reopen decoder after read-ahead failed");
             entry.decoder = None;
             remove_published_video(shared, key, owner);
@@ -1788,7 +1897,6 @@ struct LaneSlot {
     slot: usize,
     limit: usize,
     budget: usize,
-    retiring: usize,
     use_seq: u64,
     playhead: Time,
     forward: bool,
@@ -1796,6 +1904,7 @@ struct LaneSlot {
 
 fn assign_lane<'a>(
     lanes: &'a mut Vec<DecodeLane>,
+    retiring: &mut Vec<JoinHandle<()>>,
     target: LaneSlot,
     req: &Request,
     shared: &Arc<Shared>,
@@ -1810,12 +1919,20 @@ fn assign_lane<'a>(
             if cache.remove(&req.id).is_some() {
                 remove_published_video(shared, &req.id, 0);
             }
+            let _ = ika_video_render::device::poll_vram_pressure();
+            reap_retiring(retiring, vram_headroom_tight());
             let max_live = target
                 .limit
                 .min(target.slot.saturating_add(1 + idle_lane_limit()));
-            let can_spawn = lanes.len() < max_live
-                && lanes.len().saturating_add(target.retiring) < target.limit;
+            let can_spawn =
+                lanes.len() < max_live && lanes.len().saturating_add(retiring.len()) < target.limit;
             if can_spawn || lanes.len() <= target.slot {
+                // Ensure dying NVDEC threads finish releasing CUDA memory before opening another.
+                if !retiring.is_empty()
+                    && lanes.len().saturating_add(retiring.len()) >= target.limit.min(2)
+                {
+                    reap_retiring(retiring, true);
+                }
                 let id = *next_lane_id;
                 *next_lane_id = next_lane_id.wrapping_add(1).max(1);
                 trim_decoders(
@@ -1823,7 +1940,7 @@ fn assign_lane<'a>(
                     shared,
                     target
                         .budget
-                        .saturating_sub(lanes.len() + target.retiring + 1),
+                        .saturating_sub(lanes.len() + retiring.len() + 1),
                 );
                 lanes.push(DecodeLane::new(shared.clone(), req, id, target.use_seq));
                 lanes.len() - 1
@@ -2204,12 +2321,13 @@ fn decode_batch(
             Ok((req.id.clone(), (req.clone(), frame)))
         })
         .collect();
-    warm_upcoming_stills(batch, cache, shared, decoder_limit);
+    warm_upcoming_stills(batch, &[], cache, shared, decoder_limit);
     result
 }
 
 fn warm_upcoming_stills(
     batch: &Batch,
+    pinned_active: &[Key],
     cache: &mut HashMap<Key, Cached>,
     shared: &Shared,
     decoder_limit: usize,
@@ -2276,6 +2394,7 @@ fn warm_upcoming_stills(
     cache.retain(|id, entry| {
         !entry.source.is_still()
             || batch.requests.iter().any(|r| r.id == *id)
+            || pinned_active.contains(id)
             || batch.upcoming.iter().any(|r| r.id == *id)
     });
 }
@@ -2297,6 +2416,7 @@ fn decode_request(
     if !decode.is_current(shared) {
         return Err("preview request cancelled".into());
     }
+    let hw_fallback_before = shrimply_video_decoder::hw_fallback_generation();
     let frame = match load(
         request,
         cache,
@@ -2309,13 +2429,17 @@ fn decode_request(
         Ok(LoadOutcome::Frame(frame)) => frame,
         Ok(LoadOutcome::Superseded) => return Err("preview request superseded".into()),
         Err(error) => {
-            let lower = error.to_ascii_lowercase();
-            if lower.contains("out of memory") || lower.contains("cannot allocate memory") {
+            if is_oom_error(&error) {
                 ika_video_render::device::report_vram_pressure_critical();
             }
             Frame::Offline(format_render_error(&request.source, error))
         }
     };
+    if shrimply_video_decoder::hw_fallback_generation() != hw_fallback_before
+        && vram_headroom_tight()
+    {
+        ika_video_render::device::report_vram_pressure_critical();
+    }
     decode.publish(shared, request, &frame);
     Ok(frame)
 }

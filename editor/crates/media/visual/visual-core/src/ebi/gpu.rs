@@ -8,7 +8,7 @@ use shrimply_project_document::project::CanvasSize;
 use shrimply_resource_pipeline::cache::Cache;
 
 const RGBA: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
-pub const TARGET_RING_SLOTS: usize = 3;
+const TARGET_RING_SLOTS: usize = 3;
 
 pub struct Renderer {
     pub device: wgpu::Device,
@@ -23,35 +23,59 @@ pub struct Renderer {
 
 struct Target {
     views: Cache<([u32; 2], usize), wgpu::TextureView, wgpu::TextureView>,
-    next_slot: usize,
+    last_slot: usize,
+    share_divisor: usize,
+    min_bytes: usize,
+    configured_bytes: usize,
     budget_gen: u64,
 }
 
-impl Default for Target {
-    fn default() -> Self {
+impl Target {
+    fn tex_bytes(size: [u32; 2]) -> usize {
+        (size[0] as usize * size[1] as usize * size_of::<u32>()).max(1)
+    }
+
+    fn with_share(share_divisor: usize, min_bytes: usize) -> Self {
+        let divisor = share_divisor.max(1);
+        let bytes = Self::budget_bytes_for(divisor, min_bytes);
         Self {
-            views: Cache::new(
-                ika::gpu::wgpu_util::gpu_cache_budget().ebi_target_bytes,
-                TARGET_RING_SLOTS * 4,
-            ),
-            next_slot: 0,
+            views: Cache::new(bytes, TARGET_RING_SLOTS * 4),
+            last_slot: TARGET_RING_SLOTS - 1,
+            share_divisor: divisor,
+            min_bytes,
+            configured_bytes: bytes,
             budget_gen: ika::gpu::wgpu_util::gpu_cache_budget_generation(),
         }
     }
-}
 
-impl Target {
+    fn budget_bytes_for(share_divisor: usize, min_bytes: usize) -> usize {
+        (ika::gpu::wgpu_util::gpu_cache_budget().ebi_target_bytes / share_divisor).max(min_bytes)
+    }
+
+    fn budget_bytes(&self) -> usize {
+        Self::budget_bytes_for(self.share_divisor, self.min_bytes)
+    }
+
+    fn ring_slots(&self, size: [u32; 2]) -> usize {
+        (self.budget_bytes() / Self::tex_bytes(size)).clamp(1, TARGET_RING_SLOTS)
+    }
+
+    fn clear(&mut self) {
+        self.views.clear();
+    }
+
     fn view(&mut self, device: &wgpu::Device, size: [u32; 2]) -> wgpu::TextureView {
+        let tex_bytes = Self::tex_bytes(size);
         let generation = ika::gpu::wgpu_util::gpu_cache_budget_generation();
-        if self.budget_gen != generation {
-            self.views.configure(
-                ika::gpu::wgpu_util::gpu_cache_budget().ebi_target_bytes,
-                TARGET_RING_SLOTS * 4,
-            );
+        let target_bytes = self.budget_bytes().max(tex_bytes);
+        if self.budget_gen != generation || self.configured_bytes != target_bytes {
+            self.views.configure(target_bytes, TARGET_RING_SLOTS * 4);
+            self.configured_bytes = target_bytes;
             self.budget_gen = generation;
         }
-        let slot = self.next_slot;
-        self.next_slot = (slot + 1) % TARGET_RING_SLOTS;
+        let ring_slots = self.ring_slots(size);
+        let slot = (self.last_slot + 1) % ring_slots;
+        self.last_slot = slot;
         let key = (size, slot);
         self.views.get(&key).unwrap_or_else(|| {
             let view = texture_2d(
@@ -65,19 +89,23 @@ impl Target {
                     | wgpu::TextureUsages::COPY_SRC,
             )
             .create_view(&Default::default());
-            let bytes = size[0] as usize * size[1] as usize * size_of::<u32>();
-            self.views.insert(key, view.clone(), bytes);
+            self.views.insert(key, view.clone(), tex_bytes);
             view
         })
     }
 }
 
 impl Renderer {
-    pub fn prepare_material_pipelines(
+    pub fn enqueue_animation_pipelines(
         &mut self,
         animation: &ebi_core::Animation,
-    ) -> Result<bool, String> {
-        self.renderer.prepare_material_pipelines(animation)
+        wake: Option<std::sync::Arc<dyn Fn() + Send + Sync>>,
+    ) -> bool {
+        self.renderer.enqueue_animation_pipelines(animation, wake)
+    }
+
+    pub fn poll_compiled_pipelines(&mut self) -> bool {
+        self.renderer.poll_compiled_pipelines()
     }
 
     pub fn new(device: wgpu::Device, queue: wgpu::Queue) -> Self {
@@ -87,10 +115,21 @@ impl Renderer {
             compositor: shrimply_render_core::webgpu::Compositor::new(&device, RGBA),
             device,
             queue,
-            main: Target::default(),
-            effected: Target::default(),
-            straight: Target::default(),
+            main: Target::with_share(2, 24 * 1024 * 1024),
+            effected: Target::with_share(4, 16 * 1024 * 1024),
+            straight: Target::with_share(4, 16 * 1024 * 1024),
         }
+    }
+
+    pub fn main_ring_slots(&self, size: [u32; 2]) -> usize {
+        self.main.ring_slots(size)
+    }
+
+    pub fn trim_critical(&mut self) {
+        self.main.clear();
+        self.effected.clear();
+        self.straight.clear();
+        self.renderer.trim_critical();
     }
 
     pub fn render(

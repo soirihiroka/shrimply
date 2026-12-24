@@ -26,7 +26,7 @@ pub use presets::{
     ColorWheel, EdgePocket, Eggshell, Glass, Hatches, Marble, Paper, Popover, Ripple, WheelArc,
 };
 
-const SHADER_LIMIT: usize = 64 * 1024;
+pub(super) const SHADER_LIMIT: usize = 64 * 1024;
 const UNIFORM_BYTES: usize = std::mem::size_of::<SurfaceUniforms>();
 const SURFACE_ADAPTER: &str = include_str!(concat!(env!("OUT_DIR"), "/surface_adapter.wgsl"));
 include!(concat!(env!("OUT_DIR"), "/surface_adapter_layout.rs"));
@@ -381,7 +381,7 @@ fn flag(value: bool) -> f32 {
 
 #[derive(Clone, Copy, Hash, Eq, PartialEq)]
 #[repr(usize)]
-enum Output {
+pub(super) enum Output {
     Over = 0,
     Replace = 1,
     Add = 2,
@@ -392,7 +392,7 @@ enum Output {
 impl Output {
     const COUNT: usize = 5;
 
-    fn for_surface(material: Material<'_>) -> Self {
+    pub(super) fn for_surface(material: Material<'_>) -> Self {
         if material.backdrop.is_some() {
             Self::Replace
         } else {
@@ -412,19 +412,29 @@ impl Output {
     }
 }
 
-type BuiltinTable = [OnceLock<Arc<wgpu::RenderPipeline>>; BUILTIN_COUNT * Output::COUNT];
+pub(super) type BuiltinTable = [OnceLock<Arc<wgpu::RenderPipeline>>; BUILTIN_COUNT * Output::COUNT];
 
-fn builtin_index(source: &str) -> Option<usize> {
+pub(super) fn builtin_index(source: &str) -> Option<usize> {
     BUILTIN_SHADERS.iter().rposition(|&&b| {
         source.len() == b.len() && (std::ptr::eq(source.as_ptr(), b.as_ptr()) || source == b)
     })
 }
 
-fn builtin_slot(index: usize, output: Output) -> usize {
+pub(super) fn builtin_slot(index: usize, output: Output) -> usize {
     index * Output::COUNT + output as usize
 }
 
-fn get_builtin<'a>(
+pub(super) fn compile_builtin(
+    device: &wgpu::Device,
+    layout: &wgpu::PipelineLayout,
+    format: wgpu::TextureFormat,
+    index: usize,
+    output: Output,
+) -> Result<wgpu::RenderPipeline, String> {
+    compile_pipeline(device, layout, format, BUILTIN_SHADERS[index], output, true)
+}
+
+pub(super) fn get_builtin<'a>(
     table: &'a BuiltinTable,
     device: &wgpu::Device,
     layout: &wgpu::PipelineLayout,
@@ -434,7 +444,7 @@ fn get_builtin<'a>(
 ) -> &'a Arc<wgpu::RenderPipeline> {
     table[builtin_slot(index, output)].get_or_init(|| {
         Arc::new(
-            compile_pipeline(device, layout, format, BUILTIN_SHADERS[index], output, true)
+            compile_builtin(device, layout, format, index, output)
                 .expect("built-in Ika surface shader"),
         )
     })
@@ -483,7 +493,31 @@ impl GpuRenderer {
     }
 }
 
-fn compile_pipeline(
+pub(super) fn compile_gaussian_pipeline(
+    device: &wgpu::Device,
+    bindings: &wgpu::BindGroupLayout,
+    format: wgpu::TextureFormat,
+) -> wgpu::RenderPipeline {
+    let layout = gpu::pipeline_layout(device, "Ika backdrop blur layout", &[Some(bindings)]);
+    let shader = gpu::wgsl_module(
+        device,
+        "Ika separable Gaussian backdrop",
+        blur_bindings::WGSL,
+    );
+    gpu::render_pipeline(
+        device,
+        "Ika Gaussian backdrop",
+        Some(&layout),
+        &shader,
+        (blur_bindings::VERTEX_ENTRY, blur_bindings::FRAGMENT_ENTRY),
+        None,
+        None,
+        &[Some(gpu::color_target(format, None))],
+        1,
+    )
+}
+
+pub(super) fn compile_pipeline(
     device: &wgpu::Device,
     layout: &wgpu::PipelineLayout,
     format: wgpu::TextureFormat,
@@ -544,22 +578,22 @@ struct BindingCache {
 }
 
 pub(super) struct Renderer {
-    bindings: wgpu::BindGroupLayout,
-    pipeline_layout: wgpu::PipelineLayout,
+    pub(super) bindings: wgpu::BindGroupLayout,
+    pub(super) pipeline_layout: wgpu::PipelineLayout,
     sampler: wgpu::Sampler,
     fallback: wgpu::TextureView,
     empty_values: std::cell::OnceCell<wgpu::Buffer>,
     values: Cache<Arc<str>, wgpu::Buffer>,
-    builtins: Arc<BuiltinTable>,
+    pub(super) builtins: Arc<BuiltinTable>,
     source_digests: HashMap<(usize, usize), (Arc<str>, [u8; 32])>,
-    pipelines: Cache<([u8; 32], Output), wgpu::RenderPipeline>,
+    pub(super) pipelines: Cache<([u8; 32], Output), wgpu::RenderPipeline>,
     input_bytes: Vec<u8>,
     input_stride: usize,
     max_buffer_size: u64,
     input_buffer: upload::Upload,
     common_binding: std::cell::OnceCell<Arc<wgpu::BindGroup>>,
     binding_cache: std::cell::RefCell<BindingCache>,
-    gaussian: std::cell::OnceCell<wgpu::RenderPipeline>,
+    pub(super) gaussian: std::cell::OnceCell<wgpu::RenderPipeline>,
     blit: std::cell::OnceCell<wgpu::RenderPipeline>,
     bound_inputs: Option<wgpu::Buffer>,
 }
@@ -652,7 +686,7 @@ impl Renderer {
         cache.previous.clear();
     }
 
-    fn source_digest(&mut self, source: &str) -> [u8; 32] {
+    pub(super) fn source_digest(&mut self, source: &str) -> [u8; 32] {
         let key = (source.as_ptr() as usize, source.len());
         if let Some((cached, digest)) = self.source_digests.get(&key)
             && cached.as_ref() == source
@@ -1795,27 +1829,7 @@ impl<'a> FlatFrame<'a> {
     fn blur_pipeline(&self) -> &wgpu::RenderPipeline {
         let gpu = self.renderer;
         gpu.materials.gaussian.get_or_init(|| {
-            let layout = gpu::pipeline_layout(
-                &gpu.device,
-                "Ika backdrop blur layout",
-                &[Some(&gpu.materials.bindings)],
-            );
-            let shader = gpu::wgsl_module(
-                &gpu.device,
-                "Ika separable Gaussian backdrop",
-                blur_bindings::WGSL,
-            );
-            gpu::render_pipeline(
-                &gpu.device,
-                "Ika Gaussian backdrop",
-                Some(&layout),
-                &shader,
-                (blur_bindings::VERTEX_ENTRY, blur_bindings::FRAGMENT_ENTRY),
-                None,
-                None,
-                &[Some(gpu::color_target(gpu.format, None))],
-                1,
-            )
+            compile_gaussian_pipeline(&gpu.device, &gpu.materials.bindings, gpu.format)
         })
     }
 

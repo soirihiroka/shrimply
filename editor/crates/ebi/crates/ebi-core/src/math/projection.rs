@@ -715,6 +715,13 @@ pub struct Scene {
     pub limit: usize,
 }
 
+pub struct ShaderMaterialSpec<'a> {
+    pub vertex: Option<&'a mesh_shader::Program>,
+    pub fragment: Option<&'a mesh_shader::Program>,
+    pub opaque: bool,
+    pub generator: Option<&'a mesh_shader::Generator>,
+}
+
 impl Scene {
     pub const fn full_depth() -> f64 {
         1.
@@ -775,6 +782,18 @@ impl Scene {
             }
         }
         Some((far, near))
+    }
+
+    pub fn shader_material_specs(&self) -> impl Iterator<Item = ShaderMaterialSpec<'_>> {
+        self.series
+            .iter()
+            .filter(|s| s.programmable())
+            .map(|s| ShaderMaterialSpec {
+                vertex: s.vertex_shader.as_deref(),
+                fragment: s.fragment_shader.as_deref(),
+                opaque: s.opaque,
+                generator: s.generator.as_deref(),
+            })
     }
 
     pub fn shader_meshes(

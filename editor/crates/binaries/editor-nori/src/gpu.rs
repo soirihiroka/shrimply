@@ -51,6 +51,7 @@ pub struct Gpu {
     video_renderer: Option<ika_video_render::Renderer>,
     #[cfg(not(target_arch = "wasm32"))]
     video: VideoStream,
+    vram_budget_gen: u64,
 }
 
 impl Gpu {
@@ -218,6 +219,7 @@ impl Gpu {
             video_renderer: None,
             #[cfg(not(target_arch = "wasm32"))]
             video: None,
+            vram_budget_gen: ika::gpu::wgpu_util::gpu_cache_budget_generation(),
         })
     }
 
@@ -422,6 +424,14 @@ impl Gpu {
         before_present: impl FnOnce(),
         after_present: impl FnOnce(),
     ) -> Result<bool, String> {
+        let vram_gen = ika::gpu::wgpu_util::gpu_cache_budget_generation();
+        if self.vram_budget_gen != vram_gen {
+            self.vram_budget_gen = vram_gen;
+            if ika::gpu::wgpu_util::vram_pressure() == ika::gpu::wgpu_util::MemoryPressure::Critical
+            {
+                self.renderer.trim_critical();
+            }
+        }
         let Some(presenter) = &mut self.presenter else {
             return Ok(false);
         };

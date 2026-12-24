@@ -100,6 +100,14 @@ enum Session {
     Vendor(Box<crate::vendor::VendorSession>),
 }
 
+static HW_FALLBACK_GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Monotonic counter incremented whenever FFmpeg had a hardware decode context
+/// attached (e.g. CUDA/NVDEC) but fell back to a software frame (typically VRAM OOM).
+pub fn hw_fallback_generation() -> u64 {
+    HW_FALLBACK_GENERATION.load(std::sync::atomic::Ordering::Acquire)
+}
+
 pub fn braw_uses_sdk_sidecar(source: &AssetSnapshot) -> bool {
     #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     {
@@ -1762,6 +1770,17 @@ impl FfmpegSession {
         unsafe {
             let context = self.decoder.info().as_ptr();
             let raw_frame = frame.as_ptr();
+            if !(*context).hw_device_ctx.is_null()
+                && hw_ctx.is_none()
+                && matches!(
+                    frame.format(),
+                    ffmpeg::format::Pixel::YUV420P
+                        | ffmpeg::format::Pixel::YUVJ420P
+                        | ffmpeg::format::Pixel::NV12
+                )
+            {
+                HW_FALLBACK_GENERATION.fetch_add(1, std::sync::atomic::Ordering::Release);
+            }
             tracing::info!(
                 codec = self.decoder_name,
                 codec_id = ?self.decoder.info().id(),
@@ -1833,7 +1852,8 @@ enum RawReceiveState {
 }
 
 fn startup_pressure(error: &str) -> bool {
-    error.to_ascii_lowercase().contains("out of memory")
+    let lower = error.to_ascii_lowercase();
+    lower.contains("out of memory") || lower.contains("cannot allocate memory")
 }
 
 fn index_covers_timestamp(stream: &ffmpeg::Stream<'_>, target: i64) -> bool {

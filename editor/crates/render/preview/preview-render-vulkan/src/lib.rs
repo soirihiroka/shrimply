@@ -169,17 +169,14 @@ impl Compositor {
         updates
     }
 
-    pub fn prepare(
+    pub(crate) fn sync_memory_pressure(
         &mut self,
-        project: &Project,
-        time: Time,
-        accuracy: CompositeAccuracy,
-    ) -> Result<Option<FramePlan>, String> {
-        let _ = ika_video_render::device::poll_vram_pressure();
-        let _ = ika_video_render::device::poll_host_ram_pressure();
-        let forward = accuracy.continuous_playback();
-        self.sources.set_playhead(time, forward);
-        self.layered_sources.set_playhead(time, forward);
+    ) -> (
+        ika_video_render::device::MemoryPressure,
+        ika_video_render::device::MemoryPressure,
+    ) {
+        let vram = ika_video_render::device::poll_vram_pressure();
+        let ram = ika_video_render::device::poll_host_ram_pressure();
         self.sources.sync_budget();
         self.layered_sources.sync_budget();
         let vram_gen = ika_video_render::device::gpu_cache_budget_generation();
@@ -189,6 +186,19 @@ impl Compositor {
             ebi::trim_if_critical(&mut self.ebi_gpu);
             self.sync_gpu_cache_states();
         }
+        (vram, ram)
+    }
+
+    pub fn prepare(
+        &mut self,
+        project: &Project,
+        time: Time,
+        accuracy: CompositeAccuracy,
+    ) -> Result<Option<FramePlan>, String> {
+        let forward = accuracy.continuous_playback();
+        self.sources.set_playhead(time, forward);
+        self.layered_sources.set_playhead(time, forward);
+        let _ = self.sync_memory_pressure();
         if self.prune_gpu_items {
             self.prune_gpu_items = false;
             let mut keep = |id: u128, existing: (Time, Time)| {

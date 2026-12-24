@@ -126,7 +126,7 @@ fn ensure_output<'a>(renderer: &Renderer, output: &'a mut Option<Output>) -> &'a
     output.get_or_insert_with(|| Output {
         ebi: EbiGpuRenderer::new(renderer.device().clone(), renderer.queue().clone()),
         canvases: RetainedLayers::default(),
-        prepared_animations: std::collections::HashSet::new(),
+        enqueued_animations: std::collections::HashSet::new(),
         batch_gen: u64::MAX,
         uses_in_batch: 0,
     })
@@ -136,11 +136,11 @@ pub(super) fn warmup(renderer: &Renderer, output: &mut Option<Output>) {
     ensure_output(renderer, output);
 }
 
-const MAX_PREPARED_ANIMATIONS: usize = 128;
+const MAX_ENQUEUED_ANIMATIONS: usize = 128;
 
 pub(super) fn invalidate(output: &mut Option<Output>) {
     if let Some(state) = output.as_mut() {
-        state.prepared_animations.clear();
+        state.enqueued_animations.clear();
         state.canvases.clear();
     }
 }
@@ -151,28 +151,38 @@ pub(super) fn trim_if_critical(output: &mut Option<Output>) {
         && let Some(state) = output.as_mut()
     {
         state.canvases.clear();
+        state.ebi.trim_critical();
     }
 }
 
-pub(super) fn prepare_animation_pipelines(
+pub(super) fn poll_compiled_pipelines(output: &mut Option<Output>) -> bool {
+    let Some(state) = output.as_mut() else {
+        return false;
+    };
+    if state.ebi.poll_compiled_pipelines() {
+        ika::gpu::wgpu_util::flush_pipeline_cache_async();
+        true
+    } else {
+        false
+    }
+}
+
+pub(super) fn enqueue_animation_pipelines(
     renderer: &Renderer,
     output: &mut Option<Output>,
     fingerprint: &str,
     animation: &shrimply_visual_core::ebi::Animation,
-) -> Result<bool, String> {
+    wake: Option<std::sync::Arc<dyn Fn() + Send + Sync>>,
+) -> bool {
     let state = ensure_output(renderer, output);
-    if state.prepared_animations.contains(fingerprint) {
-        return Ok(false);
+    if state.enqueued_animations.contains(fingerprint) {
+        return false;
     }
-    if state.prepared_animations.len() >= MAX_PREPARED_ANIMATIONS {
-        state.prepared_animations.clear();
+    if state.enqueued_animations.len() >= MAX_ENQUEUED_ANIMATIONS {
+        state.enqueued_animations.clear();
     }
-    state.prepared_animations.insert(fingerprint.to_owned());
-    let compiled = state.ebi.prepare_material_pipelines(animation)?;
-    if compiled {
-        ika::gpu::wgpu_util::flush_pipeline_cache_async();
-    }
-    Ok(compiled)
+    state.enqueued_animations.insert(fingerprint.to_owned());
+    state.ebi.enqueue_animation_pipelines(animation, wake)
 }
 
 pub(super) fn render_generated(
@@ -194,7 +204,12 @@ pub(super) fn render_generated(
         state.batch_gen = batch_gen;
         state.uses_in_batch = 0;
     }
-    if state.uses_in_batch >= shrimply_visual_core::ebi::gpu::TARGET_RING_SLOTS {
+    let target_size = match drawing {
+        Drawing::Frame(frame) => [frame.render_size.width, frame.render_size.height],
+        Drawing::Stack { size, .. } => [size.0, size.1],
+    };
+    let ring_slots = state.ebi.main_ring_slots(target_size);
+    if state.uses_in_batch >= ring_slots {
         // Flush any queued pack_texture_view before wrapping around Ebi's target ring.
         let _ = renderer.flush_frame_encoder();
         state.batch_gen = renderer.batch_generation();
@@ -266,7 +281,7 @@ pub(super) fn render_generated(
 pub(super) struct Output {
     ebi: EbiGpuRenderer,
     canvases: RetainedLayers<Key, (Buffer, Submission)>,
-    prepared_animations: std::collections::HashSet<String>,
+    enqueued_animations: std::collections::HashSet<String>,
     batch_gen: u64,
     uses_in_batch: usize,
 }

@@ -214,7 +214,7 @@ pub use ika_compositing::wgpu_util::{
     GpuCacheBudget, HostCacheBudget, MemoryPressure, gpu_cache_budget, gpu_cache_budget_generation,
     host_cache_budget, host_cache_budget_generation, host_ram_pressure, poll_host_ram_pressure,
     poll_vram_pressure, register_host_memory_bytes, report_vram_pressure_critical,
-    set_user_gpu_memory_budget_bytes, vram_pressure,
+    set_user_gpu_memory_budget_bytes, vram_headroom_bytes, vram_pressure,
 };
 
 pub type CompiledPipeline = Stage<wgpu::ComputePipeline>;

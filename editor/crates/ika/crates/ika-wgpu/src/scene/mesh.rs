@@ -20,7 +20,7 @@ const DEFAULT_FRAGMENT: &str =
     return vec4f(base.rgb * select(1.0, 0.45 + 0.55 * abs(dot(normal, light)), lit), base.a);
 }";
 
-struct Pipelines {
+pub(super) struct Pipelines {
     opaque: wgpu::RenderPipeline,
     translucent: Option<wgpu::RenderPipeline>,
 }
@@ -67,8 +67,8 @@ pub(super) struct Renderer {
     layout: Option<Layout>,
     linear_sampler: wgpu::Sampler,
     fallback: wgpu::TextureView,
-    pipelines: Cache<([[u8; 32]; 2], bool), Pipelines>,
-    generators: Cache<[u8; 32], wgpu::ComputePipeline>,
+    pub(super) pipelines: Cache<([[u8; 32]; 2], bool), Pipelines>,
+    pub(super) generators: Cache<[u8; 32], wgpu::ComputePipeline>,
     generated: Cache<u32, Generated>,
     generation_layout: Option<wgpu::PipelineLayout>,
     draw_slot: usize,
@@ -76,10 +76,10 @@ pub(super) struct Renderer {
     source_hashes: HashMap<String, [u8; 32]>,
 }
 
-struct Layout {
+pub(super) struct Layout {
     empty_words: wgpu::Buffer,
     inputs: wgpu::BindGroupLayout,
-    pipeline: wgpu::PipelineLayout,
+    pub(super) pipeline: wgpu::PipelineLayout,
     repeat_sampler: wgpu::Sampler,
 }
 
@@ -115,7 +115,7 @@ impl Renderer {
         }
     }
 
-    fn hash_source(&mut self, source: &str) -> [u8; 32] {
+    pub(super) fn hash_source(&mut self, source: &str) -> [u8; 32] {
         if let Some(&digest) = self.source_hashes.get(source) {
             return digest;
         }
@@ -127,21 +127,12 @@ impl Renderer {
         digest
     }
 
-    pub(super) fn prepare(
+    pub(super) fn ensure_layout(
         &mut self,
-        (device, queue): (&wgpu::Device, &wgpu::Queue),
+        device: &wgpu::Device,
         scene_layout: &wgpu::BindGroupLayout,
-        format: wgpu::TextureFormat,
-        stages: [Option<MeshShader<'_>>; 2],
-        images: &[Option<Arc<CachedImage>>; TEXTURE_BINDINGS.len()],
-        opaque: bool,
-    ) -> Result<Prepared, String> {
-        let hashes = [
-            self.hash_source(stages[0].as_ref().map_or("", |s| s.source)),
-            self.hash_source(stages[1].as_ref().map_or("", |s| s.source)),
-        ];
-        let key = (hashes, opaque);
-        let layout = self.layout.get_or_insert_with(|| {
+    ) -> &Layout {
+        self.layout.get_or_insert_with(|| {
             let f = ShaderStages::FRAGMENT;
             let ro = BufferBindingType::Storage { read_only: true };
             let entries = [
@@ -178,35 +169,60 @@ impl Renderer {
                 pipeline,
                 repeat_sampler,
             }
-        });
+        })
+    }
+
+    pub(super) fn ensure_generation_layout(
+        &mut self,
+        device: &wgpu::Device,
+    ) -> &wgpu::PipelineLayout {
+        self.generation_layout.get_or_insert_with(|| {
+            let entries = [0, 1, 2, 3].map(|binding| {
+                let ty = if binding == 2 {
+                    BufferBindingType::Uniform
+                } else {
+                    BufferBindingType::Storage {
+                        read_only: binding == 0,
+                    }
+                };
+                gpu::bgl_buffer(binding, ShaderStages::COMPUTE, ty, false, None)
+            });
+            let bindings = gpu::bind_group_layout(device, "Ika mesh generator buffers", &entries);
+            gpu::pipeline_layout(
+                device,
+                "Ika mesh generation pipeline layout",
+                &[Some(&bindings)],
+            )
+        })
+    }
+
+    pub(super) fn prepare(
+        &mut self,
+        (device, queue): (&wgpu::Device, &wgpu::Queue),
+        scene_layout: &wgpu::BindGroupLayout,
+        format: wgpu::TextureFormat,
+        stages: [Option<MeshShader<'_>>; 2],
+        images: &[Option<Arc<CachedImage>>; TEXTURE_BINDINGS.len()],
+        opaque: bool,
+    ) -> Result<Prepared, String> {
+        let hashes = [
+            self.hash_source(stages[0].as_ref().map_or("", |s| s.source)),
+            self.hash_source(stages[1].as_ref().map_or("", |s| s.source)),
+        ];
+        let key = (hashes, opaque);
+        let pipeline_layout = self.ensure_layout(device, scene_layout).pipeline.clone();
         let pipelines =
             gpu::cache_try_get_or_insert(&mut self.pipelines, key, || -> Result<_, String> {
-                let vertex = stages[0].as_ref().map_or(DEFAULT_VERTEX, |s| s.source);
-                let fragment = stages[1].as_ref().map_or(DEFAULT_FRAGMENT, |s| s.source);
-                let source = format!("{ADAPTER}\n{WORDS}\n{vertex}\n{fragment}");
-                let bytes = source.len();
-                validate(&source)?;
-                let shader = gpu::wgsl_module(device, "Ika programmable mesh", source);
-                let create = |name, write_depth, targets: &[Option<wgpu::ColorTargetState>]| {
-                    geometry_pipeline(
-                        device,
-                        &layout.pipeline,
-                        &shader,
-                        ("mesh_vertex", name),
-                        Vertex::LAYOUT,
-                        Some(depth_state(write_depth)),
-                        targets,
-                    )
-                };
-                Ok((
-                    Pipelines {
-                        opaque: create("mesh_opaque", true, &[Some(color_target(format))]),
-                        translucent: (!opaque)
-                            .then(|| create("mesh_translucent", false, &transparency::targets())),
-                    },
-                    bytes,
-                ))
+                compile_mesh_pipelines(
+                    device,
+                    &pipeline_layout,
+                    format,
+                    stages[0].as_ref().map(|s| s.source),
+                    stages[1].as_ref().map(|s| s.source),
+                    opaque,
+                )
             })?;
+        let layout = self.layout.as_ref().expect("mesh layout");
         let slot_index = self.draw_slot;
         self.draw_slot += 1;
         if slot_index >= self.slots.len() {
@@ -368,47 +384,9 @@ impl Renderer {
         source: &str,
     ) -> Result<Arc<wgpu::ComputePipeline>, String> {
         let key = self.hash_source(source);
-        let generation_layout = &mut self.generation_layout;
+        let layout = self.ensure_generation_layout(device).clone();
         gpu::cache_try_get_or_insert(&mut self.generators, key, || {
-            let stride = Vertex::LAYOUT.array_stride / 4;
-            let position = std::mem::offset_of!(Vertex, position) / 4;
-            let draw = std::mem::offset_of!(Vertex, draw) / 4;
-            let normal = std::mem::offset_of!(Vertex, normal) / 4;
-            let source = format!(
-                "const mesh_stride = {stride}u; const mesh_position = {position}u;
-const mesh_draw = {draw}u; const mesh_normal = {normal}u;\n{source}"
-            );
-            gpu::validate_wgsl(&source, "mesh")?;
-            let module = gpu::wgsl_module(device, "Ika mesh generator", source.as_str());
-            let layout = generation_layout.get_or_insert_with(|| {
-                let entries = [0, 1, 2, 3].map(|binding| {
-                    let ty = if binding == 2 {
-                        BufferBindingType::Uniform
-                    } else {
-                        BufferBindingType::Storage {
-                            read_only: binding == 0,
-                        }
-                    };
-                    gpu::bgl_buffer(binding, ShaderStages::COMPUTE, ty, false, None)
-                });
-                let bindings =
-                    gpu::bind_group_layout(device, "Ika mesh generator buffers", &entries);
-                gpu::pipeline_layout(
-                    device,
-                    "Ika mesh generation pipeline layout",
-                    &[Some(&bindings)],
-                )
-            });
-            Ok((
-                gpu::compute_pipeline(
-                    device,
-                    "Ika mesh generator",
-                    Some(layout),
-                    &module,
-                    "generate",
-                ),
-                source.len(),
-            ))
+            compile_generator_pipeline(device, &layout, source)
         })
     }
 }
@@ -424,6 +402,68 @@ pub(super) struct Generated {
     pub vertices: wgpu::Buffer,
     pub indices: wgpu::Buffer,
     pub indirect: wgpu::Buffer,
+}
+
+pub(super) fn compile_mesh_pipelines(
+    device: &wgpu::Device,
+    pipeline_layout: &wgpu::PipelineLayout,
+    format: wgpu::TextureFormat,
+    vertex: Option<&str>,
+    fragment: Option<&str>,
+    opaque: bool,
+) -> Result<(Pipelines, usize), String> {
+    let vertex = vertex.unwrap_or(DEFAULT_VERTEX);
+    let fragment = fragment.unwrap_or(DEFAULT_FRAGMENT);
+    let source = format!("{ADAPTER}\n{WORDS}\n{vertex}\n{fragment}");
+    let bytes = source.len();
+    validate(&source)?;
+    let shader = gpu::wgsl_module(device, "Ika programmable mesh", source);
+    let create = |name, write_depth, targets: &[Option<wgpu::ColorTargetState>]| {
+        geometry_pipeline(
+            device,
+            pipeline_layout,
+            &shader,
+            ("mesh_vertex", name),
+            Vertex::LAYOUT,
+            Some(depth_state(write_depth)),
+            targets,
+        )
+    };
+    Ok((
+        Pipelines {
+            opaque: create("mesh_opaque", true, &[Some(color_target(format))]),
+            translucent: (!opaque)
+                .then(|| create("mesh_translucent", false, &transparency::targets())),
+        },
+        bytes,
+    ))
+}
+
+pub(super) fn compile_generator_pipeline(
+    device: &wgpu::Device,
+    layout: &wgpu::PipelineLayout,
+    source: &str,
+) -> Result<(wgpu::ComputePipeline, usize), String> {
+    let stride = Vertex::LAYOUT.array_stride / 4;
+    let position = std::mem::offset_of!(Vertex, position) / 4;
+    let draw = std::mem::offset_of!(Vertex, draw) / 4;
+    let normal = std::mem::offset_of!(Vertex, normal) / 4;
+    let source = format!(
+        "const mesh_stride = {stride}u; const mesh_position = {position}u;
+const mesh_draw = {draw}u; const mesh_normal = {normal}u;\n{source}"
+    );
+    gpu::validate_wgsl(&source, "mesh")?;
+    let module = gpu::wgsl_module(device, "Ika mesh generator", source.as_str());
+    Ok((
+        gpu::compute_pipeline(
+            device,
+            "Ika mesh generator",
+            Some(layout),
+            &module,
+            "generate",
+        ),
+        source.len(),
+    ))
 }
 
 fn validate(source: &str) -> Result<(), String> {

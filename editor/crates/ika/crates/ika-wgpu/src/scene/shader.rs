@@ -57,6 +57,28 @@ fn shader_pipeline(
     .unwrap()
 }
 
+pub(super) fn compile_shader_pipeline(
+    device: &wgpu::Device,
+    wgsl: &str,
+) -> Result<wgpu::ComputePipeline, String> {
+    let module = gpu::validate_wgsl(wgsl, "pixel")?;
+    if !module
+        .entry_points
+        .iter()
+        .any(|ep| ep.stage == naga::ShaderStage::Compute && ep.name == "main")
+    {
+        return Err("pixel shader missing compute entry point `main`".into());
+    }
+    let module = gpu::wgsl_module(device, "Ika pixel shader", wgsl);
+    Ok(gpu::compute_pipeline(
+        device,
+        "Ika shader texture",
+        None,
+        &module,
+        "main",
+    ))
+}
+
 pub(super) fn prepare_shader_pipeline(
     device: &wgpu::Device,
     shaders: &mut Cache<[u8; 32], wgpu::ComputePipeline>,
@@ -66,22 +88,14 @@ pub(super) fn prepare_shader_pipeline(
     if shaders.get(&key).is_some() {
         return Ok(false);
     }
-    let module = gpu::validate_wgsl(wgsl, "pixel")?;
-    if !module
-        .entry_points
-        .iter()
-        .any(|ep| ep.stage == naga::ShaderStage::Compute && ep.name == "main")
-    {
-        return Err("pixel shader missing compute entry point `main`".into());
-    }
     #[cfg(not(target_arch = "wasm32"))]
     let errors = device.push_error_scope(wgpu::ErrorFilter::Validation);
-    let _ = shader_pipeline(device, shaders, key, wgsl);
+    let pipeline = compile_shader_pipeline(device, wgsl)?;
     #[cfg(not(target_arch = "wasm32"))]
     if let Some(error) = pollster::block_on(errors.pop()) {
-        shaders.remove(&key);
         return Err(format!("compile Ika pixel shader: {error}"));
     }
+    shaders.insert(key, Arc::new(pipeline), wgsl.len());
     Ok(true)
 }
 

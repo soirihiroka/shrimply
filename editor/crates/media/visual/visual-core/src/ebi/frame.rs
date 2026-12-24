@@ -5,8 +5,8 @@ use shrimply_resource_pipeline::process::ProcessTask;
 
 #[cfg(not(target_arch = "wasm32"))]
 pub(super) struct ScenePrep {
-    fingerprint: String,
-    canvas: CanvasSize,
+    pub(super) fingerprint: String,
+    pub(super) canvas: CanvasSize,
     pub(super) task: ProcessTask<Scene>,
 }
 

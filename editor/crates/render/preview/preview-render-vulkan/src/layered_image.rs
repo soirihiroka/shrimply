@@ -241,10 +241,7 @@ pub(super) fn warm_next(
     compositor: &mut Compositor,
     project: &Project,
 ) -> Result<WarmProgress, String> {
-    let vram = ika_video_render::device::poll_vram_pressure();
-    let ram = ika_video_render::device::poll_host_ram_pressure();
-    compositor.layered_sources.sync_budget();
-    compositor.sync_gpu_cache_states();
+    let (vram, ram) = compositor.sync_memory_pressure();
     if vram != ika_video_render::device::MemoryPressure::None
         || ram == ika_video_render::device::MemoryPressure::Critical
     {

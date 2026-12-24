@@ -894,7 +894,7 @@ mod gpu_budget_store {
     const MIB: u64 = 1024 * 1024;
     // Conservative default before any adapter is registered.
     const FALLBACK_AUTO_BYTES: u64 = 512 * MIB;
-    const POLL_INTERVAL_MS: u64 = 500;
+    const POLL_INTERVAL_MS: u64 = 100;
     const REACTIVE_COOLDOWN_MS: u64 = 4_000;
     #[cfg(not(target_arch = "wasm32"))]
     const STEP_DOWN_COOLDOWN_MS: u64 = 5_000;
@@ -904,6 +904,7 @@ mod gpu_budget_store {
     static AUTO_BYTES: AtomicU64 = AtomicU64::new(FALLBACK_AUTO_BYTES);
     static USER_BYTES: AtomicU64 = AtomicU64::new(0);
     static PRESSURE_CAP_BYTES: AtomicU64 = AtomicU64::new(0);
+    static HEADROOM_BYTES: AtomicU64 = AtomicU64::new(u64::MAX);
     static PRESSURE_LEVEL: AtomicU8 = AtomicU8::new(0);
     static GENERATION: AtomicU64 = AtomicU64::new(1);
     #[cfg(not(target_arch = "wasm32"))]
@@ -973,6 +974,11 @@ mod gpu_budget_store {
 
     pub fn pressure() -> MemoryPressure {
         MemoryPressure::from_u8(PRESSURE_LEVEL.load(Ordering::Acquire))
+    }
+
+    pub fn headroom_bytes() -> Option<u64> {
+        let bytes = HEADROOM_BYTES.load(Ordering::Acquire);
+        (bytes != u64::MAX).then_some(bytes)
     }
 
     pub fn report_critical() {
@@ -1058,26 +1064,25 @@ mod gpu_budget_store {
 
             let (raw_level, ceiling) = if let Some((total_budget, total_usage)) = queried {
                 let headroom = total_budget.saturating_sub(total_usage);
-                let usage_pct = total_usage.saturating_mul(100) / total_budget;
+                HEADROOM_BYTES.store(headroom, Ordering::Release);
+                let enter_mod = (768 * MIB).min(total_budget / 2);
+                let exit_mod = (1024 * MIB).min(total_budget.saturating_mul(3) / 4);
                 let level = if reactive
-                    || headroom <= 256 * MIB
-                    || usage_pct >= 88
-                    || (current_level == MemoryPressure::Critical
-                        && (headroom < 384 * MIB || usage_pct > 80))
+                    || headroom <= 320 * MIB
+                    || (current_level == MemoryPressure::Critical && headroom < 480 * MIB)
                 {
                     MemoryPressure::Critical
-                } else if headroom <= 512 * MIB
-                    || usage_pct >= 75
-                    || (current_level >= MemoryPressure::Moderate
-                        && (headroom < 768 * MIB || usage_pct > 65))
+                } else if headroom <= enter_mod
+                    || (current_level >= MemoryPressure::Moderate && headroom < exit_mod)
                 {
                     MemoryPressure::Moderate
                 } else {
                     MemoryPressure::None
                 };
-                // Never size caches above half of the OS/driver VRAM heap budget
-                // available to this process, leaving room for NVDEC + swapchain.
-                let ceiling = ((total_budget / 2) / QUANTIZE_BYTES * QUANTIZE_BYTES)
+                // Keep a 640 MiB floor (and at least half of the live VRAM heap
+                // budget) free for CUDA/NVDEC surfaces, swapchain, and MSAA targets.
+                let reserve_cap = total_budget.saturating_sub(640 * MIB).min(total_budget / 2);
+                let ceiling = (reserve_cap / QUANTIZE_BYTES * QUANTIZE_BYTES)
                     .clamp(EMERGENCY_CAP_BYTES, 8 * 1024 * MIB);
                 (level, Some(ceiling))
             } else if reactive {
@@ -1155,6 +1160,10 @@ pub fn gpu_cache_budget_generation() -> u64 {
 
 pub fn vram_pressure() -> MemoryPressure {
     gpu_budget_store::pressure()
+}
+
+pub fn vram_headroom_bytes() -> Option<u64> {
+    gpu_budget_store::headroom_bytes()
 }
 
 pub fn poll_vram_pressure() -> MemoryPressure {

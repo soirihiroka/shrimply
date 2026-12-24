@@ -21,6 +21,8 @@ mod area;
 mod commands;
 pub use commands::*;
 #[cfg(not(target_arch = "wasm32"))]
+mod compiler;
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) mod headless;
 pub mod materials;
 mod mesh;
@@ -322,6 +324,13 @@ struct FrameCache {
     textures: TextureBindings,
 }
 
+#[derive(Clone, Copy)]
+pub struct MeshPipelineSpec<'a> {
+    pub vertex: Option<&'a str>,
+    pub fragment: Option<&'a str>,
+    pub opaque: bool,
+}
+
 pub struct GpuRenderer {
     cache: FrameCache,
     frame: FrameData,
@@ -365,6 +374,10 @@ pub struct GpuRenderer {
     shader_targets: Cache<shader::TargetKey, shader::Target>,
     scratch: scratch::Scratch,
     budget_gen: u64,
+    #[cfg(not(target_arch = "wasm32"))]
+    compiler: Option<compiler::PipelineCompiler>,
+    #[cfg(not(target_arch = "wasm32"))]
+    pipeline_cache_dirty: bool,
 }
 
 impl GpuRenderer {
@@ -505,6 +518,10 @@ impl GpuRenderer {
             scratch: scratch::Scratch::default(),
             budget_gen: crate::wgpu_util::gpu_cache_budget_generation(),
             meshes,
+            #[cfg(not(target_arch = "wasm32"))]
+            compiler: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            pipeline_cache_dirty: false,
         }
     }
 
@@ -601,6 +618,17 @@ impl GpuRenderer {
             self.shader_targets.configure(b.shader_targets_bytes, 256);
             self.budget_gen = generation;
         }
+    }
+
+    pub fn trim_critical(&mut self) {
+        self.sync_cache_budget();
+        self.scratch = scratch::Scratch::default();
+        self.shader_targets.clear();
+        self.sampled_tiles.clear();
+        self.retained_layers.clear();
+        self.cache.textures.clear();
+        self.materials.discard_bindings();
+        self.meshes.discard_generated();
     }
 
     /// Encode and submit a scene to the caller’s render attachment.
@@ -742,6 +770,8 @@ impl GpuRenderer {
         target: &wgpu::TextureView,
         clear: wgpu::Color,
     ) -> Result<(), String> {
+        #[cfg(not(target_arch = "wasm32"))]
+        self.drain_compiled_pipelines();
         self.sync_cache_budget();
         let mut frame = std::mem::take(&mut self.frame);
         let result = self.encode_frame(encoder, region, commands, target, clear, &mut frame);
@@ -2328,6 +2358,163 @@ impl GpuRenderer {
             }
         }
         Ok(compiled)
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn drain_compiled_pipelines(&mut self) {
+        let Some(compiler) = self.compiler.as_mut() else {
+            return;
+        };
+        if compiler.drain(&mut self.materials, &mut self.shaders, &mut self.meshes) {
+            self.pipeline_cache_dirty = true;
+        }
+    }
+
+    /// Install any pipelines completed by the background compiler thread.
+    /// Returns true if at least one new pipeline was installed since the last poll.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn poll_compiled_pipelines(&mut self) -> bool {
+        self.drain_compiled_pipelines();
+        std::mem::take(&mut self.pipeline_cache_dirty)
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn submit_compile_job(
+        &mut self,
+        key: compiler::CompileKey,
+        wake: &Option<Arc<dyn Fn() + Send + Sync>>,
+        make_kind: impl FnOnce(&mut Self) -> compiler::CompileKind,
+    ) -> bool {
+        if self
+            .compiler
+            .as_ref()
+            .is_some_and(|c| c.is_pending_or_failed(&key))
+        {
+            return false;
+        }
+        let kind = make_kind(self);
+        let device = self.device.clone();
+        let compiler = self
+            .compiler
+            .get_or_insert_with(compiler::PipelineCompiler::new);
+        compiler.submit(compiler::CompileJob {
+            key,
+            device,
+            wake: wake.clone(),
+            kind,
+        })
+    }
+
+    /// Enqueue uncached material, compute pixel-shader, and 3D mesh pipelines for
+    /// off-thread background compilation. Returns true if any new job was queued.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn enqueue_pipeline_warmup<'a>(
+        &mut self,
+        materials_iter: impl IntoIterator<Item = Material<'a>>,
+        shaders_iter: impl IntoIterator<Item = &'a str>,
+        meshes_iter: impl IntoIterator<Item = MeshPipelineSpec<'a>>,
+        generators_iter: impl IntoIterator<Item = &'a str>,
+        wake: Option<Arc<dyn Fn() + Send + Sync>>,
+    ) -> bool {
+        use compiler::{CompileKey, CompileKind};
+
+        self.drain_compiled_pipelines();
+        let mut queued = false;
+        for material in materials_iter {
+            let output = materials::Output::for_surface(material);
+            if let Some(index) = materials::builtin_index(material.wgsl) {
+                if self.materials.builtins[materials::builtin_slot(index, output)]
+                    .get()
+                    .is_none()
+                {
+                    queued |= self.submit_compile_job(
+                        CompileKey::BuiltinMaterial(index, output),
+                        &wake,
+                        |this| CompileKind::BuiltinMaterial {
+                            index,
+                            output,
+                            layout: this.materials.pipeline_layout.clone(),
+                            format: this.format,
+                            builtins: this.materials.builtins.clone(),
+                        },
+                    );
+                }
+            } else if material.wgsl.len() <= materials::SHADER_LIMIT {
+                let digest = self.materials.source_digest(material.wgsl);
+                if self.materials.pipelines.get(&(digest, output)).is_none() {
+                    queued |= self.submit_compile_job(
+                        CompileKey::CustomMaterial(digest, output),
+                        &wake,
+                        |this| CompileKind::CustomMaterial {
+                            cache_key: (digest, output),
+                            source: material.wgsl.to_owned(),
+                            layout: this.materials.pipeline_layout.clone(),
+                            format: this.format,
+                        },
+                    );
+                }
+            }
+            if matches!(material.backdrop, Some(Backdrop::Gaussian { sigma, .. }) if sigma > 0.)
+                && self.materials.gaussian.get().is_none()
+            {
+                queued |= self.submit_compile_job(CompileKey::GaussianBlur, &wake, |this| {
+                    CompileKind::GaussianBlur {
+                        bindings: this.materials.bindings.clone(),
+                        format: this.format,
+                    }
+                });
+            }
+        }
+        for wgsl in shaders_iter {
+            let program = self.shader_digest(wgsl);
+            if self.shaders.get(&program).is_none() {
+                queued |= self.submit_compile_job(CompileKey::PixelShader(program), &wake, |_| {
+                    CompileKind::PixelShader {
+                        cache_key: program,
+                        wgsl: wgsl.to_owned(),
+                    }
+                });
+            }
+        }
+        for spec in meshes_iter {
+            let hashes = [
+                self.meshes.hash_source(spec.vertex.unwrap_or("")),
+                self.meshes.hash_source(spec.fragment.unwrap_or("")),
+            ];
+            let cache_key = (hashes, spec.opaque);
+            if self.meshes.pipelines.get(&cache_key).is_none() {
+                queued |= self.submit_compile_job(CompileKey::Mesh(cache_key), &wake, |this| {
+                    let pipeline_layout = this
+                        .meshes
+                        .ensure_layout(&this.device, &this.scene_layout)
+                        .pipeline
+                        .clone();
+                    CompileKind::Mesh {
+                        cache_key,
+                        vertex: spec.vertex.map(str::to_owned),
+                        fragment: spec.fragment.map(str::to_owned),
+                        opaque: spec.opaque,
+                        pipeline_layout,
+                        format: this.format,
+                    }
+                });
+            }
+        }
+        for source in generators_iter {
+            let hash = self.meshes.hash_source(source);
+            if self.meshes.generators.get(&hash).is_none() {
+                queued |= self.submit_compile_job(CompileKey::MeshGenerator(hash), &wake, |this| {
+                    let pipeline_layout =
+                        this.meshes.ensure_generation_layout(&this.device).clone();
+                    CompileKind::MeshGenerator {
+                        cache_key: hash,
+                        source: source.to_owned(),
+                        pipeline_layout,
+                    }
+                });
+            }
+        }
+        queued
     }
 
     fn prepare_strokes(&mut self) {
