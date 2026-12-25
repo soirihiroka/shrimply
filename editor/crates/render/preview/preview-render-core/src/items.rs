@@ -199,8 +199,13 @@ impl Scene {
                         ..
                     })
                 );
-            let evaluation =
-                VisualEvaluation::for_item_with_audio(project, &item, sample_time, item_audio);
+            let timing_item = motion_blur_source.as_deref().unwrap_or(&item);
+            let evaluation = VisualEvaluation::for_item_with_audio(
+                project,
+                timing_item,
+                sample_time,
+                item_audio,
+            );
             if !ignore_visibility
                 && !resolve_bool(&item.visibility, &evaluation, &mut self.expressions)
             {
@@ -229,18 +234,17 @@ impl Scene {
                     };
                     time
                 }
-                VideoItemContent::Background(_)
-                | VideoItemContent::Shape(_)
-                | VideoItemContent::Text(_)
-                | VideoItemContent::Paint(_) => {
-                    if shrimply_project_document::project::generated_item_time(&item, sample_time)
-                        .is_none()
+                _ => {
+                    if shrimply_project_document::project::generated_item_time(
+                        timing_item,
+                        sample_time,
+                    )
+                    .is_none()
                     {
                         continue;
                     }
                     Time::ZERO
                 }
-                _ => Time::ZERO,
             };
             let mut lane = scope.lane;
             let clip_span = project

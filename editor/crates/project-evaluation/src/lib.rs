@@ -138,7 +138,10 @@ impl VisualEvaluation {
         expression_time: Time,
         audio: &FrameAudioAnalysis,
     ) -> Self {
-        let duration = generated_item_keyframe_span(item)
+        let duration = item
+            .repeats_keyframes()
+            .then(|| generated_item_keyframe_span(item))
+            .flatten()
             .map(|(start, end)| end.saturating_sub(start))
             .unwrap_or_else(|| item.end.saturating_sub(item.start));
         Self {

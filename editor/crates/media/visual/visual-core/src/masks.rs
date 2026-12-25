@@ -42,8 +42,10 @@ pub fn sam2(
         .ok_or("project frame rate must be positive for SAM2 video tracking")?;
     let frame_position = panko_core::time_from_frame(frame as u64, project.fps)
         .ok_or("project frame rate must be positive for SAM2 video tracking")?;
-    let prompt_time = shrimply_project_document::project::generated_item_time(item, frame_position)
-        .unwrap_or(Time::ZERO);
+    let timing_item = project.video_item(address).unwrap_or(item);
+    let prompt_time =
+        shrimply_project_document::project::generated_item_time(timing_item, frame_position)
+            .unwrap_or(Time::ZERO);
     #[cfg(not(target_arch = "wasm32"))]
     let (cache_key, mask) = {
         let key = crate::sam2::cache_key(project, address, modifier_id, modifier_index, modifier)?;

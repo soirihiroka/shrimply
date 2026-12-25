@@ -517,19 +517,21 @@ impl Scene {
             let item = prepared.item.as_ref();
             let motion_blur_item = prepared.motion_blur_source.as_deref().unwrap_or(item);
             shrimply_project_document::project::validate_visual_transitions(item)?;
-            let evaluation =
-                VisualEvaluation::for_item_with_audio(project, item, sample_time, audio);
+            let evaluation = VisualEvaluation::for_item_with_audio(
+                project,
+                motion_blur_item,
+                sample_time,
+                audio,
+            );
             let transform = shrimply_project_evaluation::resolve_transform(
                 &item.transform,
                 &evaluation,
                 &mut self.expressions,
             );
             let motion_blur_transform = if prepared.motion_blur_source.is_some() {
-                shrimply_project_evaluation::resolve_item_transform_with_audio(
-                    project,
-                    motion_blur_item,
-                    sample_time,
-                    audio,
+                shrimply_project_evaluation::resolve_transform(
+                    &motion_blur_item.transform,
+                    &evaluation,
                     &mut self.expressions,
                 )
             } else {
