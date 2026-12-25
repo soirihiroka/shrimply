@@ -87,7 +87,7 @@ pub fn source_diagnostics(source: &str, recovery: &Recovery) -> Vec<crate::LintD
                         .iter()
                         .any(|(_, argument)| matches!(argument.kind, ExprKind::String(_)))
                     && let Some((builtin, receiver)) =
-                        contextual::native_callee(source, recovery, callee)
+                        contextual::native_callee(source, recovery, callee, None)
                 {
                     let parameters = &builtin.parameters[usize::from(receiver)..];
                     for (index, (name, argument)) in args.iter().enumerate() {
@@ -176,6 +176,31 @@ pub fn select_symbol<T: std::borrow::Borrow<Symbol>>(
         .min_by_key(|symbol| symbol_precedence(symbol.borrow()))
 }
 
+pub(super) fn builtin_in<'a>(
+    name: &str,
+    interface: Option<&'a crate::expression::Interface>,
+) -> Option<&'a prelude::Builtin> {
+    match interface {
+        Some(interface) => interface
+            .builtin(name)
+            .filter(|b| crate::expression::allows_builtin(b)),
+        None => prelude::builtin(name),
+    }
+}
+
+fn record_field_names<'a>(ty: &'a Type, names: &mut Vec<&'a str>) {
+    match ty {
+        Type::List(item, _) | Type::Option(item) => record_field_names(item, names),
+        Type::Record(record) => {
+            for (name, ty) in record {
+                names.push(name.as_str());
+                record_field_names(ty, names);
+            }
+        }
+        _ => {}
+    }
+}
+
 fn builtin_summary(builtin: &prelude::Builtin) -> &'static str {
     builtin
         .documentation
@@ -253,6 +278,7 @@ pub fn expression_completion<'a>(
     automatic: bool,
     scope: CompletionScope,
     parsed: Option<(&Recovery, &[Highlight])>,
+    interface: Option<&'a crate::expression::Interface>,
 ) -> Option<Completion> {
     let fallback;
     let range = identifier_range(source, cursor)?;
@@ -269,12 +295,19 @@ pub fn expression_completion<'a>(
         return None;
     }
     let in_literal = non_code(highlights, cursor);
-    let argument_names =
-        match contextual::completion(source, cursor, start..end, recovery, automatic, in_literal) {
-            Some(contextual::ContextualCompletion::Exclusive(completion)) => return completion,
-            Some(contextual::ContextualCompletion::ArgumentNames(completion)) => Some(completion),
-            None => None,
-        };
+    let argument_names = match contextual::completion(
+        source,
+        cursor,
+        start..end,
+        recovery,
+        automatic,
+        in_literal,
+        interface,
+    ) {
+        Some(contextual::ContextualCompletion::Exclusive(completion)) => return completion,
+        Some(contextual::ContextualCompletion::ArgumentNames(completion)) => Some(completion),
+        None => None,
+    };
     if automatic && prefix.len() < 2
         || prefix
             .chars()
@@ -287,9 +320,33 @@ pub fn expression_completion<'a>(
         return None;
     }
     use CompletionKind::*;
+    let mut result_fields = Vec::new();
+    if let Some(interface) = interface {
+        record_field_names(interface.result(), &mut result_fields);
+    }
     let expressions: BTreeMap<_, _> = names
         .into_iter()
         .map(|name| (Cow::Borrowed(name), Variable))
+        .chain(
+            result_fields
+                .into_iter()
+                .map(|name| (Cow::Borrowed(name), Variable)),
+        )
+        .chain(interface.into_iter().flat_map(|interface| {
+            interface
+                .inputs()
+                .map(|(name, _)| (Cow::Borrowed(name), Variable))
+                .chain(
+                    interface
+                        .functions()
+                        .map(|entry| (Cow::Borrowed(entry.name), Function)),
+                )
+                .chain(
+                    interface
+                        .ports
+                        .then_some((Cow::Borrowed("reflect"), Keyword)),
+                )
+        }))
         .chain(
             prelude::types()
                 .keys()
@@ -492,6 +549,7 @@ pub fn function_hover(
     recovery: &Recovery,
     highlights: &[Highlight],
     offset: usize,
+    interface: Option<&crate::expression::Interface>,
 ) -> Option<(String, &'static str)> {
     if let Some(opening) = markup_opening_at(&recovery.markup, offset)
         && let Some(span) = markup_attribute_span(opening, offset)
@@ -514,7 +572,7 @@ pub fn function_hover(
     let label = highlight_at(highlights, offset, false)
         .filter(|span| span.kind.as_ref() == "property.argument");
     if label.is_none() {
-        if let Some(hover) = symbol_hover(source, recovery, highlights, offset) {
+        if let Some(hover) = symbol_hover(source, recovery, highlights, offset, interface) {
             return Some(hover);
         }
         if recovery
@@ -534,7 +592,8 @@ pub fn function_hover(
         }
     }
     let argument = contextual::call_argument_at(source, recovery, offset, label)?;
-    if let Some((builtin, receiver)) = contextual::native_callee(source, recovery, argument.callee)
+    if let Some((builtin, receiver)) =
+        contextual::native_callee(source, recovery, argument.callee, interface)
     {
         return Some(native_parameter_hover(
             builtin,
@@ -585,6 +644,7 @@ fn symbol_hover(
     recovery: &Recovery,
     highlights: &[Highlight],
     offset: usize,
+    interface: Option<&crate::expression::Interface>,
 ) -> Option<(String, &'static str)> {
     if non_code(highlights, offset) {
         return None;
@@ -598,6 +658,7 @@ fn symbol_hover(
         .find(|member| member.start == start);
     if let Some(member) = member
         && let Some(builtin) = prelude::qualified_builtin_member(&member.qualifier, name)
+            .filter(|b| interface.is_none() || crate::expression::allows_builtin(b))
     {
         return Some((
             format_native_signature(builtin, false, true).0,
@@ -613,10 +674,11 @@ fn symbol_hover(
     }
     if member.is_some() || source[..start].trim_end().ends_with('.') {
         let mut entries = prelude::all_builtins().filter(|entry| {
-            entry
-                .name
-                .rsplit_once('.')
-                .is_some_and(|(_, member)| member == name)
+            (interface.is_none() || crate::expression::allows_builtin(entry))
+                && entry
+                    .name
+                    .rsplit_once('.')
+                    .is_some_and(|(_, member)| member == name)
         });
         let first = entries.next()?;
         let mut signature = format_native_signature(first, true, true).0;
@@ -646,7 +708,7 @@ fn symbol_hover(
         })?;
         return Some((header[..open].trim_end().to_owned(), ""));
     }
-    if let Some(builtin) = prelude::builtin(name) {
+    if let Some(builtin) = builtin_in(name, interface) {
         Some((
             format_native_signature(builtin, false, true).0,
             builtin_summary(builtin),
@@ -931,6 +993,7 @@ pub fn symbol_occurrences(
     source: &str,
     recovery: &Recovery,
     inputs: &[String],
+    interface: Option<&crate::expression::Interface>,
 ) -> Vec<SymbolOccurrences> {
     use crate::parser::DeclarationKind;
     let module = &recovery.module;
@@ -1019,8 +1082,9 @@ pub fn symbol_occurrences(
             Use::Name(name, type_only) => resolve(name, start, type_only).or_else(|| {
                 let known = prelude::types().contains_key(name)
                     || !type_only
-                        && (prelude::builtin(name).is_some()
+                        && (builtin_in(name, interface).is_some()
                             || prelude::values().contains_key(name)
+                            || interface.is_some_and(|i| i.inputs.contains_key(name))
                             || inputs.iter().any(|input| input == name));
                 known.then(|| extra_group(&mut extras, &mut groups, ExtraSymbol::External(token)))
             }),
@@ -1104,6 +1168,7 @@ mod tests {
             true,
             CompletionScope::Expression,
             None,
+            None,
         )
         .unwrap();
         assert_eq!(&source[completion.replacement], "kelvno");
@@ -1129,7 +1194,8 @@ mod tests {
                     ["duration"],
                     true,
                     CompletionScope::Expression,
-                    Some((&recovery, &highlights))
+                    Some((&recovery, &highlights)),
+                    None,
                 )
                 .is_none()
             );

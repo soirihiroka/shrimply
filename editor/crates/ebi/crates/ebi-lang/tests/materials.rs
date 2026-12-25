@@ -13,6 +13,7 @@ fn material_constructors_appear_in_editor_completion() {
         false,
         CompletionScope::Script,
         None,
+        None,
     )
     .unwrap();
     let names: Vec<_> = completion

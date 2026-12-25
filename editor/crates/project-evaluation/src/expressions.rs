@@ -69,29 +69,8 @@ impl PropertyExpression {
         }
     }
 
-    pub fn completion_words(&self) -> Vec<String> {
-        fn fields(ty: &Type, words: &mut Vec<String>) {
-            match ty {
-                Type::List(item, _) | Type::Option(item) => fields(item, words),
-                Type::Record(record) => {
-                    for (name, ty) in record {
-                        words.push(name.clone());
-                        fields(ty, words);
-                    }
-                }
-                _ => {}
-            }
-        }
-        let mut words = self
-            .interface
-            .inputs()
-            .map(|(name, _)| name)
-            .chain(self.interface.functions().map(|f| f.name))
-            .chain(["reflect"])
-            .map(str::to_owned)
-            .collect();
-        fields(self.interface.result(), &mut words);
-        words
+    pub fn interface(&self) -> &Interface {
+        &self.interface
     }
 
     pub fn accepts(&self, source: &str) -> bool {

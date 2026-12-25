@@ -52,10 +52,10 @@ pub(super) struct Context {
 impl EditorBuffer {
     pub(super) fn context(&mut self) -> &Context {
         self.parse_if_needed();
-        let (source, names) = (&self.core.source, &self.names);
+        let (source, names, interface) = (&self.core.source, &self.names, self.interface.as_ref());
         let syntax = self.parsed.as_ref().expect("editor syntax");
         self.context
-            .get_or_insert_with(|| Context::new(source, syntax, names))
+            .get_or_insert_with(|| Context::new(source, syntax, names, interface))
     }
 
     fn definition_at_display(&mut self, byte: usize) -> Option<(Range<usize>, usize)> {
@@ -332,7 +332,12 @@ impl Context {
     pub(super) fn code_brackets(&self) -> &[[Range<usize>; 2]] {
         &self.brackets[..self.code_brackets]
     }
-    fn new(source: &str, syntax: &crate::Syntax, names: &[String]) -> Self {
+    fn new(
+        source: &str,
+        syntax: &crate::Syntax,
+        names: &[String],
+        interface: Option<&ebi_lang::expression::Interface>,
+    ) -> Self {
         let mut brackets: Vec<_> = delimiter_pairs(source, &syntax.highlights)
             .into_iter()
             .map(|[o, c]| [o..o + 1, c..c + 1])
@@ -380,7 +385,7 @@ impl Context {
         let occurrences: Vec<_> = syntax
             .ebi
             .iter()
-            .flat_map(|r| symbol_occurrences(source, r, names))
+            .flat_map(|r| symbol_occurrences(source, r, names, interface))
             .filter(|g| !g.ranges.is_empty())
             .collect();
         let bracket_index = range_index(brackets.iter().map(|p| p.as_slice()));

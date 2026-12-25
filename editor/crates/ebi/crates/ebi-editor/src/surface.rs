@@ -125,6 +125,10 @@ impl Editor {
     pub fn new(source: String, names: Vec<String>) -> Self {
         Self::with_buffer(EditorBuffer::new(source, names))
     }
+    pub fn with_interface(mut self, interface: ebi_lang::expression::Interface) -> Self {
+        self.buffer = self.buffer.with_interface(interface);
+        self
+    }
     pub fn script(source: String) -> Self {
         Self::with_buffer(EditorBuffer::script(source))
     }
