@@ -128,6 +128,26 @@ macro_rules! quaternion {
                 Self::from_array(self.to_array().map(|component| component * scale))
             }
 
+            pub fn try_normalize(self) -> Option<Self> {
+                let sq = self.length_squared();
+                (sq.is_finite() && sq > 1e-12).then(|| self.normalize())
+            }
+
+            pub fn normalize_or_identity(self) -> Self {
+                self.try_normalize().unwrap_or(Self::IDENTITY)
+            }
+
+            /// Decompose `self` into `(swing, twist)` where `twist` rotates purely around `axis`.
+            pub fn decompose_swing_twist(self, axis: $vector) -> (Self, Self) {
+                let Some(axis) = axis.try_normalize() else {
+                    return (self, Self::IDENTITY);
+                };
+                let proj = axis * self.vector().dot(axis);
+                let twist = Self::from_parts(proj, self.w).normalize_or_identity();
+                let swing = (self * twist.inverse()).normalize_or_identity();
+                (swing, twist)
+            }
+
             pub fn inverse(self) -> Self {
                 // The inverse of a unit quaternion is its conjugate.
                 Self::from_parts(-self.vector(), self.w)
@@ -248,5 +268,86 @@ quaternion!(DQuat, DVec3, f64, "[f64; 4]");
 impl DQuat {
     pub fn as_quat(self) -> Quat {
         Quat::from_array(self.to_array().map(|component| component as f32))
+    }
+}
+
+/// Unit dual quaternion for volume-preserving rigid transforms and skinning.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct DualQuat {
+    pub real: Quat,
+    pub dual: Quat,
+}
+
+impl Default for DualQuat {
+    fn default() -> Self {
+        Self::IDENTITY
+    }
+}
+
+impl DualQuat {
+    pub const IDENTITY: Self = Self {
+        real: Quat::IDENTITY,
+        dual: Quat::from_xyzw(0.0, 0.0, 0.0, 0.0),
+    };
+
+    pub fn from_rotation_translation(rotation: Quat, t: Vec3) -> Self {
+        let r = rotation.normalize_or_identity();
+        let d = Quat::from_xyzw(
+            0.5 * (t.x * r.w + t.y * r.z - t.z * r.y),
+            0.5 * (-t.x * r.z + t.y * r.w + t.z * r.x),
+            0.5 * (t.x * r.y - t.y * r.x + t.z * r.w),
+            -0.5 * (t.x * r.x + t.y * r.y + t.z * r.z),
+        );
+        Self { real: r, dual: d }
+    }
+
+    pub fn from_mat4(m: crate::Mat4) -> Self {
+        let (_, r, t) = m.to_scale_rotation_translation();
+        Self::from_rotation_translation(r, t)
+    }
+
+    pub fn blend(dqs: &[Self; 4], weights: [f32; 4]) -> Self {
+        let Some(ref_idx) = weights.iter().position(|&w| w > 0.0) else {
+            return Self::IDENTITY;
+        };
+        let ref_real = dqs[ref_idx].real;
+        let mut real = crate::Vec4::ZERO;
+        let mut dual = crate::Vec4::ZERO;
+        for (dq, mut w) in dqs.iter().zip(weights) {
+            if w <= 0.0 {
+                continue;
+            }
+            if ref_real.dot(dq.real) < 0.0 {
+                w = -w;
+            }
+            real += crate::Vec4::from_array(dq.real.to_array()) * w;
+            dual += crate::Vec4::from_array(dq.dual.to_array()) * w;
+        }
+        let len = real.length();
+        if len <= 1e-8 {
+            return Self::IDENTITY;
+        }
+        let inv = len.recip();
+        let r_norm = real * inv;
+        let d_norm = dual * inv;
+        let d_ortho = d_norm - r_norm * r_norm.dot(d_norm);
+        Self {
+            real: Quat::from_array(r_norm.to_array()),
+            dual: Quat::from_array(d_ortho.to_array()),
+        }
+    }
+
+    pub fn transform_point(self, p: Vec3) -> Vec3 {
+        let (r, d) = (self.real, self.dual);
+        let t = Vec3::new(
+            2.0 * (-d.w * r.x + d.x * r.w - d.y * r.z + d.z * r.y),
+            2.0 * (-d.w * r.y + d.x * r.z + d.y * r.w - d.z * r.x),
+            2.0 * (-d.w * r.z - d.x * r.y + d.y * r.x + d.z * r.w),
+        );
+        r * p + t
+    }
+
+    pub fn transform_vector(self, v: Vec3) -> Vec3 {
+        self.real * v
     }
 }

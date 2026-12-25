@@ -127,6 +127,10 @@ impl Runtime<'_, '_> {
             let value = self.read_asciinema_resource(args, span)?;
             args.insert("asset".into(), value);
         }
+        if matches!(name, "Model3D" | "Clip3D") {
+            let value = self.read_model3d_resource(args, span)?;
+            args.insert("loaded".into(), value);
+        }
         if matches!(
             name,
             crate::code_view::NAME | "Code.patch" | "CodeRange.edit"

@@ -13,17 +13,24 @@ use ebi_core::{
     },
 };
 use imbl::OrdMap;
+pub(crate) mod model;
 mod view;
 
 pub(crate) fn builtins() -> impl Iterator<Item = Builtin> {
     view::builtins()
         .into_iter()
+        .chain(model::builtins())
         .chain(["Scene3D", "Plot3D"].into_iter().map(|name| {
+            let renderer_ty = Type::union_of([
+                Type::StringLiteral("raster".into()),
+                Type::StringLiteral("ray_tracing".into()),
+            ]);
             let mut parameters = vec![
                 opt("series", Type::list(Series::input_type())),
                 opt("children", Type::list(Series::input_type())),
                 opt("depth", Type::number()),
                 opt("camera", Camera::ty()),
+                opt("renderer", renderer_ty),
             ];
             parameters.extend(element_parameters());
             Builtin::pure(
@@ -63,9 +70,14 @@ fn scene(_name: &str, args: &OrdMap<String, Value>, context: Context<'_>) -> Res
         return Err("Scene3D accepts objects as children or through series=".into());
     }
     let a = Args::new(args);
+    let renderer = match a.opt_str("renderer")? {
+        Some(raw) => ebi_core::math::model_3d::parse_renderer_mode(raw)?,
+        None => Default::default(),
+    };
     let scene = Scene {
         camera: projection::native::camera(a.get("camera"))?,
         depth: Scene::depth(a.f64_or("depth", Scene::full_depth())?)?,
+        renderer,
         series: a
             .get("children")
             .or_else(|| a.get("series"))

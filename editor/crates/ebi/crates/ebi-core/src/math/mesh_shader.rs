@@ -541,20 +541,28 @@ impl ArgumentBuffer {
     }
 }
 
-pub type Model = [[f64; 3]; 4];
-pub const IDENTITY: Model = [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.], [0.; 3]];
+pub type Model = panko::DMat4;
+pub const IDENTITY: Model = panko::DMat4::IDENTITY;
 
 pub fn model(values: Option<&Value>) -> Result<Model, String> {
     values.map_or(Ok(IDENTITY), |v| {
-        super::projection::read_points::<3>(v, Unit::Number)?
-            .try_into()
-            .map_err(|_| "mesh model requires four vectors".to_owned())
+        let [x, y, z, origin]: [[f64; 3]; 4] =
+            super::projection::read_points::<3>(v, Unit::Number)?
+                .try_into()
+                .map_err(|_| "mesh model requires four vectors".to_owned())?;
+        Ok(panko::DMat4::from_cols(
+            panko::DVec3::from_array(x).extend(0.),
+            panko::DVec3::from_array(y).extend(0.),
+            panko::DVec3::from_array(z).extend(0.),
+            panko::DVec3::from_array(origin).extend(1.),
+        ))
     })
 }
 
-pub fn transform(model: &Model, position: [f64; 3]) -> panko::DVec3 {
-    let [x, y, z, offset] = model.map(panko::DVec3::from_array);
-    x * position[0] + y * position[1] + z * position[2] + offset
+pub fn model_value(model: &Model) -> Result<Value, String> {
+    let cols =
+        [model.x_axis, model.y_axis, model.z_axis, model.w_axis].map(|c| c.truncate().to_array());
+    super::projection::vector_list(&cols, Unit::Number)
 }
 
 pub struct Material {

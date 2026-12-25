@@ -1,11 +1,10 @@
 [package]
 name = "shrimply-scene-3d"
-version = "0.1.0"
+version.workspace = true
 edition = "2024"
 
 [dependencies]
-gltf.workspace = true
-rayon.workspace = true
+ika-3d-core.workspace = true
 serde = { workspace = true, features = ["derive"] }
 shrimply-asset = { workspace = true }
 shrimply-3d-control-core = { workspace = true }

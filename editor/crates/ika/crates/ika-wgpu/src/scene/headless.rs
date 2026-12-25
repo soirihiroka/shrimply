@@ -12,7 +12,7 @@ pub fn set_shared_device(device: wgpu::Device, queue: wgpu::Queue) {
     let _ = SHARED_DEVICE.set((device, queue));
 }
 
-fn headless_device() -> Result<(wgpu::Device, wgpu::Queue), String> {
+pub(crate) fn headless_device() -> Result<(wgpu::Device, wgpu::Queue), String> {
     if let Some((device, queue)) = SHARED_DEVICE.get() {
         return Ok((device.clone(), queue.clone()));
     }
@@ -26,17 +26,21 @@ fn headless_device() -> Result<(wgpu::Device, wgpu::Queue), String> {
             let instance = wgpu::Instance::new(descriptor);
             let adapter = pollster::block_on(instance.request_adapter(&Default::default()))
                 .map_err(|error| format!("request Ika WebGPU adapter: {error}"))?;
-            let (device, queue) =
-                pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
-                    label: Some("Ika headless device"),
-                    required_features: ika_compositing::wgpu_util::pipeline_cache_features(
-                        &adapter,
-                    ),
-                    required_limits:
-                        wgpu::Limits::default().or_worse_values_from(&adapter.limits()),
-                    ..Default::default()
-                }))
-                .map_err(|error| format!("create Ika WebGPU device: {error}"))?;
+            let base_desc = wgpu::DeviceDescriptor {
+                label: Some("Ika headless device"),
+                required_features: ika_compositing::wgpu_util::pipeline_cache_features(&adapter),
+                required_limits: wgpu::Limits::default().or_worse_values_from(&adapter.limits()),
+                ..Default::default()
+            };
+            let mut rt_desc = base_desc.clone();
+            ika_compositing::wgpu_util::enable_optional_ray_query(&adapter, &mut rt_desc);
+            let rt_added = rt_desc.required_features != base_desc.required_features;
+            let (device, queue) = match pollster::block_on(adapter.request_device(&rt_desc)) {
+                Ok(pair) => pair,
+                Err(_) if rt_added => pollster::block_on(adapter.request_device(&base_desc))
+                    .map_err(|error| format!("create Ika WebGPU device: {error}"))?,
+                Err(error) => return Err(format!("create Ika WebGPU device: {error}")),
+            };
             ika_compositing::wgpu_util::register_adapter_memory_budget(&adapter);
             ika_compositing::wgpu_util::init_default_named_pipeline_cache(
                 &adapter, &device, "headless",

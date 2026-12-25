@@ -371,6 +371,7 @@ pub(crate) struct CachedSceneTexture {
 
 pub(crate) enum PreparedMeshTexture {
     Raster(Arc<math::texture::Texture>),
+    Bitmap(ika::gpu::canvas::Bitmap),
     Scene {
         revision: u64,
         size: [u32; 2],
@@ -504,6 +505,11 @@ impl render::DrawCommand for Command {
                                         render::MeshPixels::Srgb8(t.pixels()),
                                         render::MeshPixels::Linear16,
                                     ),
+                                },
+                                PreparedMeshTexture::Bitmap(bm) => render::MeshTexture {
+                                    revision: bm.revision(),
+                                    size: bm.size(),
+                                    pixels: render::MeshPixels::Srgb8(bm.pixels()),
                                 },
                                 PreparedMeshTexture::Scene {
                                     revision,
@@ -723,6 +729,7 @@ impl Command {
                         .iter()
                         .map(|t| match t {
                             PreparedMeshTexture::Raster(r) => charge_texture(seen_textures, r),
+                            PreparedMeshTexture::Bitmap(bm) => bm.pixels().len(),
                             PreparedMeshTexture::Scene { commands, .. } => {
                                 if first_seen(seen_textures, Arc::as_ptr(commands) as usize) {
                                     commands.iter().map(|c| c.bytes_dedup(seen_textures)).sum()
@@ -1291,9 +1298,279 @@ impl<'a> Drawing<'a> {
         let [x, y, width, height] = ebi_core::scrolling::viewport(element)?;
         let mut context = context.clone();
         context.ancestors.pop();
-        let hit = context.hit(element, rect([x, y, width, height].map(|v| v as f32)));
+        let box_rect = rect([x, y, width, height].map(|v| v as f32));
+        let hit = context.hit(element, box_rect);
+        #[cfg(not(target_arch = "wasm32"))]
+        let box_context = context.clone();
         context.transform *=
             Affine2::from_translation(Point::new(width as f32 * 0.5, height as f32 * 0.5));
+
+        let view = scene.view();
+        let depth_range = scene.depth_range_for(&view);
+
+        // Collect all Model3D series alongside any optional Texture / live 2D SceneTexture override.
+        struct ModelMeshEntry {
+            mesh: ika::scene_3d::Mesh<ika::scene_3d::Surface>,
+            override_texture: Option<PreparedMeshTexture>,
+        }
+        let mut model_entries: Vec<ModelMeshEntry> = Vec::new();
+        let mut model_projection = None;
+        if let Some((far, near)) = depth_range {
+            let projection = view.projection(far, near);
+            model_projection = Some(projection);
+            for ms in scene.model_series() {
+                let mut ika_scene =
+                    ika::scene_3d::Scene::<ika::scene_3d::Surface>::new(projection)?;
+                let model_mat = ms.model.as_mat4();
+                ika_scene.push_scene_asset(
+                    &ms.instance.model.asset,
+                    ms.instance.pose.as_deref().map(|p| &p.pose),
+                    &view,
+                    model_mat,
+                    scene.depth,
+                    ms.instance.dual_quat,
+                )?;
+                let tint = match ms.fill {
+                    Paint::Solid(color) => Some(color.srgba()?),
+                    _ => None,
+                };
+                for mut mesh in ika_scene.meshes {
+                    mesh.material.lit &= ms.lit;
+                    if let Some(srgba) = tint
+                        && srgba != [1.0, 1.0, 1.0, 1.0]
+                        && ms.texture.is_some()
+                    {
+                        mesh.material.colors.fill(pack_linear_rgba8(srgba));
+                    }
+                    let override_texture = if let Some(tex_ref) = ms.texture {
+                        let extent = if matches!(
+                            tex_ref,
+                            math::scene_texture::MeshTextureRef::Scene(st) if st.size.is_none()
+                        ) {
+                            let temp = ika::scene_3d::Mesh {
+                                vertices: mesh.vertices.clone(),
+                                normals: mesh.normals.clone(),
+                                indices: mesh.indices.clone(),
+                                camera: mesh.camera,
+                                material: (),
+                            };
+                            mesh_screen_extent(&temp, projection, context.transform, viewport)
+                        } else {
+                            [0.0, 0.0]
+                        };
+                        mesh.material.wrap = ms.wrap;
+                        mesh.material.texture = None;
+                        Some(self.prepare_mesh_texture(tex_ref, extent)?)
+                    } else {
+                        None
+                    };
+                    model_entries.push(ModelMeshEntry {
+                        mesh,
+                        override_texture,
+                    });
+                }
+            }
+        }
+
+        if scene.renderer == ika::core_3d::asset::SceneRendererMode::RayTracing {
+            #[cfg(target_arch = "wasm32")]
+            return Err(
+                "Scene3D renderer=\"ray_tracing\" requires a desktop GPU; use renderer=\"raster\" on WebAssembly".into(),
+            );
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                let Some(mut proj) = model_projection else {
+                    return Ok(());
+                };
+                // Scale ray-tracing resolution & camera zoom to match box_rect's physical pixels (HiDPI).
+                let phys_box = transformed_rect(box_context.transform, box_rect);
+                let out_w = (phys_box.width().round() as u32).clamp(1, 4096);
+                let out_h = (phys_box.height().round() as u32).clamp(1, 4096);
+                let scale = if width > 1e-3 && height > 1e-3 {
+                    ((out_w as f32 / width as f32) + (out_h as f32 / height as f32)) * 0.5
+                } else {
+                    1.0
+                };
+                proj.zoom *= scale;
+
+                let mut rt_scene = ika::scene_3d::Scene::<ika::scene_3d::Surface>::new(proj)?;
+                let bake_prepared =
+                    |tex: PreparedMeshTexture| -> Result<ika::gpu::canvas::Bitmap, String> {
+                        match tex {
+                            PreparedMeshTexture::Bitmap(bm) => Ok(bm),
+                            PreparedMeshTexture::Raster(t) => ika::gpu::canvas::Bitmap::new(
+                                [t.width(), t.height()],
+                                t.pixels().to_vec(),
+                            ),
+                            PreparedMeshTexture::Scene {
+                                size,
+                                background,
+                                commands,
+                                ..
+                            } => {
+                                let clear = ika::gpu::wgpu::Color {
+                                    r: f64::from(background[0] * background[3]),
+                                    g: f64::from(background[1] * background[3]),
+                                    b: f64::from(background[2] * background[3]),
+                                    a: f64::from(background[3]),
+                                };
+                                let readback = ika::gpu::scene::copy_headless_frame(
+                                    size,
+                                    commands.as_slice(),
+                                    clear,
+                                )?;
+                                ika::gpu::canvas::Bitmap::new(
+                                    size,
+                                    readback.into_straight_pixels()?,
+                                )
+                            }
+                        }
+                    };
+
+                // 1. Add all Model3D meshes (with embedded textures OR baked 2D SceneTexture/SVG overrides).
+                for entry in model_entries {
+                    let mut mesh = entry.mesh;
+                    if let Some(ov) = entry.override_texture {
+                        mesh.material.texture = Some(bake_prepared(ov)?);
+                    }
+                    rt_scene.push(mesh)?;
+                }
+
+                // 2. Add all procedural Mesh / Surface solids (Cube, Sphere, Prism, SurfaceGrid, Mesh3D,
+                //    including any live 2D SceneTexture / SVG or raster Texture mapped onto them).
+                if let Some(proc_scene) = scene.raytrace_meshes()? {
+                    for mesh in proc_scene.meshes {
+                        let material = &mesh.material;
+                        let srgba = match &material.fill {
+                            Paint::Solid(c) => c.srgba()?,
+                            Paint::LinearGradient { stops, .. } => stops
+                                .first()
+                                .map(|s| s.color.srgba())
+                                .transpose()?
+                                .unwrap_or([0.8, 0.8, 0.8, 1.0]),
+                        };
+                        let packed = pack_linear_rgba8(srgba);
+                        let tex_bm = if let Some(tex_ref) = &material.surface_texture {
+                            let extent = if matches!(
+                                tex_ref,
+                                math::scene_texture::MeshTextureRef::Scene(st) if st.size.is_none()
+                            ) {
+                                mesh_screen_extent(
+                                    &mesh,
+                                    proc_scene.projection,
+                                    context.transform,
+                                    viewport,
+                                )
+                            } else {
+                                [0.0, 0.0]
+                            };
+                            Some(bake_prepared(self.prepare_mesh_texture(tex_ref, extent)?)?)
+                        } else {
+                            None
+                        };
+                        let uvs = if material.uvs.len() == mesh.vertices.len() {
+                            material.uvs.clone()
+                        } else {
+                            vec![[0.0, 0.0]; mesh.vertices.len()]
+                        };
+                        let colors = vec![packed; mesh.vertices.len()];
+                        rt_scene.push(ika::scene_3d::Mesh {
+                            vertices: mesh.vertices,
+                            normals: mesh.normals,
+                            indices: mesh.indices,
+                            camera: mesh.camera,
+                            material: ika::scene_3d::Surface {
+                                colors,
+                                uvs,
+                                atlas: [0.0, 0.0, 1.0, 1.0],
+                                wrap: material.wrap,
+                                alpha_cutoff: (srgba[3] >= 1.0).then_some(0.0),
+                                nearest: false,
+                                lit: material.lit,
+                                texture: tex_bm,
+                            },
+                        })?;
+                    }
+                }
+
+                if !rt_scene.meshes.is_empty() {
+                    let work = raster_area(viewport).saturating_mul(4);
+                    self.charge(work)?;
+                    let bitmap = rt_scene.render_raytraced([out_w, out_h], 16)?;
+                    let tex = Arc::new(math::texture::Texture::new(
+                        bitmap.size()[0],
+                        bitmap.size()[1],
+                        Arc::from(bitmap.pixels()),
+                    )?);
+                    let mut prim = self.primitive(
+                        &box_context,
+                        box_rect,
+                        render::Brush::solid(panko::Color::WHITE),
+                        1.,
+                        Some(hit.clone()),
+                    );
+                    prim.geometry.mesh = self.quad_mesh(box_rect);
+                    prim.geometry.depth = None;
+                    prim.geometry.normal = None;
+                    prim.payload = Payload::Image(Image::Bitmap(tex));
+                    self.commands.push(Command::Draw(Box::new(prim)));
+                }
+                return Ok(());
+            }
+        }
+
+        if let Some(projection) = model_projection
+            && !model_entries.is_empty()
+        {
+            let bounds = rect_size([1., 1.]);
+            let brush = render::Brush::solid(panko::Color::WHITE);
+            let mut geometry = self.primitive(&context, bounds, brush, 1., None).geometry;
+            geometry.normal = Some([0.; 3]);
+            for entry in model_entries {
+                let mut mesh = entry.mesh;
+                let work = mesh_compute_work(mesh.vertices.len(), 1)
+                    .saturating_add(mesh_fragment_work(viewport, 1));
+                self.charge(work)?;
+                let mut textures = Vec::new();
+                if let Some(ov) = entry.override_texture {
+                    textures.push(ov);
+                } else if let Some(bm) = mesh.material.texture.take() {
+                    textures.push(PreparedMeshTexture::Bitmap(bm));
+                }
+                // Match `Scene::render` convention: Opaque => Some(0.0), Mask => Some(cutoff), Blend => None.
+                let opaque = mesh.material.alpha_cutoff.is_some();
+                let surface = mesh.material;
+                let shader_mesh = ika::scene_3d::Mesh {
+                    vertices: mesh.vertices,
+                    normals: mesh.normals,
+                    indices: mesh.indices,
+                    camera: mesh.camera,
+                    material: math::mesh_shader::Material {
+                        vertex: None,
+                        fragment: None,
+                        fill: Paint::Solid(Color::parse("white")?),
+                        lit: surface.lit,
+                        opaque,
+                        generator: None,
+                        surface_texture: None,
+                        uvs: Vec::new(),
+                        wrap: surface.wrap,
+                    },
+                };
+                self.commands.push(Command::Mesh(
+                    Box::new(PreparedMesh {
+                        geometry: geometry.clone(),
+                        projection,
+                        mesh: shader_mesh,
+                        surface: Some(surface),
+                        textures,
+                        opaque,
+                    }),
+                    viewport,
+                    hit.clone(),
+                ));
+            }
+        }
         let Some(scene) = scene.shader_meshes()? else {
             return Ok(());
         };
@@ -1359,6 +1636,9 @@ impl<'a> Drawing<'a> {
                 let prepared_tex = self.prepare_mesh_texture(tex_ref, extent)?;
                 let tex_opaque = match &prepared_tex {
                     PreparedMeshTexture::Raster(t) => t.is_opaque(),
+                    PreparedMeshTexture::Bitmap(bm) => {
+                        bm.pixels().as_chunks::<4>().0.iter().all(|p| p[3] == 255)
+                    }
                     PreparedMeshTexture::Scene {
                         background,
                         commands,
@@ -2396,8 +2676,8 @@ fn pack_linear_rgba8(srgba: [f32; 4]) -> u32 {
     panko::Color::from(srgba).to_linear().to_rgba_u32()
 }
 
-fn mesh_screen_extent(
-    mesh: &ika::scene_3d::Mesh<math::mesh_shader::Material>,
+fn mesh_screen_extent<M>(
+    mesh: &ika::scene_3d::Mesh<M>,
     projection: ika::scene_3d::Projection,
     transform: Affine2,
     viewport: Rect,

@@ -1,5 +1,5 @@
 use super::Projection;
-use panko::{DVec3, Mat4, Vec2, Vec3, Vec4};
+use panko::{DMat4, DVec3, DVec4, Mat4, Vec2, Vec3, Vec4};
 use std::sync::Arc;
 
 impl Projection {
@@ -75,6 +75,26 @@ impl View {
 
     pub fn rotate(&self, p: DVec3) -> DVec3 {
         DVec3::new(p.dot(self.right), p.dot(self.up), p.dot(self.depth))
+    }
+
+    /// World-to-camera affine matrix in double precision.
+    pub fn matrix(&self) -> DMat4 {
+        let offset = -self.rotate(DVec3::from_array(self.target));
+        DMat4::from_cols(
+            self.right.extend(offset.x),
+            self.up.extend(offset.y),
+            self.depth.extend(offset.z),
+            DVec4::W,
+        )
+        .transpose()
+    }
+
+    /// Pack an object-to-world `DMat4` into the row-major 3x4 object-to-camera matrix
+    /// consumed by `ika::scene_3d::Mesh`.
+    pub fn camera_matrix(&self, model: DMat4, depth_scale: f64) -> [[f32; 4]; 3] {
+        (self.matrix() * DMat4::from_scale(DVec3::new(1., 1., depth_scale)) * model)
+            .as_mat4()
+            .to_affine_rows()
     }
 
     pub fn near(&self) -> f64 {

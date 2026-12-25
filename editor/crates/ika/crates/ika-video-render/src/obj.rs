@@ -11,6 +11,7 @@ use wgpu::util::DeviceExt;
 
 pub(crate) struct State {
     obj_compute: Stage<wgpu::ComputePipeline>,
+    obj_compute_hw_rt: Option<Stage<wgpu::ComputePipeline>>,
     denoise_composite: Stage<wgpu::ComputePipeline>,
     outline_distance: Stage<wgpu::ComputePipeline>,
     outline_apply: Stage<wgpu::ComputePipeline>,
@@ -30,8 +31,9 @@ struct Uploaded {
     vertices: wgpu::Buffer,
     materials: wgpu::Buffer,
     instances: wgpu::Buffer,
-    bvh_nodes: wgpu::Buffer,
-    bvh_triangles: wgpu::Buffer,
+    bvh_nodes: Option<wgpu::Buffer>,
+    bvh_triangles: Option<wgpu::Buffer>,
+    hw_rt: Option<ika_3d::hw_rt::HardwareAcceleration>,
     material_texture: wgpu::TextureView,
 }
 
@@ -79,9 +81,15 @@ impl State {
             wgpu::util::TextureDataOrder::LayerMajor,
             &[0, 0, 0, 0],
         );
+        let obj_compute_hw_rt = ika_3d::hw_rt::supports_hardware_ray_query(device).then(|| {
+            let hw_module =
+                wgpu_util::wgsl_module(device, "Shrimply 3D OBJ HW-RT", shader::WGSL_HW_RT);
+            Stage::compute(device, &hw_module, shader::OBJ_COMPUTE_ENTRY, 0)
+        });
         let uniform_usage = wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST;
         Self {
             obj_compute: Stage::compute(device, &module, shader::OBJ_COMPUTE_ENTRY, 0),
+            obj_compute_hw_rt,
             denoise_composite: Stage::compute(
                 device,
                 &module,
@@ -237,7 +245,6 @@ impl Renderer {
             .is_none_or(|u| u.identity != *plan.session.identity());
         if need_geo {
             let vertices = plan.session.compute_vertices();
-            let bvh = ika_3d::software_bvh(&plan.session)?;
             let atlas = plan.session.texture_atlas();
             let mut atlas_bytes = Vec::with_capacity(atlas.pixels.len() * 4);
             for c in &atlas.pixels {
@@ -251,15 +258,52 @@ impl Renderer {
                 &atlas_bytes,
             );
             let device = &self.device.device;
+            let queue = &self.device.queue;
             let storage = wgpu::BufferUsages::STORAGE;
+            let use_hw_rt = self.obj.as_ref().unwrap().obj_compute_hw_rt.is_some();
+            let vertex_usage = if use_hw_rt {
+                storage | wgpu::BufferUsages::BLAS_INPUT
+            } else {
+                storage
+            };
+            let vertices_buf = wgpu_util::buffer_init_bytes(
+                device,
+                "3D vertices",
+                pod_bytes(&vertices),
+                vertex_usage,
+            );
+            let hw_rt = if use_hw_rt {
+                ika_3d::hw_rt::build_hardware_acceleration(
+                    device,
+                    queue,
+                    &vertices_buf,
+                    &plan.session,
+                )
+            } else {
+                None
+            };
+            let (bvh_nodes, bvh_triangles) = if hw_rt.is_none() {
+                let bvh = ika_3d::software_bvh(&plan.session)?;
+                (
+                    Some(wgpu_util::buffer_init_bytes(
+                        device,
+                        "3D BVH nodes",
+                        pod_bytes(&bvh.nodes),
+                        storage,
+                    )),
+                    Some(wgpu_util::buffer_init_bytes(
+                        device,
+                        "3D BVH triangles",
+                        pod_bytes(&bvh.triangles),
+                        storage,
+                    )),
+                )
+            } else {
+                (None, None)
+            };
             self.obj.as_mut().unwrap().uploaded = Some(Uploaded {
                 identity: plan.session.identity().clone(),
-                vertices: wgpu_util::buffer_init_bytes(
-                    device,
-                    "3D vertices",
-                    pod_bytes(&vertices),
-                    storage,
-                ),
+                vertices: vertices_buf,
                 materials: wgpu_util::buffer_init_bytes(
                     device,
                     "3D materials",
@@ -272,18 +316,9 @@ impl Renderer {
                     pod_bytes(plan.session.mesh_instances()),
                     storage,
                 ),
-                bvh_nodes: wgpu_util::buffer_init_bytes(
-                    device,
-                    "3D BVH nodes",
-                    pod_bytes(&bvh.nodes),
-                    storage,
-                ),
-                bvh_triangles: wgpu_util::buffer_init_bytes(
-                    device,
-                    "3D BVH triangles",
-                    pod_bytes(&bvh.triangles),
-                    storage,
-                ),
+                bvh_nodes,
+                bvh_triangles,
+                hw_rt,
                 material_texture,
             });
         }
@@ -384,32 +419,76 @@ impl Renderer {
             label: Some("Shrimply 3D OBJ"),
         });
 
-        // 1. Primary obj_compute + optional region-boundary outline in one compute pass
-        let obj_bg = wgpu_util::bind_group(
-            device,
-            "obj_compute",
-            &state.obj_compute.layout,
-            &[
-                wgpu_util::bg_buf(shader::SCENE_BINDING, &state.scene_buf),
-                wgpu_util::bg_buf(shader::OUTPUT_SIZE_BINDING, &state.size_buf),
-                wgpu_util::bg_buf(shader::VERTICES_BINDING, &u.vertices),
-                wgpu_util::bg_buf(shader::MATERIALS_BINDING, &u.materials),
-                wgpu_util::bg_buf(shader::MESH_INSTANCES_BINDING, &u.instances),
-                wgpu_util::bg_buf(shader::BVH_NODES_BINDING, &u.bvh_nodes),
-                wgpu_util::bg_buf(shader::BVH_TRIANGLES_BINDING, &u.bvh_triangles),
-                wgpu_util::bg_tex(shader::MATERIAL_TEXTURE_BINDING, &u.material_texture),
-                wgpu_util::bg_sampler(shader::MATERIAL_SAMPLER_BINDING, &state.material_sampler),
-                wgpu_util::bg_tex(shader::ENVIRONMENT_TEXTURE_BINDING, env_view),
-                wgpu_util::bg_sampler(
-                    shader::ENVIRONMENT_SAMPLER_BINDING,
-                    &state.environment_sampler,
+        // 1. Primary obj_compute (hardware wgpu_ray_query BLAS/TLAS when supported, software BVH fallback)
+        let (compute_stage, obj_bg) = match (&state.obj_compute_hw_rt, &u.hw_rt) {
+            (Some(hw_stage), Some(hw_rt)) => (
+                hw_stage,
+                wgpu_util::bind_group(
+                    device,
+                    "obj_compute_hw_rt",
+                    &hw_stage.layout,
+                    &[
+                        wgpu_util::bg_buf(shader::SCENE_BINDING, &state.scene_buf),
+                        wgpu_util::bg_buf(shader::OUTPUT_SIZE_BINDING, &state.size_buf),
+                        wgpu_util::bg_buf(shader::VERTICES_BINDING, &u.vertices),
+                        wgpu_util::bg_buf(shader::MATERIALS_BINDING, &u.materials),
+                        wgpu_util::bg_buf(shader::MESH_INSTANCES_BINDING, &u.instances),
+                        wgpu_util::bg_tlas(shader::SCENE_ACCELERATION_BINDING, &hw_rt.tlas),
+                        wgpu_util::bg_tex(shader::MATERIAL_TEXTURE_BINDING, &u.material_texture),
+                        wgpu_util::bg_sampler(
+                            shader::MATERIAL_SAMPLER_BINDING,
+                            &state.material_sampler,
+                        ),
+                        wgpu_util::bg_tex(shader::ENVIRONMENT_TEXTURE_BINDING, env_view),
+                        wgpu_util::bg_sampler(
+                            shader::ENVIRONMENT_SAMPLER_BINDING,
+                            &state.environment_sampler,
+                        ),
+                        wgpu_util::bg_tex(shader::COMPOSITE_TEXTURE_BINDING, comp_view),
+                        wgpu_util::bg_buf(shader::OUTPUT_PIXELS_BINDING, output.raw()),
+                        wgpu_util::bg_buf(shader::OUTLINE_GUIDE_BINDING, outline_guide_raw),
+                        wgpu_util::bg_buf(shader::DENOISER_BUFFERS_BINDING, denoiser_raw),
+                    ],
                 ),
-                wgpu_util::bg_tex(shader::COMPOSITE_TEXTURE_BINDING, comp_view),
-                wgpu_util::bg_buf(shader::OUTPUT_PIXELS_BINDING, output.raw()),
-                wgpu_util::bg_buf(shader::OUTLINE_GUIDE_BINDING, outline_guide_raw),
-                wgpu_util::bg_buf(shader::DENOISER_BUFFERS_BINDING, denoiser_raw),
-            ],
-        );
+            ),
+            _ => (
+                &state.obj_compute,
+                wgpu_util::bind_group(
+                    device,
+                    "obj_compute",
+                    &state.obj_compute.layout,
+                    &[
+                        wgpu_util::bg_buf(shader::SCENE_BINDING, &state.scene_buf),
+                        wgpu_util::bg_buf(shader::OUTPUT_SIZE_BINDING, &state.size_buf),
+                        wgpu_util::bg_buf(shader::VERTICES_BINDING, &u.vertices),
+                        wgpu_util::bg_buf(shader::MATERIALS_BINDING, &u.materials),
+                        wgpu_util::bg_buf(shader::MESH_INSTANCES_BINDING, &u.instances),
+                        wgpu_util::bg_buf(
+                            shader::BVH_NODES_BINDING,
+                            u.bvh_nodes.as_ref().expect("software BVH nodes"),
+                        ),
+                        wgpu_util::bg_buf(
+                            shader::BVH_TRIANGLES_BINDING,
+                            u.bvh_triangles.as_ref().expect("software BVH triangles"),
+                        ),
+                        wgpu_util::bg_tex(shader::MATERIAL_TEXTURE_BINDING, &u.material_texture),
+                        wgpu_util::bg_sampler(
+                            shader::MATERIAL_SAMPLER_BINDING,
+                            &state.material_sampler,
+                        ),
+                        wgpu_util::bg_tex(shader::ENVIRONMENT_TEXTURE_BINDING, env_view),
+                        wgpu_util::bg_sampler(
+                            shader::ENVIRONMENT_SAMPLER_BINDING,
+                            &state.environment_sampler,
+                        ),
+                        wgpu_util::bg_tex(shader::COMPOSITE_TEXTURE_BINDING, comp_view),
+                        wgpu_util::bg_buf(shader::OUTPUT_PIXELS_BINDING, output.raw()),
+                        wgpu_util::bg_buf(shader::OUTLINE_GUIDE_BINDING, outline_guide_raw),
+                        wgpu_util::bg_buf(shader::DENOISER_BUFFERS_BINDING, denoiser_raw),
+                    ],
+                ),
+            ),
+        };
         let outline_bgs = region_outline.then(|| {
             let outline = state.outline_scratch.as_ref().unwrap();
             let dist_bg = wgpu_util::bind_group(
@@ -440,7 +519,7 @@ impl Renderer {
         });
         {
             let mut pass = encoder.begin_compute_pass(&Default::default());
-            pass.set_pipeline(&state.obj_compute.pipeline);
+            pass.set_pipeline(&compute_stage.pipeline);
             pass.set_bind_group(0, &obj_bg, &[]);
             pass.dispatch_workgroups(gx, gy, 1);
             if let Some((dist_bg, apply_bg)) = &outline_bgs {

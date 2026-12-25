@@ -43,6 +43,9 @@ impl Serialize for ValueKey<'_> {
             Record(Fields<'a>),
             Texture(u64),
             SceneTexture(u64),
+            Model3D(u64),
+            Pose3D(u64),
+            Physics3D(u64),
             Curve(u64),
             Some(ValueKey<'a>),
             Variant {
@@ -68,6 +71,9 @@ impl Serialize for ValueKey<'_> {
             Value::Record(fields) => Key::Record(Fields(fields)),
             Value::Texture(texture) => Key::Texture(texture.revision()),
             Value::SceneTexture(texture) => Key::SceneTexture(texture.revision()),
+            Value::Model3D(model) => Key::Model3D(model.revision()),
+            Value::Pose3D(pose) => Key::Pose3D(pose.revision()),
+            Value::Physics3D(physics) => Key::Physics3D(physics.revision()),
             Value::Curve(curve) => Key::Curve(curve.revision()),
             Value::Some(value) => Key::Some(ValueKey(value)),
             Value::Variant { ty, tag, fields } => Key::Variant {

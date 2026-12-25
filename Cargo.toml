@@ -91,6 +91,7 @@ members = [
     "vendor/libcodec/shrimply-video-codec",
     "vendor/rhubarb-lip-sync",
     "editor/crates/ika/crates/ika-3d",
+    "editor/crates/ika/crates/ika-3d-core",
 ]
 default-members = ["editor/crates/binaries/editor-nori"]
 exclude = ["external/winit", "target/winit", "external/wgpu", "target/wgpu", "core", "project-server", "external/vtracer", "editor/crates/ebi", "vendor/libcodec/shrimply-aac", "vendor/ogg", "vendor/nonfree-codec/codec-ipc", "vendor/nonfree-codec/worker"]
@@ -112,6 +113,11 @@ nori-theme = { path = "editor/crates/nori-theme" }
 nori-ui = { path = "editor/crates/nori-ui" }
 shrimply-dependency-queue = { path = "core/crates/dependency-queue" }
 bytemuck = "1"
+gltf = { version = "1", features = ["KHR_texture_transform", "extras", "extensions"] }
+ufbx = "0.11"
+openusd = "0.9"
+openusd-schemas = { version = "0.9", features = ["geom", "shade", "skel", "physics", "lux"] }
+rapier3d = { version = "0.36", default-features = false, features = ["dim3", "f32", "std", "enhanced-determinism", "serde-serialize"] }
 futures-util = "0.3"
 hyper-util = "0.1"
 http = "1"
@@ -205,6 +211,7 @@ shrimply-project-types = { path = "core/crates/project-types" }
 shrimply-property-model = { path = "core/crates/property-model" }
 shrimply-property-transfer = { path = "editor/crates/property-transfer" }
 ika-3d = { path = "editor/crates/ika/crates/ika-3d" }
+ika-3d-core = { path = "editor/crates/ika/crates/ika-3d-core" }
 shrimply-render-core = { path = "editor/crates/render/render-core" }
 ika-video-render = { path = "editor/crates/ika/crates/ika-video-render", default-features = false }
 shrimply-resource-pipeline = { path = "core/crates/resource-pipeline" }

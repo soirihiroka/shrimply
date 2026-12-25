@@ -572,7 +572,7 @@ fn core_methods() -> &'static [Builtin] {
     })
 }
 
-fn receiver_method_slices() -> [&'static [Builtin]; 7] {
+fn receiver_method_slices() -> [&'static [Builtin]; 8] {
     [
         crate::animation_plan::methods(),
         crate::code_view::methods(),
@@ -580,6 +580,7 @@ fn receiver_method_slices() -> [&'static [Builtin]; 7] {
         crate::math::random::methods(),
         crate::charts::methods(),
         crate::textures::methods(),
+        crate::spatial::model::methods(),
         core_methods(),
     ]
 }
@@ -770,7 +771,9 @@ pub fn types() -> &'static std::collections::BTreeMap<&'static str, TypeDeclarat
             ("Numeric", Bound(ebi_core::TypeBound::Numeric), "A generic constraint for numbers, optionally with a unit."),
             ("Readable", Bound(ebi_core::TypeBound::Readable), "A generic constraint for types that can be decoded from structured data."),
             ("Reflectable", Bound(ebi_core::TypeBound::Reflectable), "A generic constraint for types usable as reflected editor inputs."),
-            ("Object3D", Plain(ebi_core::math::projection::Series::object_type()), "An object in a Scene3D, such as a solid, mesh, or plotted surface."),
+            ("Object3D", Plain(ebi_core::math::projection::Series::object_type()), "An object in a Scene3D, such as a solid, mesh, model, or plotted surface."),
+            ("Pose3D", Plain(Type::Pose3D), "A Houdini KineFX-style composable skeletal pose with local bone transforms, root motion, and morph target weights."),
+            ("Physics3D", Plain(Type::Physics3D), "A deterministic Z-up Rapier3D physics world with rigid bodies, active-ragdoll skeleton motors, and timeline checkpoint caching."),
             ("Material", Plain(ebi_core::Material::ty()), "A surface or visual effect drawn on a Box."),
             ("Effect", Plain(ebi_core::effect::ty().as_ref().clone()), "A GPU filter applied to the resolved pixels of an element."),
             ("Shader", Plain(Type::Shader), "A shader whose texture resolution is set by the Image that displays it."),
@@ -795,6 +798,7 @@ pub fn types() -> &'static std::collections::BTreeMap<&'static str, TypeDeclarat
             ("Fraction", Plain(Type::Fraction)),
             ("Texture", Plain(Type::Texture)),
             ("SceneTexture", Plain(Type::SceneTexture)),
+            ("Model3D", Plain(Type::Model3D)),
             ("Random", Plain(Type::Random)),
             ("Font", Plain(Type::Font)),
             ("Data", Plain(Type::Data)),

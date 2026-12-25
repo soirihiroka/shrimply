@@ -98,5 +98,7 @@ impl<M> Mesh<M> {
 
 #[cfg(feature = "scene")]
 mod raster;
+#[cfg(all(feature = "scene", not(target_arch = "wasm32")))]
+mod raytrace;
 #[cfg(feature = "scene")]
 pub use raster::Surface;

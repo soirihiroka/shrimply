@@ -73,6 +73,9 @@ budget_sets! {
     plans: crate::plan::Animation,
     textures: crate::math::texture::Texture,
     scene_textures: crate::math::scene_texture::SceneTexture,
+    models: crate::math::model_3d::Model3D,
+    poses: crate::math::model_3d::Pose3D,
+    physics: crate::math::model_3d::Physics3D,
     curves: crate::curve::Curve,
 }
 
@@ -239,6 +242,33 @@ impl Cursor<'_> {
             |c, e| c.take(e + size_of_val(texture.as_ref()) + texture.retained_bytes()),
         )
     }
+    fn charge_model_3d(
+        &mut self,
+        model: &Arc<crate::math::model_3d::Model3D>,
+    ) -> Result<(), String> {
+        self.charge_once(
+            |b| &mut b.models,
+            model,
+            |c, e| c.take(e + model.retained_bytes()),
+        )
+    }
+    fn charge_pose_3d(&mut self, pose: &Arc<crate::math::model_3d::Pose3D>) -> Result<(), String> {
+        self.charge_once(
+            |b| &mut b.poses,
+            pose,
+            |c, e| c.take(e + pose.retained_bytes()),
+        )
+    }
+    fn charge_physics_3d(
+        &mut self,
+        physics: &Arc<crate::math::model_3d::Physics3D>,
+    ) -> Result<(), String> {
+        self.charge_once(
+            |b| &mut b.physics,
+            physics,
+            |c, e| c.take(e + physics.retained_bytes()),
+        )
+    }
     fn charge_paint(&mut self, paint: &crate::Paint, err: &str) -> Result<(), String> {
         if let crate::Paint::LinearGradient { stops, .. } = paint {
             self.sub(size_of_val(stops.as_ref()), err)?;
@@ -364,6 +394,13 @@ impl Cursor<'_> {
             if let crate::math::projection::Plot::Scene(scene) = p.as_ref() {
                 for st in scene.scene_textures() {
                     self.charge_scene_texture(st, depth - 1)?;
+                }
+                for ms in scene.model_series() {
+                    let inst = ms.instance;
+                    self.charge_model_3d(&inst.model)?;
+                    if let Some(pose) = &inst.pose {
+                        self.charge_pose_3d(pose)?;
+                    }
                 }
             }
         }
@@ -501,6 +538,9 @@ impl Cursor<'_> {
         match value {
             Value::Texture(t) => self.charge_texture(t)?,
             Value::SceneTexture(s) => self.charge_scene_texture(s, depth - 1)?,
+            Value::Model3D(m) => self.charge_model_3d(m)?,
+            Value::Pose3D(p) => self.charge_pose_3d(p)?,
+            Value::Physics3D(w) => self.charge_physics_3d(w)?,
             Value::Shader(k) => self.take(k.bytes())?,
             Value::Curve(c) => self.charge_once(
                 |b| &mut b.curves,

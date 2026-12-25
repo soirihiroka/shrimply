@@ -166,10 +166,17 @@ float4 mesh_color(MeshVaryings input, bool front) {
             surface.a = step(paint.axis_opacity.x, surface.a);
         var rgb = linear_to_srgb_rgb(saturate(surface.rgb));
         if (lit) {
+            let r0 = paint.radial[0].xyz;
+            let r1 = paint.radial[1].xyz;
+            let r2 = paint.depth.xyz;
+            // Cofactor matrix equals det(M) * inv(transpose(M)), preserving normals under non-uniform scale.
+            let c0 = cross(r1, r2);
+            let c1 = cross(r2, r0);
+            let c2 = cross(r0, r1);
             let cam_n = float3(
-                dot(paint.radial[0].xyz, input.normal),
-                dot(paint.radial[1].xyz, input.normal),
-                dot(paint.depth.xyz, input.normal)
+                dot(c0, input.normal),
+                dot(c1, input.normal),
+                dot(c2, input.normal)
             );
             let n = dot(cam_n, cam_n) > 0.0 ? normalize(cam_n) : normal;
             let light = normalize(float3(-0.5, 0.65, 1.0));

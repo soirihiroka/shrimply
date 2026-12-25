@@ -19,6 +19,8 @@ mod shaders {
     include!(concat!(env!("OUT_DIR"), "/shaders.rs"));
 }
 #[cfg(feature = "scene")]
+pub mod raytrace;
+#[cfg(feature = "scene")]
 pub mod waveform;
 
 // Browser WebGPU returns no submission index even when queue.submit succeeds.

@@ -15,6 +15,8 @@ pub use ika_wgpu as gpu;
 
 #[cfg(feature = "draw")]
 pub mod scene_3d;
+#[cfg(feature = "scene-3d-core")]
+pub use ika_3d_core as core_3d;
 
 #[cfg(feature = "animation")]
 pub use ika_animation as animation;

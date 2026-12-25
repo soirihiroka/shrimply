@@ -414,6 +414,7 @@ define_string_enum! {
         Mesh => "mesh",
         Arrows => "arrows",
         Streamline => "streamline",
+        Model => "model",
     }
 }
 
@@ -448,6 +449,8 @@ pub struct Series {
     fragment_shader: Option<Arc<Program>>,
     #[serde(default)]
     generator: Option<Arc<Generator>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    model_instance: Option<Arc<super::model_3d::ModelInstance3D>>,
     #[serde(default = "identity_model")]
     model: Model,
 }
@@ -473,34 +476,42 @@ impl Series {
             ("vertex_shader", Type::opt(Stage::Vertex.ty())),
             ("fragment_shader", Type::opt(Stage::Fragment.ty())),
             ("generator", Type::opt(Generator::ty())),
+            ("model_3d", Type::opt(Type::Model3D)),
+            ("pose_3d", Type::opt(Type::Pose3D)),
+            ("dual_quat", Type::Bool),
             ("model", Type::vec(Type::vec(NUM, 3), 4)),
         ])
     }
 
-    fn record_types() -> (Type, BTreeMap<String, Type>, BTreeMap<String, Type>) {
+    fn record_types() -> (Type, [BTreeMap<String, Type>; 3]) {
         let current = Self::ty();
-        let Type::Record(mut untextured) = current.clone() else {
+        let Type::Record(mut no_model) = current.clone() else {
             unreachable!("3D series record")
         };
+        for field in ["model_3d", "pose_3d", "dual_quat"] {
+            no_model.remove(field);
+        }
+        let mut untextured = no_model.clone();
         for field in ["uvs", "texture", "repeat_x", "repeat_y"] {
             untextured.remove(field);
         }
         let mut previous = untextured.clone();
         previous.remove("opaque");
-        (current, untextured, previous)
+        (current, [no_model, untextured, previous])
     }
 
     pub fn object_type() -> Type {
-        let (current, untextured, previous) = Self::record_types();
+        let (current, [no_model, untextured, previous]) = Self::record_types();
         Type::Union(vec![
             current,
+            Type::Record(no_model),
             Type::Record(untextured),
             Type::Record(previous),
         ])
     }
 
     pub fn input_type() -> Type {
-        let (current, untextured, mut legacy) = Self::record_types();
+        let (current, [no_model, untextured, mut legacy]) = Self::record_types();
         let programmable = legacy.clone();
         for field in ["vertex_shader", "fragment_shader", "generator", "model"] {
             legacy.remove(field);
@@ -509,6 +520,7 @@ impl Series {
         legacy.remove("normals");
         Type::Union(vec![
             current,
+            Type::Record(no_model),
             Type::Record(untextured),
             Type::Record(programmable),
             Type::Record(previous),
@@ -550,8 +562,8 @@ impl Series {
             .opt_some("texture")?
             .map(MeshTextureRef::from_value)
             .transpose()?;
-        if kind != SeriesKind::Mesh && texture.is_some() {
-            return Err("3D surface textures require an indexed mesh".into());
+        if !matches!(kind, SeriesKind::Mesh | SeriesKind::Model) && texture.is_some() {
+            return Err("3D surface textures require an indexed mesh or Model3D".into());
         }
         let generator = a
             .opt_some("generator")?
@@ -564,9 +576,29 @@ impl Series {
                 Generator::read(v).map(Arc::new)
             })
             .transpose()?;
+        let model_instance = a
+            .opt_some("model_3d")?
+            .map(|v| {
+                if kind != SeriesKind::Model {
+                    return Err("model_3d requires a 3D model series".into());
+                }
+                let model = v.model_3d()?.clone();
+                let pose = a
+                    .opt_some("pose_3d")?
+                    .map(|p| p.pose_3d().cloned())
+                    .transpose()?;
+                let dual_quat = a.bool_or("dual_quat", false)?;
+                Ok::<_, String>(Arc::new(super::model_3d::ModelInstance3D {
+                    model,
+                    pose,
+                    dual_quat,
+                }))
+            })
+            .transpose()?;
         match kind {
             SeriesKind::Path | SeriesKind::Streamline | SeriesKind::Points => {}
             SeriesKind::Mesh if !triangles.is_empty() || generator.is_some() => {}
+            SeriesKind::Model if model_instance.is_some() => {}
             SeriesKind::Vectors | SeriesKind::Arrows if points.len() % 2 == 0 => {}
             SeriesKind::Surface
                 if columns >= 2
@@ -628,6 +660,7 @@ impl Series {
             vertex_shader,
             fragment_shader,
             generator,
+            model_instance,
             model: mesh_shader::model(fields.get("model"))?,
             back,
         })
@@ -659,7 +692,27 @@ impl Series {
                 "generator",
                 Value::opt(self.generator.as_deref().map(Generator::value)),
             ),
-            ("model", vector_list(&self.model, Unit::Number)?),
+            (
+                "model_3d",
+                Value::opt(
+                    self.model_instance
+                        .as_ref()
+                        .map(|m| Value::Model3D(m.model.clone())),
+                ),
+            ),
+            (
+                "pose_3d",
+                Value::opt(
+                    self.model_instance
+                        .as_ref()
+                        .and_then(|m| m.pose.as_ref().map(|p| Value::Pose3D(p.clone()))),
+                ),
+            ),
+            (
+                "dual_quat",
+                Value::Bool(self.model_instance.as_ref().is_some_and(|m| m.dual_quat)),
+            ),
+            ("model", mesh_shader::model_value(&self.model)?),
             ("lit", Value::Bool(self.lit)),
             ("opaque", Value::Bool(self.opaque)),
             ("width", Value::length(self.width)),
@@ -705,11 +758,14 @@ impl Series {
             || self.fragment_shader.is_some()
             || self.generator.is_some()
             || self.texture.is_some()
+            || self.model_instance.is_some()
     }
 
     fn world_point(&self, point: [f64; 3]) -> [f64; 3] {
         if self.programmable() {
-            mesh_shader::transform(&self.model, point).to_array()
+            self.model
+                .transform_point3(DVec3::from_array(point))
+                .to_array()
         } else {
             point
         }
@@ -726,6 +782,7 @@ impl Series {
             SeriesKind::Points => self.points.len(),
             SeriesKind::Vectors | SeriesKind::Arrows => self.points.len() / 2,
             SeriesKind::Mesh => self.triangles.len(),
+            SeriesKind::Model => 0,
             SeriesKind::Surface => (self.points.len() / self.columns - 1) * (self.columns - 1),
         }
     }
@@ -750,6 +807,7 @@ impl Series {
                 let [a, b, c] = self.triangles[index];
                 ([a, b, c, 0], 3, index % 2 != 0)
             }
+            SeriesKind::Model => ([0, 0, 0, 0], 0, false),
             SeriesKind::Surface => {
                 let (row, col) = (index / (self.columns - 1), index % (self.columns - 1));
                 let i = row * self.columns + col;
@@ -768,8 +826,60 @@ pub struct Scene {
     pub camera: Camera,
     #[serde(default = "Scene::full_depth")]
     pub depth: f64,
+    #[serde(default)]
+    pub renderer: ika::core_3d::asset::SceneRendererMode,
     pub series: Arc<Vec<Series>>,
     pub limit: usize,
+}
+
+pub struct ModelSeriesView<'a> {
+    pub instance: &'a Arc<super::model_3d::ModelInstance3D>,
+    pub model: &'a Model,
+    pub texture: Option<&'a MeshTextureRef>,
+    pub wrap: [u32; 2],
+    pub lit: bool,
+    pub fill: &'a Paint,
+}
+
+type PackedSeriesGeometry = (Vec<[f32; 3]>, Vec<[f32; 3]>, Vec<[f32; 2]>, Vec<u32>);
+
+fn pack_series_geometry(series: &Series, triangles: &[[usize; 3]]) -> PackedSeriesGeometry {
+    if series.normals.is_empty() {
+        let mut vertices = Vec::with_capacity(triangles.len() * 3);
+        let mut normals = Vec::with_capacity(vertices.capacity());
+        let mut uvs = if series.uvs.is_empty() {
+            Vec::new()
+        } else {
+            Vec::with_capacity(vertices.capacity())
+        };
+        for tri in triangles {
+            let [a, b, c] = tri.map(|i| DVec3::from_array(series.points[i]));
+            vertices.extend([a, b, c].map(|p| p.as_vec3().to_array()));
+            normals.extend([face_normal(a, b, c).unwrap_or_default(); 3]);
+            if !series.uvs.is_empty() {
+                uvs.extend(tri.map(|i| series.uvs[i].map(|v| v as f32)));
+            }
+        }
+        let indices = (0..vertices.len() as u32).collect();
+        (vertices, normals, uvs, indices)
+    } else {
+        (
+            series.points.iter().map(|p| p.map(|v| v as f32)).collect(),
+            series
+                .normals
+                .iter()
+                .map(|&n| {
+                    DVec3::from_array(n)
+                        .try_normalize()
+                        .unwrap_or_default()
+                        .as_vec3()
+                        .to_array()
+                })
+                .collect(),
+            series.uvs.iter().map(|uv| uv.map(|v| v as f32)).collect(),
+            triangles.iter().flatten().map(|&i| i as u32).collect(),
+        )
+    }
 }
 
 pub struct ShaderMaterialSpec<'a> {
@@ -799,7 +909,7 @@ impl Scene {
         let mut count = 0usize;
         for row in rows {
             let next = Series::read(row)?;
-            let elements = if next.generator.is_some() {
+            let elements = if next.generator.is_some() || next.model_instance.is_some() {
                 1
             } else {
                 next.points.len().max(next.projected_count())
@@ -811,13 +921,117 @@ impl Scene {
         Ok(Arc::new(series))
     }
 
+    pub fn view(&self) -> View {
+        self.camera.view()
+    }
+
+    pub fn depth_range_for(&self, view: &View) -> Option<(f64, f64)> {
+        self.depth_range(view)
+    }
+
+    pub fn model_series(&self) -> impl Iterator<Item = ModelSeriesView<'_>> {
+        self.series.iter().filter_map(|s| {
+            s.model_instance.as_ref().map(|instance| ModelSeriesView {
+                instance,
+                model: &s.model,
+                texture: s.texture.as_ref(),
+                wrap: [
+                    if s.repeat_x { 2 } else { 0 },
+                    if s.repeat_y { 2 } else { 0 },
+                ],
+                lit: s.lit,
+                fill: &s.paint,
+            })
+        })
+    }
+
+    /// Build triangle meshes for ALL `SeriesKind::Mesh` and `SeriesKind::Surface` entries
+    /// (both textured and untextured) when rendering with `SceneRendererMode::RayTracing`.
+    /// Fails explicitly if a series attaches custom WGSL vertex/fragment/generator shaders.
+    pub fn raytrace_meshes(
+        &self,
+    ) -> Result<Option<ika::scene_3d::Scene<mesh_shader::Material>>, String> {
+        let has_any = self
+            .series
+            .iter()
+            .any(|s| matches!(s.kind, SeriesKind::Mesh | SeriesKind::Surface));
+        if !has_any {
+            return Ok(None);
+        }
+        let view = self.camera.view();
+        let Some((far, near)) = self.depth_range(&view) else {
+            return Ok(None);
+        };
+        let mut scene = ika::scene_3d::Scene::new(view.projection(far, near))?;
+        for series in self
+            .series
+            .iter()
+            .filter(|s| matches!(s.kind, SeriesKind::Mesh | SeriesKind::Surface))
+        {
+            if series.vertex_shader.is_some()
+                || series.fragment_shader.is_some()
+                || series.generator.is_some()
+            {
+                return Err(
+                    "Scene3D renderer=\"ray_tracing\" does not support custom WGSL mesh shaders; use renderer=\"raster\"".into(),
+                );
+            }
+            let camera = view.camera_matrix(series.model, self.depth);
+            let triangles: Vec<[usize; 3]> = if series.kind == SeriesKind::Mesh {
+                series.triangles.clone()
+            } else {
+                let mut tris = Vec::with_capacity(series.primitive_count() * 2);
+                for (idx, count, _) in series.primitives() {
+                    if count == 4 {
+                        tris.push([idx[0], idx[1], idx[2]]);
+                        tris.push([idx[0], idx[2], idx[3]]);
+                    }
+                }
+                tris
+            };
+            if triangles.is_empty() {
+                continue;
+            }
+            let (vertices, normals, uvs, indices) = pack_series_geometry(series, &triangles);
+            let uvs = if series.texture.is_some() && uvs.is_empty() {
+                planar_uvs(&vertices)
+            } else {
+                uvs
+            };
+            let wrap = [
+                if series.repeat_x { 2 } else { 0 },
+                if series.repeat_y { 2 } else { 0 },
+            ];
+            scene.push(ika::scene_3d::Mesh {
+                vertices,
+                normals,
+                indices,
+                camera,
+                material: mesh_shader::Material {
+                    vertex: None,
+                    fragment: None,
+                    fill: series.paint.clone(),
+                    lit: series.lit,
+                    opaque: series.opaque,
+                    generator: None,
+                    surface_texture: series.texture.clone(),
+                    uvs,
+                    wrap,
+                },
+            })?;
+        }
+        Ok(Some(scene))
+    }
+
     fn depth_range(&self, view: &View) -> Option<(f64, f64)> {
         let generated = self.series.iter().any(|s| s.generator.is_some());
         let mut distances = self.series.iter().flat_map(|s| {
+            let model_corners = s.model_instance.as_ref().map(|m| m.local_bounds_corners());
             s.points
                 .iter()
                 .copied()
                 .chain(s.generator.is_some().then_some([0.; 3]))
+                .chain(model_corners.into_iter().flatten())
                 .map(move |p| {
                     let z = s.view_point(p, view, self.depth).z;
                     view.closeness(if self.camera.perspective {
@@ -844,7 +1058,7 @@ impl Scene {
     pub fn shader_material_specs(&self) -> impl Iterator<Item = ShaderMaterialSpec<'_>> {
         self.series
             .iter()
-            .filter(|s| s.programmable())
+            .filter(|s| s.programmable() && s.model_instance.is_none())
             .map(|s| ShaderMaterialSpec {
                 vertex: s.vertex_shader.as_deref(),
                 fragment: s.fragment_shader.as_deref(),
@@ -872,7 +1086,11 @@ impl Scene {
     pub fn shader_meshes(
         &self,
     ) -> Result<Option<ika::scene_3d::Scene<mesh_shader::Material>>, String> {
-        if !self.series.iter().any(Series::programmable) {
+        if !self
+            .series
+            .iter()
+            .any(|s| s.programmable() && s.model_instance.is_none())
+        {
             return Ok(None);
         }
         let view = self.camera.view();
@@ -880,61 +1098,13 @@ impl Scene {
             return Ok(None);
         };
         let mut scene = ika::scene_3d::Scene::new(view.projection(far, near))?;
-        for series in self.series.iter().filter(|s| s.programmable()) {
-            let base = series.view_point([0.; 3], &view, self.depth);
-            let axes: [DVec3; 3] = std::array::from_fn(|i| {
-                let [x, y, z] = series.model[i];
-                view.rotate(DVec3::new(x, y, z * self.depth))
-            });
-            let camera = std::array::from_fn(|a| {
-                [
-                    axes[0][a] as f32,
-                    axes[1][a] as f32,
-                    axes[2][a] as f32,
-                    base[a] as f32,
-                ]
-            });
-            let (vertices, normals, uvs, indices) = if series.normals.is_empty() {
-                let mut vertices = Vec::with_capacity(series.triangles.len() * 3);
-                let mut normals = Vec::with_capacity(vertices.capacity());
-                let mut uvs = if series.uvs.is_empty() {
-                    Vec::new()
-                } else {
-                    Vec::with_capacity(vertices.capacity())
-                };
-                for tri in &series.triangles {
-                    let [a, b, c] = tri.map(|i| DVec3::from_array(series.points[i]));
-                    vertices.extend([a, b, c].map(|p| p.as_vec3().to_array()));
-                    normals.extend([face_normal(a, b, c).unwrap_or_default(); 3]);
-                    if !series.uvs.is_empty() {
-                        uvs.extend(tri.map(|i| series.uvs[i].map(|v| v as f32)));
-                    }
-                }
-                let indices = (0..vertices.len() as u32).collect();
-                (vertices, normals, uvs, indices)
-            } else {
-                (
-                    series.points.iter().map(|p| p.map(|v| v as f32)).collect(),
-                    series
-                        .normals
-                        .iter()
-                        .map(|&n| {
-                            DVec3::from_array(n)
-                                .try_normalize()
-                                .unwrap_or_default()
-                                .as_vec3()
-                                .to_array()
-                        })
-                        .collect(),
-                    series.uvs.iter().map(|uv| uv.map(|v| v as f32)).collect(),
-                    series
-                        .triangles
-                        .iter()
-                        .flatten()
-                        .map(|&i| i as u32)
-                        .collect(),
-                )
-            };
+        for series in self
+            .series
+            .iter()
+            .filter(|s| s.programmable() && s.model_instance.is_none())
+        {
+            let camera = view.camera_matrix(series.model, self.depth);
+            let (vertices, normals, uvs, indices) = pack_series_geometry(series, &series.triangles);
             let uvs = if series.texture.is_some() && uvs.is_empty() {
                 planar_uvs(&vertices)
             } else {
@@ -996,7 +1166,10 @@ impl Scene {
         };
         let mut children = Vector::new();
         for (label, series) in self.series.iter().enumerate() {
-            if series.programmable() {
+            if series.programmable()
+                || (self.renderer == ika::core_3d::asset::SceneRendererMode::RayTracing
+                    && matches!(series.kind, SeriesKind::Mesh | SeriesKind::Surface))
+            {
                 continue;
             }
             let points: Vec<_> = series

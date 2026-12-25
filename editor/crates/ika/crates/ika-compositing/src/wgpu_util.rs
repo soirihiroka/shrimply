@@ -254,6 +254,13 @@ pub fn bg_entry<'a>(binding: u32, resource: wgpu::BindingResource<'a>) -> wgpu::
     wgpu::BindGroupEntry { binding, resource }
 }
 
+pub fn bg_tlas<'a>(binding: u32, tlas: &'a wgpu::Tlas) -> wgpu::BindGroupEntry<'a> {
+    wgpu::BindGroupEntry {
+        binding,
+        resource: tlas.as_binding(),
+    }
+}
+
 pub fn bg_buf(binding: u32, buffer: &wgpu::Buffer) -> wgpu::BindGroupEntry<'_> {
     bg_entry(binding, buffer.as_entire_binding())
 }
@@ -1311,6 +1318,28 @@ pub fn poll_host_ram_pressure() -> MemoryPressure {
     host_budget_store::poll_pressure()
 }
 
+/// Opt into wgpu's native hardware ray-query extension (`VK_KHR_ray_query` / DXR 1.1 /
+/// Metal 3 `MTLRayTracing`) and acceleration-structure limits whenever the adapter supports it.
+pub fn enable_optional_ray_query(adapter: &wgpu::Adapter, desc: &mut wgpu::DeviceDescriptor<'_>) {
+    #[cfg(target_arch = "wasm32")]
+    let _ = (adapter, desc);
+    #[cfg(not(target_arch = "wasm32"))]
+    if adapter
+        .features()
+        .contains(wgpu::Features::EXPERIMENTAL_RAY_QUERY)
+    {
+        desc.required_features |= wgpu::Features::EXPERIMENTAL_RAY_QUERY;
+        desc.required_limits = desc
+            .required_limits
+            .clone()
+            .using_minimum_supported_acceleration_structure_values()
+            .or_worse_values_from(&adapter.limits());
+        // SAFETY: Hardware ray queries are only requested when the adapter explicitly advertises
+        // `Features::EXPERIMENTAL_RAY_QUERY`, and all acceleration structures are built before use.
+        desc.experimental_features = unsafe { wgpu::ExperimentalFeatures::enabled() };
+    }
+}
+
 /// Open a wgpu device, enabling multi-planar NV12 and Android external
 /// HardwareBuffer Vulkan extensions when supported so MediaCodec frames can
 /// bridge directly into wgpu textures.
@@ -1325,20 +1354,35 @@ pub async fn request_device(
     if cfg!(any(target_os = "linux", target_os = "macos", windows)) {
         optional |= wgpu::Features::TEXTURE_FORMAT_16BIT_NORM;
     }
-    let enhanced = wgpu::DeviceDescriptor {
+    let base = wgpu::DeviceDescriptor {
         required_features: desc.required_features | (adapter.features() & optional),
         ..desc.clone()
     };
+    let mut enhanced = base.clone();
+    enable_optional_ray_query(adapter, &mut enhanced);
+    let rt_added = enhanced.required_features != base.required_features;
     #[cfg(any(target_os = "android", target_os = "linux", windows))]
     if let Some(open) = open_platform_vulkan_device(adapter, &enhanced)
         && let Ok(pair) = unsafe { adapter.create_device_from_hal(open, &enhanced) }
     {
         return Ok(pair);
     }
-    adapter
-        .request_device(&enhanced)
-        .await
-        .map_err(|e| e.to_string())
+    match adapter.request_device(&enhanced).await {
+        Ok(pair) => Ok(pair),
+        Err(_) if rt_added => {
+            #[cfg(any(target_os = "android", target_os = "linux", windows))]
+            if let Some(open) = open_platform_vulkan_device(adapter, &base)
+                && let Ok(pair) = unsafe { adapter.create_device_from_hal(open, &base) }
+            {
+                return Ok(pair);
+            }
+            adapter
+                .request_device(&base)
+                .await
+                .map_err(|e| e.to_string())
+        }
+        Err(e) => Err(e.to_string()),
+    }
 }
 
 #[cfg(any(target_os = "android", target_os = "linux", windows))]

@@ -13,3 +13,6 @@ shrimply-transform-3d = { workspace = true }
 
 [build-dependencies]
 shrimply-slang-build = { workspace = true }
+
+[dev-dependencies]
+naga = { workspace = true }

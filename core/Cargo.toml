@@ -45,11 +45,18 @@ version = "0.2.1"
 async-channel = "2"
 cached = { version = "4", default-features = false, features = ["ahash"] }
 ebi-core = { path = "../editor/crates/ebi/crates/ebi-core" }
+ika-3d-core = { path = "../editor/crates/ika/crates/ika-3d-core" }
 ffmpeg-next = "9"
 flate2 = "1"
+base64 = "0.23"
+image = { version = "=0.25.10", default-features = false, features = ["png", "jpeg"] }
+ufbx = "0.11"
+openusd = "0.9"
+openusd-schemas = { version = "0.9", features = ["geom", "shade", "skel", "physics", "lux"] }
+rapier3d = { version = "0.36", default-features = false, features = ["dim3", "f32", "std", "enhanced-determinism", "serde-serialize"] }
 fraction = "0.17"
 futures-util = "0.3"
-gltf = { version = "1", features = ["KHR_texture_transform"] }
+gltf = { version = "1", features = ["KHR_texture_transform", "extras", "extensions"] }
 hashbrown = { version = "0.17", features = ["serde"] }
 icu_locale = "2"
 ika-fonts = { path = "crates/ika-fonts" }

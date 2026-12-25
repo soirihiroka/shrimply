@@ -192,6 +192,125 @@ impl Runtime<'_, '_> {
         result.map_err(self.err("S306", span))
     }
 
+    pub(super) fn read_model3d_resource(
+        &mut self,
+        args: &crate::prelude::ArgMap,
+        span: Span,
+    ) -> Result<Value, Diagnostic> {
+        let (path, scale, up_mode) = {
+            let a = ebi_core::args::Args::new(args);
+            let src = a.str("src").map_err(self.err("S306", span))?;
+            let path = self
+                .resolve_path(src, true, false)
+                .map_err(self.err("S201", span))?;
+            let scale = a
+                .positive_f64("scale", 1.0)
+                .map_err(self.err("S306", span))? as f32;
+            let up_mode = a
+                .str_or("up", "auto")
+                .map_err(self.err("S306", span))?
+                .to_owned();
+            (path, scale, up_mode)
+        };
+        let (bytes, version) = self.read_tracked_bytes(path.clone(), span)?;
+        let source_up = match up_mode.as_str() {
+            "auto" => ika::core_3d::import::SourceUpAxis::Auto,
+            "z" | "z_up" => ika::core_3d::import::SourceUpAxis::ZUp,
+            "y" | "y_up" => ika::core_3d::import::SourceUpAxis::YUp,
+            other => {
+                return self.fail(
+                    "S306",
+                    format!(
+                        "unknown Model3D up axis '{other}'; expected \"auto\", \"z\", or \"y\""
+                    ),
+                    span,
+                );
+            }
+        };
+        let sidecars: std::cell::RefCell<Vec<(String, String)>> =
+            std::cell::RefCell::new(Vec::new());
+        let parent = std::path::Path::new(&path)
+            .parent()
+            .map(|p| p.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let options = ika::core_3d::import::ImportOptions {
+            up_axis: source_up,
+            unit_scale: scale,
+            ..Default::default()
+        };
+        let key = digest_json(&(
+            SEMANTICS_VERSION,
+            "model3d",
+            &path,
+            &version,
+            scale.to_bits(),
+            &up_mode,
+        ))
+        .map_err(self.err("S301", span))?;
+        // Verify cached sidecar fingerprints so edits to `.mtl`, textures, `.bin`, or USD sublayers
+        // always invalidate the cached model and stay registered with the hot-reload watcher.
+        if let Some(Value::Model3D(cached)) = self.assets.get(&key) {
+            let mut sidecars_fresh = true;
+            for (dep, expected_ver) in cached.sidecars.iter() {
+                if self.snapshot.read(dep).is_err()
+                    || self.snapshot.fingerprint(dep) != expected_ver.as_ref()
+                {
+                    sidecars_fresh = false;
+                    break;
+                }
+            }
+            if sidecars_fresh {
+                for (dep, ver) in cached.sidecars.iter() {
+                    self.record_resource(dep.as_ref().to_owned(), ver.as_ref().to_owned());
+                }
+                self.statistics.reused_assets += 1;
+                return Ok(Value::Model3D(cached));
+            }
+        }
+        let module = self.module.clone();
+        let decode_result = (|| -> Result<Value, String> {
+            let snapshot = std::cell::RefCell::new(&mut *self.snapshot);
+            let resolve_sidecar = |rel: &str| -> Result<Vec<u8>, String> {
+                let joined = if parent.is_empty() {
+                    rel.to_owned()
+                } else {
+                    format!("{parent}/{rel}")
+                };
+                let resolved = source::resolve(&module, &joined)?;
+                let mut snap = snapshot.borrow_mut();
+                let data = snap.read(&resolved)?;
+                let ver = snap.fingerprint(&resolved);
+                sidecars.borrow_mut().push((resolved, ver));
+                Ok((*data).clone())
+            };
+            let ext = std::path::Path::new(&path)
+                .extension()
+                .and_then(|e| e.to_str());
+            let asset = ika::core_3d::import::load_bytes(
+                &bytes,
+                &path,
+                ext,
+                options,
+                Some(&resolve_sidecar),
+            )
+            .map_err(|e| e.to_string())?;
+            let deps = sidecars.into_inner();
+            let full_fingerprint = digest_json(&(&key, &deps))?;
+            Ok(Value::Model3D(Arc::new(
+                ebi_core::math::model_3d::Model3D::new(Arc::new(asset), full_fingerprint, deps),
+            )))
+        })()
+        .map_err(|e| self.error("S306", format!("reading 3D model '{path}': {e}"), span))?;
+        if let Value::Model3D(ref model) = decode_result {
+            for (dep, ver) in model.sidecars.iter() {
+                self.record_resource(dep.as_ref().to_owned(), ver.as_ref().to_owned());
+            }
+        }
+        self.assets.insert(key, decode_result.clone());
+        self.statistics.decoded_assets += 1;
+        Ok(decode_result)
+    }
+
     pub(super) fn font(&mut self, value: &Value, span: Span) -> Result<Value, Diagnostic> {
         if let Value::String(path) = value {
             return self.load_resource(path, ResourceKind::Font, span);

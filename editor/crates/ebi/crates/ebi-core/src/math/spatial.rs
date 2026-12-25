@@ -9,7 +9,7 @@ use crate::{
     },
 };
 use imbl::OrdMap;
-use panko::{DQuat, DVec3, EulerRot};
+use panko::{DMat4, DQuat, DVec3, EulerRot};
 use serde::{Deserialize, Serialize};
 use std::f64::consts::{PI, TAU};
 
@@ -46,6 +46,45 @@ const LEN: Type = Type::Numeric(Unit::Length);
 const NUM: Type = Type::Numeric(Unit::Number);
 const MAX_RESOLUTION: usize = 96;
 type ArgMap = OrdMap<String, Value>;
+
+/// Parse optional uniform scalar or `[sx, sy, sz]` non-uniform positive 3D scale.
+pub fn read_scale_vec3(args: &ArgMap, label: &str) -> Result<DVec3, String> {
+    let a = Args::new(args);
+    match args.get("scale") {
+        None => Ok(DVec3::ONE),
+        Some(Value::List(_)) | Some(Value::Array { .. }) => {
+            let s = read_vector::<3>(args.get("scale").unwrap(), Unit::Number)?;
+            if s.iter().any(|&v| v <= 0.) {
+                return Err(format!("{label} scale components must be positive"));
+            }
+            Ok(DVec3::from_array(s))
+        }
+        Some(_) => Ok(DVec3::splat(a.positive_f64("scale", 1.)?)),
+    }
+}
+
+/// Build an affine `DMat4` from optional `translation`, `rotation` (XYZ degrees), and `scale`.
+pub fn trs_model_matrix(args: &ArgMap, label: &str) -> Result<DMat4, String> {
+    let translation = DVec3::from_array(
+        args.get("translation")
+            .map(|v| read_vector::<3>(v, Unit::Length))
+            .transpose()?
+            .unwrap_or([0.; 3]),
+    );
+    let [rx, ry, rz] = args
+        .get("rotation")
+        .map(|v| read_vector::<3>(v, Unit::Angle))
+        .transpose()?
+        .unwrap_or([0.; 3])
+        .map(f64::to_radians);
+    let scale = read_scale_vec3(args, label)?;
+    let rot = DQuat::from_euler(EulerRot::XYZ, rx, ry, rz);
+    Ok(DMat4::from_scale_rotation_translation(
+        scale,
+        rot,
+        translation,
+    ))
+}
 
 /// Compress displayed vectors smoothly while keeping their world direction.
 pub fn limit_vector(start: [f64; 3], end: [f64; 3], limit: f64) -> [f64; 3] {
@@ -144,7 +183,7 @@ impl Op {
                 ("object", Series::input_type(), true),
                 ("translation", pt, false),
                 ("rotation", Type::vec(Type::angle(), 3), false),
-                ("scale", NUM, false),
+                ("scale", Type::union_of([NUM, Type::vec(NUM, 3)]), false),
             ],
             Self::Cube => vec![("size", LEN, false)],
             Self::Prism => vec![("size", pt, true)],
@@ -278,32 +317,35 @@ impl Op {
             };
             let translation = DVec3::from_array(vec_or("translation", Unit::Length)?);
             let [x, y, z] = vec_or("rotation", Unit::Angle)?.map(f64::to_radians);
-            let (rot, scale) = (
-                DQuat::from_euler(EulerRot::XYZ, x, y, z),
-                a.positive_f64("scale", 1.)?,
-            );
-            if ["vertex_shader", "fragment_shader", "generator", "texture"]
-                .iter()
-                .any(|k| matches!(fields.get(*k), Some(Value::Some(_))))
+            let scale = read_scale_vec3(args, "Transform3D")?;
+            let rot = DQuat::from_euler(EulerRot::XYZ, x, y, z);
+            if [
+                "vertex_shader",
+                "fragment_shader",
+                "generator",
+                "texture",
+                "model_3d",
+            ]
+            .iter()
+            .any(|k| matches!(fields.get(*k), Some(Value::Some(_))))
             {
-                let mut model =
-                    super::mesh_shader::model(fields.get("model"))?.map(DVec3::from_array);
-                for axis in &mut model {
-                    *axis = rot * (*axis * scale);
-                }
-                model[3] += translation;
-                fields.insert(
-                    "model".into(),
-                    vector_list(&model.map(DVec3::to_array), Unit::Number)?,
-                );
+                let xform = DMat4::from_scale_rotation_translation(scale, rot, translation);
+                let model = xform * super::mesh_shader::model(fields.get("model"))?;
+                fields.insert("model".into(), super::mesh_shader::model_value(&model)?);
                 return Ok(Value::Record(fields));
             }
             if let Some(normals) = fields.get("normals")
                 && !normals.list()?.is_empty()
             {
+                let inv_scale = DVec3::new(1. / scale.x, 1. / scale.y, 1. / scale.z);
                 let rotated: Vec<_> = read_points::<3>(normals, Unit::Number)?
                     .into_iter()
-                    .map(|n| (rot * DVec3::from_array(n)).to_array())
+                    .map(|n| {
+                        (rot * (DVec3::from_array(n) * inv_scale))
+                            .try_normalize()
+                            .unwrap_or_default()
+                            .to_array()
+                    })
                     .collect();
                 fields.insert("normals".into(), vector_list(&rotated, Unit::Number)?);
             }

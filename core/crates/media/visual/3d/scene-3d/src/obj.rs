@@ -1,11 +1,15 @@
-use std::error::Error;
-use std::fmt;
-use std::io::BufRead;
+//! Unified `ObjMesh` / atlas layout and adapter from `ika-3d-core::SceneAsset` (+ optional `Pose`).
+//! Replaces the legacy duplicated OBJ and GLB loaders; all 3D formats (OBJ+MTL, glTF/GLB/VRM,
+//! Mixamo FBX via `ufbx`, OpenUSD `.usd`/`.usda`/`.usdc`/`.usdz`) flow through `ika-3d-core`.
 
-use panko::Color;
-use panko::Vec3;
+use ika_3d_core::asset::{AlphaMode, Material3d, SceneAsset, Texture3d, TextureRef, WrapMode};
+use ika_3d_core::import::{ImportOptions, load_bytes, load_path};
+use ika_3d_core::math::zup_to_yup_mat4;
+use ika_3d_core::pose::{Pose, evaluate_scene_primitives};
+use panko::{Color, Mat3, Mat4, Vec3};
+use shrimply_asset::AssetSnapshot;
 
-const DEGENERATE_TRIANGLE_EPSILON_SQUARED: f32 = 1.0e-20;
+const TEXTURE_GUTTER: u32 = 1;
 
 #[derive(Clone, Debug)]
 pub struct ObjMesh {
@@ -73,331 +77,286 @@ impl Default for MeshMaterial {
     }
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct ObjError {
-    line: Option<usize>,
-    message: String,
+/// Load any supported 3D model (`obj`, `glb`, `gltf`, `vrm`, `fbx`, `usd`, `usda`, `usdc`, `usdz`)
+/// as a canonical Z-up meters `ika_3d_core::SceneAsset`.
+pub fn load_scene_asset(asset: &AssetSnapshot) -> Result<SceneAsset, String> {
+    let path = asset.path();
+    let name = path.file_stem().and_then(|s| s.to_str()).unwrap_or("model");
+    let ext = path.extension().and_then(|s| s.to_str());
+    let loaded = if asset.asset().has_bound_reader() {
+        let bytes = asset.read()?;
+        load_bytes(&bytes, name, ext, ImportOptions::default(), None)
+    } else {
+        load_path(path, ImportOptions::default())
+    }
+    .map_err(|e| format!("could not load {}: {e}", path.display()))?;
+    asset.verify_current()?;
+    Ok(loaded)
 }
 
-impl ObjError {
-    fn at(line: usize, message: impl Into<String>) -> Self {
-        Self {
-            line: Some(line),
-            message: message.into(),
-        }
-    }
+/// Convert any `ika_3d_core::SceneAsset` (optionally deformed by a KineFX/physics `Pose`)
+/// into the flat GPU triangle/atlas `ObjMesh` consumed by `ika-3d`'s ray-tracer & rasterizer.
+pub fn obj_mesh_from_scene_asset(
+    asset: &SceneAsset,
+    pose: Option<&Pose>,
+    convert_to_yup: bool,
+    normalize_unit_sphere: bool,
+) -> Result<ObjMesh, String> {
+    let (texture_atlas, atlas_regions) = pack_textures(&asset.textures)?;
+    let basis = if convert_to_yup {
+        zup_to_yup_mat4()
+    } else {
+        Mat4::IDENTITY
+    };
 
-    fn file(message: impl Into<String>) -> Self {
-        Self {
-            line: None,
-            message: message.into(),
-        }
-    }
+    let mut positions = Vec::new();
+    let mut normals = Vec::new();
+    let mut tangents = Vec::new();
+    let mut tex_coords_0 = Vec::new();
+    let mut tex_coords_1 = Vec::new();
+    let mut colors = Vec::new();
+    let mut materials = Vec::new();
+    let mut face_normals = Vec::new();
+    let mut triangles = Vec::new();
 
-    pub fn line(&self) -> Option<usize> {
-        self.line
-    }
-}
-
-impl fmt::Display for ObjError {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        if let Some(line) = self.line {
-            write!(formatter, "OBJ line {line}: {}", self.message)
+    for eval in evaluate_scene_primitives(asset, pose, false) {
+        let world = basis * eval.node_world;
+        let nmat = world.normal_matrix();
+        let linear = Mat3::from_mat4(world);
+        let det_sign = if linear.determinant() < 0.0 {
+            -1.0
         } else {
-            formatter.write_str(&self.message)
-        }
-    }
-}
+            1.0
+        };
+        let prim = eval.primitive;
+        let pos_slice = eval.positions();
+        let nrm_slice = eval.normals();
+        let tan_slice = eval.tangents();
+        {
+            let mat = prim
+                .material
+                .and_then(|mi| asset.materials.get(mi))
+                .map(|m| convert_material(m, &atlas_regions))
+                .unwrap_or_default();
 
-impl Error for ObjError {}
-
-#[derive(Clone, Copy)]
-struct FaceVertex {
-    position: usize,
-    normal: Option<usize>,
-}
-
-#[derive(Clone, Copy)]
-struct Triangle {
-    vertices: [FaceVertex; 3],
-    area_normal: Vec3,
-}
-
-pub fn parse_obj(reader: impl BufRead) -> Result<ObjMesh, ObjError> {
-    let mut positions = Vec::<Vec3>::new();
-    let mut supplied_normals = Vec::<Vec3>::new();
-    let mut triangles = Vec::<Triangle>::new();
-
-    for (line_index, line) in reader.lines().enumerate() {
-        let line_number = line_index + 1;
-        let line = line.map_err(|error| ObjError::at(line_number, error.to_string()))?;
-        let mut fields = line.split_whitespace();
-        let Some(kind) = fields.next() else { continue };
-        if kind.starts_with('#') {
-            continue;
-        }
-        match kind {
-            "v" => {
-                positions
-                    .try_reserve(1)
-                    .map_err(|_| ObjError::at(line_number, "unable to allocate OBJ vertices"))?;
-                positions.push(parse_position(fields, line_number)?);
+            for tri in prim.indices.chunks_exact(3) {
+                let idxs = [tri[0] as usize, tri[1] as usize, tri[2] as usize];
+                if idxs.iter().any(|&i| i >= pos_slice.len()) {
+                    continue;
+                }
+                let wp = idxs.map(|i| world.transform_point3(pos_slice[i]));
+                let Some(fnrm) = (wp[1] - wp[0]).cross(wp[2] - wp[0]).try_normalize() else {
+                    continue;
+                };
+                let first = u32::try_from(positions.len())
+                    .map_err(|_| "3D model vertex count exceeds GPU limits".to_owned())?;
+                for c in 0..3 {
+                    let i = idxs[c];
+                    let wn = nrm_slice
+                        .get(i)
+                        .map(|&n| (nmat * n).try_normalize().unwrap_or(fnrm))
+                        .unwrap_or(fnrm);
+                    let wt = tan_slice
+                        .get(i)
+                        .map(|t| {
+                            let d = (linear * Vec3::new(t.x, t.y, t.z)).normalize_or_zero();
+                            [d.x, d.y, d.z, t.w * det_sign]
+                        })
+                        .unwrap_or([1.0, 0.0, 0.0, 1.0]);
+                    positions.push(wp[c].extend(1.0).to_array());
+                    normals.push(wn.extend(0.0).to_array());
+                    tangents.push(wt);
+                    tex_coords_0.push(
+                        prim.uv0
+                            .get(i)
+                            .map(|uv| [uv.x, uv.y, 0.0, 0.0])
+                            .unwrap_or([0.0; 4]),
+                    );
+                    tex_coords_1.push(
+                        prim.uv1
+                            .get(i)
+                            .map(|uv| [uv.x, uv.y, 0.0, 0.0])
+                            .unwrap_or([0.0; 4]),
+                    );
+                    colors.push(prim.colors.get(i).copied().unwrap_or(Color::WHITE));
+                }
+                face_normals.push(fnrm.extend(0.0).to_array());
+                triangles.push([first, first + 1, first + 2, 0]);
+                materials.push(mat);
             }
-            "vn" => {
-                supplied_normals
-                    .try_reserve(1)
-                    .map_err(|_| ObjError::at(line_number, "unable to allocate OBJ normals"))?;
-                supplied_normals.push(parse_normal(fields, line_number)?);
-            }
-            "f" => parse_face(
-                fields,
-                line_number,
-                &positions,
-                &supplied_normals,
-                &mut triangles,
-            )?,
-            "vt" | "s" | "usemtl" | "mtllib" | "o" | "g" => {}
-            _ => {}
         }
     }
 
     if triangles.is_empty() {
-        return Err(ObjError::file("OBJ contains no nondegenerate triangles"));
-    }
-    let (source_center, source_radius) = bounds(&positions, &triangles)?;
-    let mut smooth_normals = Vec::new();
-    smooth_normals
-        .try_reserve_exact(positions.len())
-        .map_err(|_| ObjError::file("unable to allocate generated OBJ normals"))?;
-    smooth_normals.resize(positions.len(), Vec3::ZERO);
-    for triangle in &triangles {
-        for vertex in triangle.vertices {
-            smooth_normals[vertex.position] += triangle.area_normal;
-        }
+        return Err("3D model contains no nondegenerate triangles".into());
     }
 
-    let corner_count = triangles
-        .len()
-        .checked_mul(3)
-        .ok_or_else(|| ObjError::file("OBJ vertex count overflow"))?;
-    u32::try_from(corner_count)
-        .map_err(|_| ObjError::file("OBJ vertex count exceeds GPU limits"))?;
-    u32::try_from(triangles.len())
-        .map_err(|_| ObjError::file("OBJ triangle count exceeds GPU limits"))?;
-    let mut output_positions = Vec::new();
-    let mut output_normals = Vec::new();
-    let mut output_face_normals = Vec::new();
-    let mut output_triangles = Vec::new();
-    output_positions
-        .try_reserve_exact(corner_count)
-        .map_err(|_| ObjError::file("unable to allocate OBJ vertex data"))?;
-    output_normals
-        .try_reserve_exact(corner_count)
-        .map_err(|_| ObjError::file("unable to allocate OBJ normal data"))?;
-    output_face_normals
-        .try_reserve_exact(triangles.len())
-        .map_err(|_| ObjError::file("unable to allocate OBJ face-normal data"))?;
-    output_triangles
-        .try_reserve_exact(triangles.len())
-        .map_err(|_| ObjError::file("unable to allocate OBJ index data"))?;
-
-    for triangle in triangles {
-        let first = u32::try_from(output_positions.len())
-            .map_err(|_| ObjError::file("OBJ vertex count exceeds GPU limits"))?;
-        let face_normal = triangle.area_normal.normalize();
-        for vertex in triangle.vertices {
-            let position = (positions[vertex.position] - source_center) / source_radius;
-            let normal = vertex
-                .normal
-                .map(|index| supplied_normals[index])
-                .unwrap_or(smooth_normals[vertex.position])
-                .try_normalize()
-                .unwrap_or(face_normal);
-            output_positions.push([position.x, position.y, position.z, 1.0]);
-            output_normals.push([normal.x, normal.y, normal.z, 0.0]);
+    let first = Vec3::new(positions[0][0], positions[0][1], positions[0][2]);
+    let (min, max) = positions
+        .iter()
+        .skip(1)
+        .fold((first, first), |(lo, hi), p| {
+            let v = Vec3::new(p[0], p[1], p[2]);
+            (lo.min(v), hi.max(v))
+        });
+    let center = (min + max) * 0.5;
+    let radius = positions
+        .iter()
+        .map(|p| Vec3::new(p[0], p[1], p[2]).distance(center))
+        .fold(0.0f32, f32::max);
+    if !radius.is_finite() || radius <= 0.0 {
+        return Err("3D model has a zero-radius bounding sphere".into());
+    }
+    if normalize_unit_sphere {
+        for p in &mut positions {
+            let v = (Vec3::new(p[0], p[1], p[2]) - center) / radius;
+            *p = v.extend(1.0).to_array();
         }
-        output_face_normals.push([face_normal.x, face_normal.y, face_normal.z, 0.0]);
-        output_triangles.push([first, first + 1, first + 2, 0]);
     }
 
     Ok(ObjMesh {
-        positions: output_positions,
-        normals: output_normals,
-        tangents: vec![[0.0; 4]; corner_count],
-        tex_coords_0: vec![[0.0; 4]; corner_count],
-        tex_coords_1: vec![[0.0; 4]; corner_count],
-        colors: vec![Color::WHITE; corner_count],
-        materials: vec![MeshMaterial::default(); output_triangles.len()],
-        texture_atlas: TextureAtlas::default(),
-        face_normals: output_face_normals,
-        triangles: output_triangles,
-        source_center,
-        source_radius,
+        positions,
+        normals,
+        tangents,
+        tex_coords_0,
+        tex_coords_1,
+        colors,
+        materials,
+        texture_atlas,
+        face_normals,
+        triangles,
+        source_center: center,
+        source_radius: radius,
     })
 }
 
-fn parse_position<'a>(
-    mut fields: impl Iterator<Item = &'a str>,
-    line: usize,
-) -> Result<Vec3, ObjError> {
-    let x = parse_f32(fields.next(), line, "vertex x")?;
-    let y = parse_f32(fields.next(), line, "vertex y")?;
-    let z = parse_f32(fields.next(), line, "vertex z")?;
-    let w = fields
-        .next()
-        .filter(|value| !value.starts_with('#'))
-        .map(|value| parse_f32(Some(value), line, "vertex w"))
-        .transpose()?
-        .unwrap_or(1.0);
-    if w == 0.0 {
-        return Err(ObjError::at(line, "vertex homogeneous w must not be zero"));
-    }
-    let position = Vec3::new(x / w, y / w, z / w);
-    if !position.is_finite() {
-        return Err(ObjError::at(line, "vertex coordinates must be finite"));
-    }
-    Ok(position)
-}
-
-fn parse_normal<'a>(
-    mut fields: impl Iterator<Item = &'a str>,
-    line: usize,
-) -> Result<Vec3, ObjError> {
-    let normal = Vec3::new(
-        parse_f32(fields.next(), line, "normal x")?,
-        parse_f32(fields.next(), line, "normal y")?,
-        parse_f32(fields.next(), line, "normal z")?,
-    );
-    if !normal.is_finite() {
-        return Err(ObjError::at(line, "normal coordinates must be finite"));
-    }
-    normal
-        .try_normalize()
-        .ok_or_else(|| ObjError::at(line, "normal must not be zero"))
-}
-
-fn parse_f32(value: Option<&str>, line: usize, label: &str) -> Result<f32, ObjError> {
-    let value = value.ok_or_else(|| ObjError::at(line, format!("missing {label}")))?;
-    let parsed = value
-        .parse::<f32>()
-        .map_err(|_| ObjError::at(line, format!("invalid {label} `{value}`")))?;
-    if !parsed.is_finite() {
-        return Err(ObjError::at(line, format!("{label} must be finite")));
-    }
-    Ok(parsed)
-}
-
-fn parse_face<'a>(
-    fields: impl Iterator<Item = &'a str>,
-    line: usize,
-    positions: &[Vec3],
-    normals: &[Vec3],
-    triangles: &mut Vec<Triangle>,
-) -> Result<(), ObjError> {
-    let mut face = Vec::new();
-    for field in fields.take_while(|field| !field.starts_with('#')) {
-        face.try_reserve(1)
-            .map_err(|_| ObjError::at(line, "unable to allocate OBJ face"))?;
-        face.push(parse_face_vertex(
-            field,
-            line,
-            positions.len(),
-            normals.len(),
-        )?);
-    }
-    if face.len() < 3 {
-        return Err(ObjError::at(
-            line,
-            "face must contain at least three vertices",
-        ));
-    }
-    triangles
-        .try_reserve(face.len() - 2)
-        .map_err(|_| ObjError::at(line, "unable to allocate OBJ triangles"))?;
-    for index in 1..face.len() - 1 {
-        let vertices = [face[0], face[index], face[index + 1]];
-        let edge_a = positions[vertices[1].position] - positions[vertices[0].position];
-        let edge_b = positions[vertices[2].position] - positions[vertices[0].position];
-        let area_normal = edge_a.cross(edge_b);
-        if area_normal.length_squared() > DEGENERATE_TRIANGLE_EPSILON_SQUARED {
-            triangles.push(Triangle {
-                vertices,
-                area_normal,
-            });
-        }
-    }
-    Ok(())
-}
-
-fn parse_face_vertex(
-    field: &str,
-    line: usize,
-    position_count: usize,
-    normal_count: usize,
-) -> Result<FaceVertex, ObjError> {
-    let mut indices = field.split('/');
-    let position = parse_index(
-        indices.next().unwrap_or_default(),
-        position_count,
-        line,
-        "vertex",
-    )?;
-    if let Some(texture) = indices.next().filter(|index| !index.is_empty()) {
-        let texture = texture
-            .parse::<i64>()
-            .map_err(|_| ObjError::at(line, format!("invalid texture index `{texture}`")))?;
-        if texture == 0 {
-            return Err(ObjError::at(line, "OBJ index zero is invalid"));
-        }
-    }
-    let normal = indices
-        .next()
-        .filter(|index| !index.is_empty())
-        .map(|index| parse_index(index, normal_count, line, "normal"))
-        .transpose()?;
-    if indices.next().is_some() {
-        return Err(ObjError::at(line, format!("invalid face vertex `{field}`")));
-    }
-    Ok(FaceVertex { position, normal })
-}
-
-fn parse_index(value: &str, count: usize, line: usize, label: &str) -> Result<usize, ObjError> {
-    let index = value
-        .parse::<i64>()
-        .map_err(|_| ObjError::at(line, format!("invalid {label} index `{value}`")))?;
-    if index == 0 {
-        return Err(ObjError::at(line, "OBJ index zero is invalid"));
-    }
-    let resolved = if index > 0 {
-        usize::try_from(index - 1).ok()
-    } else {
-        let magnitude = usize::try_from(index.unsigned_abs()).ok();
-        magnitude.and_then(|magnitude| count.checked_sub(magnitude))
+fn convert_material(mat: &Material3d, atlas_regions: &[[f32; 4]]) -> MeshMaterial {
+    let map_ref = |r: Option<TextureRef>| {
+        r.and_then(|tr| {
+            let atlas = *atlas_regions.get(tr.texture)?;
+            let wrap = |w: WrapMode| match w {
+                WrapMode::ClampToEdge => 0u32,
+                WrapMode::MirroredRepeat => 1,
+                WrapMode::Repeat => 2,
+            };
+            Some(TextureMapping {
+                atlas,
+                transform: [tr.offset.x, tr.offset.y, tr.scale.x, tr.scale.y],
+                settings: [
+                    1,
+                    u32::from(tr.uv_set.min(1)),
+                    wrap(tr.wrap_u),
+                    wrap(tr.wrap_v),
+                ],
+                rotation_filter: [tr.rotation, u32::from(tr.nearest) as f32, 0.0, 0.0],
+            })
+        })
+        .unwrap_or_default()
     };
-    resolved
-        .filter(|index| *index < count)
-        .ok_or_else(|| ObjError::at(line, format!("{label} index `{value}` is out of range")))
+    let alpha_cutoff = if mat.alpha_mode == AlphaMode::Mask {
+        mat.alpha_cutoff
+    } else {
+        0.0
+    };
+    MeshMaterial {
+        base_color_factor: mat.base_color,
+        metallic_roughness_normal_alpha: [
+            mat.metallic,
+            mat.roughness,
+            mat.normal_scale,
+            alpha_cutoff,
+        ],
+        flags: [
+            1,
+            match mat.alpha_mode {
+                AlphaMode::Opaque => 0,
+                AlphaMode::Mask => 1,
+                AlphaMode::Blend => 2,
+            },
+            u32::from(mat.double_sided),
+            0,
+        ],
+        base_color_texture: map_ref(mat.base_color_texture),
+        metallic_roughness_texture: map_ref(mat.metallic_roughness_texture),
+        normal_texture: map_ref(mat.normal_texture),
+    }
 }
 
-fn bounds(positions: &[Vec3], triangles: &[Triangle]) -> Result<(Vec3, f32), ObjError> {
-    let mut referenced = triangles
-        .iter()
-        .flat_map(|triangle| triangle.vertices)
-        .map(|vertex| positions[vertex.position]);
-    let first = referenced
-        .next()
-        .ok_or_else(|| ObjError::file("OBJ contains no vertices"))?;
-    let (minimum, maximum) = referenced.fold((first, first), |(minimum, maximum), position| {
-        (minimum.min(position), maximum.max(position))
-    });
-    let center = (minimum + maximum) * 0.5;
-    let radius = triangles
-        .iter()
-        .flat_map(|triangle| triangle.vertices)
-        .map(|vertex| positions[vertex.position].distance(center))
-        .fold(0.0_f32, f32::max);
-    if !radius.is_finite() || radius <= 0.0 {
-        return Err(ObjError::file("OBJ has a zero-radius bounding sphere"));
+fn pack_textures(textures: &[Texture3d]) -> Result<(TextureAtlas, Vec<[f32; 4]>), String> {
+    if textures.is_empty() {
+        return Ok((TextureAtlas::default(), Vec::new()));
     }
-    Ok((center, radius))
+    let area = textures
+        .iter()
+        .try_fold(0u64, |acc, t| {
+            acc.checked_add(
+                u64::from(t.width + 2 * TEXTURE_GUTTER) * u64::from(t.height + 2 * TEXTURE_GUTTER),
+            )
+        })
+        .ok_or("texture atlas dimensions overflow")?;
+    let widest = textures
+        .iter()
+        .map(|t| t.width + 2 * TEXTURE_GUTTER)
+        .max()
+        .unwrap_or(1);
+    let target_w = widest.max((area as f64).sqrt().ceil() as u32);
+    let mut placements = Vec::with_capacity(textures.len());
+    let (mut x, mut y, mut row_h, mut used_w) = (0u32, 0u32, 0u32, 0u32);
+    for t in textures {
+        let pw = t.width + 2 * TEXTURE_GUTTER;
+        let ph = t.height + 2 * TEXTURE_GUTTER;
+        if x > 0 && x + pw > target_w {
+            y += row_h;
+            x = 0;
+            row_h = 0;
+        }
+        placements.push((x + TEXTURE_GUTTER, y + TEXTURE_GUTTER));
+        x += pw;
+        used_w = used_w.max(x);
+        row_h = row_h.max(ph);
+    }
+    let width = used_w.max(1);
+    let height = (y + row_h).max(1);
+    let total = usize::try_from(u64::from(width) * u64::from(height))
+        .map_err(|_| "texture atlas is too large")?;
+    let mut pixels = vec![Color::TRANSPARENT; total];
+    let mut regions = Vec::with_capacity(textures.len());
+    for (tex, (left, top)) in textures.iter().zip(placements) {
+        if tex.width == 0 || tex.height == 0 {
+            regions.push([0.0; 4]);
+            continue;
+        }
+        for ty in top - TEXTURE_GUTTER..=top + tex.height {
+            for tx in left - TEXTURE_GUTTER..=left + tex.width {
+                let sx = tx.saturating_sub(left).min(tex.width - 1);
+                let sy = ty.saturating_sub(top).min(tex.height - 1);
+                let base = ((sy * tex.width + sx) * 4) as usize;
+                let px = if base + 3 < tex.rgba8.len() {
+                    Color::new(
+                        tex.rgba8[base],
+                        tex.rgba8[base + 1],
+                        tex.rgba8[base + 2],
+                        tex.rgba8[base + 3],
+                    )
+                } else {
+                    Color::WHITE
+                };
+                pixels[(ty * width + tx) as usize] = px;
+            }
+        }
+        regions.push([
+            left as f32 / width as f32,
+            top as f32 / height as f32,
+            tex.width as f32 / width as f32,
+            tex.height as f32 / height as f32,
+        ]);
+    }
+    Ok((
+        TextureAtlas {
+            pixels,
+            width,
+            height,
+        },
+        regions,
+    ))
 }

@@ -26,6 +26,7 @@ layout = ["dep:ika-layout"]
 overlay = ["icon-draw", "fonts", "ika-fonts/system", "dep:lyon_path", "dep:panko-geometry"]
 scene = ["draw", "gpu", "ika-wgpu/scene", "dep:wgpu"]
 video = ["dep:ika-video"]
+scene-3d-core = ["dep:ika-3d-core"]
 
 [dependencies]
 avt = { version = "0.18", optional = true }
@@ -48,6 +49,7 @@ ika-icons = { path = "../ika-icons", optional = true }
 ika-image = { path = "crates/ika-image", optional = true }
 ika-layout = { path = "crates/ika-layout", optional = true }
 ika-video = { path = "crates/ika-video", optional = true }
+ika-3d-core = { workspace = true, optional = true }
 
 [target.'cfg(any(target_os = "linux", target_os = "android"))'.dependencies]
 wgpu = { workspace = true, features = ["vulkan"], optional = true }

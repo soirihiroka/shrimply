@@ -7,6 +7,7 @@ macro_rules! map_enum {
 }
 
 mod environment;
+pub mod hw_rt;
 mod math;
 mod raster;
 pub use environment::{DecodedEnvironment, load_environment};
@@ -315,6 +316,25 @@ impl ObjRenderSession {
             geometry: Vec::new(),
         };
         Ok(Self::single_mesh(Some(identity), scene_identity, mesh))
+    }
+
+    /// Build a render session (supporting both Rasterization and compute RayTracing)
+    /// directly from a canonical `ika-3d-core::SceneAsset` and optional KineFX/physics `Pose`.
+    pub fn from_scene_asset(
+        geometry: Vec<u32>,
+        asset: &shrimply_scene_3d::ika_3d_core::SceneAsset,
+        pose: Option<&shrimply_scene_3d::ika_3d_core::Pose>,
+        convert_to_yup: bool,
+        normalize_unit_sphere: bool,
+    ) -> Result<Self, Render3dError> {
+        let mesh = shrimply_scene_3d::obj_mesh_from_scene_asset(
+            asset,
+            pose,
+            convert_to_yup,
+            normalize_unit_sphere,
+        )
+        .map_err(Render3dError::message)?;
+        Ok(Self::generated(geometry, mesh))
     }
 
     pub fn generated(geometry: Vec<u32>, mesh: shrimply_scene_3d::ObjMesh) -> Self {
@@ -631,6 +651,14 @@ impl ObjRenderSession {
 
     pub fn mesh_instances(&self) -> &[obj::MeshInstance] {
         &self.mesh_instances
+    }
+
+    pub fn geometries(&self) -> &[MeshGeometry] {
+        &self.geometries
+    }
+
+    pub fn acceleration_instances(&self) -> &[AccelerationInstance] {
+        &self.acceleration_instances
     }
 
     pub fn mesh(&self) -> &shrimply_scene_3d::ObjMesh {

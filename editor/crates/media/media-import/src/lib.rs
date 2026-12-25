@@ -295,7 +295,9 @@ pub fn file_kind(path: &Path) -> Option<FileKind> {
         #[cfg(not(target_arch = "wasm32"))]
         "blend" if shrimply_blender_core::SUPPORTED => FileKind::Visual(Blender),
         "psd" | "kra" => FileKind::Visual(LayeredImage),
-        "obj" | "glb" => FileKind::Visual(Obj),
+        "obj" | "glb" | "gltf" | "vrm" | "fbx" | "usd" | "usda" | "usdc" | "usdz" => {
+            FileKind::Visual(Obj)
+        }
         "ply" => FileKind::Visual(Gaussian),
         "vtt" | "srt" => FileKind::Vtt,
         extension if ika::image::RASTER_EXTENSIONS.contains(&extension) => FileKind::Visual(Image),

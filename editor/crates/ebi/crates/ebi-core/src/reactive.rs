@@ -1494,6 +1494,9 @@ fn validate_leaf(value: &Value, already_charged: bool) -> Result<(), String> {
         | Value::Random(_)
         | Value::Texture(_)
         | Value::SceneTexture(_)
+        | Value::Model3D(_)
+        | Value::Pose3D(_)
+        | Value::Physics3D(_)
         | Value::Shader(_)
         | Value::List(_)
         | Value::Array { .. }
