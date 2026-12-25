@@ -730,7 +730,7 @@ pub fn scaled(mut effect: PixelEffect, scale: panko::Vec2) -> PixelEffect {
         }
         Diffraction { radius, .. } | ApertureBlur { radius, .. } => *radius *= factor,
         LightSweep { width, .. } => *width *= factor,
-        FilmGrain { size, .. } => *size *= factor,
+        Dots { size, .. } | FilmGrain { size, .. } => *size *= factor,
         _ => {}
     }
     effect

@@ -60,7 +60,7 @@ pub mod vectorize;
 
 pub use catalog::{
     alpha_outline, anamorphic_streaks, bokeh_blur, bulge_pinch, camera_shake, channel_mixer,
-    chroma_key, color_correction, colorize_duotone, directional_blur, displacement_map,
+    chroma_key, color_correction, colorize_duotone, directional_blur, displacement_map, dots,
     drop_shadow, echo, edge_detection, emboss, erode_dilate, film_grain, fisheye, gaussian_blur,
     glitch, glow_bloom, halation, halftone, hsv, invert, kaleidoscope, kuwahara, lens_distortion,
     lens_flare, light_leaks, light_rays, light_sweep, luma_key, mirror, opacity, path_offset,
@@ -244,6 +244,7 @@ define_modifier_enum! {
         Sharpen(sharpen::SharpenModifier),
         Vignette(vignette::VignetteModifier),
         PixelateMosaic(pixelate_mosaic::PixelateMosaicModifier),
+        Dots(dots::DotsModifier),
         Posterize(posterize::PosterizeModifier),
         Threshold(threshold::ThresholdModifier),
         FilmGrain(film_grain::FilmGrainModifier),
@@ -351,7 +352,7 @@ impl_preview_dispatch!(
         TextureBounds, Crop, CornerPin, Fisheye, Twirl, BulgePinch, Kaleidoscope,
         LensDistortion, RadialBlur, ZoomBlur, DirectionalBlur, Emboss, WaveRipple,
         LensFlare, AnamorphicStreaks, Starburst, LightRays, LightLeaks, LightSweep, BokehBlur, TiltShift,
-        Sam2, TransparentFill, ChromaticAberration, PixelateMosaic, Vignette,
+        Sam2, TransparentFill, ChromaticAberration, PixelateMosaic, Dots, Vignette,
         ScanlinesCrt, ErodeDilate, DisplacementMap,
     ],
     provider_only: [Mask],

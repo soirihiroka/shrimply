@@ -312,6 +312,16 @@ catalog_mods! {
         }
     }
 
+    pub mod dots {
+        pub struct DotsModifier("Dots", ["dot matrix", "led", "mosaic", "pixelate", "circles", "pointillism", "grid"]) {
+            scalar size = 16.0 => ("Size", R::range(1.0, 512.0, "px")),
+            color background_color = Color::<u8>::BLACK => "Background color",
+        }
+        scalar_preview!(DotsModifier => [
+            (x_min_one size, PRIMARY_COLOR),
+        ]);
+    }
+
     pub mod drop_shadow {
         pub struct DropShadowModifier("Drop shadow") {
             vec2 offset = panko::Vec2::splat(10.0) => ("Offset", R::PX_INT, false),

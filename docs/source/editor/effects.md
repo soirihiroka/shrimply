@@ -84,7 +84,7 @@ or audio stack you want to pre-render:
 | Raster: lighting | Lens flare, Anamorphic streaks, Starburst, Halation, Light rays, Light leaks, Light sweep |
 | Raster: time & noise reduction | Echo, Time displacement, Video denoise |
 | Raster: keying, mattes & cache | Opacity, Chroma key, Luma key, Mask, Segment Anything 2, Transparent Fill, Alpha outline, Drop shadow, Cache |
-| Raster: stylize & warp | Kuwahara, Mosaic, Halftone, CRT, Noise, Chromatic aberration, Edge detection, Emboss, Erode, Fisheye, Twirl, Bulge, Wave, Mirror, Kaleidoscope, Displacement map, Turbulent displacement, Glitch |
+| Raster: stylize & warp | Kuwahara, Mosaic, Dots, Halftone, CRT, Noise, Chromatic aberration, Edge detection, Emboss, Erode, Fisheye, Twirl, Bulge, Wave, Mirror, Kaleidoscope, Displacement map, Turbulent displacement, Glitch |
 | Audio | Cache, Gain, Pan, Pitch, Denoise (RNNoise / DeepFilterNet), 3-band EQ, Filter, Noise gate, Stereo width, Tremolo, Bitcrusher, Chorus, Compressor, Limiter, Reverb, Close up, Phone mic, Echo, Distortion, [Voice Change](integrations/local-ai.md#speech-and-voice) |
 
 For a speed zoom with colored edges, add **Zoom blur** and raise **Color split**.

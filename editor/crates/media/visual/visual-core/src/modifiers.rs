@@ -178,6 +178,10 @@ pub fn pixel_effect(
             block_width: e.u(&m.block_width, 1.0, 512.0),
             block_height: e.u(&m.block_height, 1.0, 512.0),
         },
+        E::Dots(m) => PixelEffect::Dots {
+            size: e.sc(&m.size, 1.0, 512.0),
+            background: e.resolve(&m.background_color).to_rgba_u32(),
+        },
         E::Sharpen(m) => PixelEffect::Sharpen {
             amount: e.sc(&m.amount, 0.0, 2.0),
             radius: e.u(&m.radius, 0.0, 20.0),

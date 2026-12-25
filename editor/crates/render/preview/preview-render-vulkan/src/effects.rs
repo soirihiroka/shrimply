@@ -808,7 +808,7 @@ fn apply_pixels(
     for effect in effects {
         let output = renderer.allocate(bytes)?;
         let scratch_bytes = bytes
-            .checked_mul(effect.scratch_words_per_pixel())
+            .checked_mul(effect.scratch_words_per_pixel(width, height))
             .ok_or("Effect scratch size overflow")?;
         let scratch = (scratch_bytes != 0)
             .then(|| renderer.allocate(scratch_bytes))

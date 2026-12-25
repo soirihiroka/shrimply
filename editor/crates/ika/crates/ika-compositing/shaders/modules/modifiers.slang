@@ -710,3 +710,156 @@ void halftone(StructuredBuffer<uint> input, uniform uint width,
     out[i] = color_to_rgba(color(value, value, value, c.a));
   }
 }
+
+float3 dots_to_linear(float3 rgb) {
+  return float3(srgb_to_linear_channel(rgb.r), srgb_to_linear_channel(rgb.g),
+                srgb_to_linear_channel(rgb.b));
+}
+
+
+uint2 dots_span(uint index, uint count, uint limit, float cell) {
+  uint start =
+      index == 0u ? 0u : uint(max(ceil(float(index) * cell - 0.5f), 0.0f));
+  uint end = index + 1u == count
+                 ? limit
+                 : uint(max(ceil(float(index + 1u) * cell - 0.5f), 0.0f));
+  start = min(start, limit - 1u);
+  end = max(min(end, limit), start + 1u);
+  return uint2(start, end);
+}
+
+uint dots_pack_unorm16x2(float a, float b) {
+  uint lo = uint(clamp(a, 0.0f, 1.0f) * 65535.0f + 0.5f);
+  uint hi = uint(clamp(b, 0.0f, 1.0f) * 65535.0f + 0.5f);
+  return lo | (hi << 16u);
+}
+
+float2 dots_unpack_unorm16x2(uint packed) {
+  return float2(float(packed & 0xffffu), float(packed >> 16u)) *
+         (1.0f / 65535.0f);
+}
+
+[shader("compute")][numthreads(16, 16, 1)]
+void dots_horizontal(StructuredBuffer<uint> input,
+                     RWStructuredBuffer<uint> scratch, uniform uint width,
+                     uniform uint height, uniform uint cols, uniform float cell,
+                     uint3 id : SV_DispatchThreadID) {
+  uint cx = id.x;
+  uint y = id.y;
+  if (cx >= cols || y >= height)
+    return;
+  uint2 span = dots_span(cx, cols, width, cell);
+  uint row = y * width;
+  float3 sum_rgb = float3(0.0f);
+  float sum_a = 0.0f;
+  for (uint x = span.x; x < span.y; ++x) {
+    Color c = color_from_rgba(input[row + x]);
+    sum_rgb += dots_to_linear(color_rgb(c)) * c.a;
+    sum_a += c.a;
+  }
+  float inv = 1.0f / float(span.y - span.x);
+  float3 avg_rgb = sum_rgb * inv;
+  float avg_a = sum_a * inv;
+  uint out_idx = (y * cols + cx) * 2u;
+  scratch[out_idx] = dots_pack_unorm16x2(avg_rgb.r, avg_rgb.g);
+  scratch[out_idx + 1u] = dots_pack_unorm16x2(avg_rgb.b, avg_a);
+}
+
+[shader("compute")][numthreads(16, 16, 1)]
+void dots_vertical(RWStructuredBuffer<uint> scratch, uniform uint height,
+                   uniform uint cols, uniform uint rows, uniform float cell,
+                   uniform uint background, uint3 id : SV_DispatchThreadID) {
+  uint cx = id.x;
+  uint cy = id.y;
+  if (cx >= cols || cy >= rows)
+    return;
+  uint2 span = dots_span(cy, rows, height, cell);
+  float3 sum_rgb = float3(0.0f);
+  float sum_a = 0.0f;
+  for (uint y = span.x; y < span.y; ++y) {
+    uint idx = (y * cols + cx) * 2u;
+    float2 rg = dots_unpack_unorm16x2(scratch[idx]);
+    float2 ba = dots_unpack_unorm16x2(scratch[idx + 1u]);
+    sum_rgb += float3(rg.x, rg.y, ba.x);
+    sum_a += ba.y;
+  }
+  float inv = 1.0f / float(span.y - span.x);
+  float3 premul_lin = sum_rgb * inv;
+  float cell_a = sum_a * inv;
+
+  Color bg = color_from_rgba(background);
+  float3 bg_lin = dots_to_linear(color_rgb(bg));
+  float3 c_lin = cell_a > 1e-5f ? clamp(premul_lin / cell_a, float3(0.0f), float3(1.0f)) : bg_lin;
+  float3 delta = c_lin - bg_lin;
+  float3 max_span = float3(delta.r >= 0.0f ? 1.0f - bg_lin.r : bg_lin.r,
+                           delta.g >= 0.0f ? 1.0f - bg_lin.g : bg_lin.g,
+                           delta.b >= 0.0f ? 1.0f - bg_lin.b : bg_lin.b);
+  float3 frac_rgb = abs(delta) / max(max_span, float3(0.01f));
+  float fill = clamp(max(frac_rgb.r, max(frac_rgb.g, frac_rgb.b)), 0.0f, 1.0f);
+
+  float radius = fill > 1e-5f ? 0.5f * cell * sqrt(fill) : 0.0f;
+  float3 dot_lin =
+      fill > 1e-5f ? clamp(bg_lin + delta / fill, float3(0.0f), float3(1.0f)) : bg_lin;
+  uint cell_idx = (cols * height + cy * cols + cx) * 2u;
+  scratch[cell_idx] = color_to_rgba(linear_to_srgb(color_from_rgb(dot_lin, cell_a)));
+  scratch[cell_idx + 1u] = asuint(radius);
+}
+
+[shader("compute")][numthreads(16, 16, 1)]
+void dots_render(StructuredBuffer<uint> cells, RWStructuredBuffer<uint> out,
+                 uniform uint width, uniform uint height, uniform uint cols,
+                 uniform uint rows, uniform float cell, uniform uint background,
+                 uint3 id : SV_DispatchThreadID) {
+  uint x = id.x;
+  uint y = id.y;
+  if (x >= width || y >= height)
+    return;
+  float2 pos = float2(float(x) + 0.5f, float(y) + 0.5f);
+  uint cx = min(uint(pos.x / cell), cols - 1u);
+  uint cy = min(uint(pos.y / cell), rows - 1u);
+  uint cell_idx = (cols * height + cy * cols + cx) * 2u;
+  uint dot_rgba = cells[cell_idx];
+  float radius = asfloat(cells[cell_idx + 1u]);
+  uint out_i = y * width + x;
+
+  float2 diff = pos - (float2(float(cx), float(cy)) + 0.5f) * cell;
+  float dist_sq = dot(diff, diff);
+  float outer = radius + 0.5f;
+  uint alpha_byte = dot_rgba >> 24u;
+
+  if (radius <= 0.0f || dist_sq >= outer * outer) {
+    if (alpha_byte == 255u) {
+      out[out_i] = background;
+    } else {
+      Color bg = color_from_rgba(background);
+      out[out_i] = color_to_rgba(
+          color_with_alpha(bg, bg.a * (float(alpha_byte) / 255.0f)));
+    }
+    return;
+  }
+
+  if (radius >= 0.5f) {
+    float inner = radius - 0.5f;
+    if (dist_sq <= inner * inner) {
+      out[out_i] = dot_rgba;
+      return;
+    }
+  }
+
+  float dist = sqrt(dist_sq);
+  float sub = min(radius * 2.0f, 1.0f);
+  float cov = clamp(outer - dist, 0.0f, 1.0f) * (sub * sub);
+  Color dot_c = color_from_rgba(dot_rgba);
+  Color bg = color_from_rgba(background);
+  float bg_a = bg.a * dot_c.a;
+  float dot_a = dot_c.a;
+  float out_a = lerp(bg_a, dot_a, cov);
+  if (out_a <= 1e-6f) {
+    out[out_i] = 0u;
+    return;
+  }
+  float3 bg_lin = dots_to_linear(color_rgb(bg));
+  float3 dot_lin = dots_to_linear(color_rgb(dot_c));
+  float3 out_lin = lerp(bg_lin * bg_a, dot_lin * dot_a, cov) / out_a;
+  out[out_i] = color_to_rgba(linear_to_srgb(color_from_rgb(out_lin, out_a)));
+}
