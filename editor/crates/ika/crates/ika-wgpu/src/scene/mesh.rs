@@ -4,8 +4,8 @@ use shrimply_resource_pipeline::fingerprint::digest_bytes;
 use wgpu::{BufferBindingType, BufferUsages, ShaderStages};
 
 const ADAPTER: &str = include_str!(concat!(env!("OUT_DIR"), "/mesh_adapter.wgsl"));
-const SAMPLER_BINDINGS: [u32; 2] = [2, 3];
-pub(super) const TEXTURE_BINDINGS: [u32; 4] = [4, 5, 6, 7];
+const SAMPLER_BINDINGS: [u32; 4] = [2, 3, 4, 5];
+pub(super) const TEXTURE_BINDINGS: [u32; 4] = [6, 7, 8, 9];
 const WORDS: &str = "
     @group(1) @binding(0) var<storage, read> ika_vertex_words: array<u32>;
     @group(1) @binding(1) var<storage, read> ika_fragment_words: array<u32>;
@@ -65,6 +65,7 @@ impl Prepared {
 
 pub(super) struct Renderer {
     layout: Option<Layout>,
+    mipgen: Option<Mipgen>,
     linear_sampler: wgpu::Sampler,
     fallback: wgpu::TextureView,
     pub(super) pipelines: Cache<([[u8; 32]; 2], bool), Pipelines>,
@@ -80,13 +81,179 @@ pub(super) struct Layout {
     empty_words: wgpu::Buffer,
     inputs: wgpu::BindGroupLayout,
     pub(super) pipeline: wgpu::PipelineLayout,
-    repeat_sampler: wgpu::Sampler,
+    samplers: [wgpu::Sampler; SAMPLER_BINDINGS.len()],
+}
+
+struct Mipgen {
+    layout: wgpu::BindGroupLayout,
+    linear_sampler: wgpu::Sampler,
+    resolve_scene: wgpu::RenderPipeline,
+    downsample_premul_f16: wgpu::RenderPipeline,
+    downsample_straight_f16: wgpu::RenderPipeline,
+    downsample_straight_srgb: wgpu::RenderPipeline,
+}
+
+pub(super) fn mip_count(size: [u32; 2]) -> u32 {
+    32 - size[0].max(size[1]).max(1).leading_zeros()
+}
+
+fn anisotropic_sampler(
+    device: &wgpu::Device,
+    label: &str,
+    address: [wgpu::AddressMode; 2],
+) -> wgpu::Sampler {
+    device.create_sampler(&wgpu::SamplerDescriptor {
+        label: Some(label),
+        address_mode_u: address[0],
+        address_mode_v: address[1],
+        mag_filter: wgpu::FilterMode::Linear,
+        min_filter: wgpu::FilterMode::Linear,
+        mipmap_filter: wgpu::MipmapFilterMode::Linear,
+        anisotropy_clamp: 16,
+        ..Default::default()
+    })
+}
+
+impl Mipgen {
+    fn new(device: &wgpu::Device, linear_sampler: wgpu::Sampler) -> Self {
+        use crate::shaders::mipgen as bindings;
+        let entries = [
+            gpu::bgl_texture(
+                bindings::SOURCE_BINDING,
+                ShaderStages::FRAGMENT,
+                true,
+                false,
+            ),
+            gpu::bgl_sampler(bindings::SOURCE_SAMPLER_BINDING, ShaderStages::FRAGMENT),
+        ];
+        let layout = gpu::bind_group_layout(device, "Ika mipgen layout", &entries);
+        let pipeline_layout =
+            gpu::pipeline_layout(device, "Ika mipgen pipeline layout", &[Some(&layout)]);
+        let shader = gpu::wgsl_module(device, "Ika mipgen", bindings::WGSL);
+        let build = |label, fragment_entry, format| {
+            gpu::render_pipeline(
+                device,
+                label,
+                Some(&pipeline_layout),
+                &shader,
+                (bindings::VERTEX_ENTRY, fragment_entry),
+                None,
+                None,
+                &[Some(gpu::color_target(format, None))],
+                1,
+            )
+        };
+        Self {
+            layout,
+            linear_sampler,
+            resolve_scene: build(
+                "Ika mipgen resolve scene",
+                bindings::RESOLVE_SCENE_ENTRY,
+                wgpu::TextureFormat::Rgba16Float,
+            ),
+            downsample_premul_f16: build(
+                "Ika mipgen downsample premul f16",
+                bindings::DOWNSAMPLE_PREMUL_ENTRY,
+                wgpu::TextureFormat::Rgba16Float,
+            ),
+            downsample_straight_f16: build(
+                "Ika mipgen downsample straight f16",
+                bindings::DOWNSAMPLE_STRAIGHT_ENTRY,
+                wgpu::TextureFormat::Rgba16Float,
+            ),
+            downsample_straight_srgb: build(
+                "Ika mipgen downsample straight srgb",
+                bindings::DOWNSAMPLE_STRAIGHT_ENTRY,
+                wgpu::TextureFormat::Rgba8UnormSrgb,
+            ),
+        }
+    }
+
+    fn blit(
+        &self,
+        device: &wgpu::Device,
+        encoder: &mut wgpu::CommandEncoder,
+        pipeline: &wgpu::RenderPipeline,
+        src: &wgpu::TextureView,
+        dst: &wgpu::TextureView,
+    ) {
+        use crate::shaders::mipgen as bindings;
+        let group = gpu::bind_group(
+            device,
+            "Ika mipgen bindings",
+            &self.layout,
+            &[
+                gpu::bg_tex(bindings::SOURCE_BINDING, src),
+                gpu::bg_sampler(bindings::SOURCE_SAMPLER_BINDING, &self.linear_sampler),
+            ],
+        );
+        let color = [Some(gpu::color_attachment(
+            dst,
+            None,
+            wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+            wgpu::StoreOp::Store,
+        ))];
+        let mut pass = gpu::render_pass(encoder, "Ika mipgen", &color, None);
+        pass.set_pipeline(pipeline);
+        pass.set_bind_group(0, &group, &[]);
+        pass.draw(0..3, 0..1);
+    }
+
+    fn generate_mips(
+        &self,
+        device: &wgpu::Device,
+        encoder: &mut wgpu::CommandEncoder,
+        texture: &wgpu::Texture,
+        premul: bool,
+    ) {
+        let levels = texture.mip_level_count();
+        if levels <= 1 {
+            return;
+        }
+        let pipeline = match (texture.format(), premul) {
+            (wgpu::TextureFormat::Rgba16Float, true) => &self.downsample_premul_f16,
+            (wgpu::TextureFormat::Rgba16Float, false) => &self.downsample_straight_f16,
+            (wgpu::TextureFormat::Rgba8UnormSrgb, _) => &self.downsample_straight_srgb,
+            _ => return,
+        };
+        let mut prev = texture.create_view(&wgpu::TextureViewDescriptor {
+            base_mip_level: 0,
+            mip_level_count: Some(1),
+            ..Default::default()
+        });
+        for level in 1..levels {
+            let next = texture.create_view(&wgpu::TextureViewDescriptor {
+                base_mip_level: level,
+                mip_level_count: Some(1),
+                ..Default::default()
+            });
+            self.blit(device, encoder, pipeline, &prev, &next);
+            prev = next;
+        }
+    }
+
+    fn resolve_and_mipgen(
+        &self,
+        device: &wgpu::Device,
+        encoder: &mut wgpu::CommandEncoder,
+        src_view: &wgpu::TextureView,
+        dst_texture: &wgpu::Texture,
+    ) {
+        let mip0 = dst_texture.create_view(&wgpu::TextureViewDescriptor {
+            base_mip_level: 0,
+            mip_level_count: Some(1),
+            ..Default::default()
+        });
+        self.blit(device, encoder, &self.resolve_scene, src_view, &mip0);
+        self.generate_mips(device, encoder, dst_texture, true);
+    }
 }
 
 impl Renderer {
     pub(super) fn new(linear_sampler: wgpu::Sampler, fallback: wgpu::TextureView) -> Self {
         Self {
             layout: None,
+            mipgen: None,
             linear_sampler,
             fallback,
             pipelines: Cache::new(4 * 1024 * 1024, 32),
@@ -97,6 +264,39 @@ impl Renderer {
             slots: Vec::new(),
             source_hashes: HashMap::new(),
         }
+    }
+
+    pub(super) fn ensure_mipgen(&mut self, device: &wgpu::Device) {
+        let sampler = self.linear_sampler.clone();
+        self.mipgen
+            .get_or_insert_with(|| Mipgen::new(device, sampler));
+    }
+
+    pub(super) fn generate_mips(
+        &mut self,
+        device: &wgpu::Device,
+        encoder: &mut wgpu::CommandEncoder,
+        texture: &wgpu::Texture,
+        premul: bool,
+    ) {
+        self.ensure_mipgen(device);
+        self.mipgen
+            .as_ref()
+            .expect("mipgen initialized")
+            .generate_mips(device, encoder, texture, premul);
+    }
+
+    pub(super) fn resolve_and_mipgen(
+        &self,
+        device: &wgpu::Device,
+        encoder: &mut wgpu::CommandEncoder,
+        src_view: &wgpu::TextureView,
+        dst_texture: &wgpu::Texture,
+    ) {
+        self.mipgen
+            .as_ref()
+            .expect("mipgen initialized")
+            .resolve_and_mipgen(device, encoder, src_view, dst_texture);
     }
 
     pub(super) fn begin_frame(&mut self) {
@@ -140,6 +340,8 @@ impl Renderer {
                 gpu::bgl_buffer(1, f, ro, false, None),
                 gpu::bgl_sampler(SAMPLER_BINDINGS[0], f),
                 gpu::bgl_sampler(SAMPLER_BINDINGS[1], f),
+                gpu::bgl_sampler(SAMPLER_BINDINGS[2], f),
+                gpu::bgl_sampler(SAMPLER_BINDINGS[3], f),
                 gpu::bgl_texture(TEXTURE_BINDINGS[0], f, true, false),
                 gpu::bgl_texture(TEXTURE_BINDINGS[1], f, true, false),
                 gpu::bgl_texture(TEXTURE_BINDINGS[2], f, true, false),
@@ -151,13 +353,14 @@ impl Renderer {
                 "Ika mesh pipeline layout",
                 &[Some(scene_layout), Some(&inputs)],
             );
-            let repeat_sampler = gpu::sampler(
-                device,
-                "Ika mesh texture sampler",
-                true,
-                false,
-                [wgpu::AddressMode::Repeat, wgpu::AddressMode::ClampToEdge],
-            );
+            let clamp = wgpu::AddressMode::ClampToEdge;
+            let repeat = wgpu::AddressMode::Repeat;
+            let samplers = [
+                anisotropic_sampler(device, "Ika mesh clamp sampler", [clamp, clamp]),
+                anisotropic_sampler(device, "Ika mesh repeat-x sampler", [repeat, clamp]),
+                anisotropic_sampler(device, "Ika mesh repeat-y sampler", [clamp, repeat]),
+                anisotropic_sampler(device, "Ika mesh repeat-xy sampler", [repeat, repeat]),
+            ];
             Layout {
                 empty_words: gpu::buffer_init(
                     device,
@@ -167,7 +370,7 @@ impl Renderer {
                 ),
                 inputs,
                 pipeline,
-                repeat_sampler,
+                samplers,
             }
         })
     }
@@ -255,8 +458,10 @@ impl Renderer {
             let entries = [
                 gpu::bg_buf(0, &buffers[0]),
                 gpu::bg_buf(1, &buffers[1]),
-                gpu::bg_sampler(SAMPLER_BINDINGS[0], &self.linear_sampler),
-                gpu::bg_sampler(SAMPLER_BINDINGS[1], &layout.repeat_sampler),
+                gpu::bg_sampler(SAMPLER_BINDINGS[0], &layout.samplers[0]),
+                gpu::bg_sampler(SAMPLER_BINDINGS[1], &layout.samplers[1]),
+                gpu::bg_sampler(SAMPLER_BINDINGS[2], &layout.samplers[2]),
+                gpu::bg_sampler(SAMPLER_BINDINGS[3], &layout.samplers[3]),
                 gpu::bg_tex(TEXTURE_BINDINGS[0], &views[0]),
                 gpu::bg_tex(TEXTURE_BINDINGS[1], &views[1]),
                 gpu::bg_tex(TEXTURE_BINDINGS[2], &views[2]),

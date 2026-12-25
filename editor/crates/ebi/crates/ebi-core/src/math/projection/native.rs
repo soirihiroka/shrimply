@@ -423,10 +423,17 @@ pub fn series_value(
             .unwrap_or_else(|| Value::List(Vec::new().into()))
     };
     let flag = |k| args.get(k).cloned().unwrap_or(Value::Bool(false));
-    let fill = args
-        .get("fill")
-        .cloned()
-        .map_or_else(|| crate::Color::parse("blue3").map(Value::Color), Ok)?;
+    let fill = args.get("fill").cloned().map_or_else(
+        || {
+            crate::Color::parse(if args.contains_key("texture") {
+                "white"
+            } else {
+                "blue3"
+            })
+            .map(Value::Color)
+        },
+        Ok,
+    )?;
     Ok(Value::record([
         ("vertex_shader", opt("vertex")),
         ("fragment_shader", opt("fragment")),
@@ -435,6 +442,10 @@ pub fn series_value(
         ("kind", Value::String(kind.into())),
         ("points", points),
         ("normals", list("normals")),
+        ("uvs", list("uvs")),
+        ("texture", opt("texture")),
+        ("repeat_x", flag("repeat_x")),
+        ("repeat_y", flag("repeat_y")),
         ("lit", flag("lit")),
         ("opaque", flag("opaque")),
         ("triangles", list("triangles")),

@@ -125,6 +125,9 @@ impl Renderer {
     ) -> Result<(usize, Vec<draw::Command>, [f32; 4]), String> {
         let context = draw::Context::new(options)?;
         let mut drawing = draw::Drawing::new(self, options.max_work);
+        drawing.animation = Some(scene.animation.as_ref());
+        drawing.time = time;
+        drawing.video_mode = mode;
         let bounds = crate::geometry::rect_size([
             to_f64(options.logical_width)? as f32,
             to_f64(options.logical_height)? as f32,
@@ -157,7 +160,9 @@ impl Renderer {
                 });
                 drawing.element(&context, element, Reveal::default())?;
                 drawing.video = None;
-            } else if let Some(layer_key) = Self::layer_key(scene, &key.state, root)? {
+            } else if !draw::has_scene_texture(element)
+                && let Some(layer_key) = Self::layer_key(scene, &key.state, root)?
+            {
                 let record_key = RecordKey {
                     state: layer_key,
                     ..key.clone()

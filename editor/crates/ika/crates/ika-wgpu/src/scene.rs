@@ -200,7 +200,9 @@ struct Pass {
     size: [u32; 2],
     draws: Vec<Draw>,
     target: wgpu::TextureView,
+    clear: Option<wgpu::Color>,
     filter: Option<(LayerEffect, wgpu::TextureView, Vec<wgpu::TextureView>)>,
+    post_mipgen: Option<wgpu::Texture>,
 }
 
 const SCENE_BINDINGS: [u32; 4] = [
@@ -283,8 +285,16 @@ impl FrameData {
     }
 }
 
-// Glyph and externally supplied texture revisions are independent.
-type ImageKey = (u64, wgpu::TextureFormat, bool);
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum ImageKind {
+    Bitmap,
+    Glyph,
+    MeshBitmap,
+    MeshScene,
+}
+
+// Glyph, 2D bitmap, and mipmapped 3D mesh texture revisions are independent.
+type ImageKey = (u64, wgpu::TextureFormat, ImageKind);
 
 struct CachedImage {
     view: wgpu::TextureView,
@@ -822,7 +832,9 @@ impl GpuRenderer {
             size,
             draws: root,
             target: target.clone(),
+            clear: None,
             filter: None,
+            post_mipgen: None,
         });
         self.meshes.end_frame();
         self.materials.upload_inputs(&self.device, &self.queue)?;
@@ -921,13 +933,17 @@ impl GpuRenderer {
             if pass.inherited {
                 continue;
             }
-            let clear = if index_pass + 1 == pass_count {
+            let clear = pass.clear.unwrap_or(if index_pass + 1 == pass_count {
                 clear
             } else {
                 wgpu::Color::TRANSPARENT
-            };
+            });
             let Some([width, height]) = pass.depth else {
                 flat.render(encoder, index_pass, clear, None, 0);
+                if let Some(dst) = &pass.post_mipgen {
+                    self.meshes
+                        .resolve_and_mipgen(&self.device, encoder, &pass.target, dst);
+                }
                 continue;
             };
             let translucent = pass
@@ -1401,7 +1417,7 @@ impl GpuRenderer {
                                 pixels,
                             }) => {
                                 let mask = self.cached_image(
-                                    (revision, wgpu::TextureFormat::R8Unorm, true),
+                                    (revision, wgpu::TextureFormat::R8Unorm, ImageKind::Glyph),
                                     size,
                                     pixels,
                                     &mut frame.used_images,
@@ -1518,8 +1534,12 @@ impl GpuRenderer {
                                 );
                             }
                             // Imported surfaces use the gradient and normal slots for atlas metadata.
+                            let premul = mesh
+                                .textures
+                                .first()
+                                .is_some_and(|t| matches!(t.pixels, MeshPixels::Scene { .. }));
                             paint.image = [
-                                1,
+                                1 | (u32::from(surface.lit) << 1) | (u32::from(premul) << 2),
                                 if mesh.textures.is_empty() {
                                     0
                                 } else if surface.nearest {
@@ -1561,20 +1581,41 @@ impl GpuRenderer {
                         let mut textures: [Option<Arc<CachedImage>>; mesh::TEXTURE_BINDINGS.len()] =
                             Default::default();
                         for (slot, texture) in textures.iter_mut().zip(mesh.textures) {
-                            let (pixels, format) = match texture.pixels {
-                                MeshPixels::Srgb8(pixels) => {
-                                    (pixels, wgpu::TextureFormat::Rgba8UnormSrgb)
-                                }
-                                MeshPixels::Linear16(pixels) => {
-                                    (pixels, wgpu::TextureFormat::Rgba16Float)
-                                }
-                            };
-                            *slot = Some(self.cached_image(
-                                (texture.revision, format, false),
-                                texture.size,
-                                pixels,
-                                &mut frame.used_images,
-                            )?);
+                            *slot = Some(match texture.pixels {
+                                MeshPixels::Srgb8(pixels) => self.cached_mesh_image(
+                                    (
+                                        texture.revision,
+                                        wgpu::TextureFormat::Rgba8UnormSrgb,
+                                        ImageKind::MeshBitmap,
+                                    ),
+                                    texture.size,
+                                    pixels,
+                                    &mut frame.used_images,
+                                    encoder,
+                                )?,
+                                MeshPixels::Linear16(pixels) => self.cached_mesh_image(
+                                    (
+                                        texture.revision,
+                                        wgpu::TextureFormat::Rgba16Float,
+                                        ImageKind::MeshBitmap,
+                                    ),
+                                    texture.size,
+                                    pixels,
+                                    &mut frame.used_images,
+                                    encoder,
+                                )?,
+                                MeshPixels::Scene {
+                                    commands,
+                                    background,
+                                } => self.cached_mesh_scene(
+                                    texture.revision,
+                                    texture.size,
+                                    commands,
+                                    background,
+                                    frame,
+                                    encoder,
+                                )?,
+                            });
                         }
                         let mut program = self.meshes.prepare(
                             (&self.device, &self.queue),
@@ -2052,7 +2093,9 @@ impl GpuRenderer {
             size: target.size,
             draws,
             target: view.clone(),
+            clear: None,
             filter: None,
+            post_mipgen: None,
         });
         Ok((pass, view, scratch))
     }
@@ -2182,7 +2225,7 @@ impl GpuRenderer {
         } else {
             RGBA
         };
-        let image = self.cached_image((revision, format, false), size, pixels, used)?;
+        let image = self.cached_image((revision, format, ImageKind::Bitmap), size, pixels, used)?;
         Ok(self.image_binding(&image, repeat, sampling))
     }
 
@@ -2201,6 +2244,32 @@ impl GpuRenderer {
             Arc::new(self.bind_image(sampler, &image.view))
         });
         binding.clone()
+    }
+
+    fn take_reusable_image(
+        &mut self,
+        format: wgpu::TextureFormat,
+        kind: ImageKind,
+        size: [u32; 2],
+        mips: u32,
+        incoming_bytes: usize,
+        used: &HashSet<ImageKey>,
+    ) -> Option<Arc<CachedImage>> {
+        let (used_bytes, used_entries) = self.images.usage();
+        let image_budget = crate::wgpu_util::gpu_cache_budget().image_cache_bytes;
+        (used_bytes.saturating_add(incoming_bytes) > image_budget
+            || used_entries >= IMAGE_CACHE_ENTRIES)
+            .then(|| {
+                self.images.take_oldest_matching(|candidate, image| {
+                    let texture = image.view.texture();
+                    !used.contains(candidate)
+                        && candidate.1 == format
+                        && candidate.2 == kind
+                        && [texture.width(), texture.height()] == size
+                        && texture.mip_level_count() == mips
+                })
+            })
+            .flatten()
     }
 
     fn cached_image(
@@ -2222,21 +2291,9 @@ impl GpuRenderer {
         if pixel_bytes != Some(pixels.len()) {
             return Err("image pixels do not match its dimensions".into());
         }
-        let (used_bytes, used_entries) = self.images.usage();
-        let image_budget = crate::wgpu_util::gpu_cache_budget().image_cache_bytes;
-        let reusable = (used_bytes.saturating_add(pixels.len()) > image_budget
-            || used_entries >= IMAGE_CACHE_ENTRIES)
-            .then(|| {
-                self.images.take_oldest_matching(|candidate, image| {
-                    let texture = image.view.texture();
-                    !used.contains(candidate)
-                        && candidate.1 == format
-                        && candidate.2 == key.2
-                        && [texture.width(), texture.height()] == size
-                })
-            })
-            .flatten();
-        let image = if let Some(image) = reusable {
+        let image = if let Some(image) =
+            self.take_reusable_image(format, key.2, size, 1, pixels.len(), used)
+        {
             write_image_pixels(&self.queue, image.view.texture(), size, pixels, format);
             image
         } else {
@@ -2246,6 +2303,125 @@ impl GpuRenderer {
             })
         };
         self.images.insert(key, image.clone(), pixels.len());
+        Ok(image)
+    }
+
+    fn cached_mesh_image(
+        &mut self,
+        key: ImageKey,
+        size: [u32; 2],
+        pixels: &[u8],
+        used: &mut HashSet<ImageKey>,
+        encoder: &mut wgpu::CommandEncoder,
+    ) -> Result<Arc<CachedImage>, String> {
+        let format = key.1;
+        used.insert(key);
+        if let Some(image) = self.images.get(&key) {
+            return Ok(image);
+        }
+        crate::check_dimensions(&self.device, size)?;
+        let pixel_bytes = (size[0] as usize)
+            .checked_mul(size[1] as usize)
+            .and_then(|count| count.checked_mul(image_block_size(format) as usize));
+        if pixel_bytes != Some(pixels.len()) {
+            return Err("image pixels do not match its dimensions".into());
+        }
+        let mips = mesh::mip_count(size);
+        let mip_bytes = pixels.len().saturating_mul(4) / 3;
+        let image = if let Some(image) =
+            self.take_reusable_image(format, key.2, size, mips, mip_bytes, used)
+        {
+            write_image_pixels(&self.queue, image.view.texture(), size, pixels, format);
+            image
+        } else {
+            let texture = gpu::texture_2d(
+                &self.device,
+                "Ika mesh bitmap",
+                size,
+                mips,
+                1,
+                format,
+                wgpu::TextureUsages::TEXTURE_BINDING
+                    | wgpu::TextureUsages::COPY_DST
+                    | wgpu::TextureUsages::RENDER_ATTACHMENT,
+            );
+            write_image_pixels(&self.queue, &texture, size, pixels, format);
+            Arc::new(CachedImage {
+                view: texture.create_view(&Default::default()),
+                bindings: Default::default(),
+            })
+        };
+        self.meshes
+            .generate_mips(&self.device, encoder, image.view.texture(), false);
+        self.images.insert(key, image.clone(), mip_bytes);
+        Ok(image)
+    }
+
+    fn cached_mesh_scene(
+        &mut self,
+        revision: u64,
+        size: [u32; 2],
+        commands: &[impl DrawCommand],
+        background: [f32; 4],
+        frame: &mut FrameData,
+        encoder: &mut wgpu::CommandEncoder,
+    ) -> Result<Arc<CachedImage>, String> {
+        let format = wgpu::TextureFormat::Rgba16Float;
+        let key = (revision, format, ImageKind::MeshScene);
+        frame.used_images.insert(key);
+        if let Some(image) = self.images.get(&key) {
+            return Ok(image);
+        }
+        crate::check_dimensions(&self.device, size)?;
+        self.meshes.ensure_mipgen(&self.device);
+        let mips = mesh::mip_count(size);
+        let base_bytes = (size[0] as usize)
+            .checked_mul(size[1] as usize)
+            .and_then(|count| count.checked_mul(image_block_size(format) as usize))
+            .ok_or("scene texture dimensions overflow")?;
+        let mip_bytes = base_bytes.saturating_mul(4) / 3;
+        let image = if let Some(image) = self.take_reusable_image(
+            format,
+            ImageKind::MeshScene,
+            size,
+            mips,
+            mip_bytes,
+            &frame.used_images,
+        ) {
+            image
+        } else {
+            let texture = gpu::texture_2d(
+                &self.device,
+                "Ika mesh scene texture",
+                size,
+                mips,
+                1,
+                format,
+                wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::RENDER_ATTACHMENT,
+            );
+            Arc::new(CachedImage {
+                view: texture.create_view(&Default::default()),
+                bindings: Default::default(),
+            })
+        };
+        let (pass, _, _) = self.collect_layer(
+            commands,
+            Region::full(size),
+            Affine2::IDENTITY,
+            &[],
+            LayerOptions::default(),
+            frame,
+            encoder,
+        )?;
+        let [r, g, b, a] = background;
+        frame.passes[pass].clear = Some(wgpu::Color {
+            r: f64::from(r * a),
+            g: f64::from(g * a),
+            b: f64::from(b * a),
+            a: f64::from(a),
+        });
+        frame.passes[pass].post_mipgen = Some(image.view.texture().clone());
+        self.images.insert(key, image.clone(), mip_bytes);
         Ok(image)
     }
 

@@ -1493,6 +1493,7 @@ fn validate_leaf(value: &Value, already_charged: bool) -> Result<(), String> {
         | Value::Curve(_)
         | Value::Random(_)
         | Value::Texture(_)
+        | Value::SceneTexture(_)
         | Value::Shader(_)
         | Value::List(_)
         | Value::Array { .. }

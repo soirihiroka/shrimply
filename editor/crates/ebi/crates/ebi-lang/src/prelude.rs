@@ -794,6 +794,7 @@ pub fn types() -> &'static std::collections::BTreeMap<&'static str, TypeDeclarat
             ("Color", Plain(Type::Color)),
             ("Fraction", Plain(Type::Fraction)),
             ("Texture", Plain(Type::Texture)),
+            ("SceneTexture", Plain(Type::SceneTexture)),
             ("Random", Plain(Type::Random)),
             ("Font", Plain(Type::Font)),
             ("Data", Plain(Type::Data)),

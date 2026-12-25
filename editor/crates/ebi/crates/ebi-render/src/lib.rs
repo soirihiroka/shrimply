@@ -203,14 +203,18 @@ impl Recording {
     pub fn video_frames(&self) -> Vec<&VideoFrame> {
         let mut frames: Vec<&VideoFrame> = Vec::new();
         if self.has_video {
-            draw::Command::visit(&self.commands, &|rec| rec.has_video, &mut |cmd| {
-                if let draw::Command::Draw(p) = cmd
-                    && let draw::Payload::Image(draw::Image::NativeVideo(v)) = &p.payload
-                    && !frames.iter().any(|f| f.frame.id() == v.frame.id())
-                {
-                    frames.push(v);
-                }
-            });
+            draw::Command::visit_with_scene_textures(
+                &self.commands,
+                &|rec| rec.has_video,
+                &mut |cmd| {
+                    if let draw::Command::Draw(p) = cmd
+                        && let draw::Payload::Image(draw::Image::NativeVideo(v)) = &p.payload
+                        && !frames.iter().any(|f| f.frame.id() == v.frame.id())
+                    {
+                        frames.push(v);
+                    }
+                },
+            );
         }
         frames
     }
@@ -275,6 +279,7 @@ pub struct Renderer {
     marker_mesh: Option<draw::MarkerMesh>,
     states: Cache<StateKey, FrameState>,
     recordings: Cache<RecordKey, Recording>,
+    pub(crate) scene_textures: Cache<u64, draw::CachedSceneTexture>,
     previous: Option<(String, Arc<Animation>)>,
     pub cache_hits: u64,
     pub state_cache_hits: u64,
@@ -322,6 +327,7 @@ impl Renderer {
             states: Cache::new(limits.state_bytes, limits.entries),
             marker_mesh: None,
             recordings: Cache::new(limits.recording_bytes, limits.entries),
+            scene_textures: Cache::new(limits.recording_bytes, limits.entries),
             previous: None,
             cache_hits: 0,
             state_cache_hits: 0,
@@ -438,6 +444,7 @@ impl Renderer {
     pub fn clear_cache(&mut self) {
         self.marker_mesh = None;
         self.recordings.clear();
+        self.scene_textures.clear();
         self.states.clear();
         self.geometry_cache.clear();
         self.geometry_hints.clear();

@@ -6,6 +6,7 @@ use super::chart::{
     plot::MAX_POINTS,
 };
 use super::mesh_shader::{self, Generator, Model, Program, Stage};
+use super::scene_texture::MeshTextureRef;
 use crate::args::Args;
 use crate::{
     Element, Fraction, Geometry, Number, Paint, Type, Unit, Value, Vec2, code::values::NativeCost,
@@ -425,6 +426,14 @@ pub struct Series {
     triangles: Vec<[usize; 3]>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     normals: Vec<[f64; 3]>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    uvs: Vec<[f64; 2]>,
+    #[serde(default)]
+    texture: Option<MeshTextureRef>,
+    #[serde(default)]
+    repeat_x: bool,
+    #[serde(default)]
+    repeat_y: bool,
     #[serde(default)]
     lit: bool,
     #[serde(default)]
@@ -451,6 +460,10 @@ impl Series {
             ("columns", NUM),
             ("triangles", Type::list(Type::vec(NUM, 3))),
             ("normals", points_type(3, Unit::Number)),
+            ("uvs", points_type(2, Unit::Number)),
+            ("texture", Type::opt(MeshTextureRef::ty())),
+            ("repeat_x", Type::Bool),
+            ("repeat_y", Type::Bool),
             ("lit", Type::Bool),
             ("opaque", Type::Bool),
             ("width", LEN),
@@ -464,22 +477,30 @@ impl Series {
         ])
     }
 
-    fn record_types() -> (Type, BTreeMap<String, Type>) {
+    fn record_types() -> (Type, BTreeMap<String, Type>, BTreeMap<String, Type>) {
         let current = Self::ty();
-        let Type::Record(mut previous) = current.clone() else {
+        let Type::Record(mut untextured) = current.clone() else {
             unreachable!("3D series record")
         };
+        for field in ["uvs", "texture", "repeat_x", "repeat_y"] {
+            untextured.remove(field);
+        }
+        let mut previous = untextured.clone();
         previous.remove("opaque");
-        (current, previous)
+        (current, untextured, previous)
     }
 
     pub fn object_type() -> Type {
-        let (current, previous) = Self::record_types();
-        Type::Union(vec![current, Type::Record(previous)])
+        let (current, untextured, previous) = Self::record_types();
+        Type::Union(vec![
+            current,
+            Type::Record(untextured),
+            Type::Record(previous),
+        ])
     }
 
     pub fn input_type() -> Type {
-        let (current, mut legacy) = Self::record_types();
+        let (current, untextured, mut legacy) = Self::record_types();
         let programmable = legacy.clone();
         for field in ["vertex_shader", "fragment_shader", "generator", "model"] {
             legacy.remove(field);
@@ -488,6 +509,7 @@ impl Series {
         legacy.remove("normals");
         Type::Union(vec![
             current,
+            Type::Record(untextured),
             Type::Record(programmable),
             Type::Record(previous),
             Type::Record(legacy),
@@ -515,6 +537,21 @@ impl Series {
             .unwrap_or_default();
         if !normals.is_empty() && (kind != SeriesKind::Mesh || normals.len() != points.len()) {
             return Err("mesh normals must match its vertices".into());
+        }
+        let uvs = fields
+            .get("uvs")
+            .map(|v| read_points::<2>(v, Unit::Number))
+            .transpose()?
+            .unwrap_or_default();
+        if !uvs.is_empty() && (kind != SeriesKind::Mesh || uvs.len() != points.len()) {
+            return Err("mesh UVs must match its vertices".into());
+        }
+        let texture = a
+            .opt_some("texture")?
+            .map(MeshTextureRef::from_value)
+            .transpose()?;
+        if kind != SeriesKind::Mesh && texture.is_some() {
+            return Err("3D surface textures require an indexed mesh".into());
         }
         let generator = a
             .opt_some("generator")?
@@ -562,6 +599,12 @@ impl Series {
         if kind != SeriesKind::Mesh && (vertex_shader.is_some() || fragment_shader.is_some()) {
             return Err("programmable shaders require an indexed mesh".into());
         }
+        if texture.is_some() && fragment_shader.is_some() {
+            return Err("texture cannot be combined with fragment=; sample the texture with .sample(uv=...) inside fragment=".into());
+        }
+        if texture.is_some() && generator.is_some() {
+            return Err("texture cannot be combined with GPU mesh generation; sample the texture in fragment=".into());
+        }
         let back = match a.req("alternate_fill")? {
             Value::None => None,
             Value::Some(p) => Some(Paint::from_value(p)?),
@@ -573,6 +616,10 @@ impl Series {
             columns,
             triangles,
             normals,
+            uvs,
+            texture,
+            repeat_x: a.bool_or("repeat_x", false)?,
+            repeat_y: a.bool_or("repeat_y", false)?,
             lit: a.bool_or("lit", false)?,
             opaque: a.bool_or("opaque", false)?,
             width,
@@ -593,6 +640,13 @@ impl Series {
             ("columns", Value::scalar(self.columns as u64)),
             ("triangles", triangle_list(&self.triangles)),
             ("normals", vector_list(&self.normals, Unit::Number)?),
+            ("uvs", vector_list(&self.uvs, Unit::Number)?),
+            (
+                "texture",
+                Value::opt(self.texture.as_ref().map(MeshTextureRef::value)),
+            ),
+            ("repeat_x", Value::Bool(self.repeat_x)),
+            ("repeat_y", Value::Bool(self.repeat_y)),
             (
                 "vertex_shader",
                 Stage::Vertex.value(self.vertex_shader.as_deref()),
@@ -647,7 +701,10 @@ impl Series {
     }
 
     fn programmable(&self) -> bool {
-        self.vertex_shader.is_some() || self.fragment_shader.is_some() || self.generator.is_some()
+        self.vertex_shader.is_some()
+            || self.fragment_shader.is_some()
+            || self.generator.is_some()
+            || self.texture.is_some()
     }
 
     fn world_point(&self, point: [f64; 3]) -> [f64; 3] {
@@ -796,6 +853,22 @@ impl Scene {
             })
     }
 
+    pub fn scene_textures(&self) -> impl Iterator<Item = &Arc<super::scene_texture::SceneTexture>> {
+        self.series.iter().flat_map(|s| {
+            s.texture
+                .iter()
+                .chain(s.fragment_shader.iter().flat_map(|f| f.textures.iter()))
+                .filter_map(|t| match t {
+                    MeshTextureRef::Scene(st) => Some(st),
+                    MeshTextureRef::Raster(_) => None,
+                })
+        })
+    }
+
+    pub fn has_scene_textures(&self) -> bool {
+        self.scene_textures().next().is_some()
+    }
+
     pub fn shader_meshes(
         &self,
     ) -> Result<Option<ika::scene_3d::Scene<mesh_shader::Material>>, String> {
@@ -821,16 +894,24 @@ impl Scene {
                     base[a] as f32,
                 ]
             });
-            let (vertices, normals, indices) = if series.normals.is_empty() {
+            let (vertices, normals, uvs, indices) = if series.normals.is_empty() {
                 let mut vertices = Vec::with_capacity(series.triangles.len() * 3);
                 let mut normals = Vec::with_capacity(vertices.capacity());
+                let mut uvs = if series.uvs.is_empty() {
+                    Vec::new()
+                } else {
+                    Vec::with_capacity(vertices.capacity())
+                };
                 for tri in &series.triangles {
                     let [a, b, c] = tri.map(|i| DVec3::from_array(series.points[i]));
                     vertices.extend([a, b, c].map(|p| p.as_vec3().to_array()));
                     normals.extend([face_normal(a, b, c).unwrap_or_default(); 3]);
+                    if !series.uvs.is_empty() {
+                        uvs.extend(tri.map(|i| series.uvs[i].map(|v| v as f32)));
+                    }
                 }
                 let indices = (0..vertices.len() as u32).collect();
-                (vertices, normals, indices)
+                (vertices, normals, uvs, indices)
             } else {
                 (
                     series.points.iter().map(|p| p.map(|v| v as f32)).collect(),
@@ -845,6 +926,7 @@ impl Scene {
                                 .to_array()
                         })
                         .collect(),
+                    series.uvs.iter().map(|uv| uv.map(|v| v as f32)).collect(),
                     series
                         .triangles
                         .iter()
@@ -853,6 +935,15 @@ impl Scene {
                         .collect(),
                 )
             };
+            let uvs = if series.texture.is_some() && uvs.is_empty() {
+                planar_uvs(&vertices)
+            } else {
+                uvs
+            };
+            let wrap = [
+                if series.repeat_x { 2 } else { 0 },
+                if series.repeat_y { 2 } else { 0 },
+            ];
             scene.push(ika::scene_3d::Mesh {
                 vertices,
                 normals,
@@ -865,6 +956,9 @@ impl Scene {
                     lit: series.lit,
                     opaque: series.opaque,
                     generator: series.generator.clone(),
+                    surface_texture: series.texture.clone(),
+                    uvs,
+                    wrap,
                 },
             })?;
         }
@@ -1339,6 +1433,8 @@ impl Plot {
                             std::mem::size_of_val(x.points.as_slice())
                                 + std::mem::size_of_val(x.triangles.as_slice())
                                 + std::mem::size_of_val(x.normals.as_slice())
+                                + std::mem::size_of_val(x.uvs.as_slice())
+                                + x.texture.as_ref().map_or(0, MeshTextureRef::retained_bytes)
                                 + [x.vertex_shader.as_deref(), x.fragment_shader.as_deref()]
                                     .into_iter()
                                     .flatten()
@@ -1418,4 +1514,44 @@ pub(crate) fn triangle_list(triangles: &[[usize; 3]]) -> Value {
             .map(|t| Value::List(t.iter().map(|&i| Value::scalar(i as u64)).collect()))
             .collect(),
     )
+}
+
+fn planar_uvs(vertices: &[[f32; 3]]) -> Vec<[f32; 2]> {
+    if vertices.is_empty() {
+        return Vec::new();
+    }
+    let (mut min, mut max) = ([f32::INFINITY; 3], [f32::NEG_INFINITY; 3]);
+    for v in vertices {
+        for i in 0..3 {
+            min[i] = min[i].min(v[i]);
+            max[i] = max[i].max(v[i]);
+        }
+    }
+    let span = [max[0] - min[0], max[1] - min[1], max[2] - min[2]];
+    let (u_ax, v_ax) = if span[0] <= 1e-5 && span[1] > 1e-5 && span[2] > 1e-5 {
+        (1, 2)
+    } else if span[1] <= 1e-5 && span[2] > 1e-5 {
+        (0, 2)
+    } else {
+        (0, 1)
+    };
+    let u_inv = if span[u_ax] > 1e-5 {
+        1.0 / span[u_ax]
+    } else {
+        0.0
+    };
+    let v_inv = if span[v_ax] > 1e-5 {
+        1.0 / span[v_ax]
+    } else {
+        0.0
+    };
+    vertices
+        .iter()
+        .map(|v| {
+            [
+                (v[u_ax] - min[u_ax]) * u_inv,
+                1.0 - (v[v_ax] - min[v_ax]) * v_inv,
+            ]
+        })
+        .collect()
 }

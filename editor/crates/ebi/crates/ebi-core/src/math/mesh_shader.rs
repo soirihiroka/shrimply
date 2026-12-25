@@ -1,5 +1,5 @@
 //! Host-side interface for programmable mesh draws.
-use super::texture::Texture;
+use super::scene_texture::MeshTextureRef;
 use crate::args::Args;
 use crate::{List, Type, Unit, Value};
 use imbl::OrdMap;
@@ -54,7 +54,7 @@ impl Stage {
                     Type::vec(Type::number(), 2),
                 ];
                 if with_textures {
-                    fields.push(Type::list(Type::Texture));
+                    fields.push(Type::list(MeshTextureRef::ty()));
                 }
                 Arc::new(Type::Enum {
                     name: stage.name().into(),
@@ -164,8 +164,8 @@ impl Stage {
                 Value::String(p.varying.clone()),
                 Value::List(p.text.map(|n| Value::scalar(n as u64)).to_vec().into()),
                 Value::List(List::typed(
-                    Type::Texture,
-                    p.textures.iter().cloned().map(Value::Texture).collect(),
+                    MeshTextureRef::ty(),
+                    p.textures.iter().map(MeshTextureRef::value).collect(),
                 )),
             ]
             .into(),
@@ -181,7 +181,7 @@ pub struct Program {
     pub varying: Arc<str>,
     pub text: [usize; 2],
     #[serde(default)]
-    pub textures: Arc<[Arc<Texture>]>,
+    pub textures: Arc<[MeshTextureRef]>,
 }
 
 impl Program {
@@ -231,10 +231,8 @@ impl Program {
         if let [Value::List(textures)] = resources {
             items = items.saturating_add(textures.len());
             for texture in textures.iter() {
-                let tex = texture.texture()?;
-                bytes = bytes
-                    .saturating_add(std::mem::size_of_val(tex.as_ref()))
-                    .saturating_add(tex.retained_bytes());
+                let tex = MeshTextureRef::from_value(texture)?;
+                bytes = bytes.saturating_add(tex.retained_bytes());
             }
         }
         if items > max_items || bytes > max_bytes {
@@ -273,7 +271,7 @@ impl Program {
                 if list.is_empty() || stage == Stage::Fragment && list.len() <= MAX_TEXTURES =>
             {
                 list.iter()
-                    .map(|v| v.texture().cloned())
+                    .map(MeshTextureRef::from_value)
                     .collect::<Result<Vec<_>, _>>()?
             }
             _ => return Err("invalid mesh shader texture list".into()),
@@ -367,12 +365,13 @@ pub enum Input {
     DynamicList(Box<Self>),
     Optional(Box<Self>),
     Texture,
+    SceneTexture,
 }
 
 impl Input {
     pub fn has_texture(&self) -> bool {
         match self {
-            Self::Texture => true,
+            Self::Texture | Self::SceneTexture => true,
             Self::List(item, _)
             | Self::DynamicList(item)
             | Self::Array(item)
@@ -384,7 +383,7 @@ impl Input {
 
     pub fn width(&self) -> Result<usize, String> {
         match self {
-            Self::Scalar(_) | Self::Bool | Self::Texture => Ok(1),
+            Self::Scalar(_) | Self::Bool | Self::Texture | Self::SceneTexture => Ok(1),
             Self::String => Ok(3),
             Self::Color | Self::Array(_) | Self::DynamicList(_) => Ok(4),
             Self::Record(fields) => fields
@@ -414,13 +413,14 @@ impl Input {
                 buffer.words[offset] = scalar.to_bits();
             }
             Self::Bool => buffer.words[offset] = u32::from(value.boolean()?),
-            Self::Texture => {
-                let tex = value.texture()?;
-                let index = match buffer
-                    .textures
-                    .iter()
-                    .position(|t| t.revision() == tex.revision())
-                {
+            Self::Texture | Self::SceneTexture => {
+                let tex = match self {
+                    Self::Texture => MeshTextureRef::Raster(value.texture()?.clone()),
+                    Self::SceneTexture => MeshTextureRef::Scene(value.scene_texture()?.clone()),
+                    _ => unreachable!(),
+                };
+                let key = tex.key();
+                let index = match buffer.textures.iter().position(|t| t.key() == key) {
                     Some(i) => i,
                     None => {
                         if buffer.textures.len() >= MAX_TEXTURES {
@@ -428,7 +428,7 @@ impl Input {
                                 "a mesh fragment function accepts up to {MAX_TEXTURES} textures"
                             ));
                         }
-                        buffer.textures.push(tex.clone());
+                        buffer.textures.push(tex);
                         buffer.textures.len() - 1
                     }
                 };
@@ -516,7 +516,7 @@ struct ArgumentBuffer {
     words: Vec<u32>,
     address_tag: u32,
     text_bytes: usize,
-    textures: Vec<Arc<Texture>>,
+    textures: Vec<MeshTextureRef>,
 }
 
 impl ArgumentBuffer {
@@ -564,6 +564,9 @@ pub struct Material {
     pub lit: bool,
     pub opaque: bool,
     pub generator: Option<Arc<Generator>>,
+    pub surface_texture: Option<MeshTextureRef>,
+    pub uvs: Vec<[f32; 2]>,
+    pub wrap: [u32; 2],
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

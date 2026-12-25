@@ -130,9 +130,10 @@ pub(super) fn evaluate(
         Op::Sample => {
             let uv = math::projection::read_vector(a.req("uv")?, Unit::Number)?;
             let repeat_x = a.bool_or("repeat_x", false)?;
+            let repeat_y = a.bool_or("repeat_y", false)?;
             bill_work(4, c)?;
             math::projection::output_vector(
-                image::sample(source, uv, repeat_x).map(f64::from),
+                image::sample(source, uv, repeat_x, repeat_y).map(f64::from),
                 Unit::Number,
             )
         }

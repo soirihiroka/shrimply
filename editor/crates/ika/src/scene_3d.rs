@@ -71,11 +71,11 @@ impl<M> Scene<M> {
 
 #[cfg(feature = "scene")]
 impl<M> Mesh<M> {
-    pub fn draw(
+    pub fn draw<C>(
         &self,
         projection: Projection,
         opaque: bool,
-    ) -> crate::gpu::scene::ProgrammableMesh<'_> {
+    ) -> crate::gpu::scene::ProgrammableMesh<'_, C> {
         crate::gpu::scene::ProgrammableMesh {
             projection: crate::gpu::scene::Projection {
                 positions: &self.vertices,

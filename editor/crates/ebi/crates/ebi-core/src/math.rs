@@ -21,6 +21,7 @@ pub mod outline;
 pub mod paint;
 pub mod path;
 pub mod projection;
+pub mod scene_texture;
 pub mod scroll;
 pub mod slice;
 pub mod spatial;

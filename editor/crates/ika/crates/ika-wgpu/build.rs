@@ -49,6 +49,16 @@ fn compile() {
         ("stroke", &["stroke_vertex", "stroke_fragment"][..], true),
         ("transparency", &["vertex", "fragment"][..], true),
         (
+            "mipgen",
+            &[
+                "vertex",
+                "resolve_scene",
+                "downsample_premul",
+                "downsample_straight",
+            ][..],
+            true,
+        ),
+        (
             "waveform",
             &[
                 "waveform",

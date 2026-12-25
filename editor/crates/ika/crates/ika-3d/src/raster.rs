@@ -116,6 +116,7 @@ impl PreparedFrame {
                             wrap: [mapping.settings[2], mapping.settings[3]],
                             texture,
                             nearest: mapping.rotation_filter[1] != 0.,
+                            lit: false,
                             alpha_cutoff: match mode {
                                 0 => Some(0.),
                                 1 => Some(cutoff),

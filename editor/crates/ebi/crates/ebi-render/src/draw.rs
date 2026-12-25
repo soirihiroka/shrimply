@@ -364,21 +364,37 @@ pub(crate) struct Primitive {
     pub hit: Option<Arc<crate::Hit>>,
 }
 
+pub(crate) struct CachedSceneTexture {
+    pub commands: Arc<Vec<Command>>,
+    pub work: usize,
+}
+
+pub(crate) enum PreparedMeshTexture {
+    Raster(Arc<math::texture::Texture>),
+    Scene {
+        revision: u64,
+        size: [u32; 2],
+        background: [f32; 4],
+        commands: Arc<Vec<Command>>,
+    },
+}
+
+pub(crate) struct PreparedMesh {
+    geometry: render::Geometry,
+    projection: ika::scene_3d::Projection,
+    mesh: ika::scene_3d::Mesh<math::mesh_shader::Material>,
+    surface: Option<render::MeshSurface>,
+    textures: Vec<PreparedMeshTexture>,
+    opaque: bool,
+}
+
 pub(crate) enum Command {
     Canvas {
         list: Box<DisplayList>,
         hit: Arc<crate::Hit>,
     },
     Draw(Box<Primitive>),
-    Mesh(
-        Box<(
-            render::Geometry,
-            ika::scene_3d::Projection,
-            ika::scene_3d::Mesh<math::mesh_shader::Material>,
-        )>,
-        Rect,
-        Arc<crate::Hit>,
-    ),
+    Mesh(Box<PreparedMesh>, Rect, Arc<crate::Hit>),
     Layer {
         depth: bool,
         commands: Vec<Command>,
@@ -463,9 +479,8 @@ impl render::DrawCommand for Command {
                 region: *region,
                 effect: effect.clone(),
             },
-            Self::Mesh(draw, ..) => {
-                let (geometry, projection, mesh) = draw.as_ref();
-                let material = &mesh.material;
+            Self::Mesh(prepared, ..) => {
+                let material = &prepared.mesh.material;
                 fn program(p: &math::mesh_shader::Program) -> render::MeshShader<'_> {
                     render::MeshShader {
                         source: &p.source,
@@ -473,21 +488,36 @@ impl render::DrawCommand for Command {
                     }
                 }
                 render::Command::Mesh {
-                    geometry,
+                    geometry: &prepared.geometry,
                     mesh: render::ProgrammableMesh {
+                        surface: prepared.surface.as_ref(),
                         vertex: material.vertex.as_deref().map(program),
                         fragment: material.fragment.as_deref().map(program),
-                        textures: material
-                            .fragment
+                        textures: prepared
+                            .textures
                             .iter()
-                            .flat_map(|s| s.textures.iter())
-                            .map(|t| render::MeshTexture {
-                                revision: t.revision(),
-                                size: [t.width(), t.height()],
-                                pixels: t.linear_pixels().map_or(
-                                    render::MeshPixels::Srgb8(t.pixels()),
-                                    render::MeshPixels::Linear16,
-                                ),
+                            .map(|t| match t {
+                                PreparedMeshTexture::Raster(t) => render::MeshTexture {
+                                    revision: t.revision(),
+                                    size: [t.width(), t.height()],
+                                    pixels: t.linear_pixels().map_or(
+                                        render::MeshPixels::Srgb8(t.pixels()),
+                                        render::MeshPixels::Linear16,
+                                    ),
+                                },
+                                PreparedMeshTexture::Scene {
+                                    revision,
+                                    size,
+                                    background,
+                                    commands,
+                                } => render::MeshTexture {
+                                    revision: *revision,
+                                    size: *size,
+                                    pixels: render::MeshPixels::Scene {
+                                        commands,
+                                        background: *background,
+                                    },
+                                },
                             })
                             .collect(),
                         generator: material
@@ -498,7 +528,7 @@ impl render::DrawCommand for Command {
                                 vertices: program(&g.vertices),
                                 triangles: program(&g.triangles),
                             }),
-                        ..mesh.draw(*projection, material.opaque)
+                        ..prepared.mesh.draw(prepared.projection, prepared.opaque)
                     },
                 }
             }
@@ -568,14 +598,43 @@ impl Command {
         recurse_replay: &impl Fn(&Recording) -> bool,
         emit: &mut impl FnMut(&'a Self),
     ) {
+        Self::visit_inner(commands, recurse_replay, false, emit);
+    }
+
+    pub(crate) fn visit_with_scene_textures<'a>(
+        commands: &'a [Self],
+        recurse_replay: &impl Fn(&Recording) -> bool,
+        emit: &mut impl FnMut(&'a Self),
+    ) {
+        Self::visit_inner(commands, recurse_replay, true, emit);
+    }
+
+    fn visit_inner<'a>(
+        commands: &'a [Self],
+        recurse_replay: &impl Fn(&Recording) -> bool,
+        include_scene_textures: bool,
+        emit: &mut impl FnMut(&'a Self),
+    ) {
         for command in commands {
             emit(command);
             match command {
                 Self::Layer { commands, .. } | Self::Transform { commands, .. } => {
-                    Self::visit(commands, recurse_replay, emit)
+                    Self::visit_inner(commands, recurse_replay, include_scene_textures, emit)
                 }
                 Self::Replay(rec) if recurse_replay(rec) => {
-                    Self::visit(&rec.commands, recurse_replay, emit)
+                    Self::visit_inner(&rec.commands, recurse_replay, include_scene_textures, emit)
+                }
+                Self::Mesh(prepared, ..) if include_scene_textures => {
+                    for texture in &prepared.textures {
+                        if let PreparedMeshTexture::Scene { commands, .. } = texture {
+                            Self::visit_inner(
+                                commands,
+                                recurse_replay,
+                                include_scene_textures,
+                                emit,
+                            );
+                        }
+                    }
                 }
                 _ => {}
             }
@@ -616,15 +675,21 @@ impl Command {
 
     pub fn bytes_dedup(&self, seen_textures: &mut Vec<usize>) -> usize {
         use std::mem::{size_of, size_of_val};
-        let mut charge_texture = |texture: &Arc<math::texture::Texture>| -> usize {
-            let ptr = Arc::as_ptr(texture) as usize;
-            if seen_textures.contains(&ptr) {
-                0
+        fn first_seen(seen: &mut Vec<usize>, ptr: usize) -> bool {
+            if seen.contains(&ptr) {
+                false
             } else {
-                seen_textures.push(ptr);
-                texture.retained_bytes()
+                seen.push(ptr);
+                true
             }
-        };
+        }
+        fn charge_texture(seen: &mut Vec<usize>, texture: &Arc<math::texture::Texture>) -> usize {
+            if first_seen(seen, Arc::as_ptr(texture) as usize) {
+                texture.retained_bytes()
+            } else {
+                0
+            }
+        }
         size_of::<Self>()
             + match self {
                 Self::Draw(draw) => {
@@ -640,7 +705,7 @@ impl Command {
                             Payload::Stroke(s, _) => {
                                 size_of_val(s.as_ref()) + size_of_val(s.points.as_slice())
                             }
-                            Payload::Image(Image::Bitmap(b)) => charge_texture(b),
+                            Payload::Image(Image::Bitmap(b)) => charge_texture(seen_textures, b),
                             Payload::Image(Image::Shader(s)) => s.kernel.bytes(),
                             Payload::Image(_) => 0,
                             Payload::Surface(Surface::Shader { source, .. }) => source.len(),
@@ -648,25 +713,39 @@ impl Command {
                         }
                         + draw.hit.as_ref().map_or(0, |h| h.bytes())
                 }
-                Self::Mesh(draw, _, hit) => {
-                    let (geometry, _, mesh) = draw.as_ref();
+                Self::Mesh(prepared, _, hit) => {
+                    let mesh = &prepared.mesh;
+                    let surface_bytes = prepared.surface.as_ref().map_or(0, |s| {
+                        size_of_val(s.colors.as_slice()) + size_of_val(s.uvs.as_slice())
+                    });
+                    let texture_bytes: usize = prepared
+                        .textures
+                        .iter()
+                        .map(|t| match t {
+                            PreparedMeshTexture::Raster(r) => charge_texture(seen_textures, r),
+                            PreparedMeshTexture::Scene { commands, .. } => {
+                                if first_seen(seen_textures, Arc::as_ptr(commands) as usize) {
+                                    commands.iter().map(|c| c.bytes_dedup(seen_textures)).sum()
+                                } else {
+                                    0
+                                }
+                            }
+                        })
+                        .sum();
                     hit.bytes()
-                        + geometry.retained_bytes()
+                        + prepared.geometry.retained_bytes()
                         + size_of_val(mesh.vertices.as_slice())
                         + size_of_val(mesh.normals.as_slice())
                         + size_of_val(mesh.indices.as_slice())
+                        + surface_bytes
+                        + texture_bytes
                         + [
                             mesh.material.vertex.as_deref(),
                             mesh.material.fragment.as_deref(),
                         ]
                         .into_iter()
                         .flatten()
-                        .map(|p| {
-                            p.source.len()
-                                + p.varying.len()
-                                + size_of_val(p.words.as_ref())
-                                + p.textures.iter().map(&mut charge_texture).sum::<usize>()
-                        })
+                        .map(|p| p.source.len() + p.varying.len() + size_of_val(p.words.as_ref()))
                         .sum::<usize>()
                         + mesh
                             .material
@@ -820,11 +899,17 @@ pub(crate) struct MarkerMesh {
     mesh: Arc<Mesh>,
 }
 
+const MAX_SCENE_TEXTURE_DEPTH: usize = 4;
+
 pub(crate) struct Drawing<'a> {
     pub renderer: &'a mut Renderer,
     pub work: usize,
     pub commands: Vec<Command>,
     pub video: Option<crate::video::SampleTime>,
+    pub animation: Option<&'a Animation>,
+    pub time: Fraction,
+    pub video_mode: crate::VideoMode,
+    pub scene_texture_depth: usize,
 }
 
 impl<'a> Drawing<'a> {
@@ -834,6 +919,10 @@ impl<'a> Drawing<'a> {
             work: max_work,
             commands: Vec::new(),
             video: None,
+            animation: None,
+            time: Fraction::from(0),
+            video_mode: crate::VideoMode::Export,
+            scene_texture_depth: 0,
         }
     }
 
@@ -1241,13 +1330,225 @@ impl<'a> Drawing<'a> {
             let brush = brush_for_paint(&material.fill, bounds)?;
             let mut geometry = self.primitive(&context, bounds, brush, 1., None).geometry;
             geometry.normal = material.lit.then_some([0.; 3]);
+            let mut screen_extent = None;
+            let mut extent_for = |tex_ref: &math::scene_texture::MeshTextureRef| {
+                if matches!(tex_ref, math::scene_texture::MeshTextureRef::Scene(st) if st.size.is_none())
+                {
+                    *screen_extent.get_or_insert_with(|| {
+                        mesh_screen_extent(&mesh, scene.projection, context.transform, viewport)
+                    })
+                } else {
+                    [0.0, 0.0]
+                }
+            };
+            let mut surface = None;
+            let mut textures = Vec::new();
+            let mut opaque = material.opaque;
+            if let Some(fragment) = &material.fragment {
+                for tex_ref in fragment.textures.iter() {
+                    let extent = extent_for(tex_ref);
+                    textures.push(self.prepare_mesh_texture(tex_ref, extent)?);
+                }
+            } else if let Some(tex_ref) = &material.surface_texture {
+                let Paint::Solid(color) = &material.fill else {
+                    unreachable!("validated solid fill");
+                };
+                let srgba = color.srgba()?;
+                let tint = pack_linear_rgba8(srgba);
+                let extent = extent_for(tex_ref);
+                let prepared_tex = self.prepare_mesh_texture(tex_ref, extent)?;
+                let tex_opaque = match &prepared_tex {
+                    PreparedMeshTexture::Raster(t) => t.is_opaque(),
+                    PreparedMeshTexture::Scene {
+                        background,
+                        commands,
+                        ..
+                    } => {
+                        background[3] >= 1.0
+                            && commands.iter().all(|c| {
+                                c.preserves_opaque_alpha()
+                                    && !render::DrawCommand::reads_backdrop(c)
+                            })
+                    }
+                };
+                opaque |= srgba[3] >= 1.0 && tex_opaque;
+                textures.push(prepared_tex);
+                surface = Some(render::MeshSurface {
+                    colors: vec![tint; mesh.vertices.len()],
+                    uvs: material.uvs.clone(),
+                    atlas: [0.0, 0.0, 1.0, 1.0],
+                    wrap: material.wrap,
+                    alpha_cutoff: None,
+                    nearest: false,
+                    lit: material.lit,
+                    texture: None,
+                });
+            }
             self.commands.push(Command::Mesh(
-                Box::new((geometry, scene.projection, mesh)),
+                Box::new(PreparedMesh {
+                    geometry,
+                    projection: scene.projection,
+                    mesh,
+                    surface,
+                    textures,
+                    opaque,
+                }),
                 viewport,
                 hit.clone(),
             ));
         }
         Ok(())
+    }
+
+    fn prepare_mesh_texture(
+        &mut self,
+        tex_ref: &math::scene_texture::MeshTextureRef,
+        screen_extent: [f32; 2],
+    ) -> Result<PreparedMeshTexture, String> {
+        match tex_ref {
+            math::scene_texture::MeshTextureRef::Raster(texture) => {
+                Ok(PreparedMeshTexture::Raster(texture.clone()))
+            }
+            math::scene_texture::MeshTextureRef::Scene(scene_tex) => {
+                if self.scene_texture_depth >= MAX_SCENE_TEXTURE_DEPTH {
+                    return Err("SceneTexture nesting exceeds the maximum depth".into());
+                }
+                let mut sampled = if let Some(animation) = self.animation {
+                    animation.sample_element_with(
+                        &scene_tex.content,
+                        self.time,
+                        ebi_data::resolve_pending,
+                    )?
+                } else {
+                    let mut el = scene_tex.content.as_ref().clone();
+                    ebi_data::resolve_pending(&mut el, self.time)?;
+                    el
+                };
+                let default_logical = self
+                    .animation
+                    .and_then(|anim| {
+                        let (w, h) = anim.logical_size();
+                        Some([to_f64(w).ok()?, to_f64(h).ok()?])
+                    })
+                    .unwrap_or([360.0, 360.0]);
+                let logical =
+                    scene_texture_logical_size(&sampled, scene_tex.size, default_logical)?;
+                let aspect = (logical[0] / logical[1].max(1e-6)) as f32;
+                let pixel_size = scene_tex.resolve_size(screen_extent, aspect);
+                let pixel_work = (pixel_size[0] as usize)
+                    .saturating_mul(pixel_size[1] as usize)
+                    .saturating_mul(2);
+                self.charge(pixel_work)?;
+                let bg = scene_tex.background.srgba()?;
+                let has_video = crate::video::contains(&sampled);
+                let has_nested = has_scene_texture(&sampled);
+                let list_transition_key = self
+                    .animation
+                    .map(|anim| anim.list_views.active_transition_key(&sampled, self.time))
+                    .transpose()?
+                    .flatten();
+                let video = has_video.then(|| {
+                    self.video.unwrap_or(crate::video::SampleTime {
+                        elapsed: self.time,
+                        #[cfg(target_arch = "wasm32")]
+                        next_elapsed: None,
+                        root: usize::MAX,
+                        mode: self.video_mode,
+                    })
+                });
+                let unchanged = sampled == *scene_tex.content;
+                let sampled_digest = if unchanged {
+                    None
+                } else {
+                    Some(ebi_core::digest_json(&sampled)?)
+                };
+                let base_key = SceneTextureKey {
+                    scene_tex,
+                    sampled_digest: sampled_digest.as_deref(),
+                    logical,
+                    pixel_size,
+                    background: bg,
+                    video_sample: video.map(|v| (v.elapsed, v.root)),
+                    list_transition_key,
+                    font_epoch: ebi_data::font::system_font_epoch(),
+                }
+                .finish();
+                let cacheable = !has_nested && !has_video;
+                if cacheable && let Some(cached) = self.renderer.scene_textures.get(&base_key) {
+                    self.charge(cached.work)?;
+                    return Ok(PreparedMeshTexture::Scene {
+                        revision: base_key,
+                        size: pixel_size,
+                        background: bg,
+                        commands: cached.commands.clone(),
+                    });
+                }
+                if let Some(animation) = self.animation {
+                    animation.resolve_element_with(
+                        &mut sampled,
+                        logical,
+                        self.time,
+                        ebi_data::resolve_pending,
+                    )?;
+                } else {
+                    ebi_core::layout::resolve_with(
+                        &mut sampled,
+                        logical,
+                        ebi_data::resolve_pending,
+                    )?;
+                }
+                let context = Context {
+                    transform: Affine2::from_scale(Point::new(
+                        pixel_size[0] as f32 / logical[0] as f32,
+                        pixel_size[1] as f32 / logical[1] as f32,
+                    )),
+                    depth: None,
+                    in_depth_group: false,
+                    normal: None,
+                    clips: Arc::default(),
+                    ancestors: Vec::new(),
+                    viewport: rect_size(pixel_size.map(|s| s as f32)),
+                };
+                let work_before = self.work;
+                let mut child = Drawing {
+                    renderer: self.renderer,
+                    work: self.work,
+                    commands: Vec::new(),
+                    video,
+                    animation: self.animation,
+                    time: self.time,
+                    video_mode: self.video_mode,
+                    scene_texture_depth: self.scene_texture_depth + 1,
+                };
+                child.element(&context, &sampled, Reveal::default())?;
+                let child_work = work_before.saturating_sub(child.work);
+                self.work = child.work;
+                let revision = if has_nested || has_video {
+                    scene_texture_dynamic_revision(base_key, &child.commands)
+                } else {
+                    base_key
+                };
+                let commands = Arc::new(child.commands);
+                if cacheable {
+                    let mut seen = Vec::new();
+                    let bytes: usize = commands.iter().map(|c| c.bytes_dedup(&mut seen)).sum();
+                    self.renderer.scene_textures.insert(
+                        base_key,
+                        Arc::new(CachedSceneTexture {
+                            commands: commands.clone(),
+                            work: child_work,
+                        }),
+                        bytes,
+                    );
+                }
+                Ok(PreparedMeshTexture::Scene {
+                    revision,
+                    size: pixel_size,
+                    background: bg,
+                    commands,
+                })
+            }
+        }
     }
 
     fn spatial_fast_path(
@@ -2089,4 +2390,182 @@ impl<'a> Drawing<'a> {
         }
         Ok(())
     }
+}
+
+fn pack_linear_rgba8(srgba: [f32; 4]) -> u32 {
+    panko::Color::from(srgba).to_linear().to_rgba_u32()
+}
+
+fn mesh_screen_extent(
+    mesh: &ika::scene_3d::Mesh<math::mesh_shader::Material>,
+    projection: ika::scene_3d::Projection,
+    transform: Affine2,
+    viewport: Rect,
+) -> [f32; 2] {
+    if mesh.vertices.is_empty() {
+        return [viewport.width(), viewport.height()];
+    }
+    let (mut min_x, mut min_y) = (f32::INFINITY, f32::INFINITY);
+    let (mut max_x, mut max_y) = (f32::NEG_INFINITY, f32::NEG_INFINITY);
+    let [r0, r1, r2] = mesh.camera;
+    for &[x, y, z] in &mesh.vertices {
+        let vx = r0[0] * x + r0[1] * y + r0[2] * z + r0[3];
+        let vy = r1[0] * x + r1[1] * y + r1[2] * z + r1[3];
+        let vz = r2[0] * x + r2[1] * y + r2[2] * z + r2[3];
+        let w = projection.weight[0] * vz + projection.weight[1];
+        if w <= 1e-4 {
+            continue;
+        }
+        let scale = projection.zoom / w;
+        let p = transform.transform_point2(Point::new(vx * scale, -vy * scale));
+        min_x = min_x.min(p.x);
+        min_y = min_y.min(p.y);
+        max_x = max_x.max(p.x);
+        max_y = max_y.max(p.y);
+    }
+    if !min_x.is_finite() || !min_y.is_finite() || !max_x.is_finite() || !max_y.is_finite() {
+        return [viewport.width(), viewport.height()];
+    }
+    let cap = viewport.width().max(viewport.height()).max(64.0) * 4.0;
+    [
+        (max_x - min_x).clamp(0.0, cap),
+        (max_y - min_y).clamp(0.0, cap),
+    ]
+}
+
+fn scene_texture_logical_size(
+    element: &Element,
+    explicit_pixels: Option<[u32; 2]>,
+    default_viewport: [f64; 2],
+) -> Result<[f64; 2], String> {
+    let explicit_dim = |n: Option<Number>| -> Result<Option<f64>, String> {
+        match n {
+            Some(Number {
+                value,
+                unit: Unit::Length,
+            }) => {
+                let v = to_f64(value)?;
+                Ok((v.is_finite() && v > 0.0).then_some(v))
+            }
+            _ => Ok(None),
+        }
+    };
+    let (mut w, mut h) = (
+        explicit_dim(element.layout.width)?,
+        explicit_dim(element.layout.height)?,
+    );
+    if w.is_none() || h.is_none() {
+        match element.geometry.as_ref() {
+            Geometry::Media { width, height, .. } => {
+                let gw = to_f64(*width)?;
+                let gh = to_f64(*height)?;
+                if w.is_none() && gw > 0.0 {
+                    w = Some(gw);
+                }
+                if h.is_none() && gh > 0.0 {
+                    h = Some(gh);
+                }
+            }
+            Geometry::Circle { radius } => {
+                let d = to_f64(*radius)? * 2.0;
+                if d > 0.0 {
+                    w = w.or(Some(d));
+                    h = h.or(Some(d));
+                }
+            }
+            Geometry::Outline { bounds, .. } | Geometry::Text { bounds, .. } => {
+                let bw = bounds.max.values[0] - bounds.min.values[0];
+                let bh = bounds.max.values[1] - bounds.min.values[1];
+                if w.is_none() && bw.is_finite() && bw > 0.0 {
+                    w = Some(bw);
+                }
+                if h.is_none() && bh.is_finite() && bh > 0.0 {
+                    h = Some(bh);
+                }
+            }
+            _ => {}
+        }
+    }
+    let fallback = explicit_pixels
+        .map(|[pw, ph]| [pw as f64, ph as f64])
+        .unwrap_or(default_viewport);
+    Ok([
+        w.unwrap_or(fallback[0]).max(1.0),
+        h.unwrap_or(fallback[1]).max(1.0),
+    ])
+}
+
+struct SceneTextureKey<'a> {
+    scene_tex: &'a math::scene_texture::SceneTexture,
+    sampled_digest: Option<&'a str>,
+    logical: [f64; 2],
+    pixel_size: [u32; 2],
+    background: [f32; 4],
+    video_sample: Option<(Fraction, usize)>,
+    list_transition_key: Option<u64>,
+    font_epoch: Option<ebi_data::font::FontEpoch>,
+}
+
+impl SceneTextureKey<'_> {
+    fn finish(&self) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        self.logical.map(f64::to_bits).hash(&mut hasher);
+        self.pixel_size.hash(&mut hasher);
+        self.background.map(f32::to_bits).hash(&mut hasher);
+        self.video_sample.hash(&mut hasher);
+        self.list_transition_key.hash(&mut hasher);
+        self.font_epoch.hash(&mut hasher);
+        match self.sampled_digest {
+            None => self.scene_tex.revision().hash(&mut hasher),
+            Some(digest) => digest.hash(&mut hasher),
+        }
+        hasher.finish().max(1)
+    }
+}
+
+fn scene_texture_dynamic_revision(base_key: u64, commands: &[Command]) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    base_key.hash(&mut hasher);
+    Command::visit(commands, &|_| false, &mut |cmd| match cmd {
+        Command::Mesh(prepared, ..) => {
+            for texture in &prepared.textures {
+                if let PreparedMeshTexture::Scene { revision, .. } = texture {
+                    1u8.hash(&mut hasher);
+                    revision.hash(&mut hasher);
+                }
+            }
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        Command::Draw(draw) if let Payload::Image(Image::NativeVideo(v)) = &draw.payload => {
+            2u8.hash(&mut hasher);
+            v.frame.id().hash(&mut hasher);
+        }
+        #[cfg(target_arch = "wasm32")]
+        Command::Draw(draw)
+            if let Payload::Image(Image::WebVideo { frame, .. }) = &draw.payload =>
+        {
+            2u8.hash(&mut hasher);
+            frame.id().hash(&mut hasher);
+        }
+        Command::Draw(draw) if let Payload::Image(Image::Bitmap(b)) = &draw.payload => {
+            3u8.hash(&mut hasher);
+            b.revision().hash(&mut hasher);
+        }
+        _ => {}
+    });
+    hasher.finish().max(1)
+}
+
+pub(crate) fn has_scene_texture(element: &Element) -> bool {
+    if let Some(math::projection::Plot::Scene(scene)) = element.layout.plot.as_deref()
+        && scene.has_scene_textures()
+    {
+        return true;
+    }
+    element
+        .geometry
+        .children()
+        .is_some_and(|children| children.iter().any(has_scene_texture))
 }

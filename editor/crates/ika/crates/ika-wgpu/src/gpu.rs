@@ -5,8 +5,8 @@ pub(crate) use ika_compositing::wgpu_util::{
     Stage, bg_buf, bg_entry, bg_sampler, bg_tex, bgl_buffer, bgl_entry, bgl_sampler, bgl_texture,
     bind_group, bind_group_layout, blend_component, buffer, buffer_init_bytes, color_attachment,
     color_target, compute_pipeline, depth_attachment, dispatch_compute, pipeline_layout,
-    render_pass, render_pipeline, sampler, texture_binding, texture_view_2d, uniform_blend,
-    wgsl_module,
+    render_pass, render_pipeline, sampler, texture_2d, texture_binding, texture_view_2d,
+    uniform_blend, wgsl_module,
 };
 use shrimply_resource_pipeline::cache::Cache;
 use std::{hash::Hash, sync::Arc};

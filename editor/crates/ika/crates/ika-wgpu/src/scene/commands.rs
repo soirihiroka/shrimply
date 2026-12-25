@@ -322,15 +322,20 @@ pub struct MeshGenerator<'a> {
     pub triangles: MeshShader<'a>,
 }
 
-pub struct MeshTexture<'a> {
+pub struct MeshTexture<'a, C = crate::canvas::Operation> {
     pub revision: u64,
     pub size: [u32; 2],
-    pub pixels: MeshPixels<'a>,
+    pub pixels: MeshPixels<'a, C>,
 }
 
-pub enum MeshPixels<'a> {
+pub enum MeshPixels<'a, C = crate::canvas::Operation> {
     Srgb8(&'a [u8]),
     Linear16(&'a [u8]),
+    /// GPU-direct 2D scene commands rendered to a mipmapped linear texture.
+    Scene {
+        commands: &'a [C],
+        background: [f32; 4],
+    },
 }
 
 /// A diffuse surface with optional base-color texture. Colors are linear RGBA.
@@ -341,10 +346,11 @@ pub struct MeshSurface {
     pub wrap: [u32; 2],
     pub alpha_cutoff: Option<f32>,
     pub nearest: bool,
+    pub lit: bool,
     pub texture: Option<crate::canvas::Bitmap>,
 }
 
-pub struct ProgrammableMesh<'a> {
+pub struct ProgrammableMesh<'a, C = crate::canvas::Operation> {
     pub surface: Option<&'a MeshSurface>,
     pub projection: Projection<'a>,
     pub indices: &'a [u32],
@@ -353,7 +359,7 @@ pub struct ProgrammableMesh<'a> {
     pub opaque: bool,
     pub vertex: Option<MeshShader<'a>>,
     pub fragment: Option<MeshShader<'a>>,
-    pub textures: Vec<MeshTexture<'a>>,
+    pub textures: Vec<MeshTexture<'a, C>>,
     pub generator: Option<MeshGenerator<'a>>,
 }
 
@@ -715,7 +721,7 @@ pub enum Command<'a, C> {
     },
     Mesh {
         geometry: &'a Geometry,
-        mesh: ProgrammableMesh<'a>,
+        mesh: ProgrammableMesh<'a, C>,
     },
     /// Draw a continuous stroke with a single opaque color within a depth layer.
     Stroke {

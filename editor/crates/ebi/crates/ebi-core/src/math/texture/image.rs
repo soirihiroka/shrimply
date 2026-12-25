@@ -74,7 +74,12 @@ fn finish(img: Rgba32FImage) -> RgbaImage {
         Rgba(from_linear_premul(img.get_pixel(x, y).0))
     })
 }
-pub(super) fn sample(texture: &Texture, [u, v]: [f64; 2], repeat_x: bool) -> [f32; 4] {
+pub(super) fn sample(
+    texture: &Texture,
+    [u, v]: [f64; 2],
+    repeat_x: bool,
+    repeat_y: bool,
+) -> [f32; 4] {
     let pixels = view(texture);
     let axis = |uv: f64, size: u32, repeat: bool| {
         let uv = if repeat {
@@ -95,7 +100,7 @@ pub(super) fn sample(texture: &Texture, [u, v]: [f64; 2], repeat_x: bool) -> [f3
     };
     let ((xs, tx), (ys, ty)) = (
         axis(u, pixels.width(), repeat_x),
-        axis(v, pixels.height(), false),
+        axis(v, pixels.height(), repeat_y),
     );
     let load = |x, y| {
         if let Some(linear) = texture.linear_pixels() {

@@ -81,18 +81,28 @@ impl Animation {
             };
             let mut element = layer.element.clone();
             self.sample_in_place(&mut element, time, frame_sampler, &mut |_, _| Ok(()), false)?;
-            tree::resolve(
-                &mut element,
-                size,
-                &mut EbiLayout {
-                    lists: Some(&self.list_views),
-                    native: &mut native,
-                    time,
-                },
-            )?;
+            self.resolve_element_with(&mut element, size, time, &mut native)?;
             elements.push(element);
         }
         Ok(elements)
+    }
+
+    pub fn resolve_element_with(
+        &self,
+        element: &mut Element,
+        size: [f64; 2],
+        time: Fraction,
+        mut native: impl FnMut(&mut Element, Fraction) -> Result<(), String>,
+    ) -> Result<(), String> {
+        tree::resolve(
+            element,
+            size,
+            &mut EbiLayout {
+                lists: Some(&self.list_views),
+                native: &mut native,
+                time,
+            },
+        )
     }
 }
 

@@ -12,11 +12,22 @@ pub struct Frame {
 }
 
 pub(crate) fn contains(element: &Element) -> bool {
-    matches!(element.geometry.as_ref(), Geometry::Media { asset, .. } if matches!(asset.kind, media::Kind::Video | media::Kind::Asciinema))
-        || element
-            .geometry
-            .children()
-            .is_some_and(|children| children.iter().any(contains))
+    fn visit(element: &Element, depth: usize) -> bool {
+        if depth > 4 {
+            return false;
+        }
+        matches!(element.geometry.as_ref(), Geometry::Media { asset, .. } if matches!(asset.kind, media::Kind::Video | media::Kind::Asciinema))
+            || matches!(
+                element.layout.plot.as_deref(),
+                Some(ebi_core::math::projection::Plot::Scene(scene))
+                    if scene.scene_textures().any(|st| visit(&st.content, depth + 1))
+            )
+            || element
+                .geometry
+                .children()
+                .is_some_and(|children| children.iter().any(|c| visit(c, depth)))
+    }
+    visit(element, 0)
 }
 
 #[derive(Clone, Copy)]
@@ -47,6 +58,13 @@ impl Entry {
                     cursor: cursor(root, &element.id),
                     video: video.clone(),
                 });
+            }
+            if let Some(ebi_core::math::projection::Plot::Scene(scene)) =
+                element.layout.plot.as_deref()
+            {
+                for st in scene.scene_textures() {
+                    visit(&st.content, root, birth, entries);
+                }
             }
             for child in element.geometry.children().into_iter().flatten() {
                 visit(child, root, birth, entries);

@@ -72,6 +72,7 @@ budget_sets! {
     type_environments: BTreeMap<String, crate::Type>,
     plans: crate::plan::Animation,
     textures: crate::math::texture::Texture,
+    scene_textures: crate::math::scene_texture::SceneTexture,
     curves: crate::curve::Curve,
 }
 
@@ -213,6 +214,21 @@ impl Cursor<'_> {
             |c, e| c.take(e + size_of::<(usize, usize)>() + text.len()),
         )
     }
+    fn charge_scene_texture(
+        &mut self,
+        scene_tex: &Arc<crate::math::scene_texture::SceneTexture>,
+        depth: usize,
+    ) -> Result<(), String> {
+        self.charge_once(
+            |b| &mut b.scene_textures,
+            scene_tex,
+            |c, extra| {
+                c.take(size_of_val(scene_tex.as_ref()).saturating_add(extra))?;
+                c.element(&scene_tex.content, depth)
+            },
+        )
+    }
+
     fn charge_texture(
         &mut self,
         texture: &Arc<crate::math::texture::Texture>,
@@ -345,6 +361,11 @@ impl Cursor<'_> {
         }
         if let Some(p) = &value.layout.plot {
             self.take(p.source_bytes())?;
+            if let crate::math::projection::Plot::Scene(scene) = p.as_ref() {
+                for st in scene.scene_textures() {
+                    self.charge_scene_texture(st, depth - 1)?;
+                }
+            }
         }
         if let Some(f) = &value.layout.latex {
             self.take(size_of_val(f.as_ref()))?;
@@ -479,6 +500,7 @@ impl Cursor<'_> {
         self.budget.observe_depth(depth);
         match value {
             Value::Texture(t) => self.charge_texture(t)?,
+            Value::SceneTexture(s) => self.charge_scene_texture(s, depth - 1)?,
             Value::Shader(k) => self.take(k.bytes())?,
             Value::Curve(c) => self.charge_once(
                 |b| &mut b.curves,

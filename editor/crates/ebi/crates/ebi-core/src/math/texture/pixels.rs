@@ -13,6 +13,7 @@ pub struct Texture {
     pixels: Arc<[u8]>,
     linear: Option<Arc<[u8]>>,
     has_partial_alpha: OnceLock<bool>,
+    is_opaque: OnceLock<bool>,
     fingerprint: OnceLock<String>,
     revision: u64,
 }
@@ -31,6 +32,7 @@ impl Texture {
             width,
             height,
             has_partial_alpha: OnceLock::new(),
+            is_opaque: OnceLock::new(),
             fingerprint: OnceLock::new(),
             revision: crate::next_revision(&NEXT_REVISION),
             pixels,
@@ -86,6 +88,16 @@ impl Texture {
                 .0
                 .iter()
                 .any(|p| p[3] != 0 && p[3] != 255)
+        })
+    }
+    pub fn is_opaque(&self) -> bool {
+        *self.is_opaque.get_or_init(|| match &self.linear {
+            Some(linear) => linear
+                .as_chunks::<8>()
+                .0
+                .iter()
+                .all(|p| f16::from_le_bytes([p[6], p[7]]) >= f16::ONE),
+            None => self.pixels.as_chunks::<4>().0.iter().all(|p| p[3] == 255),
         })
     }
     pub fn fingerprint(&self) -> &str {

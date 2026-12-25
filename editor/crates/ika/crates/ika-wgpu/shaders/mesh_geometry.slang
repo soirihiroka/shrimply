@@ -2,29 +2,40 @@ import mesh_material;
 import material_noise;
 import scene_geometry;
 
-[[vk::binding(2, 1)]] SamplerState mesh_linear;
+[[vk::binding(2, 1)]] SamplerState mesh_clamp_clamp;
 [[vk::binding(3, 1)]] SamplerState mesh_repeat_x;
-[[vk::binding(4, 1)]] Texture2D<float4> mesh_texture0;
-[[vk::binding(5, 1)]] Texture2D<float4> mesh_texture1;
-[[vk::binding(6, 1)]] Texture2D<float4> mesh_texture2;
-[[vk::binding(7, 1)]] Texture2D<float4> mesh_texture3;
+[[vk::binding(4, 1)]] SamplerState mesh_repeat_y;
+[[vk::binding(5, 1)]] SamplerState mesh_repeat_xy;
+[[vk::binding(6, 1)]] Texture2D<float4> mesh_texture0;
+[[vk::binding(7, 1)]] Texture2D<float4> mesh_texture1;
+[[vk::binding(8, 1)]] Texture2D<float4> mesh_texture2;
+[[vk::binding(9, 1)]] Texture2D<float4> mesh_texture3;
 
-float4 mesh_sample(Texture2D<float4> texture, float2 uv, bool repeat_x) {
-    if (repeat_x) {
-        return texture.SampleLevel(mesh_repeat_x, uv, 0.0);
+float4 unpremultiply_rgba(float4 c) {
+    let a = saturate(c.a);
+    return a > 1e-5 ? float4(c.rgb / a, a) : float4(0.0);
+}
+
+float4 mesh_sample_tex(Texture2D<float4> texture, float2 uv, float2 duv_dx, float2 duv_dy, uint wrap) {
+    switch (wrap & 3u) {
+        case 1u: return texture.SampleGrad(mesh_repeat_x, uv, duv_dx, duv_dy);
+        case 2u: return texture.SampleGrad(mesh_repeat_y, uv, duv_dx, duv_dy);
+        case 3u: return texture.SampleGrad(mesh_repeat_xy, uv, duv_dx, duv_dy);
+        default: return texture.SampleGrad(mesh_clamp_clamp, uv, duv_dx, duv_dy);
     }
-    return texture.SampleLevel(mesh_linear, uv, 0.0);
 }
 
 [noinline]
-float4 ika_mesh_sample(uint index, float2 uv, bool repeat_x) {
+float4 ika_mesh_sample(uint index, float2 uv, float2 duv_dx, float2 duv_dy, uint wrap, bool premul) {
+    float4 c;
     switch (index) {
-        case 0: return mesh_sample(mesh_texture0, uv, repeat_x);
-        case 1: return mesh_sample(mesh_texture1, uv, repeat_x);
-        case 2: return mesh_sample(mesh_texture2, uv, repeat_x);
-        case 3: return mesh_sample(mesh_texture3, uv, repeat_x);
+        case 0u: c = mesh_sample_tex(mesh_texture0, uv, duv_dx, duv_dy, wrap); break;
+        case 1u: c = mesh_sample_tex(mesh_texture1, uv, duv_dx, duv_dy, wrap); break;
+        case 2u: c = mesh_sample_tex(mesh_texture2, uv, duv_dx, duv_dy, wrap); break;
+        case 3u: c = mesh_sample_tex(mesh_texture3, uv, duv_dx, duv_dy, wrap); break;
         default: return float4(0.0);
     }
+    return premul ? unpremultiply_rgba(c) : c;
 }
 
 [noinline]
@@ -81,7 +92,8 @@ float4 ika_mesh_fragment(float3 position, float3 normal, bool front, float4 base
     // Keep the sampling ABI and its resources in the generated adapter.
     return float4(base.xyz + position + normal, front || lit ? base.a : 0.0)
         + smooth0 + smooth1 + float4(flat0 + flat1)
-        + ika_mesh_sample(flat0.x, position.xy, front) + ika_mesh_footprint(position)
+        + ika_mesh_sample(flat0.x, position.xy, float2(0.0), float2(0.0), flat0.y, front)
+        + ika_mesh_footprint(position)
         + float4(ika_perlin_noise(position.xy) + ika_simplex_noise(position.xy), 0.0);
 }
 
@@ -94,7 +106,7 @@ MeshVaryings mesh_vertex(MeshInput input) {
     let view = float4(dot(paint.radial[0], v), dot(paint.radial[1], v), dot(paint.depth, v), 1.0);
     let position = float4(dot(paint.projection[0], view), dot(paint.projection[1], view),
                            dot(paint.projection[2], view), dot(paint.projection[3], view));
-    if (paint.image.x != 0u) {
+    if ((paint.image.x & 1u) != 0u) {
         let pairs = uint2(input.color_pairs);
         output.smooth0 = float4(pairs.x & 255u, pairs.x >> 8u, pairs.y & 255u, pairs.y >> 8u) / 255.0;
         output.smooth1.xy = input.uv;
@@ -104,32 +116,70 @@ MeshVaryings mesh_vertex(MeshInput input) {
 }
 
 float4 mesh_color(MeshVaryings input, bool front) {
+    // WebGPU requires derivatives in uniform control flow before per-draw branches.
+    let surface_uv_dx = ddx(input.smooth1.xy);
+    let surface_uv_dy = ddy(input.smooth1.xy);
     let normal = dot(input.normal, input.normal) > 0.0 ? normalize(input.normal) : float3(0.0);
     let paint = draws[input.draw];
-    if (paint.image.x != 0u) {
+    let base = stops[paint.stops.x].color;
+    // Evaluate the programmable fragment hook unconditionally so its dpdx/dpdy calls remain uniform.
+    let frag_color = saturate(ika_mesh_fragment(
+        input.object_position,
+        normal,
+        front,
+        base,
+        input.smooth0,
+        input.smooth1,
+        input.flat0,
+        input.flat1,
+        paint.normal.w != 0.0
+    ));
+    if ((paint.image.x & 1u) != 0u) {
+        let lit = (paint.image.x & 2u) != 0u;
+        let premul = (paint.image.x & 4u) != 0u;
         float4 surface = input.smooth0;
         if (paint.image.y != 0u) {
-            let uv = float2(wrap_texture_coordinate(input.smooth1.x, paint.image.z),
-                            wrap_texture_coordinate(input.smooth1.y, paint.image.w));
-            let atlas_uv = paint.normal.xy + uv * paint.normal.zw;
+            let full_rect = all(paint.normal.xy == float2(0.0)) && all(paint.normal.zw == float2(1.0));
             if (paint.image.y == 2u) {
+                let uv = float2(wrap_texture_coordinate(input.smooth1.x, paint.image.z),
+                                wrap_texture_coordinate(input.smooth1.y, paint.image.w));
+                let atlas_uv = paint.normal.xy + uv * paint.normal.zw;
                 uint width, height;
                 mesh_texture0.GetDimensions(width, height);
                 let size = int2(width, height);
-                surface *= mesh_texture0.Load(int3(clamp(int2(atlas_uv * float2(size)), int2(0), size - 1), 0));
+                let texel = mesh_texture0.Load(int3(clamp(int2(atlas_uv * float2(size)), int2(0), size - 1), 0));
+                surface *= premul ? unpremultiply_rgba(texel) : texel;
+            } else if (full_rect && paint.image.z != 1u && paint.image.w != 1u) {
+                let wrap = (paint.image.z == 2u ? 1u : 0u) | (paint.image.w == 2u ? 2u : 0u);
+                surface *= ika_mesh_sample(0u, input.smooth1.xy, surface_uv_dx, surface_uv_dy, wrap, premul);
             } else {
-                surface *= ika_mesh_sample(0u, atlas_uv, false);
+                let uv = float2(wrap_texture_coordinate(input.smooth1.x, paint.image.z),
+                                wrap_texture_coordinate(input.smooth1.y, paint.image.w));
+                let atlas_uv = paint.normal.xy + uv * paint.normal.zw;
+                // Packed sub-rect atlases have no gutters; clamp to mip 0 to prevent tile bleeding.
+                let dx = full_rect ? surface_uv_dx : float2(0.0);
+                let dy = full_rect ? surface_uv_dy : float2(0.0);
+                surface *= ika_mesh_sample(0u, atlas_uv, dx, dy, 0u, premul);
             }
         }
         if (paint.axis_opacity.x >= 0.0)
             surface.a = step(paint.axis_opacity.x, surface.a);
+        var rgb = linear_to_srgb_rgb(saturate(surface.rgb));
+        if (lit) {
+            let cam_n = float3(
+                dot(paint.radial[0].xyz, input.normal),
+                dot(paint.radial[1].xyz, input.normal),
+                dot(paint.depth.xyz, input.normal)
+            );
+            let n = dot(cam_n, cam_n) > 0.0 ? normalize(cam_n) : normal;
+            let light = normalize(float3(-0.5, 0.65, 1.0));
+            rgb *= 0.45 + 0.55 * abs(dot(n, light));
+        }
         let alpha = surface.a * geometry_opacity(input.position.xy, input.draw);
-        return float4(linear_to_srgb_rgb(saturate(surface.rgb)) * alpha, alpha);
+        return float4(rgb * alpha, alpha);
     }
-    let base = stops[paint.stops.x].color;
-    let color = saturate(ika_mesh_fragment(input.object_position, normal, front, base, input.smooth0, input.smooth1, input.flat0, input.flat1, paint.normal.w != 0.0));
-    let alpha = color.a * geometry_opacity(input.position.xy, input.draw);
-    return float4(color.rgb * alpha, alpha);
+    let alpha = frag_color.a * geometry_opacity(input.position.xy, input.draw);
+    return float4(frag_color.rgb * alpha, alpha);
 }
 
 [shader("fragment")]

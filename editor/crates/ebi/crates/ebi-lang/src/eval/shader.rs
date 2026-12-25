@@ -17,6 +17,7 @@ struct Scope<'a> {
     captures: Env,
     work: u64,
     text_ops: u64,
+    uniform_flow: bool,
 }
 impl Scope<'_> {
     fn error(&self, message: impl Into<String>, span: Span) -> Diagnostic {
@@ -414,7 +415,7 @@ impl ShaderType {
             Self::Number => "f32".into(),
             Self::Bool => "bool".into(),
             Self::Color => "vec4f".into(),
-            Self::Texture => "u32".into(),
+            Self::Texture | Self::SceneTexture => "u32".into(),
             Self::List(count) => format!("array<f32, {count}>"),
             Self::Context => "EbiShaderContext".into(),
             Self::Record(fields) => {
@@ -480,6 +481,7 @@ impl Compiler<'_, '_, '_> {
                 captures: self.runtime.function_scope(&group, &function.module),
                 work: 0,
                 text_ops: 0,
+                uniform_flow: self.fragment && self.functions.len() == 1,
             };
             let mut body = String::new();
             self.block(&function.body, &mut scope, locals, &mut body, 1)?;
@@ -536,6 +538,9 @@ impl Compiler<'_, '_, '_> {
                 }
                 StatementKind::If { condition, yes, no } => {
                     let (_, condition) = self.expression(condition, scope, &locals)?;
+                    let prev_uniform = scope.uniform_flow;
+                    let returns = block_returns(yes) || block_returns(no);
+                    scope.uniform_flow = false;
                     writeln!(out, "{indent}if ({condition}) {{").unwrap();
                     self.block(yes, scope, locals.clone(), out, depth + 1)?;
                     if !no.is_empty() {
@@ -543,6 +548,9 @@ impl Compiler<'_, '_, '_> {
                         self.block(no, scope, locals.clone(), out, depth + 1)?;
                     }
                     writeln!(out, "{indent}}}").unwrap();
+                    if !returns {
+                        scope.uniform_flow = prev_uniform;
+                    }
                 }
                 _ => {
                     return scope.fail(
@@ -708,7 +716,12 @@ impl Compiler<'_, '_, '_> {
             }
             ExprKind::Binary(op, left, right) => {
                 let (a, lhs) = self.expression(left, scope, locals)?;
+                let prev_uniform = scope.uniform_flow;
+                if matches!(op.as_str(), "and" | "or") {
+                    scope.uniform_flow = false;
+                }
                 let (b, rhs) = self.expression(right, scope, locals)?;
+                scope.uniform_flow = prev_uniform;
                 match (op.as_str(), a, b) {
                     ("+" | "-" | "*" | "/" | "%", Number, Number) => {
                         Ok((Number, format!("({lhs} {op} {rhs})")))
@@ -783,26 +796,53 @@ impl Compiler<'_, '_, '_> {
                 {
                     if !self.fragment {
                         return Err(error(
-                            "Texture.sample requires a mesh fragment function in shaders",
+                            "Texture.sample and SceneTexture.sample require a mesh fragment function in shaders",
                         ));
                     }
                     let (ty, texture) = self.expression(receiver, scope, locals)?;
-                    if ty != Texture {
-                        return Err(error("Texture.sample requires a bound Texture"));
-                    }
+                    let premul = match ty {
+                        Texture => "false",
+                        SceneTexture => "true",
+                        _ => {
+                            return Err(error("sample requires a bound Texture or SceneTexture"));
+                        }
+                    };
                     let uv = crate::timing::argument(args, 0, "uv")
-                        .ok_or_else(|| error("Texture.sample requires normalized coordinates"))?;
+                        .ok_or_else(|| error("sample requires normalized coordinates"))?;
                     let (_, uv) = self.expression(uv, scope, locals)?;
-                    let repeat = crate::timing::argument(args, 1, "repeat_x")
+                    let repeat_x = crate::timing::argument(args, 1, "repeat_x")
                         .map(|arg| self.expression(arg, scope, locals).map(|(_, value)| value))
                         .transpose()?
                         .unwrap_or_else(|| "false".into());
-                    scope.work = scope.work.saturating_add(3);
+                    let repeat_y = crate::timing::argument(args, 2, "repeat_y")
+                        .map(|arg| self.expression(arg, scope, locals).map(|(_, value)| value))
+                        .transpose()?
+                        .unwrap_or_else(|| "false".into());
+                    scope.work = scope.work.saturating_add(4);
                     let to_vec = self.ensure_convert(2, false);
                     let to_arr = self.ensure_convert(4, true);
+                    let wrap = format!("(select(0u, 1u, {repeat_x}) | select(0u, 2u, {repeat_y}))");
+                    if scope.uniform_flow {
+                        self.ensure_helper("ebi_sample_grad", || {
+                            format!(
+                                "fn ebi_sample_grad(tex: u32, uv: vec2f, wrap: u32, premul: bool) -> array<f32, 4> {{
+    let dx = dpdx(uv);
+    let dy = dpdy(uv);
+    return {to_arr}(ika_mesh_sample(tex, uv, dx, dy, wrap, premul));
+}}
+"
+                            )
+                        });
+                        return Ok((
+                            List(4),
+                            format!("ebi_sample_grad({texture}, {to_vec}({uv}), {wrap}, {premul})"),
+                        ));
+                    }
                     return Ok((
                         List(4),
-                        format!("{to_arr}(ika_mesh_sample({texture}, {to_vec}({uv}), {repeat}))"),
+                        format!(
+                            "{to_arr}(ika_mesh_sample({texture}, {to_vec}({uv}), vec2f(0.0), vec2f(0.0), {wrap}, {premul}))"
+                        ),
                     ));
                 }
                 if self.mesh {
@@ -1137,7 +1177,7 @@ impl Compiler<'_, '_, '_> {
             List(_) | Number | Bool | Color => return Ok(()),
             Context if !self.mesh => return Ok(()),
             String | Array(_) if self.mesh => return Ok(()),
-            Texture if self.fragment => return Ok(()),
+            Texture | SceneTexture if self.fragment => return Ok(()),
             _ => {
                 return Err(Diagnostic::new(
                     "S170",
@@ -1352,7 +1392,9 @@ impl StageIo {
         let ty = ShaderType::from(input.clone()).wgsl();
         match input {
             Input::Scalar(_) => self.float(value, interpolate),
-            Input::Texture => unreachable!("textures cannot be mesh varyings"),
+            Input::Texture | Input::SceneTexture => {
+                unreachable!("textures cannot be mesh varyings")
+            }
             Input::Bool => {
                 let bits = value.map(|value| format!("select(0u, 1u, {value})"));
                 format!("({} != 0u)", self.component(bits, false))
@@ -1425,7 +1467,7 @@ fn load_input(input: &Input, offset: &str) -> String {
     let ty = || ShaderType::from(input.clone()).wgsl();
     match input {
         Input::Scalar(_) => format!("bitcast<f32>({})", read(0)),
-        Input::Texture => read(0),
+        Input::Texture | Input::SceneTexture => read(0),
         Input::Bool => format!("({} != 0u)", read(0)),
         Input::String => wgsl_call("vec3u", (0..3).map(read)),
         Input::Color | Input::Array(_) | Input::DynamicList(_) => {
@@ -1461,4 +1503,12 @@ fn load_input(input: &Input, offset: &str) -> String {
             )
         }
     }
+}
+
+fn block_returns(statements: &[Statement]) -> bool {
+    statements.iter().any(|s| match &s.kind {
+        StatementKind::Return(_) => true,
+        StatementKind::If { yes, no, .. } => block_returns(yes) || block_returns(no),
+        _ => false,
+    })
 }

@@ -73,7 +73,11 @@ impl Op {
             ],
             Self::Size | Self::Grayscale | Self::Invert => vec![],
             Self::Pixel => vec![("at", p.clone(), true)],
-            Self::Sample => vec![("uv", p.clone(), true), ("repeat_x", Type::Bool, false)],
+            Self::Sample => vec![
+                ("uv", p.clone(), true),
+                ("repeat_x", Type::Bool, false),
+                ("repeat_y", Type::Bool, false),
+            ],
             Self::Crop => vec![("min", p.clone(), true), ("size", p.clone(), true)],
             Self::Resize => vec![
                 ("size", p.clone(), true),
