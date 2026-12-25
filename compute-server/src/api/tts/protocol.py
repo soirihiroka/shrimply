@@ -18,6 +18,7 @@ type ModelId = Literal[
     "Qwen/Qwen3-TTS-12Hz-1.7B-VoiceDesign",
     "IndexTeam/IndexTTS-2",
     "IndexTeam/IndexTTS-2.5",
+    "shrimply/open-yukkuri",
 ]
 type WorkerState = Literal["stopped", "loading", "generating", "ready"]
 MODEL_IDS: tuple[ModelId, ...] = get_args(ModelId.__value__)

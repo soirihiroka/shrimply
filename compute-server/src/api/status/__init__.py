@@ -17,6 +17,7 @@ from api.sam2.protocol import MODEL_IDS as SAM2_MODEL_IDS
 from api.stt.protocol import MODEL_IDS as STT_MODEL_IDS
 from api.tracking_3d.protocol import MODEL_IDS as TRACKING_3D_MODEL_IDS
 from api.tts.protocol import MODEL_IDS as TTS_MODEL_IDS
+from api.tts.yukkuri.synth import WEIGHTS_PATH as YUKKURI_WEIGHTS_PATH
 from api.video_generation.protocol import MODEL_IDS as VIDEO_GENERATION_MODEL_IDS
 import env
 
@@ -70,6 +71,8 @@ def _video_generation_installed(model_id: str) -> bool:
 
 
 def _tts_installed(model_id: str) -> bool:
+    if model_id == "shrimply/open-yukkuri":
+        return YUKKURI_WEIGHTS_PATH.is_file()
     if model_id == "IndexTeam/IndexTTS-2":
         return all(_hf_repo_cached(r) for r in ("IndexTeam/IndexTTS-2", "amphion/MaskGCT", *_INDEX_TTS_SHARED_REPOS))
     if model_id == "IndexTeam/IndexTTS-2.5":

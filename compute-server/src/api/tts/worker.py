@@ -1,4 +1,5 @@
 from collections import OrderedDict
+from fractions import Fraction
 from hashlib import sha256
 import logging
 from multiprocessing.connection import Connection
@@ -25,9 +26,10 @@ from api.tts.protocol import (
 )
 from api.tts.qwen import Qwen3TTSModel, VoiceClonePromptItem, prepare_qwen_model
 from api.tts.requests import (
-    IndexTts2Request, QwenCustomVoiceRequest, QwenVoiceCloneRequest, QwenVoiceDesignRequest,
-    parse_request, request_precision,
+    DurationTiming, IndexTts2Request, OpenYukkuriRequest, QwenCustomVoiceRequest, QwenVoiceCloneRequest,
+    QwenVoiceDesignRequest, parse_request, request_precision,
 )
+from api.tts.yukkuri import OpenYukkuriSynthesizer, SynthesisParams
 
 logger = logging.getLogger("shrimply.tts_worker")
 VOICE_CLONE_PROMPT_CACHE_ENTRIES = 8
@@ -35,12 +37,13 @@ type VoiceClonePromptCacheKey = tuple[bytes, int | None, int | None, str | None,
 type VoiceClonePromptCache = OrderedDict[VoiceClonePromptCacheKey, list[VoiceClonePromptItem]]
 
 
-def speech_from_samples(samples: NDArray[np.float32], sample_rate: int, speed_factor: Rational | None = None) -> Speech:
+def speech_from_samples(samples: NDArray[np.float32], sample_rate: int, speed_factor: Fraction | None = None) -> Speech:
     if samples.ndim != 1 or samples.size == 0:
         raise ValueError("The TTS model returned invalid mono audio")
     if not np.isfinite(samples).all():
         raise ValueError("The TTS model returned non-finite audio")
-    return Speech(wav=encode_wav(samples, sample_rate), speed_factor=speed_factor or Rational(numerator=1, denominator=1))
+    sf = Rational(numerator=speed_factor.numerator, denominator=speed_factor.denominator) if speed_factor is not None else Rational(numerator=1, denominator=1)
+    return Speech(wav=encode_wav(samples, sample_rate), speed_factor=sf)
 
 
 def synthesize_qwen(
@@ -83,10 +86,14 @@ def run(connection: Connection, model_id: ModelId, device_name: str, precision: 
         send(ProgressEvent(message="Checking model...", model=model_id, state="loading"))
         qwen_model: Qwen3TTSModel | None = None
         index_models: IndexModels | None = None
-        dtype = gpu.inference_dtype(device, precision)
+        yukkuri_synth: OpenYukkuriSynthesizer | None = None
+        dtype = torch.float32 if model_id == "shrimply/open-yukkuri" else gpu.inference_dtype(device, precision)
         def model_progress(msg: str) -> None: send(ProgressEvent(message=msg, model=model_id, state="loading"))
         with stream_model_progress(model_progress):
-            if model_id in ("IndexTeam/IndexTTS-2", "IndexTeam/IndexTTS-2.5"):
+            if model_id == "shrimply/open-yukkuri":
+                model_progress("Initializing Open Yukkuri...")
+                yukkuri_synth = OpenYukkuriSynthesizer()
+            elif model_id in ("IndexTeam/IndexTTS-2", "IndexTeam/IndexTTS-2.5"):
                 paths = download_model_paths(Path(HF_HUB_CACHE), "2.5" if model_id == "IndexTeam/IndexTTS-2.5" else "2.0")
                 model_progress("Loading weights...")
                 index_models = load_models(paths, device, dtype)
@@ -98,10 +105,10 @@ def run(connection: Connection, model_id: ModelId, device_name: str, precision: 
                 prepare_qwen_model(qwen_model)
         send(ProgressEvent(message="Model ready", model=model_id, state="ready"))
         logger.info("Model is ready model=%s dtype=%s", model_id, dtype)
-        return qwen_model, index_models, OrderedDict()
+        return qwen_model, index_models, yukkuri_synth, OrderedDict()
 
     def handle(payload: bytes, state, send) -> None:
-        qwen_model, index_models, voice_clone_prompts = state
+        qwen_model, index_models, yukkuri_synth, voice_clone_prompts = state
         wire = SYNTHESIS_REQUEST_VALIDATOR.validate_python(msgspec.msgpack.decode(payload))
         req = parse_request(wire)
         if req.model != model_id:
@@ -110,14 +117,22 @@ def run(connection: Connection, model_id: ModelId, device_name: str, precision: 
             raise ValueError(f"Worker loaded {precision}, but received a different precision")
         send(ProgressEvent(message="Generating...", model=model_id, state="generating"))
         logger.info("Generating speech model=%s text_length=%d", model_id, len(req.text))
-        if isinstance(req, IndexTts2Request):
+        if isinstance(req, OpenYukkuriRequest):
+            if yukkuri_synth is None:
+                raise RuntimeError("Open Yukkuri worker did not initialize its synthesizer")
+            params = SynthesisParams(
+                voice=req.voice, character=req.character,
+                speed_factor=Fraction(1) if isinstance(req.timing, DurationTiming) else req.timing.factor,
+                duration=req.timing.seconds if isinstance(req.timing, DurationTiming) else None,
+                pitch=req.pitch, accent=req.accent, timbre=req.timbre, breathiness=req.breathiness,
+            )
+            wav, rate, used_speed = yukkuri_synth.synthesize(req.text, req.language, params)
+            speech = speech_from_samples(wav, rate, speed_factor=used_speed)
+        elif isinstance(req, IndexTts2Request):
             if index_models is None:
                 raise RuntimeError(f"{req.model} worker did not load its model")
             out = synthesize_index(index_models, req, lambda _v, msg: send(ProgressEvent(message=msg, model=req.model, state="generating")))
-            speech = speech_from_samples(
-                out.waveform.squeeze(0).contiguous().float().numpy(), out.sample_rate,
-                speed_factor=Rational(numerator=out.speed_factor.numerator, denominator=out.speed_factor.denominator),
-            )
+            speech = speech_from_samples(out.waveform.squeeze(0).contiguous().float().numpy(), out.sample_rate, speed_factor=out.speed_factor)
         else:
             if qwen_model is None:
                 raise RuntimeError("Qwen worker did not load its model")
