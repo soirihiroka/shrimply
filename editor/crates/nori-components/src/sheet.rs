@@ -174,13 +174,16 @@ impl Sheet {
                 } else if ui.controls.scope.sheet_handle.is_some() {
                     secondary.map_or(0., |button| place(ui, button, false, inset))
                 } else {
-                    ui.draw(
-                        Button::new("Close", dismiss)
-                            .style(close.style)
-                            .radius(close.radius)
-                            .child(Icon::new("window-close-symbolic")),
-                        square_at(vec2(header.right() - h / 2., header.center().y), close.size),
-                    );
+                    let center = vec2(header.right() - h / 2., header.center().y);
+                    ui.with_activation_area(dismiss, square_at(center, h), |ui| {
+                        ui.draw(
+                            Button::new("Close", dismiss)
+                                .style(close.style)
+                                .radius(close.radius)
+                                .child(Icon::new("window-close-symbolic")),
+                            square_at(center, close.size),
+                        );
+                    });
                     secondary.map_or(h, |button| place(ui, button, false, h))
                 };
                 if style.dialog_chrome {
