@@ -41,9 +41,9 @@ let qr = Texture.qr_code(
     light=Color("#ffffff"),
     module_size=8,
 )
-let [w, h] = qr.size()
 let badge = Texture(size=[40, 40], fill=Color("blue3"))
-<Image src={qr.composite(over=badge, at=[(w - 40) / 2, (h - 40) / 2])} width={160pt} rounded-lg/>
+let offset = (qr.size() - [40, 40]) / 2
+<Image src={qr.composite(over=badge, at=offset)} width={160pt} rounded-lg/>
 ```
 
 ## الهندسة والمرشحات

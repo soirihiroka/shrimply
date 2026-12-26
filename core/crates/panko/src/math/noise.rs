@@ -2,6 +2,14 @@
 
 use crate::Vec2;
 
+/// Integer mixer shared with Ika's Slang noise functions.
+#[inline]
+pub fn mix_bits(bits: u32) -> u32 {
+    let bits = (bits ^ (bits >> 16)).wrapping_mul(0x7feb352d);
+    let bits = (bits ^ (bits >> 15)).wrapping_mul(0x846ca68b);
+    bits ^ (bits >> 16)
+}
+
 /// The SVG 1.1 Perlin lattice: 256 permutation entries followed by gradients.
 /// Each cell stores the four channel x components, then the four y components.
 pub fn svg_lattice(seed: i32) -> Vec<f32> {

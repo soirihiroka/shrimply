@@ -323,9 +323,14 @@ pub(super) fn composite(
                 px
             } else {
                 let inc = rgba(px).to_linear();
+                let index = x as u32 | ((y as u32) << 16);
+                let alpha = mode.coverage(inc.a * opacity, 0, index);
+                if alpha == 0. {
+                    continue;
+                }
                 let bg = rgba(output.get_pixel(x as u32, y as u32).0).to_linear();
                 bytes(
-                    inc.blend_over::<true>(bg, mode, inc.a * opacity)
+                    inc.blend_over::<true>(bg, mode, alpha)
                         .linear_to_srgb::<true>(),
                 )
             };

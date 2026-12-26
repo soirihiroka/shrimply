@@ -606,10 +606,7 @@ float layer_opacity(float alpha, float opacity, LayerBlendMode mode, uint seed, 
   if (mode == LayerBlendMode::Dissolve) {
     if (alpha <= 0.0f) return 0.0f;
     uint noise = seed ^ index * 0x9e3779b9u;
-    noise ^= noise >> 16; noise *= 0x7feb352du;
-    noise ^= noise >> 15; noise *= 0x846ca68bu;
-    noise ^= noise >> 16;
-    return float(noise) <= alpha * 4294967295.0f ? 1.0f : 0.0f;
+    return float(mix_bits(noise)) <= alpha * 4294967295.0f ? 1.0f : 0.0f;
   }
   return alpha;
 }

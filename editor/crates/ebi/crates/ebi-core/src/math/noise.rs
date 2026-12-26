@@ -42,9 +42,7 @@ fn direction(x: u32, y: u32) -> Vec2 {
 
 fn hash(x: u32, y: u32) -> u32 {
     let bits = x.wrapping_mul(0x9e3779b9) ^ y.wrapping_mul(0x85ebca6b);
-    let bits = (bits ^ (bits >> 16)).wrapping_mul(0x7feb352d);
-    let bits = (bits ^ (bits >> 15)).wrapping_mul(0x846ca68b);
-    bits ^ (bits >> 16)
+    panko::math::noise::mix_bits(bits)
 }
 
 pub fn simplex(point: Vec2) -> [f32; 3] {

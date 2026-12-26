@@ -144,12 +144,7 @@ void emboss(StructuredBuffer<uint> input, uniform uint width,
 }
 
 float grain_hash(uint x) {
-  x ^= x >> 16;
-  x *= 0x7feb352du;
-  x ^= x >> 15;
-  x *= 0x846ca68bu;
-  x ^= x >> 16;
-  return float(x) / float(0xffffffffu);
+  return float(mix_bits(x)) / float(0xffffffffu);
 }
 
 Color film_grain_color(Color c, uint2 pixel, float amount, float size,

@@ -28,12 +28,7 @@ float smoothstep_exact(float edge0, float edge1, float value) {
 float hash_unit(int x, int y, uint seed) {
   uint hash =
       uint(x) * 0x8da6b343u + uint(y) * 0xd8163841u + seed * 0xcb1ab31fu;
-  hash ^= hash >> 16;
-  hash *= 0x7feb352du;
-  hash ^= hash >> 15;
-  hash *= 0x846ca68bu;
-  hash ^= hash >> 16;
-  return float(hash) / 4294967296.0f;
+  return float(mix_bits(hash)) / 4294967296.0f;
 }
 
 float streak_wipe_alpha(float2 point, float2 canvas_size, float visibility,
