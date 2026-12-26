@@ -11,6 +11,8 @@ Keep automated UI sessions off the user's desktop. Use a private display without
 
 Keep playback, seeking, and monitoring off physical speakers. Route QA to a private muted virtual output, verify the app's actual audio connections, and analyze exported audio offline. Also try a video-only timeline with no audio device. Keep other sessions and system audio settings unchanged.
 
+When QA uncovers a reproducible defect, trace and fix it, then repeat the failing check on a package built from the fix. Keep the workload, device and measurements comparable. Record before and after evidence, any remaining failures and the reason for any blocked fix. Verify the export backend in both logs and benchmark JSON against the actual graphics adapter separately from the video codec.
+
 ## Create and reopen a project
 
 1. Work in a fresh directory. Start with `shrimply cli search "create project"` and inspect matched commands with `--help` or `shrimply schema`. Preview edits with `--dry-run`. Use the binary editing API throughout.
