@@ -16,7 +16,7 @@ Before promoting to `main`, increase `workspace.package.version` in the root `Ca
 
 Use only the `## Release Notes` section for the PR description. Keep personal hardware, device names, network addresses, local paths, benchmark results and QA narratives out of public PRs, comments and releases. Report test results privately to the user. Mention platform or hardware support only when describing a product feature or requirement.
 
-Include only the subsections that apply:
+Use only the applicable subsections from this list. Group related command-line changes in a single **CLI** bullet under the relevant change type. Never create a separate CLI section.
 
 ```markdown
 ## Release Notes
