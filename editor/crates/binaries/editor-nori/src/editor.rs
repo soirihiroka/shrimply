@@ -436,14 +436,13 @@ impl Editor {
         bounds: &Layout,
         toasts: &mut nori_ui::ToastOverlay,
     ) -> (bool, Option<String>) {
-        let update = self.session.poll(true);
-        let mut redraw = update.title.is_some();
+        let update = self.session.poll();
+        let mut redraw = update.playback_changed || update.title.is_some();
         if let Some(title) = update.title {
             self.title = Rc::new(title);
         }
-        let state = player_state::snapshot(&self.session.player_state);
         let now = Instant::now();
-        let (platform_redraw, platform_error) = self.poll_platform(bounds, state, now);
+        let (platform_redraw, platform_error) = self.poll_platform(bounds, now);
         redraw |= platform_redraw;
         if bounds.scopes.is_some() && self.scope.is_console() {
             redraw |= self.console.refresh();
@@ -471,6 +470,7 @@ impl Editor {
         let (inspector_redraw, inspector_error) =
             self.inspection.as_mut().map_or((false, None), |i| {
                 i.poll(
+                    &self.session.player_state,
                     #[cfg(target_arch = "wasm32")]
                     &self.media,
                 )
@@ -519,12 +519,7 @@ impl Editor {
     }
 
     #[cfg(not(target_arch = "wasm32"))]
-    fn poll_platform(
-        &mut self,
-        bounds: &Layout,
-        state: player_state::Snapshot,
-        now: Instant,
-    ) -> (bool, Vec<String>) {
+    fn poll_platform(&mut self, bounds: &Layout, now: Instant) -> (bool, Vec<String>) {
         self.retiring.retain(|worker| !worker.poll_stopped());
         let (mut redraw, mut errors) = self.poll_preview();
         if self
@@ -541,19 +536,15 @@ impl Editor {
             .is_some_and(|video| video.poll());
         redraw |= self.scopes_visible && self.scope.pending();
         let imported = self.inspector.poll_bin_import();
-        redraw |= imported.is_some() || state.playing || self.surface.frame_pending();
+        redraw |= imported.is_some() || self.surface.frame_pending();
         redraw |= self.timeline.poll_external_content();
         errors.extend(imported.and_then(Result::err));
         (redraw, errors)
     }
 
     #[cfg(target_arch = "wasm32")]
-    fn poll_platform(
-        &mut self,
-        bounds: &Layout,
-        state: player_state::Snapshot,
-        now: Instant,
-    ) -> (bool, Option<String>) {
+    fn poll_platform(&mut self, bounds: &Layout, now: Instant) -> (bool, Option<String>) {
+        let state = player_state::snapshot(&self.session.player_state);
         let mut redraw = false;
         if bounds.meter.is_some()
             && (!state.playing || self.media.video.needs_frame(state))

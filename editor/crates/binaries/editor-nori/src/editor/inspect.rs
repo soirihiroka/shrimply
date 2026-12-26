@@ -166,15 +166,13 @@ impl Inspection {
 
     pub fn poll(
         &mut self,
+        timeline: &player_state::SharedPlayerState,
         #[cfg(target_arch = "wasm32")] main: &browser::Media,
     ) -> (bool, Option<String>) {
         if matches!(self.target, InspectorTarget::Track(_)) || self.range.is_none() {
             return (false, None);
         }
-        let mut redraw = player_state::snapshot(&self.state).playing;
-        if redraw {
-            player_state::tick(&self.state);
-        }
+        let mut redraw = !Rc::ptr_eq(timeline, &self.state) && player_state::tick(&self.state);
         #[cfg(not(target_arch = "wasm32"))]
         let error = {
             if let Some(result) = self.pending.as_ref().and_then(|p| p.get()) {
@@ -614,13 +612,13 @@ mod revision {
             let Some(playback) = self.playback.as_mut() else {
                 return false;
             };
-            player_state::tick(&playback.state);
+            let changed = player_state::tick(&playback.state);
             if let Some(error) = playback.audio.take_failure() {
                 player_state::set_playing(&playback.state, false);
                 self.error = Some(error);
                 return true;
             }
-            playback.video.poll() || player_state::snapshot(&playback.state).playing
+            playback.video.poll() || changed || player_state::snapshot(&playback.state).playing
         }
     }
 

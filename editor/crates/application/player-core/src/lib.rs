@@ -288,7 +288,8 @@ pub fn step_playback_speed_reverse(state: &SharedPlayerState) {
     set_transport(state, true, Some(speed));
 }
 
-pub fn tick(state: &SharedPlayerState) {
+/// Advance from the playback clock and report whether the player moved or stopped.
+pub fn tick(state: &SharedPlayerState) -> bool {
     update(state, |s| {
         let previous = s.state.position;
         let stopped = advance_to(s, Instant::now(), false);
@@ -305,7 +306,7 @@ pub fn tick(state: &SharedPlayerState) {
             playback_speed: speed_changed,
             ..Default::default()
         }))
-    });
+    })
 }
 
 /// Wake at the next nearest-frame boundary of the anchored playback clock.
@@ -482,10 +483,15 @@ fn assert_positive(rate: Fraction, label: &str) {
     );
 }
 
-fn update(state: &SharedPlayerState, change: impl FnOnce(&mut PlayerState) -> Option<PlayerEvent>) {
+fn update(
+    state: &SharedPlayerState,
+    change: impl FnOnce(&mut PlayerState) -> Option<PlayerEvent>,
+) -> bool {
     let (event, listeners) = {
         let mut s = state.borrow_mut();
-        let Some(event) = change(&mut s) else { return };
+        let Some(event) = change(&mut s) else {
+            return false;
+        };
         s.listeners
             .retain(|(_, _, alive)| alive.as_ref().is_none_or(|a| a()));
         (event, s.listeners.clone())
@@ -506,4 +512,5 @@ fn update(state: &SharedPlayerState, change: impl FnOnce(&mut PlayerState) -> Op
             "player listener end {label} event={event:?}"
         ));
     }
+    true
 }

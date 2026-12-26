@@ -1127,7 +1127,9 @@ mod native {
             let samples_ready =
                 self.media
                     .request(requests, time, accuracy.continuous_playback(), upcoming)?;
-            if !samples_ready && (self.strict_sources || self.media.awaiting_sample()) {
+            if !samples_ready
+                && (self.strict_sources || self.media.awaiting_sample(accuracy.realtime_playback()))
+            {
                 self.sync_clip_cache_states(project.canvas_size);
                 return Ok(None);
             }

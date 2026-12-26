@@ -1281,16 +1281,25 @@ impl Media {
         })
     }
 
-    /// Keep the last composite until the worker has polled each source. A new
-    /// clip address or a local decode in progress doesn't imply a network wait.
-    pub fn awaiting_sample(&self) -> bool {
-        self.requested
-            .iter()
-            .any(|req| match self.frames.get(&req.id) {
-                None => true,
-                Some((_, Frame::Loading(input))) => !req.source.file.remote() || input.ready(),
-                _ => false,
-            })
+    /// Called only when the requested samples aren't ready. A remote loading
+    /// or offline screen can still be drawn. Otherwise skip layer preparation
+    /// for a repeated stale playback batch and keep the previous picture.
+    pub(super) fn awaiting_sample(&self, realtime: bool) -> bool {
+        let mut screen = false;
+        for req in &self.requested {
+            match self.frames.get(&req.id) {
+                None => return true,
+                Some((_, Frame::Loading(input))) => {
+                    if !req.source.file.remote() || input.ready() {
+                        return true;
+                    }
+                    screen = true;
+                }
+                Some((_, Frame::Offline(_))) => screen = true,
+                _ => {}
+            }
+        }
+        realtime && !screen
     }
 
     pub fn screen(

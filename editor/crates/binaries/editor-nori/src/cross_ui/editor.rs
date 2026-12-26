@@ -38,6 +38,7 @@ pub struct PreparedSaveAs {
 
 #[derive(Default)]
 pub struct SessionUpdate {
+    pub playback_changed: bool,
     pub audio_playback_stopped: Option<String>,
     pub recording_error: Option<String>,
     pub version_notice: Option<String>,
@@ -232,7 +233,7 @@ impl EditorSession {
         })
     }
 
-    pub fn poll(&self, advance_playback: bool) -> SessionUpdate {
+    pub fn poll(&self) -> SessionUpdate {
         #[cfg(not(target_arch = "wasm32"))]
         let version_notice = {
             let editing = self.editing.borrow();
@@ -256,9 +257,7 @@ impl EditorSession {
         #[cfg(target_arch = "wasm32")]
         project::poll_autosave();
         project::poll_commit_status();
-        if advance_playback {
-            player_state::tick(&self.player_state);
-        }
+        let playback_changed = player_state::tick(&self.player_state);
 
         #[cfg(not(target_arch = "wasm32"))]
         let audio_playback_stopped = {
@@ -300,6 +299,7 @@ impl EditorSession {
             }
         }
         SessionUpdate {
+            playback_changed,
             #[cfg(not(target_arch = "wasm32"))]
             audio_playback_stopped,
             #[cfg(target_arch = "wasm32")]

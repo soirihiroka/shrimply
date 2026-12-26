@@ -417,6 +417,24 @@ struct PendingSubmission<P> {
     submitted: Instant,
 }
 
+// When playback is late, let new ticks replace the waiting request instead
+// of queuing another frame or background work behind an overdue submission.
+// Always allow the last request through once the GPU drains.
+fn has_capacity<P>(
+    pending: &VecDeque<PendingSubmission<P>>,
+    request: Option<GpuRequest>,
+    frame_budget: Duration,
+) -> bool {
+    pending.len() < PREVIEW_DISPLAY_SURFACES
+        && !pending.iter().any(|submission| {
+            let active = submission.request;
+            request.is_some_and(|next| next.id == active.id)
+                || (active.accuracy.realtime_playback()
+                    && request.is_none_or(|next| next.accuracy.realtime_playback())
+                    && active.started.elapsed() >= frame_budget)
+        })
+}
+
 pub fn run_gpu_worker<C, F>(
     mut compositor: C,
     project: Project,
@@ -440,6 +458,12 @@ pub fn run_gpu_worker<C, F>(
         .set_source_waker(Some(channels.source_waker.clone()));
     apply_gpu_memory_budget(config.gpu_host_memory_gib);
     compositor.set_decoder_limit(config.maximum_temporal_decoders);
+    let frame_interval = |fps| {
+        panko_core::time_from_frame(1, fps)
+            .expect("validated project frame rate")
+            .as_nonnegative_duration_ceil()
+    };
+    let mut frame_budget = frame_interval(project.fps);
     let mut project = Arc::new(project);
     let (mut revision, mut exclusion) = (0u64, None);
     let mut rgb_scope = false;
@@ -451,11 +475,8 @@ pub fn run_gpu_worker<C, F>(
     let mut retry_wait = false;
     let mut continue_warming = false;
     'worker: loop {
-        let can_submit = !retry_wait
-            && request.is_some_and(|current| {
-                pending.len() < PREVIEW_DISPLAY_SURFACES
-                    && !pending.iter().any(|p| p.request.id == current.id)
-            });
+        let can_submit =
+            !retry_wait && request.is_some() && has_capacity(&pending, request, frame_budget);
         let next = if pending
             .front()
             .is_some_and(|s| matches!(s.output, PreviewSubmission::Clear(_)))
@@ -506,6 +527,7 @@ pub fn run_gpu_worker<C, F>(
                 WorkerCommand::SetProject => {
                     if let Some(update) = channels.pending_project.take() {
                         project = update.project;
+                        frame_budget = frame_interval(project.fps);
                         revision = update.revision;
                         if update.invalidation.invalidates_assets() {
                             compositor.invalidate();
@@ -651,29 +673,27 @@ pub fn run_gpu_worker<C, F>(
             }
         }
         continue_warming = false;
+        if !has_capacity(&pending, request, frame_budget) {
+            continue;
+        }
         let Some(current) = request else {
-            if pending.len() < PREVIEW_DISPLAY_SURFACES {
-                match compositor.warm_next(&project) {
-                    Ok(WarmProgress::Prepared(item_id)) => {
-                        continue_warming = true;
-                        if let Some(observer) = &channels.playback_observer {
-                            observer(PlaybackRenderEvent::MediaPrepared { item_id });
-                        }
+            match compositor.warm_next(&project) {
+                Ok(WarmProgress::Prepared(item_id)) => {
+                    continue_warming = true;
+                    if let Some(observer) = &channels.playback_observer {
+                        observer(PlaybackRenderEvent::MediaPrepared { item_id });
                     }
-                    Ok(WarmProgress::Stepped) => {
-                        continue_warming = true;
-                    }
-                    Ok(WarmProgress::Idle) => {}
-                    Err(error) => tracing::debug!(%error, "Could not pre-upload preview image"),
                 }
+                Ok(WarmProgress::Stepped) => {
+                    continue_warming = true;
+                }
+                Ok(WarmProgress::Idle) => {}
+                Err(error) => tracing::debug!(%error, "Could not pre-upload preview image"),
             }
             continue;
         };
 
-        if retry_wait
-            || pending.len() >= PREVIEW_DISPLAY_SURFACES
-            || pending.iter().any(|p| p.request.id == current.id)
-        {
+        if retry_wait {
             continue;
         }
         if channels.cancel_generation.load(Ordering::Acquire) != current.generation {
