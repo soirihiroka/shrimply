@@ -373,7 +373,8 @@ mod native {
         // An export can revisit an idle producer after its GPU resources were evicted.
         ebi_pins: HashMap<uuid::Uuid, Arc<shrimply_visual_core::ebi::Prepared>>,
         ebi_use_seq: u64,
-        ebi_upcoming: HashSet<uuid::Uuid>,
+        // Track and item offsets from the playback look-ahead scan, validated by ID on use.
+        ebi_upcoming: HashMap<uuid::Uuid, (usize, usize)>,
         pub(crate) ebi_video_backend: Option<shrimply_visual_core::ebi::VideoBackend>,
         pub(crate) ebi_errors: Vec<String>,
         pub(crate) ebi_active: HashSet<uuid::Uuid>,
@@ -605,7 +606,7 @@ mod native {
 
         fn evict_idle_ebi(&mut self) {
             const MAX_WARM_EBI_SOURCES: usize = 16;
-            for &id in self.ebi_active.iter().chain(self.ebi_upcoming.iter()) {
+            for &id in self.ebi_active.iter().chain(self.ebi_upcoming.keys()) {
                 if let Some(clip) = self.ebi.get_mut(&id) {
                     self.ebi_use_seq = self.ebi_use_seq.wrapping_add(1);
                     clip.last_used = self.ebi_use_seq;
@@ -621,7 +622,7 @@ mod native {
                 .iter()
                 .filter(|&(id, _)| {
                     !self.ebi_active.contains(id)
-                        && !self.ebi_upcoming.contains(id)
+                        && !self.ebi_upcoming.contains_key(id)
                         && !self.expressions.frame_scenes.contains_key(id)
                 })
                 .map(|(&id, clip)| {
@@ -677,7 +678,7 @@ mod native {
                 self.cache_states_scratch
                     .push((id.as_u128(), ClipCacheState::Active));
             }
-            for &id in &self.ebi_upcoming {
+            for &id in self.ebi_upcoming.keys() {
                 if !self.ebi.contains_key(&id) {
                     self.cache_states_scratch
                         .push((id.as_u128(), ClipCacheState::Warming));
@@ -707,7 +708,10 @@ mod native {
             let mut far_video: Option<(Time, uuid::Uuid, &shrimply_project_document::VideoItem)> =
                 None;
             let mut still_candidates = Vec::new();
-            for track in project.video_tracks.iter().filter(|track| track.enabled) {
+            for (track_index, track) in project.video_tracks.iter().enumerate() {
+                if !track.enabled {
+                    continue;
+                }
                 let first = track.items.partition_point(|item| item.start <= time);
                 for (index, item) in track.items.iter().enumerate().skip(first) {
                     if item.start > far_horizon {
@@ -718,10 +722,8 @@ mod native {
                     }
                     let within_horizon = item.start <= horizon;
                     if within_horizon && matches!(item.content, VideoItemContent::Ebi(_)) {
-                        ebi_candidates.push(item);
-                    } else if self.requested_accuracy.continuous_playback()
-                        && !item.file.as_os_str().is_empty()
-                    {
+                        ebi_candidates.push((item, (track_index, index)));
+                    } else if !item.file.as_os_str().is_empty() {
                         let start = crate::math::clip_entry(&track.items, index);
                         if start <= time {
                             continue;
@@ -743,27 +745,24 @@ mod native {
             {
                 video_candidates.push(next);
             }
-            ebi_candidates.sort_by_key(|item| item.start);
+            ebi_candidates.sort_by_key(|(item, _)| item.start);
             self.ebi_upcoming.clear();
-            let mut unready_ebi = Vec::new();
-            for item in ebi_candidates {
-                if self
+            let files = std::cell::LazyCell::new(|| project.project_sources());
+            let mut pending = 0;
+            for (item, location) in ebi_candidates {
+                let ready = self
                     .ebi
                     .get(&item.id)
-                    .is_some_and(|clip| clip.source.prewarm_state(project.canvas_size).finished())
-                {
-                    self.ebi_upcoming.insert(item.id);
-                } else if unready_ebi.len() < UPCOMING_EBI_MAX {
-                    self.ebi_upcoming.insert(item.id);
-                    unready_ebi.push(item);
+                    .is_some_and(|clip| clip.source.prewarm_state(project.canvas_size).finished());
+                if !ready && pending == UPCOMING_EBI_MAX {
+                    continue;
                 }
-            }
-            let files = unready_ebi
-                .iter()
-                .any(|item| item.project_text_path().is_some())
-                .then(|| project.project_sources());
-            for item in unready_ebi {
-                let item_files = item.project_text_path().and(files.as_ref());
+                self.ebi_upcoming.insert(item.id, location);
+                if ready {
+                    continue;
+                }
+                pending += 1;
+                let item_files = item.project_text_path().map(|_| &*files);
                 if let Ok(source) =
                     self.ebi_source_mut(project, item, (item.start, item.end), item_files)
                 {
@@ -831,29 +830,24 @@ mod native {
         /// during idle gaps between playback frames so `prepare()` stays non-blocking.
         pub fn prewarm_next_ebi(&mut self, project: &Project) -> bool {
             let canvas = project.canvas_size;
-            let mut candidates: Vec<_> = project
-                .video_tracks
+            let mut candidates: Vec<_> = self
+                .ebi_upcoming
                 .iter()
-                .filter(|track| track.enabled)
-                .flat_map(|track| &track.items)
-                .filter(|item| {
-                    self.ebi_upcoming.contains(&item.id)
-                        && self.ebi.get(&item.id).is_some_and(|clip| {
-                            clip.source.prewarm_state(canvas) == PrewarmState::Recordable
-                        })
+                .filter_map(|(id, &(track, index))| {
+                    let lane = project.video_tracks.get(track)?;
+                    let item = lane.items.get(index)?;
+                    (lane.enabled
+                        && item.id == *id
+                        && self.ebi.get(id)?.source.prewarm_state(canvas)
+                            == PrewarmState::Recordable)
+                        .then_some((item, track, index))
                 })
                 .collect();
-            candidates.sort_by_key(|item| item.start);
-            if candidates.is_empty() {
-                return false;
-            }
-            let files = candidates
-                .iter()
-                .any(|item| item.project_text_path().is_some())
-                .then(|| project.project_sources());
+            candidates.sort_unstable_by_key(|(item, track, index)| (item.start, *track, *index));
+            let files = std::cell::LazyCell::new(|| project.project_sources());
             let mut state_changed = false;
-            for item in candidates {
-                let item_files = item.project_text_path().and(files.as_ref());
+            for (item, _, _) in candidates {
+                let item_files = item.project_text_path().map(|_| &*files);
                 let Some(EbiClip { source, .. }) = self.ebi.get_mut(&item.id) else {
                     continue;
                 };
@@ -887,14 +881,16 @@ mod native {
             false
         }
 
-        pub fn ready_ebi_animations(&self) -> Vec<(&str, &shrimply_visual_core::ebi::Animation)> {
+        pub fn ready_ebi_animations(
+            &self,
+        ) -> impl Iterator<Item = (&str, &shrimply_visual_core::ebi::Animation)> {
             let mut ready: Vec<_> = self
                 .ebi
                 .values()
                 .filter_map(|clip| Some((clip.span.0, clip.source.prepared_animation()?)))
                 .collect();
             ready.sort_by_key(|(start, _)| *start);
-            ready.into_iter().map(|(_, animation)| animation).collect()
+            ready.into_iter().map(|(_, animation)| animation)
         }
 
         pub fn still_upcoming(&self, id: u128) -> bool {
