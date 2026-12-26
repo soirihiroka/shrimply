@@ -116,17 +116,6 @@ impl Compositor {
         })
     }
 
-    #[cfg(not(target_os = "android"))]
-    fn manim_frame(
-        &mut self,
-        frame: &shrimply_preview_render_core::ManimFrame,
-    ) -> Result<Buffer, String> {
-        let result = self.manim.render(&mut self.renderer, frame);
-        self.manim_updates
-            .push(frame.source.error(result.as_ref().err().cloned()));
-        result
-    }
-
     pub fn set_decoder_limit(&mut self, maximum: usize) {
         self.scene.set_decoder_limit(maximum);
         self.renderer.set_video_context_limit(

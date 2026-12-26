@@ -292,7 +292,7 @@ impl Inspection {
                 stream: None,
             }
         };
-        source.view(gpu, size, size, scale, prefs)
+        source.view(gpu, size, size, Vec2::ZERO, scale, prefs)
     }
 }
 
@@ -655,7 +655,7 @@ mod revision {
                 video,
                 surface,
                 preview_text: None,
-                minimum_extent: Vec2::ZERO,
+                shared_extent: Vec2::ZERO,
                 fullscreen: false,
             }
         }

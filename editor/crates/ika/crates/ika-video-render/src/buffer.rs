@@ -1,6 +1,6 @@
-use crate::device::{Device, PooledBuffer, write_buffer_padded};
+use crate::device::{Device, PooledBuffer, checked_rgba_bytes, write_buffer_padded};
 use ika_compositing::wgpu_util;
-use std::sync::Arc;
+use std::{ops::Range, sync::Arc};
 
 #[derive(Clone)]
 pub struct Buffer(Arc<Storage>);
@@ -74,10 +74,40 @@ impl Buffer {
     }
 
     pub fn readback(&self) -> Result<Vec<u8>, String> {
-        if self.0.len == 0 {
+        self.readback_rows(std::iter::once(0), self.len())
+    }
+
+    /// Read a tightly packed rectangle of RGBA8 pixels with one GPU submission.
+    pub fn readback_rgba_region(
+        &self,
+        [width, height]: [u32; 2],
+        x: Range<u32>,
+        y: Range<u32>,
+    ) -> Result<Vec<u8>, String> {
+        if x.is_empty()
+            || y.is_empty()
+            || x.end > width
+            || y.end > height
+            || checked_rgba_bytes(width, height, "RGBA readback")? > self.len()
+        {
+            return Err("RGBA readback region exceeds the frame".into());
+        }
+        let offsets = y.map(|row| (u64::from(row) * u64::from(width) + u64::from(x.start)) * 4);
+        self.readback_rows(offsets, x.len() * 4)
+    }
+
+    fn readback_rows(
+        &self,
+        offsets: impl ExactSizeIterator<Item = u64>,
+        row_bytes: usize,
+    ) -> Result<Vec<u8>, String> {
+        let len = offsets.len() * row_bytes;
+        if len == 0 {
             return Ok(Vec::new());
         }
-        let size = (self.0.len as u64).next_multiple_of(4);
+        // Only a whole-buffer read can have an unaligned final byte.
+        let row_size = (row_bytes as u64).next_multiple_of(wgpu::COPY_BUFFER_ALIGNMENT);
+        let size = row_size * offsets.len() as u64;
         let mut staging_guard = self
             .0
             .device
@@ -107,7 +137,15 @@ impl Buffer {
                 .create_command_encoder(&wgpu::CommandEncoderDescriptor {
                     label: Some("Ika GPU readback"),
                 });
-        encoder.copy_buffer_to_buffer(self.raw(), 0, staging, 0, size);
+        for (row, offset) in offsets.enumerate() {
+            encoder.copy_buffer_to_buffer(
+                self.raw(),
+                offset,
+                staging,
+                row as u64 * row_size,
+                row_size,
+            );
+        }
         let submission = self.0.device.queue.submit(Some(encoder.finish()));
         if let Err(error) = ika::gpu::map_buffer_sync(&self.0.device.device, staging, submission) {
             *staging_guard = None;
@@ -116,7 +154,7 @@ impl Buffer {
         let result = staging
             .slice(..size)
             .get_mapped_range()
-            .map(|mapped| mapped[..self.0.len].to_vec())
+            .map(|mapped| mapped[..len].to_vec())
             .map_err(|error| format!("GPU readback range failed: {error}"));
         staging.unmap();
         result

@@ -81,7 +81,7 @@ impl Editor {
             }
             let options = waveform::Options {
                 mode,
-                premultiplied: false,
+                premultiplied: cfg!(not(target_arch = "wasm32")),
                 size: plot_size,
                 scale,
             };
@@ -101,7 +101,7 @@ impl Editor {
                 let needs_update = self.waveform.is_none() || self.rgb_plot != Some(rgb_key);
                 let view = if needs_update {
                     source
-                        .map(|(buffer, size)| gpu.buffer_view(buffer, size, false))
+                        .map(|(buffer, size)| gpu.buffer_view(buffer, size))
                         .transpose()?
                 } else {
                     None

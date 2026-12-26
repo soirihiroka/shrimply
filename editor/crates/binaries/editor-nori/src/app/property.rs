@@ -1301,52 +1301,54 @@ impl App {
             {
                 return true;
             }
-            let Ok(rgba) = frame.capture_rgba() else {
-                self.ui.toasts.push("Failed to read preview frame");
-                return true;
-            };
-            let w = rgba.width;
-            let h = rgba.height;
-            if w <= 0 || h <= 0 {
+            let size = [frame.width, frame.height];
+            if size.contains(&0) {
                 return true;
             }
             let canvas_pt = surface_layout.viewport.screen_point_to_canvas(local);
             let canvas_size = surface_layout.viewport.canvas_size;
-            let u = (canvas_pt.x / canvas_size.x.max(1.0)).clamp(0.0, 1.0);
-            let v = (canvas_pt.y / canvas_size.y.max(1.0)).clamp(0.0, 1.0);
-            let cx = ((u * (w - 1) as f32).round() as i32).clamp(0, w - 1);
-            let cy = ((v * (h - 1) as f32).round() as i32).clamp(0, h - 1);
+            // Copy each pixel once, then repeat edge samples in the 3×3 average.
+            let axis = |position: f32, extent: f32, pixels: u32| {
+                let last = pixels - 1;
+                let u = (position / extent.max(1.0)).clamp(0.0, 1.0);
+                let center = ((u * last as f32).round() as u32).min(last);
+                let first = center.saturating_sub(1);
+                let end = (center + 1).min(last);
+                (
+                    first..end + 1,
+                    [0, (center - first) as usize, (end - first) as usize],
+                )
+            };
+            let (columns, xs) = axis(canvas_pt.x, canvas_size.x, frame.width);
+            let (rows, ys) = axis(canvas_pt.y, canvas_size.y, frame.height);
+            let width = columns.len();
+            let Ok(rgba) = frame.rendered.readback_rgba_region(size, columns, rows) else {
+                self.ui.toasts.push("Failed to read preview frame");
+                return true;
+            };
             let mut sum = [0.0_f32; 3];
-            let mut count = 0.0_f32;
-            for dy in -1..=1 {
-                for dx in -1..=1 {
-                    let px = (cx + dx).clamp(0, w - 1) as usize;
-                    let py = (cy + dy).clamp(0, h - 1) as usize;
-                    let off = (py * rgba.width as usize + px) * 4;
-                    if off + 2 < rgba.pixels.len() {
-                        sum[0] += rgba.pixels[off] as f32 / 255.0;
-                        sum[1] += rgba.pixels[off + 1] as f32 / 255.0;
-                        sum[2] += rgba.pixels[off + 2] as f32 / 255.0;
-                        count += 1.0;
+            for y in ys {
+                for x in xs {
+                    let offset = (y * width + x) * 4;
+                    for (total, &channel) in sum.iter_mut().zip(&rgba[offset..]) {
+                        *total += f32::from(channel) / 255.0;
                     }
                 }
             }
-            if count > 0.0 {
-                let rgb = [sum[0] / count, sum[1] / count, sum[2] / count];
-                let mut values = grading_values_from_control(control);
-                values.apply_white_balance_sample(rgb);
-                let target = editor.document.target.clone();
-                let arr = values.to_array();
-                if let Err(error) = editor.inspector.set_color_grading(
-                    &target,
-                    modifier_id,
-                    &arr,
-                    shrimply_inspector_core::InspectorCommit::Immediate("White balance"),
-                ) {
-                    self.report(error);
-                } else {
-                    editor.reload_document();
-                }
+            let rgb = sum.map(|value| value / (xs.len() * ys.len()) as f32);
+            let mut values = grading_values_from_control(control);
+            values.apply_white_balance_sample(rgb);
+            let target = editor.document.target.clone();
+            let arr = values.to_array();
+            if let Err(error) = editor.inspector.set_color_grading(
+                &target,
+                modifier_id,
+                &arr,
+                shrimply_inspector_core::InspectorCommit::Immediate("White balance"),
+            ) {
+                self.report(error);
+            } else {
+                editor.reload_document();
             }
             true
         }

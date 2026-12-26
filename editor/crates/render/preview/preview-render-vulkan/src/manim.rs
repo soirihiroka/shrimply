@@ -1,5 +1,5 @@
 use crate::sources::FrameCache;
-use ika_video_render::{Buffer, Renderer};
+use ika_video_render::{Buffer, Renderer, Submission};
 use shrimply_preview_render_core::ManimFrame;
 use std::sync::Arc;
 
@@ -7,7 +7,7 @@ struct Slot {
     id: usize,
     prepared: Arc<shrimply_manim_wgpu::PreparedAnimation>,
     frame: usize,
-    buffer: Buffer,
+    output: (Buffer, Submission),
 }
 
 #[derive(Default)]
@@ -42,15 +42,15 @@ impl Cache {
 
     pub(super) fn render(
         &mut self,
-        gpu: &mut Renderer,
+        gpu: &Renderer,
         frame: &ManimFrame,
-    ) -> Result<Buffer, String> {
+    ) -> Result<(Buffer, Submission), String> {
         self.slots.mark(frame.item_id);
         if let Some(slot) = self.slots.map.get(&frame.item_id)
             && Arc::ptr_eq(&slot.prepared, &frame.prepared)
             && slot.frame == frame.frame_index
         {
-            return Ok(slot.buffer.clone());
+            return Ok(slot.output.clone());
         }
         let manim = self.renderer.get_or_insert_with(|| {
             shrimply_manim_wgpu::Renderer::from_device(gpu.device().clone(), gpu.queue().clone())
@@ -68,18 +68,19 @@ impl Cache {
             }
         };
         let view = manim.render_texture_view(slot_id, &frame.prepared, frame.frame_index)?;
-        let (buffer, submission) = gpu.pack_texture_view(&view)?;
+        let output = gpu.pack_texture_view(&view)?;
+        // Submit the pack before Manim can overwrite this target on the same queue.
+        // Cached frames share the producer submission even while it is in flight.
         let _ = gpu.flush_frame_encoder();
-        submission.wait()?;
         self.slots.map.insert(
             frame.item_id,
             Slot {
                 id: slot_id,
                 prepared: frame.prepared.clone(),
                 frame: frame.frame_index,
-                buffer: buffer.clone(),
+                output: output.clone(),
             },
         );
-        Ok(buffer)
+        Ok(output)
     }
 }

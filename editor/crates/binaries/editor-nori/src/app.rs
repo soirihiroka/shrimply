@@ -2437,17 +2437,6 @@ impl App {
             self.ui.refresh_interval
         };
         let frame_due = self.ui.last_frame.map_or(now, |last| last + frame_interval);
-        // Coalesce playhead and meter updates between refreshes. A new
-        // picture already paced by the transport should go straight through.
-        #[cfg(target_os = "linux")]
-        if redraw
-            && let Screen::Editor(editor) = &self.screen
-            && player_state::snapshot(&editor.session.player_state).playing
-            && !(editor.layers.preview_drawn && editor.media.presentation_pending())
-        {
-            paced = true;
-            redraw = false;
-        }
         #[cfg(target_os = "android")]
         if redraw || paced {
             self.request_android_frame();
@@ -3069,6 +3058,21 @@ impl App {
                 self.activate(Action::Window(window::Command::Close), event_loop)
             }
             WindowEvent::RedrawRequested => {
+                // Both signal invalidations and transport ticks request redraws.
+                // Pace them together, but never delay a completed picture.
+                #[cfg(target_os = "linux")]
+                if self.ui.presenter.is_none()
+                    && self
+                        .ui
+                        .last_frame
+                        .is_some_and(|last| last.elapsed() < self.ui.refresh_interval)
+                    && let Screen::Editor(editor) = &self.screen
+                    && player_state::snapshot(&editor.session.player_state).playing
+                    && !(editor.layers.preview_drawn && editor.media.presentation_pending())
+                {
+                    self.ui.deferred_redraw = true;
+                    return;
+                }
                 self.redraw(event_loop);
                 return;
             }

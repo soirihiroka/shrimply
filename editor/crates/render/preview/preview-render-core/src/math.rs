@@ -83,6 +83,13 @@ pub fn playback_extent(plan: &crate::FramePlan, bounds: Option<[u32; 2]>) -> (u3
     }
 }
 
+/// Include both mip levels sampled by trilinear filtering at this scale.
+pub fn preview_mip_levels(source: [u32; 2], target: panko::Vec2) -> u32 {
+    let source = panko::Vec2::new(source[0] as f32, source[1] as f32);
+    let ratio = (source / target.max(panko::Vec2::ONE)).max_element();
+    1 + ratio.max(1.0).log2().ceil() as u32
+}
+
 /// Rasterize a native vector at preview resolution before computing its tight bounds.
 pub fn resize_playback_canvas(
     layer: &mut crate::Layer,

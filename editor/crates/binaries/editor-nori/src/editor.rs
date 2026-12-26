@@ -232,33 +232,46 @@ impl VideoSource<'_> {
         gpu: &mut Gpu,
         extent: Vec2,
         content: Vec2,
+        shared: Vec2,
         scale: f32,
         prefs: &preferences::PreferencesSnapshot,
     ) -> Result<Option<(wgpu::TextureView, ImageSampling)>, String> {
         if let Some(media) = self.media {
             media.set_preview_extent(Some(
-                (extent * scale)
+                (extent.max(shared) * scale)
                     .round()
                     .max(Vec2::ONE)
                     .as_uvec2()
                     .to_array(),
             ));
         }
-        let sampling = self.frame.map_or(ImageSampling::Linear, |frame| {
-            surface::video_sampling(
+        let (sampling, levels) = self.frame.map_or((ImageSampling::Linear, 1), |frame| {
+            let size = [frame.width, frame.height];
+            let sampling = surface::video_sampling(
                 content,
                 scale,
-                [frame.width, frame.height],
+                size,
                 prefs.preview_upsample_method,
                 prefs.preview_downsample_method,
-            )
+            );
+            // The larger view sets the render resolution, the smaller one
+            // needs the deepest mip. Unpack their shared frame just once.
+            let levels = if prefs.preview_downsample_method
+                == preferences::PreviewDownsampleMethod::Trilinear
+            {
+                let smallest = if shared.min_element() > 0.0 {
+                    content.min(shared)
+                } else {
+                    content
+                };
+                shrimply_preview_render_core::math::preview_mip_levels(size, smallest * scale)
+            } else {
+                1
+            };
+            (sampling, levels)
         });
         Ok(gpu
-            .video_view(
-                self.frame,
-                sampling == ImageSampling::Trilinear,
-                self.stream,
-            )?
+            .video_view(self.frame, levels, self.stream)?
             .map(|image| (image, sampling)))
     }
 }
@@ -1023,7 +1036,7 @@ impl Editor {
                 stream: None,
             },
             #[cfg(not(target_arch = "wasm32"))]
-            minimum_extent: self
+            shared_extent: self
                 .inspection
                 .as_ref()
                 .filter(|i| i.shared)
@@ -1064,7 +1077,7 @@ pub struct ProjectPreview<'a> {
     #[cfg(not(target_arch = "wasm32"))]
     video: VideoSource<'a>,
     #[cfg(not(target_arch = "wasm32"))]
-    minimum_extent: Vec2,
+    shared_extent: Vec2,
     surface: &'a mut Surface,
     preview_text: Option<&'a mut PreviewTextEdit>,
     fullscreen: bool,
@@ -1101,10 +1114,9 @@ impl ProjectPreview<'_> {
         #[cfg(not(target_arch = "wasm32"))]
         let image = self.video.view(
             gpu,
-            content
-                .max(layout.fit.content_rect.size())
-                .max(self.minimum_extent),
+            content.max(layout.fit.content_rect.size()),
             content,
+            self.shared_extent,
             scale,
             prefs,
         )?;

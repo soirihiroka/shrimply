@@ -377,6 +377,19 @@ impl UnpackSlot {
     }
 }
 
+/// One retained preview stream. A pooled scratch view can be overwritten by
+/// another stream while this one is paused.
+pub struct PreviewTexture {
+    buffer_id: u64,
+    slot: UnpackSlot,
+}
+
+impl PreviewTexture {
+    pub fn view_for(&self, buffer: &Buffer) -> Option<wgpu::TextureView> {
+        (self.buffer_id == buffer.id()).then(|| self.slot.full_view.clone())
+    }
+}
+
 struct UnpackPoolEntry {
     slots: Vec<UnpackSlot>,
     next: usize,
@@ -944,23 +957,46 @@ impl Renderer {
         size: [u32; 2],
         mipmaps: bool,
     ) -> wgpu::TextureView {
-        let size = [size[0].max(1), size[1].max(1)];
-        let mip_level_count = if mipmaps {
-            size[0].max(size[1]).ilog2() + 1
-        } else {
-            1
-        };
+        let levels = if mipmaps { u32::MAX } else { 1 };
+        self.unpack_preview(&mut None, buffer, size, levels)
+    }
+
+    /// Reuse a stream's target in queue order. Non-mipped draws explicitly
+    /// sample level zero, so the inspector can share a larger mip chain.
+    pub fn unpack_preview(
+        &mut self,
+        stream: &mut Option<PreviewTexture>,
+        buffer: &Buffer,
+        size: [u32; 2],
+        levels: u32,
+    ) -> wgpu::TextureView {
+        let size = size.map(|axis| axis.max(1));
+        let levels = levels.clamp(1, size[0].max(size[1]).ilog2() + 1);
+        if let Some(target) = stream {
+            let texture = target.slot.full_view.texture();
+            if texture.mip_level_count() >= levels
+                && let Some(view) = target.view_for(buffer)
+            {
+                return view;
+            }
+            if [texture.width(), texture.height()] != size || texture.mip_level_count() != levels {
+                *stream = None;
+            }
+        }
         let unpack_bg = self.prepare_unpack_bg(buffer, size[0]);
-        let slot = UnpackSlot::new(
-            &self.device.device,
-            self.device.unpack_pipelines(),
-            &self.linear_sampler,
-            size,
-            mip_level_count,
-        );
-        let full_view = slot.full_view.clone();
-        self.submit_unpack_slot(buffer, &unpack_bg, &slot);
-        full_view
+        let target = stream.get_or_insert_with(|| PreviewTexture {
+            buffer_id: buffer.id(),
+            slot: UnpackSlot::new(
+                &self.device.device,
+                self.device.unpack_pipelines(),
+                &self.linear_sampler,
+                size,
+                levels,
+            ),
+        });
+        target.buffer_id = buffer.id();
+        self.submit_unpack_slot(buffer, &unpack_bg, &target.slot);
+        target.slot.full_view.clone()
     }
 
     pub(crate) fn upload_mipmapped_texture(

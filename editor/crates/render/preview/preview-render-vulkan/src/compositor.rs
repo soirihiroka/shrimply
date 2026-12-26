@@ -413,7 +413,13 @@ fn render_layer(
         Source::Manim(frame) => {
             #[cfg(not(target_os = "android"))]
             {
-                compositor.manim_frame(frame)?
+                let result = compositor.manim.render(&compositor.renderer, frame);
+                compositor
+                    .manim_updates
+                    .push(frame.source.error(result.as_ref().err().cloned()));
+                let (buffer, submission) = result?;
+                submissions.push(submission);
+                buffer
             }
             #[cfg(target_os = "android")]
             {
