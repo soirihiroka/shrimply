@@ -67,7 +67,7 @@ impl Tables {
                     self.padded.resize(width * height * TEXEL, 0);
                     &self.padded
                 };
-                write_image_pixels(queue, slot.as_ref().unwrap().texture(), size, data, format);
+                write_image_pixels(queue, slot.as_ref().unwrap().texture(), data);
             }
         }
         Ok(self
