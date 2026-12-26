@@ -1090,14 +1090,18 @@ impl App {
         path: &Path,
     ) {
         use shrimply_project_document::project::DATABASE_EXTENSION;
-        let extension = match action {
-            PathAction::SaveAs(ext) => ext,
-            _ => DATABASE_EXTENSION,
+        let (extension, mode) = match action {
+            PathAction::SaveAs(ext) => (ext, nori_sys::Selection::Save),
+            #[cfg(target_os = "android")]
+            PathAction::New(_) | PathAction::ImportProject(_) => {
+                (DATABASE_EXTENSION, nori_sys::Selection::LocalProject)
+            }
+            _ => (DATABASE_EXTENSION, nori_sys::Selection::Save),
         };
         let dialog = nori_sys::FileDialog::new()
             .set_title(title)
             .add_filter("Shrimply", &[extension]);
-        self.choose_file(action, dialog, nori_sys::Selection::Save, Some(path));
+        self.choose_file(action, dialog, mode, Some(path));
     }
 
     #[cfg(not(target_arch = "wasm32"))]

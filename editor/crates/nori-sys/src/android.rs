@@ -221,6 +221,7 @@ pub async fn choose_file(
         let action = match selection {
             Selection::Open => "open",
             Selection::Save => "save",
+            Selection::LocalProject => "localProject",
             Selection::Folder => "folder",
         };
         let options = serde_json::json!({

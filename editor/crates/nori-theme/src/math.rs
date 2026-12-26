@@ -148,6 +148,17 @@ pub(super) const FAST_EFFECTS: Timing = Timing {
         critical(phase)
     },
 };
+
+// SettingsLib SPA AnimatedNavGraphBuilder.slideOutEffect uses FastOutSlowIn.
+pub(super) const MATERIAL_PAGE: Timing = Timing {
+    duration: Duration::from_millis(300),
+    easing: |t| {
+        f64::from(panko_interpolation::cubic_bezier(
+            t as f32, 0.4, 0., 0.2, 1.,
+        ))
+    },
+};
+
 // AdwNavigationView uses a critically damped unit mass with stiffness
 // 1000. At 300 ms the remaining displacement is below 0.001.
 pub(super) const NAVIGATION: Timing = Timing {
@@ -844,7 +855,7 @@ impl MaterialNavigation {
         // SettingsLib's slideOut uses tween's FastOutSlowIn default. Content
         // enters after the outgoing fade, using LinearOutSlowIn for both tracks.
         const OUT: Duration = Duration::from_millis(75);
-        const IN: Duration = Duration::from_millis(300);
+        const IN: Duration = MATERIAL_PAGE.duration;
         if elapsed >= OUT + IN {
             return None;
         }
@@ -858,7 +869,7 @@ impl MaterialNavigation {
                 ..rest
             },
         ]);
-        let slide = cubic_bezier(elapsed.div_duration_f32(IN).min(1.), 0.4, 0., 0.2, 1.);
+        let slide = MATERIAL_PAGE.sample(0., 1., elapsed).0 as f32;
         let fade = cubic_bezier(elapsed.div_duration_f32(OUT).min(1.), 0.4, 0., 1., 1.);
         let enter = cubic_bezier(
             elapsed.saturating_sub(OUT).div_duration_f32(IN),

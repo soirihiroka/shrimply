@@ -199,6 +199,7 @@ open class NoriActivity : NativeActivity() {
     // Called from Rust. Picker requests wait on a worker, never the event or UI thread.
     fun nori(action: String, data: String): String? {
         when (action) {
+            "localProject" -> return localProject(checkedName(JSONObject(data).getString("name"))).path
             "dark" -> return resources.configuration.isNightModeActive.toString()
             "accent" -> return hexColor(android.R.color.system_accent1_500)
             "materialPalette" -> return materialPalette()
@@ -507,9 +508,17 @@ open class NoriActivity : NativeActivity() {
     private fun displayName(uri: Uri): String {
         val name = contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
             ?.use { if (it.moveToFirst()) it.getString(0) else null } ?: error("Missing file name")
+        return checkedName(name)
+    }
+
+    private fun checkedName(name: String): String {
         require(name.isNotBlank() && File(name).name == name && name != "." && name != "..")
         return name
     }
+
+    // Give each editable project its own directory for media, journals and locks.
+    private fun localProject(name: String) =
+        File(java.nio.file.Files.createTempDirectory(projects.toPath(), "local-").toFile(), name)
 
     private fun importDocument(uri: Uri): File {
         ProjectDocumentsProvider.sourceFile(this, uri)?.let { return it }
@@ -529,7 +538,7 @@ open class NoriActivity : NativeActivity() {
         // Keep the original binding and its unsynced edits intact.
         val independentCopy = database && File(projects, documentId(uri)).exists()
         val target = if (database && !independentCopy) saveDocument(uri, "shrimplydb", name)
-            else File(java.nio.file.Files.createTempDirectory(projects.toPath(), "import-").toFile(), name)
+            else localProject(name)
         try {
             requireNotNull(contentResolver.openInputStream(uri)).use { input ->
                 target.outputStream().use { output -> input.copyTo(output) }

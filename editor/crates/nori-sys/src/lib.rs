@@ -20,6 +20,8 @@ pub enum Selection {
     FileOrFolder,
     Folder,
     Save,
+    #[cfg(target_os = "android")]
+    LocalProject,
 }
 
 #[cfg(not(target_os = "android"))]
