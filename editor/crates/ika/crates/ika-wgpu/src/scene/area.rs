@@ -921,14 +921,19 @@ impl Tiling<'_> {
         // most once per column, so stable scatter preserves packed edge order.
         let mut start = 0;
         for (&end, &[min, max]) in scratch.row_counts.iter().zip(&scratch.row_columns) {
-            let row = &mut scratch.sorted[start..end as usize];
-            start = end as usize;
-            if min >= max {
+            let range = start..end as usize;
+            start = range.end;
+            let row = &scratch.sorted[range.clone()];
+            let output = &mut scratch.entries[range];
+            if row.is_empty() {
                 continue;
             }
             let columns = usize::from(max - min) + 1;
-            if row.len() <= columns {
-                row.sort_unstable();
+            if columns == 1 || row.len() <= columns {
+                output.copy_from_slice(row);
+                if columns > 1 {
+                    output.sort_unstable();
+                }
                 continue;
             }
             let bucket = |entry| usize::from(max) - entry_col(entry);
@@ -937,13 +942,11 @@ impl Tiling<'_> {
             for &entry in row.iter() {
                 scratch.offsets[bucket(entry)] += 1;
             }
-            let output = &mut scratch.entries[..row.len()];
             scatter(row, output, &mut scratch.offsets, bucket);
-            row.copy_from_slice(output);
         }
 
         let base_edge = edges_out.len();
-        let entries = scratch.sorted.as_slice();
+        let entries = scratch.entries.as_slice();
         let edges = scratch.edges.as_slice();
         let mut i = 0;
         while i < entries.len() {

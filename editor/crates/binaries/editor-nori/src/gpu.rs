@@ -242,7 +242,7 @@ impl Gpu {
         buffer: &ika_video_render::Buffer,
         size: [u32; 2],
     ) -> Result<wgpu::TextureView, String> {
-        if let Some(view) = self.video.as_ref().and_then(|v| v.view_for(buffer)) {
+        if let Some(view) = self.video.as_ref().and_then(|v| v.view_for(buffer, size)) {
             return Ok(view);
         }
         Ok(video_renderer(&mut self.video_renderer)?.unpack_to_texture(buffer, size, false))

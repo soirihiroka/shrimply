@@ -385,8 +385,10 @@ pub struct PreviewTexture {
 }
 
 impl PreviewTexture {
-    pub fn view_for(&self, buffer: &Buffer) -> Option<wgpu::TextureView> {
-        (self.buffer_id == buffer.id()).then(|| self.slot.full_view.clone())
+    pub fn view_for(&self, buffer: &Buffer, size: [u32; 2]) -> Option<wgpu::TextureView> {
+        let texture = self.slot.full_view.texture();
+        (self.buffer_id == buffer.id() && [texture.width(), texture.height()] == size)
+            .then(|| self.slot.full_view.clone())
     }
 }
 
@@ -975,7 +977,7 @@ impl Renderer {
         if let Some(target) = stream {
             let texture = target.slot.full_view.texture();
             if texture.mip_level_count() >= levels
-                && let Some(view) = target.view_for(buffer)
+                && let Some(view) = target.view_for(buffer, size)
             {
                 return view;
             }
