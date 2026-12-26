@@ -38,7 +38,8 @@ replaces all properties and modifiers on the target clip.
 
 **Animate an Inochi2D puppet from video**
 
-1. Start a compute server with face capture support. For a local development
+1. Start a compute server. Face capture uses PyTorch on the selected device
+   and prefers a CUDA GPU when available. For a local development
    server, run `make dev-compute-server`. The first setup downloads and verifies
    the weights. The server image includes them for offline use.
 2. In the desktop editor, select a video and add **Inochi2D** as its first

@@ -2,6 +2,7 @@
 
 from collections.abc import Callable
 from io import BytesIO
+from itertools import batched, groupby
 from threading import Lock
 from typing import Literal
 
@@ -15,9 +16,11 @@ from api.face.landmarker import Channels, reconstruct
 from api.media import load_image
 from api.protocol import ProtocolModel
 
+MAX_FRAMES = 16
+
 
 class Capture(ProtocolModel):
-    frames: list[bytes] = Field(min_length=1, max_length=16)
+    frames: list[bytes] = Field(min_length=1, max_length=MAX_FRAMES)
 
 
 class Result(ProtocolModel):
@@ -25,18 +28,26 @@ class Result(ProtocolModel):
     frames: list[Channels | None]
 
 
-# OpenCV networks share mutable input and output buffers.
+# Bound GPU memory to one batch across concurrent capture jobs.
 _inference = Lock()
 
 
 def run(capture: Capture, job: resource.ManagedJob, send: Callable[[Result], None]) -> None:
-    frames = []
-    for encoded in capture.frames:
-        job.check_cancelled()
-        image = np.asarray(load_image(BytesIO(encoded), max_pixels=2048**2))
-        with _inference:
+    def decoded():
+        for encoded in capture.frames:
             job.check_cancelled()
-            frames.append(reconstruct(image))
+            yield np.asarray(load_image(BytesIO(encoded), max_pixels=2048**2))
+
+    frames: list[Channels | None] = []
+    # Consecutive frames normally have the same dimensions. Keep mixed requests in order.
+    with _inference:
+        for (height, width, _), group in groupby(decoded(), key=lambda image: image.shape):
+            # Keep a full batch of editor proxies together and split larger inputs.
+            count = min(MAX_FRAMES, MAX_FRAMES * 768**2 // (height * width))
+            for images in batched(group, count, strict=False):
+                job.check_cancelled()
+                frames.extend(reconstruct(images))
+    job.check_cancelled()
     send(Result(frames=frames))
 
 

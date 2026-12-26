@@ -48,7 +48,7 @@ impl Capture {
             .signed_sub(self.item.start)
             .as_frame_ceil(self.project.fps);
         let cache = shrimply_path_core::project_cache_directory()
-            .join("face-478-v1")
+            .join("face-478-v2")
             .join(format!("{}-{}", self.video.cache_key(), self.item.track_id));
         std::fs::create_dir_all(&cache).map_err(|e| e.to_string())?;
         let poses = self
