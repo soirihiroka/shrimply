@@ -31,7 +31,9 @@ import java.util.concurrent.CompletableFuture
 
 // Each winit event loop owns one activity and one process.
 open class NoriActivity : NativeActivity() {
-    private val projects by lazy { File(filesDir, "projects").apply { mkdirs() } }
+    // Rust resolves /data/user/0 to /data/data before publishing a save.
+    // Both the project binding and export lookup must use the same paths.
+    private val projects by lazy { File(filesDir, "projects").apply { mkdirs() }.canonicalFile }
     private val outputs = java.util.concurrent.ConcurrentHashMap<File, Uri>()
     private val clipboard by lazy { requireNotNull(getSystemService(ClipboardManager::class.java)) }
     private var pending: CompletableFuture<String?>? = null
@@ -442,7 +444,7 @@ open class NoriActivity : NativeActivity() {
             File(projects, documentId(uri)).also {
                 check(it.mkdir()) { "A local copy already exists. Open it or choose another name." }
             }
-        } else java.nio.file.Files.createTempDirectory(cacheDir.toPath(), "export-").toFile()
+        } else java.nio.file.Files.createTempDirectory(cacheDir.toPath(), "export-").toFile().canonicalFile
         val file = File(directory, name)
         if (persistent) {
             requireNotNull(binding(file)).writeText(JSONObject().put("name", name).put("uri", uri).toString())
