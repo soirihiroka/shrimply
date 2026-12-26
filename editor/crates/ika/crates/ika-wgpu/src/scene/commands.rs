@@ -359,6 +359,16 @@ pub struct MeshTexture<'a, C = crate::canvas::Operation> {
     pub pixels: MeshPixels<'a, C>,
 }
 
+impl<'a, C> From<&'a crate::canvas::Bitmap> for MeshTexture<'a, C> {
+    fn from(bitmap: &'a crate::canvas::Bitmap) -> Self {
+        Self {
+            revision: bitmap.revision(),
+            size: bitmap.size(),
+            pixels: MeshPixels::Bitmap(bitmap),
+        }
+    }
+}
+
 pub enum MeshPixels<'a, C = crate::canvas::Operation> {
     Srgb8(&'a [u8]),
     Bitmap(&'a crate::canvas::Bitmap),

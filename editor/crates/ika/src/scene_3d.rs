@@ -71,6 +71,17 @@ impl<M> Scene<M> {
 
 #[cfg(feature = "scene")]
 impl<M> Mesh<M> {
+    /// Retain the validated geometry when adapting a material for a render pass.
+    pub fn map_material<N>(self, map: impl FnOnce(M) -> N) -> Mesh<N> {
+        Mesh {
+            vertices: self.vertices,
+            normals: self.normals,
+            indices: self.indices,
+            camera: self.camera,
+            material: map(self.material),
+        }
+    }
+
     pub fn draw<C>(
         &self,
         projection: Projection,

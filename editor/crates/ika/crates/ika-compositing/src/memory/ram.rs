@@ -1,5 +1,6 @@
 use super::{Caches, MIB, MemoryPressure};
 use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
+
 #[derive(serde::Serialize, Clone, Copy, Debug, PartialEq, Eq)]
 pub struct HostCacheBudget {
     pub still_cache_bytes: usize,
@@ -7,15 +8,17 @@ pub struct HostCacheBudget {
 }
 
 impl HostCacheBudget {
+    const MINIMUM: Self = Self {
+        still_cache_bytes: (128 * MIB) as usize,
+        layered_host_bytes: (128 * MIB) as usize,
+    };
+
     pub fn from_host_ram(total_ram_bytes: u64) -> Self {
         let cap = |bytes: u64, lo: u64, hi: u64| {
             usize::try_from(bytes.clamp(lo, hi)).unwrap_or(usize::MAX)
         };
         if cfg!(target_os = "android") {
-            return Self {
-                still_cache_bytes: cap(128 * MIB, 128 * MIB, 128 * MIB),
-                layered_host_bytes: cap(128 * MIB, 128 * MIB, 128 * MIB),
-            };
+            return Self::MINIMUM;
         }
         Self {
             still_cache_bytes: cap(total_ram_bytes / 12, 512 * MIB, 4 * 1024 * MIB),
@@ -112,22 +115,16 @@ pub fn current() -> HostCacheBudget {
         }
     }
     let base = HostCacheBudget::from_host_ram(bytes);
-    let min_still = (128 * MIB) as usize;
-    let min_layered = (128 * MIB) as usize;
     match pressure() {
         MemoryPressure::None => base,
         MemoryPressure::Moderate => HostCacheBudget {
             still_cache_bytes: (base.still_cache_bytes / 2)
-                .max(256 * 1024 * 1024)
+                .max((256 * MIB) as usize)
                 .min(base.still_cache_bytes),
             layered_host_bytes: (base.layered_host_bytes / 2)
-                .max(min_layered)
-                .min(base.layered_host_bytes),
+                .max(HostCacheBudget::MINIMUM.layered_host_bytes),
         },
-        MemoryPressure::Critical => HostCacheBudget {
-            still_cache_bytes: base.still_cache_bytes.min(min_still),
-            layered_host_bytes: base.layered_host_bytes.min(min_layered),
-        },
+        MemoryPressure::Critical => HostCacheBudget::MINIMUM,
     }
 }
 

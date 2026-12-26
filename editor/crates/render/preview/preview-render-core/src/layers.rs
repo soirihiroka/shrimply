@@ -173,6 +173,8 @@ impl Scene {
                 let span = project
                     .projected_item_times(address)
                     .unwrap_or((item.start, item.end));
+                let inspect =
+                    !strict && self.scope_target.as_deref() == Some(address) && opacity > 0.;
                 let (status, error, token) = {
                     let revision = self
                         .expressions
@@ -203,13 +205,15 @@ impl Scene {
                             )?
                         }
                     };
-                    (status, source.take_error(), source.inspection())
+                    let token = if inspect && matches!(status, Status::Ready(_)) {
+                        source.inspection(item, sample_time)
+                    } else {
+                        None
+                    };
+                    (status, source.take_error(), token)
                 };
                 if let Some(error) = error {
                     self.ebi_errors.push(error);
-                }
-                if let Some(token) = token {
-                    self.ebi_sources.insert(address.clone(), token);
                 }
                 let frame = match status {
                     Status::Empty => return Ok(None),
@@ -220,10 +224,8 @@ impl Scene {
                     Status::Failed(frame) | Status::Ready(frame) => frame,
                 };
                 let (width, height) = (frame.width, frame.height);
-                if self.scope_target.as_deref() == Some(address)
-                    && self.ebi_sources.get(address).is_some()
-                    && opacity > 0.0
-                {
+                if let Some(token) = token {
+                    self.ebi_sources.insert(address.clone(), token);
                     self.ebi_sources.set_element_tree(
                         address.clone(),
                         shrimply_visual_core::ebi::inspection::ElementTree {

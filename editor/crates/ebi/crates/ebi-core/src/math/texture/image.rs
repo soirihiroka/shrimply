@@ -36,7 +36,7 @@ fn view(t: &Texture) -> View<'_> {
         .expect("validated texture layout")
 }
 fn rgba(px: [u8; 4]) -> FloatColor<f32> {
-    FloatColor::from_rgba_u32(u32::from_le_bytes(px))
+    FloatColor::<u8>::from(px).into()
 }
 fn bytes(c: FloatColor<f32>) -> [u8; 4] {
     c.to_rgba_u32().to_le_bytes()

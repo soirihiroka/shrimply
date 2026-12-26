@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use std::{
     collections::hash_map::DefaultHasher,
     hash::{Hash, Hasher},
-    sync::{Arc, Mutex},
+    sync::{Arc, LazyLock, Mutex},
 };
 
 use panko::code_theme::{CodePalette, CodeTheme};
@@ -58,7 +58,7 @@ impl Default for Style {
 
 impl Style {
     pub fn resolved_font(&self) -> ika_fonts::Font {
-        self.font.clone().unwrap_or_else(|| {
+        static DEFAULT: LazyLock<ika_fonts::Font> = LazyLock::new(|| {
             ika_fonts::Font::Family(
                 vec![
                     ika_fonts::Font::DEFAULT_MONOSPACE_FAMILY.to_owned(),
@@ -66,7 +66,8 @@ impl Style {
                 ]
                 .into(),
             )
-        })
+        });
+        self.font.clone().unwrap_or_else(|| DEFAULT.clone())
     }
 
     pub fn clamped_font_size(&self) -> f32 {
@@ -198,40 +199,39 @@ fn new_vt(cols: usize, rows: usize) -> avt::Vt {
         .build()
 }
 
+fn fingerprint(value: &(impl Hash + ?Sized)) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    value.hash(&mut hasher);
+    hasher.finish()
+}
+
 impl Recording {
     pub fn parse(bytes: &[u8]) -> Result<Self, String> {
         let text = std::str::from_utf8(bytes)
             .map_err(|e| format!("asciinema recording is not valid UTF-8: {e}"))?;
         let text = text.strip_prefix('\u{feff}').unwrap_or(text);
 
-        let mut hasher = DefaultHasher::new();
-        bytes.hash(&mut hasher);
-        let fingerprint = hasher.finish();
+        let fingerprint = fingerprint(bytes);
 
         let trimmed = text.trim();
         if trimmed.is_empty() {
             return Err("asciinema recording is empty".into());
         }
 
-        let mut lines = text.lines();
-        let first_line = loop {
-            let Some(line) = lines.next() else {
-                return Err("asciinema recording has no header line".into());
-            };
-            let t = line.trim();
-            if t.is_empty() || t.starts_with('#') {
-                continue;
-            }
-            break t;
-        };
+        let mut lines = text
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty() && !line.starts_with('#'));
+        let first_line = lines
+            .next()
+            .ok_or("asciinema recording has no header line")?;
 
         let parsed = if let Ok(header_val) = serde_json::from_str::<serde_json::Value>(first_line)
             && let Some(version) = header_val.get("version").and_then(|v| v.as_u64())
         {
             match version {
                 1 => Self::parse_v1(&header_val)?,
-                2 => Self::parse_v2(&header_val, lines)?,
-                3 => Self::parse_v3(&header_val, lines)?,
+                2 | 3 => parse_stream(&header_val, version, lines)?,
                 other => return Err(format!("unsupported asciicast version {other}")),
             }
         } else {
@@ -278,16 +278,7 @@ impl Recording {
     }
 
     fn parse_v1(doc: &serde_json::Value) -> Result<ParsedRecording, String> {
-        let cols = clamp_cols(
-            doc.get("width")
-                .and_then(|v| v.as_u64())
-                .ok_or("missing width in asciicast v1 header")?,
-        );
-        let rows = clamp_rows(
-            doc.get("height")
-                .and_then(|v| v.as_u64())
-                .ok_or("missing height in asciicast v1 header")?,
-        );
+        let (cols, rows) = dimensions(doc, 1)?;
         let stdout = doc
             .get("stdout")
             .and_then(|v| v.as_array())
@@ -314,98 +305,13 @@ impl Recording {
                 });
             }
         }
-        let duration = doc
-            .get("duration")
-            .and_then(|v| v.as_f64())
-            .filter(|d| d.is_finite() && *d >= 0.0)
-            .map(|d| d.max(elapsed))
-            .unwrap_or(elapsed);
         Ok(ParsedRecording {
             cols,
             rows,
             max_cols: cols,
             max_rows: rows,
-            duration,
+            duration: declared_duration(doc, elapsed),
             embedded_theme: None,
-            events,
-        })
-    }
-
-    fn parse_v2<'a>(
-        header: &serde_json::Value,
-        lines: impl Iterator<Item = &'a str>,
-    ) -> Result<ParsedRecording, String> {
-        let cols = clamp_cols(
-            header
-                .get("width")
-                .and_then(|v| v.as_u64())
-                .ok_or("missing width in asciicast v2 header")?,
-        );
-        let rows = clamp_rows(
-            header
-                .get("height")
-                .and_then(|v| v.as_u64())
-                .ok_or("missing height in asciicast v2 header")?,
-        );
-        let idle_limit = header
-            .get("idle_time_limit")
-            .and_then(|v| v.as_f64())
-            .filter(|v| v.is_finite() && *v > 0.0);
-        let embedded_theme = header.get("theme").and_then(parse_header_theme);
-        let (events, max_cols, max_rows, effective_time) =
-            parse_stream(lines, cols, rows, idle_limit, false, false);
-        let duration = if idle_limit.is_some() {
-            effective_time
-        } else {
-            header
-                .get("duration")
-                .and_then(|v| v.as_f64())
-                .filter(|d| d.is_finite() && *d >= 0.0)
-                .map(|d| d.max(effective_time))
-                .unwrap_or(effective_time)
-        };
-        Ok(ParsedRecording {
-            cols,
-            rows,
-            max_cols,
-            max_rows,
-            duration,
-            embedded_theme,
-            events,
-        })
-    }
-
-    fn parse_v3<'a>(
-        header: &serde_json::Value,
-        lines: impl Iterator<Item = &'a str>,
-    ) -> Result<ParsedRecording, String> {
-        let term = header
-            .get("term")
-            .ok_or("missing term object in asciicast v3 header")?;
-        let cols = clamp_cols(
-            term.get("cols")
-                .and_then(|v| v.as_u64())
-                .ok_or("missing term.cols in asciicast v3 header")?,
-        );
-        let rows = clamp_rows(
-            term.get("rows")
-                .and_then(|v| v.as_u64())
-                .ok_or("missing term.rows in asciicast v3 header")?,
-        );
-        let idle_limit = header
-            .get("idle_time_limit")
-            .and_then(|v| v.as_f64())
-            .filter(|v| v.is_finite() && *v > 0.0);
-        let embedded_theme = term.get("theme").and_then(parse_header_theme);
-        let (events, max_cols, max_rows, effective_time) =
-            parse_stream(lines, cols, rows, idle_limit, true, true);
-        Ok(ParsedRecording {
-            cols,
-            rows,
-            max_cols,
-            max_rows,
-            duration: effective_time,
-            embedded_theme,
             events,
         })
     }
@@ -439,13 +345,18 @@ impl Recording {
     /// Approximate natural size in pixels without requiring native font metrics.
     pub fn estimated_size(&self, style: &Style) -> [f32; 2] {
         let font_size = style.clamped_font_size();
-        let line_height = style.clamped_line_height();
-        let padding = style.clamped_padding();
-        let cell_w = font_size * DEFAULT_CELL_ASPECT;
-        let cell_h = font_size * line_height;
+        self.grid_size(
+            font_size * DEFAULT_CELL_ASPECT,
+            font_size * style.clamped_line_height(),
+            style.clamped_padding(),
+        )
+    }
+
+    fn grid_size(&self, cell_w: f32, cell_h: f32, padding: f32) -> [f32; 2] {
+        let (cols, rows) = self.layout_grid();
         [
-            (self.max_cols as f32 * cell_w + padding * 2.0).max(1.0),
-            (self.max_rows as f32 * cell_h + padding * 2.0).max(1.0),
+            (cols as f32 * cell_w + padding * 2.0).max(1.0),
+            (rows as f32 * cell_h + padding * 2.0).max(1.0),
         ]
     }
 
@@ -501,14 +412,6 @@ fn clamp_rows(v: u64) -> usize {
         .clamp(MIN_ROWS, MAX_ROWS)
 }
 
-fn parse_header_theme(val: &serde_json::Value) -> Option<CodePalette> {
-    header::parse_theme(
-        val.get("fg").and_then(|v| v.as_str()),
-        val.get("bg").and_then(|v| v.as_str()),
-        val.get("palette").and_then(|v| v.as_str()),
-    )
-}
-
 fn parse_resize(data: &str) -> Option<(usize, usize)> {
     let mut parts = data.split(['x', 'X']);
     let cols = parts.next()?.trim().parse::<u64>().ok()?;
@@ -516,26 +419,55 @@ fn parse_resize(data: &str) -> Option<(usize, usize)> {
     Some((clamp_cols(cols), clamp_rows(rows)))
 }
 
+fn dimensions(term: &serde_json::Value, version: u64) -> Result<(usize, usize), String> {
+    let (prefix, width, height) = if version == 3 {
+        ("term.", "cols", "rows")
+    } else {
+        ("", "width", "height")
+    };
+    let read = |name: &str| {
+        term.get(name)
+            .and_then(serde_json::Value::as_u64)
+            .ok_or_else(|| format!("missing {prefix}{name} in asciicast v{version} header"))
+    };
+    Ok((clamp_cols(read(width)?), clamp_rows(read(height)?)))
+}
+
+fn declared_duration(header: &serde_json::Value, elapsed: f64) -> f64 {
+    header
+        .get("duration")
+        .and_then(serde_json::Value::as_f64)
+        .filter(|d| d.is_finite())
+        .unwrap_or_default()
+        .max(elapsed)
+}
+
 fn parse_stream<'a>(
+    header: &serde_json::Value,
+    version: u64,
     lines: impl Iterator<Item = &'a str>,
-    initial_cols: usize,
-    initial_rows: usize,
-    idle_limit: Option<f64>,
-    relative_time: bool,
-    allow_comments: bool,
-) -> (Vec<Event>, usize, usize, f64) {
+) -> Result<ParsedRecording, String> {
+    // V3 nests terminal settings and timestamps events relative to the previous one.
+    let term = if version == 3 {
+        header
+            .get("term")
+            .ok_or("missing term object in asciicast v3 header")?
+    } else {
+        header
+    };
+    let (cols, rows) = dimensions(term, version)?;
+    let idle_limit = header
+        .get("idle_time_limit")
+        .and_then(serde_json::Value::as_f64)
+        .filter(|v| v.is_finite() && *v > 0.0);
     let mut events = Vec::new();
-    let mut max_cols = initial_cols;
-    let mut max_rows = initial_rows;
+    let mut max_cols = cols;
+    let mut max_rows = rows;
     let mut prev_raw_time = 0.0_f64;
     let mut effective_time = 0.0_f64;
 
     for line in lines {
-        let trimmed = line.trim();
-        if trimmed.is_empty() || (allow_comments && trimmed.starts_with('#')) {
-            continue;
-        }
-        let Ok(arr) = serde_json::from_str::<serde_json::Value>(trimmed) else {
+        let Ok(arr) = serde_json::from_str::<serde_json::Value>(line) else {
             continue;
         };
         let Some(items) = arr.as_array() else {
@@ -547,7 +479,7 @@ fn parse_stream<'a>(
         let Some(raw_time) = items[0].as_f64().filter(|t| t.is_finite()) else {
             continue;
         };
-        let mut delta = if relative_time {
+        let mut delta = if version == 3 {
             raw_time.max(0.0)
         } else {
             let d = (raw_time - prev_raw_time).max(0.0);
@@ -584,7 +516,19 @@ fn parse_stream<'a>(
         }
     }
 
-    (events, max_cols, max_rows, effective_time)
+    Ok(ParsedRecording {
+        cols,
+        rows,
+        max_cols,
+        max_rows,
+        duration: if version == 2 && idle_limit.is_none() {
+            declared_duration(header, effective_time)
+        } else {
+            effective_time
+        },
+        embedded_theme: term.get("theme").and_then(header::parse_theme),
+        events,
+    })
 }
 
 fn map_avt_color(color: Option<avt::Color>) -> CellColor {

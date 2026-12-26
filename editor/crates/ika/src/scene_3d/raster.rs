@@ -1,6 +1,6 @@
 use super::{Mesh, Projection, Scene};
 use crate::gpu::{
-    scene::{self, DrawCommand, Geometry, MeshPixels, MeshTexture, Region},
+    scene::{self, DrawCommand, Geometry, Region},
     wgpu,
 };
 
@@ -25,11 +25,7 @@ impl DrawCommand for Draw<'_> {
                 let m = &mesh.material;
                 let mut draw = mesh.draw(*projection, m.alpha_cutoff.is_some());
                 if let Some(texture) = &m.texture {
-                    draw.textures.push(MeshTexture {
-                        revision: texture.revision(),
-                        size: texture.size(),
-                        pixels: MeshPixels::Bitmap(texture),
-                    });
+                    draw.textures.push(texture.into());
                 }
                 draw.surface = Some(m);
                 scene::Command::Mesh {

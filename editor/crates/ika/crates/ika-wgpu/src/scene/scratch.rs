@@ -202,8 +202,8 @@ impl Scratch {
             Kind::BackdropPyramid(n) => n,
             _ => 1,
         };
-        let texture =
-            crate::texture_2d_with_mips(device, label, size, levels, samples, format, usage);
+        let desc = crate::texture_descriptor_2d(label, size, levels, samples, format, usage);
+        let texture = device.create_texture(&desc);
         let view = texture.create_view(&Default::default());
         let mips = if levels > 1 {
             (0..levels)
@@ -220,22 +220,7 @@ impl Scratch {
             view,
             texture,
         });
-        // Transient attachments are memoryless on TBDR GPUs (mobile / Apple Silicon),
-        // but allocate real VRAM on desktop Vulkan/DX12 GPUs and must count against budget.
-        let memoryless = cfg!(any(
-            target_os = "android",
-            target_os = "ios",
-            target_os = "macos"
-        )) && usage.contains(TextureUsages::TRANSIENT_ATTACHMENT);
-        let charged_samples = if memoryless { 0 } else { samples as usize };
-        let bytes_per_texel = format.block_copy_size(None).expect("Ika attachment format") as usize;
-        let bytes = (0..levels)
-            .map(|level| {
-                ((size[0] >> level).max(1) as usize)
-                    .saturating_mul((size[1] >> level).max(1) as usize)
-                    .saturating_mul(charged_samples * bytes_per_texel)
-            })
-            .sum();
+        let bytes = crate::memory::texture_bytes(&desc);
         cache.insert(key, Arc::clone(&target), bytes);
         target
     }

@@ -15,7 +15,7 @@ pub use vram::{
     poll_pressure as poll_vram_pressure, pressure as vram_pressure,
     register_adapter as register_adapter_memory_budget,
     report_critical as report_vram_pressure_critical,
-    set_user_bytes as set_user_gpu_memory_budget_bytes,
+    set_user_bytes as set_user_gpu_memory_budget_bytes, texture_bytes,
 };
 
 const MIB: u64 = 1024 * 1024;

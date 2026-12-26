@@ -42,6 +42,10 @@ impl<K: Eq + Hash + Clone, V, R: Clone> Cache<K, V, R> {
     pub fn usage(&self) -> (usize, usize) {
         (self.bytes, self.entries.len())
     }
+    /// Whether a new key can be inserted without evicting another entry.
+    pub fn has_room_for(&self, bytes: usize) -> bool {
+        self.entries.len() < self.max_entries && bytes <= self.max_bytes - self.bytes
+    }
     fn trim(&mut self, max_bytes: usize, max_entries: usize) {
         while self.entries.len() > max_entries || self.bytes > max_bytes {
             let (_, oldest) = self.ages.pop_first().expect("cached LRU age");

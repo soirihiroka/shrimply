@@ -18,7 +18,7 @@ pub mod scene;
 mod shaders {
     include!(concat!(env!("OUT_DIR"), "/shaders.rs"));
 }
-#[cfg(feature = "scene")]
+#[cfg(all(feature = "scene", not(target_arch = "wasm32")))]
 pub mod raytrace;
 #[cfg(feature = "scene")]
 pub mod waveform;
@@ -90,7 +90,25 @@ pub fn texture_2d_with_mips(
     format: wgpu::TextureFormat,
     usage: wgpu::TextureUsages,
 ) -> wgpu::Texture {
-    device.create_texture(&wgpu::TextureDescriptor {
+    device.create_texture(&texture_descriptor_2d(
+        label,
+        [width, height],
+        mip_level_count,
+        sample_count,
+        format,
+        usage,
+    ))
+}
+
+fn texture_descriptor_2d(
+    label: &str,
+    [width, height]: [u32; 2],
+    mip_level_count: u32,
+    sample_count: u32,
+    format: wgpu::TextureFormat,
+    usage: wgpu::TextureUsages,
+) -> wgpu::TextureDescriptor<'_> {
+    wgpu::TextureDescriptor {
         label: Some(label),
         size: wgpu::Extent3d {
             width,
@@ -104,7 +122,7 @@ pub fn texture_2d_with_mips(
         usage,
         texture_binding_view_dimension: None,
         view_formats: &[],
-    })
+    }
 }
 
 #[cfg(not(target_arch = "wasm32"))]

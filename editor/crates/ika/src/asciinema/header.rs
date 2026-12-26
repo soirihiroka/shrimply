@@ -2,24 +2,22 @@
 use panko::code_theme::{CodePalette, CodeTheme};
 
 /// Parse a theme from asciicast v2/v3 header fields (`fg`, `bg`, colon-separated `palette`).
-pub(super) fn parse_theme(
-    fg: Option<&str>,
-    bg: Option<&str>,
-    palette: Option<&str>,
-) -> Option<CodePalette> {
-    let base = CodePalette::for_theme(CodeTheme::Asciinema);
-    let parsed_fg = fg.and_then(parse_color);
-    let parsed_bg = bg.and_then(parse_color);
-    let parsed_palette = palette.and_then(parse_palette);
-    if parsed_fg.is_none() && parsed_bg.is_none() && parsed_palette.is_none() {
+pub(super) fn parse_theme(theme: &serde_json::Value) -> Option<CodePalette> {
+    let field = |name: &str| theme.get(name)?.as_str();
+    let fg = field("fg").and_then(parse_color);
+    let bg = field("bg").and_then(parse_color);
+    let ansi = field("palette").and_then(parse_palette);
+    if fg.is_none() && bg.is_none() && ansi.is_none() {
         return None;
     }
+    let base = CodePalette::for_theme(CodeTheme::Asciinema);
     Some(CodePalette {
-        fg: parsed_fg.unwrap_or(base.fg),
-        bg: parsed_bg.unwrap_or(base.bg),
-        ansi: parsed_palette.unwrap_or(base.ansi),
+        fg: fg.unwrap_or(base.fg),
+        bg: bg.unwrap_or(base.bg),
+        ansi: ansi.unwrap_or(base.ansi),
     })
 }
+
 fn parse_color(raw: &str) -> Option<[u8; 3]> {
     let s = raw.trim();
     if let Some(hex) = s.strip_prefix('#') {
@@ -46,17 +44,17 @@ fn parse_color(raw: &str) -> Option<[u8; 3]> {
 }
 
 fn parse_palette(raw: &str) -> Option<[[u8; 3]; 16]> {
-    let colors: Vec<[u8; 3]> = raw.split(':').filter_map(parse_color).collect();
-    if colors.len() >= 16 {
-        let mut out = [[0u8; 3]; 16];
-        out.copy_from_slice(&colors[..16]);
-        Some(out)
-    } else if colors.len() >= 8 {
-        let mut out = [[0u8; 3]; 16];
-        out[..8].copy_from_slice(&colors[..8]);
-        out[8..16].copy_from_slice(&colors[..8]);
-        Some(out)
-    } else {
-        None
+    let mut palette = [[0; 3]; 16];
+    let mut colors = raw.split(':').filter_map(parse_color);
+    for (i, slot) in palette.iter_mut().enumerate() {
+        match colors.next() {
+            Some(color) => *slot = color,
+            None if i < 8 => return None,
+            None => {
+                palette.copy_within(..8, 8);
+                break;
+            }
+        }
     }
+    Some(palette)
 }

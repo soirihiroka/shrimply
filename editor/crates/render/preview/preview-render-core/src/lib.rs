@@ -335,6 +335,14 @@ mod native {
         pub(crate) frame: Arc<LivePreviewFrame>,
     }
 
+    use shrimply_visual_core::ebi::PrewarmState;
+
+    struct EbiClip {
+        source: shrimply_visual_core::ebi::Source,
+        span: (Time, Time),
+        last_used: u64,
+    }
+
     /// Shared media scheduling and evaluated layer inputs.
     #[derive(Default)]
     pub struct Scene {
@@ -361,11 +369,9 @@ mod native {
         pub(crate) morphs:
             HashMap<MorphCacheKey, Rc<shrimply_visual_core::vector_morph::PreparedVectorMorph>>,
         pub(crate) manim: HashMap<uuid::Uuid, shrimply_manim_wgpu::Source>,
-        pub(crate) ebi: HashMap<uuid::Uuid, shrimply_visual_core::ebi::Source>,
+        ebi: HashMap<uuid::Uuid, EbiClip>,
         // An export can revisit an idle producer after its GPU resources were evicted.
         ebi_pins: HashMap<uuid::Uuid, Arc<shrimply_visual_core::ebi::Prepared>>,
-        ebi_last_used: HashMap<uuid::Uuid, u64>,
-        ebi_spans: HashMap<uuid::Uuid, (Time, Time)>,
         ebi_use_seq: u64,
         ebi_upcoming: HashSet<uuid::Uuid>,
         pub(crate) ebi_video_backend: Option<shrimply_visual_core::ebi::VideoBackend>,
@@ -479,7 +485,7 @@ mod native {
         }
 
         pub fn set_ebi_video_backend(&mut self, backend: shrimply_visual_core::ebi::VideoBackend) {
-            for source in self.ebi.values_mut() {
+            for EbiClip { source, .. } in self.ebi.values_mut() {
                 source.set_video_backend(backend.clone());
             }
             self.ebi_video_backend = Some(backend);
@@ -494,7 +500,7 @@ mod native {
             wake: Option<shrimply_visual_core::generated::SourceWake>,
         ) {
             self.media.set_source_waker(wake.clone());
-            for source in self.ebi.values_mut() {
+            for EbiClip { source, .. } in self.ebi.values_mut() {
                 source.set_waker(wake.clone());
             }
             if self.live_recording_enabled
@@ -561,10 +567,14 @@ mod native {
         ) -> Result<&mut shrimply_visual_core::ebi::Source, String> {
             use std::collections::hash_map::Entry;
             self.ebi_use_seq = self.ebi_use_seq.wrapping_add(1);
-            self.ebi_last_used.insert(item.id, self.ebi_use_seq);
-            self.ebi_spans.insert(item.id, span);
-            Ok(match self.ebi.entry(item.id) {
-                Entry::Occupied(entry) => entry.into_mut(),
+            let last_used = self.ebi_use_seq;
+            let clip = match self.ebi.entry(item.id) {
+                Entry::Occupied(entry) => {
+                    let clip = entry.into_mut();
+                    clip.span = span;
+                    clip.last_used = last_used;
+                    clip
+                }
                 Entry::Vacant(entry) => {
                     let mut source = shrimply_visual_core::ebi::Source::for_project(
                         item,
@@ -583,21 +593,24 @@ mod native {
                     if self.strict_sources {
                         let _ = source.exchange_export(self.ebi_pins.remove(&item.id));
                     }
-                    entry.insert(source)
+                    entry.insert(EbiClip {
+                        source,
+                        span,
+                        last_used,
+                    })
                 }
-            })
+            };
+            Ok(&mut clip.source)
         }
 
         fn evict_idle_ebi(&mut self) {
             const MAX_WARM_EBI_SOURCES: usize = 16;
             for &id in self.ebi_active.iter().chain(self.ebi_upcoming.iter()) {
-                if self.ebi.contains_key(&id) {
+                if let Some(clip) = self.ebi.get_mut(&id) {
                     self.ebi_use_seq = self.ebi_use_seq.wrapping_add(1);
-                    self.ebi_last_used.insert(id, self.ebi_use_seq);
+                    clip.last_used = self.ebi_use_seq;
                 }
             }
-            self.ebi_last_used.retain(|id, _| self.ebi.contains_key(id));
-            self.ebi_spans.retain(|id, _| self.ebi.contains_key(id));
             if self.ebi.len() <= MAX_WARM_EBI_SOURCES {
                 return;
             }
@@ -605,30 +618,28 @@ mod native {
             let forward = self.requested_accuracy.continuous_playback();
             let mut idle: Vec<((u8, Time, u64), uuid::Uuid)> = self
                 .ebi
-                .keys()
-                .copied()
-                .filter(|id| {
+                .iter()
+                .filter(|&(id, _)| {
                     !self.ebi_active.contains(id)
                         && !self.ebi_upcoming.contains(id)
                         && !self.expressions.frame_scenes.contains_key(id)
                 })
-                .map(|id| {
-                    let seq = self.ebi_last_used.get(&id).copied().unwrap_or(0);
-                    let span = self.ebi_spans.get(&id).copied();
-                    (eviction_rank(span, playhead, forward, seq), id)
+                .map(|(&id, clip)| {
+                    (
+                        eviction_rank(Some(clip.span), playhead, forward, clip.last_used),
+                        id,
+                    )
                 })
                 .collect();
             idle.sort_unstable_by_key(|a| std::cmp::Reverse(a.0));
             let excess = self.ebi.len().saturating_sub(MAX_WARM_EBI_SOURCES);
             for (_, id) in idle.into_iter().take(excess) {
-                if let Some(mut source) = self.ebi.remove(&id)
+                if let Some(mut clip) = self.ebi.remove(&id)
                     && self.strict_sources
-                    && let Some(prepared) = source.exchange_export(None)
+                    && let Some(prepared) = clip.source.exchange_export(None)
                 {
                     self.ebi_pins.insert(id, prepared);
                 }
-                self.ebi_last_used.remove(&id);
-                self.ebi_spans.remove(&id);
             }
         }
 
@@ -653,21 +664,12 @@ mod native {
                 };
                 self.cache_states_scratch.push((req.item_id(), state));
             }
-            for (&id, source) in &self.ebi {
-                if source.has_error(canvas_size) {
-                    continue;
-                }
-                let ready = source.is_scene_ready(canvas_size);
-                let state = if self.ebi_active.contains(&id) {
-                    if ready {
-                        ClipCacheState::Active
-                    } else {
-                        ClipCacheState::Warming
-                    }
-                } else if ready {
-                    ClipCacheState::Cached
-                } else {
-                    ClipCacheState::Warming
+            for (&id, clip) in &self.ebi {
+                let state = match clip.source.prewarm_state(canvas_size) {
+                    PrewarmState::Failed => continue,
+                    PrewarmState::Ready if self.ebi_active.contains(&id) => ClipCacheState::Active,
+                    PrewarmState::Ready => ClipCacheState::Cached,
+                    _ => ClipCacheState::Warming,
                 };
                 self.cache_states_scratch.push((id.as_u128(), state));
             }
@@ -748,7 +750,7 @@ mod native {
                 if self
                     .ebi
                     .get(&item.id)
-                    .is_some_and(|src| src.is_scene_ready(project.canvas_size))
+                    .is_some_and(|clip| clip.source.prewarm_state(project.canvas_size).finished())
                 {
                     self.ebi_upcoming.insert(item.id);
                 } else if unready_ebi.len() < UPCOMING_EBI_MAX {
@@ -836,10 +838,9 @@ mod native {
                 .flat_map(|track| &track.items)
                 .filter(|item| {
                     self.ebi_upcoming.contains(&item.id)
-                        && self
-                            .ebi
-                            .get(&item.id)
-                            .is_some_and(|src| src.can_finish_prewarm(canvas))
+                        && self.ebi.get(&item.id).is_some_and(|clip| {
+                            clip.source.prewarm_state(canvas) == PrewarmState::Recordable
+                        })
                 })
                 .collect();
             candidates.sort_by_key(|item| item.start);
@@ -853,7 +854,7 @@ mod native {
             let mut state_changed = false;
             for item in candidates {
                 let item_files = item.project_text_path().and(files.as_ref());
-                let Some(source) = self.ebi.get_mut(&item.id) else {
+                let Some(EbiClip { source, .. }) = self.ebi.get_mut(&item.id) else {
                     continue;
                 };
                 match source.finish_prewarm_in_project(
@@ -868,11 +869,11 @@ mod native {
                         return true;
                     }
                     Ok(false) => {
-                        state_changed |= source.is_scene_ready(canvas);
+                        state_changed |= source.prewarm_state(canvas).finished();
                     }
                     Err(error) => {
                         tracing::debug!(item_id = %item.id, %error, "Could not prewarm Ebi clip");
-                        let progressed = !source.can_finish_prewarm(canvas);
+                        let progressed = source.prewarm_state(canvas) != PrewarmState::Recordable;
                         self.sync_clip_cache_states(canvas);
                         if progressed {
                             return true;
@@ -889,21 +890,11 @@ mod native {
         pub fn ready_ebi_animations(&self) -> Vec<(&str, &shrimply_visual_core::ebi::Animation)> {
             let mut ready: Vec<_> = self
                 .ebi
-                .iter()
-                .filter_map(|(id, source)| {
-                    let start = self
-                        .ebi_spans
-                        .get(id)
-                        .map_or(Time::ZERO, |(start, _)| *start);
-                    Some((
-                        start,
-                        source.prepared_fingerprint()?,
-                        source.prepared_animation()?,
-                    ))
-                })
+                .values()
+                .filter_map(|clip| Some((clip.span.0, clip.source.prepared_animation()?)))
                 .collect();
-            ready.sort_by_key(|(start, _, _)| *start);
-            ready.into_iter().map(|(_, fp, anim)| (fp, anim)).collect()
+            ready.sort_by_key(|(start, _)| *start);
+            ready.into_iter().map(|(_, animation)| animation).collect()
         }
 
         pub fn still_upcoming(&self, id: u128) -> bool {
@@ -950,10 +941,13 @@ mod native {
             self.web
                 .values()
                 .any(shrimply_visual_core::web::Source::needs_update)
-                || self.ebi.iter().any(|(id, source)| {
-                    (self.ebi_active.contains(id) && source.needs_update())
-                        || (self.expressions.frame_scenes.contains_key(id)
-                            && source.revision_changed())
+                || self.ebi.iter().any(|(id, clip)| {
+                    if self.ebi_active.contains(id) {
+                        clip.source.needs_update()
+                    } else {
+                        self.expressions.frame_scenes.contains_key(id)
+                            && clip.source.revision_changed()
+                    }
                 })
         }
 
@@ -991,14 +985,14 @@ mod native {
             let files = project.project_sources();
             for item in project.video_tracks.iter().flat_map(|track| &track.items) {
                 if matches!(item.content, VideoItemContent::Ebi(_))
-                    && self.ebi.contains_key(&item.id)
+                    && let Some(clip) = self.ebi.get_mut(&item.id)
                 {
-                    self.ebi_spans.insert(item.id, (item.start, item.end));
+                    clip.span = (item.start, item.end);
                 }
             }
             for item in project.video_items() {
                 if matches!(item.content, VideoItemContent::Ebi(_))
-                    && let Some(source) = self.ebi.get_mut(&item.id)
+                    && let Some(EbiClip { source, .. }) = self.ebi.get_mut(&item.id)
                     && let Err(error) = source.refresh_project(
                         item,
                         project.canvas_size,
@@ -1053,8 +1047,6 @@ mod native {
             retain_items(&mut self.ebi, project, |i, _| {
                 matches!(i.content, VideoItemContent::Ebi(_))
             });
-            self.ebi_last_used.retain(|id, _| self.ebi.contains_key(id));
-            self.ebi_spans.retain(|id, _| self.ebi.contains_key(id));
             retain_items(&mut self.manim, project, |i, _| {
                 matches!(i.content, VideoItemContent::Manim(_))
             });

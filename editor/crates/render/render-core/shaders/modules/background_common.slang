@@ -29,8 +29,8 @@ struct BackgroundUniforms { CommonSettings common; GradientSettings gradient; Gr
 
 uint seededHash(uint2 p, uint seed) {
     uint s = mix_bits(seed ^ GOLDEN_RATIO_32);
-    s = mix_bits(s ^ mix_bits(p.x ^ 0x85ebca6bu));
-    return mix_bits(s ^ mix_bits(p.y ^ 0xc2b2ae35u));
+    s = mix_bits(s ^ mix_bits(p.x ^ MURMUR3_FIRST_MULTIPLIER));
+    return mix_bits(s ^ mix_bits(p.y ^ MURMUR3_SECOND_MULTIPLIER));
 }
 
 float random01(uint2 p, uint seed) { return float(seededHash(p, seed)) / 4294967295.0; }

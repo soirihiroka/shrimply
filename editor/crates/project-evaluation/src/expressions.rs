@@ -126,6 +126,7 @@ impl PropertyExpression {
 
 pub struct TransformExpressionCache {
     /// Revisions supplied by the host for this frame, including offscreen producers.
+    #[cfg(not(target_arch = "wasm32"))]
     pub frame_scenes:
         std::collections::HashMap<Uuid, Result<std::sync::Arc<ebi_lang::Prepared>, String>>,
     #[cfg(target_arch = "wasm32")]
@@ -153,6 +154,7 @@ impl Default for TransformExpressionCache {
     fn default() -> Self {
         let limits = Limits::default();
         Self {
+            #[cfg(not(target_arch = "wasm32"))]
             frame_scenes: Default::default(),
             #[cfg(target_arch = "wasm32")]
             displayed: Default::default(),

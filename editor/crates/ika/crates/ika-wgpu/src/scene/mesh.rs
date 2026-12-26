@@ -65,7 +65,7 @@ impl Prepared {
 
 pub(super) struct Renderer {
     layout: Option<Layout>,
-    mipgen: Option<Mipgen>,
+    mipgen: std::cell::OnceCell<Mipgen>,
     linear_sampler: wgpu::Sampler,
     fallback: wgpu::TextureView,
     pub(super) pipelines: Cache<([[u8; 32]; 2], bool), Pipelines>,
@@ -93,10 +93,6 @@ struct Mipgen {
     downsample_premul_f16: wgpu::RenderPipeline,
     downsample_straight_f16: wgpu::RenderPipeline,
     downsample_straight_srgb: wgpu::RenderPipeline,
-}
-
-pub(super) fn mip_count(size: [u32; 2]) -> u32 {
-    32 - size[0].max(size[1]).max(1).leading_zeros()
 }
 
 fn anisotropic_sampler(
@@ -202,62 +198,13 @@ impl Mipgen {
         pass.set_bind_group(0, &group, &[]);
         pass.draw(0..3, 0..1);
     }
-
-    fn generate_mips(
-        &self,
-        device: &wgpu::Device,
-        encoder: &mut wgpu::CommandEncoder,
-        texture: &wgpu::Texture,
-        premul: bool,
-    ) {
-        let levels = texture.mip_level_count();
-        if levels <= 1 {
-            return;
-        }
-        let pipeline = match (texture.format(), premul) {
-            (wgpu::TextureFormat::Rgba16Float, true) => &self.downsample_premul_f16,
-            (wgpu::TextureFormat::Rgba16Float, false) => &self.downsample_straight_f16,
-            (wgpu::TextureFormat::Rgba8UnormSrgb, _) => &self.downsample_straight_srgb,
-            _ => return,
-        };
-        let mut prev = texture.create_view(&wgpu::TextureViewDescriptor {
-            base_mip_level: 0,
-            mip_level_count: Some(1),
-            ..Default::default()
-        });
-        for level in 1..levels {
-            let next = texture.create_view(&wgpu::TextureViewDescriptor {
-                base_mip_level: level,
-                mip_level_count: Some(1),
-                ..Default::default()
-            });
-            self.blit(device, encoder, pipeline, &prev, &next);
-            prev = next;
-        }
-    }
-
-    fn resolve_and_mipgen(
-        &self,
-        device: &wgpu::Device,
-        encoder: &mut wgpu::CommandEncoder,
-        src_view: &wgpu::TextureView,
-        dst_texture: &wgpu::Texture,
-    ) {
-        let mip0 = dst_texture.create_view(&wgpu::TextureViewDescriptor {
-            base_mip_level: 0,
-            mip_level_count: Some(1),
-            ..Default::default()
-        });
-        self.blit(device, encoder, &self.resolve_scene, src_view, &mip0);
-        self.generate_mips(device, encoder, dst_texture, true);
-    }
 }
 
 impl Renderer {
     pub(super) fn new(linear_sampler: wgpu::Sampler, fallback: wgpu::TextureView) -> Self {
         Self {
             layout: None,
-            mipgen: None,
+            mipgen: Default::default(),
             linear_sampler,
             fallback,
             pipelines: Cache::new(4 * 1024 * 1024, 32),
@@ -270,37 +217,35 @@ impl Renderer {
         }
     }
 
-    pub(super) fn ensure_mipgen(&mut self, device: &wgpu::Device) {
-        let sampler = self.linear_sampler.clone();
+    fn mipgen(&self, device: &wgpu::Device) -> &Mipgen {
         self.mipgen
-            .get_or_insert_with(|| Mipgen::new(device, sampler));
+            .get_or_init(|| Mipgen::new(device, self.linear_sampler.clone()))
     }
 
+    /// A scene must be resolved into level zero. Bitmap uploads already populated it.
     pub(super) fn generate_mips(
-        &mut self,
-        device: &wgpu::Device,
-        encoder: &mut wgpu::CommandEncoder,
-        texture: &wgpu::Texture,
-        premul: bool,
-    ) {
-        self.ensure_mipgen(device);
-        self.mipgen
-            .as_ref()
-            .expect("mipgen initialized")
-            .generate_mips(device, encoder, texture, premul);
-    }
-
-    pub(super) fn resolve_and_mipgen(
         &self,
         device: &wgpu::Device,
         encoder: &mut wgpu::CommandEncoder,
-        src_view: &wgpu::TextureView,
-        dst_texture: &wgpu::Texture,
+        texture: &wgpu::Texture,
+        scene: Option<&wgpu::TextureView>,
     ) {
-        self.mipgen
-            .as_ref()
-            .expect("mipgen initialized")
-            .resolve_and_mipgen(device, encoder, src_view, dst_texture);
+        let m = self.mipgen(device);
+        let mut prev = crate::wgpu_util::mip_view(texture, 0);
+        if let Some(src) = scene {
+            m.blit(device, encoder, &m.resolve_scene, src, &prev);
+        }
+        let pipeline = match (texture.format(), scene.is_some()) {
+            (wgpu::TextureFormat::Rgba16Float, true) => &m.downsample_premul_f16,
+            (wgpu::TextureFormat::Rgba16Float, false) => &m.downsample_straight_f16,
+            (wgpu::TextureFormat::Rgba8UnormSrgb, false) => &m.downsample_straight_srgb,
+            _ => unreachable!("unsupported Ika mesh texture format"),
+        };
+        for level in 1..texture.mip_level_count() {
+            let next = crate::wgpu_util::mip_view(texture, level);
+            m.blit(device, encoder, pipeline, &prev, &next);
+            prev = next;
+        }
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -317,14 +262,14 @@ impl Renderer {
             [(image, premul)] => return (image.view.clone(), *premul),
             _ => {}
         }
-        let m = self.mipgen.as_ref().expect("initialized mipgen");
+        let m = self.mipgen(device);
         let size = job.layout.size;
         // sample_surface stops at two texels on the shorter tile axis.
         let levels = job
             .layout
             .tiles
             .iter()
-            .map(|&[_, _, w, h]| mip_count([w.min(h) / 2, 1]))
+            .map(|&[_, _, w, h]| (w.min(h) / 2).max(1).ilog2() + 1)
             .max()
             .unwrap_or(1);
         let target = crate::texture_2d_with_mips(
@@ -374,11 +319,7 @@ impl Renderer {
             .collect::<Vec<_>>();
         // Read each tile's own mip chain so downsampling never mixes neighbors.
         for level in 0..levels {
-            let view = target.create_view(&wgpu::TextureViewDescriptor {
-                base_mip_level: level,
-                mip_level_count: Some(1),
-                ..Default::default()
-            });
+            let view = crate::wgpu_util::mip_view(&target, level);
             let color = [Some(gpu::color_attachment(
                 &view,
                 None,

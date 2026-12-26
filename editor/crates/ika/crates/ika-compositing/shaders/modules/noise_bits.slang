@@ -3,12 +3,16 @@ module noise_bits;
 // Floor of 2^32 / phi and the two MurmurHash3 finalizer multipliers.
 // Distinct odd strides keep coordinate and sample axes independent.
 public static const uint GOLDEN_RATIO_32 = 0x9e3779b9u;
-public static const uint HASH_Y_STRIDE = 0x85ebca6bu;
-static const uint HASH_Z_STRIDE = 0xc2b2ae35u;
+public static const uint MURMUR3_FIRST_MULTIPLIER = 0x85ebca6bu;
+public static const uint MURMUR3_SECOND_MULTIPLIER = 0xc2b2ae35u;
+// Existing wipe and dissolve patterns use a separate set of spatial strides.
+public static const uint PIXEL_X_STRIDE = 0x8da6b343u;
+public static const uint PIXEL_Y_STRIDE = 0xd8163841u;
+public static const uint PIXEL_SEED_STRIDE = 0xcb1ab31fu;
 public static const float UINT32_TO_UNIT = 1.0 / 4294967296.0;
 
 public uint coordinate_seed(uint x, uint y, uint z) {
-    return x * GOLDEN_RATIO_32 ^ y * HASH_Y_STRIDE ^ z * HASH_Z_STRIDE;
+    return x * GOLDEN_RATIO_32 ^ y * MURMUR3_FIRST_MULTIPLIER ^ z * MURMUR3_SECOND_MULTIPLIER;
 }
 
 // Map exactly 24 bits into [0, 1) using the precision of binary32.

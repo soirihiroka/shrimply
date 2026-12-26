@@ -3,7 +3,7 @@
 //! `Texture`s, and `Model3D` textures) into a GPU texture atlas for per-pixel UV sampling.
 
 use super::{Scene, Surface};
-use crate::gpu::scene::{self, DrawCommand, MeshPixels, MeshTexture};
+use crate::gpu::scene::{self, DrawCommand};
 use crate::gpu::{
     canvas::Bitmap,
     raytrace::{Plan, RaytraceParams, RtTriangle},
@@ -23,37 +23,21 @@ impl Scene<Surface> {
                 scene::Command::Raytrace {
                     geometry: &self.geometry,
                     plan: &self.plan,
-                    textures: self
-                        .textures
-                        .iter()
-                        .map(|t| MeshTexture {
-                            revision: t.revision(),
-                            size: t.size(),
-                            pixels: MeshPixels::Bitmap(t),
-                        })
-                        .collect(),
+                    textures: self.textures.iter().copied().map(Into::into).collect(),
                 }
             }
         }
-        let mut textures = Vec::new();
-        let slots: Vec<_> = self
-            .meshes
-            .iter()
-            .map(|m| {
-                m.material.texture.as_ref().map(|t| {
-                    textures
-                        .iter()
-                        .position(|b: &&Bitmap| b.revision() == t.revision())
-                        .unwrap_or_else(|| {
-                            textures.push(t);
-                            textures.len() - 1
-                        })
-                })
-            })
-            .collect();
+        let (plan, textures) = self.raytrace_plan(
+            size,
+            samples,
+            self.meshes
+                .iter()
+                .map(|mesh| mesh.material.texture.as_ref()),
+            |bitmap| bitmap.revision(),
+        )?;
         let bounds = crate::draw::rect_size(size.map(|n| n as f32));
         let draw = Draw {
-            plan: std::sync::Arc::new(self.raytrace_plan(size, samples, &slots)?),
+            plan: std::sync::Arc::new(plan),
             textures,
             geometry: scene::Geometry {
                 mesh: crate::gpu::canvas::box_mesh(bounds, None),
@@ -72,18 +56,28 @@ impl Scene<Surface> {
         Bitmap::new(size, readback.into_straight_pixels()?)
     }
 
-    pub fn raytrace_plan(
+    /// Assign one atlas slot per distinct texture while packing the triangles.
+    pub fn raytrace_plan<T, K: Eq + std::hash::Hash>(
         &self,
         size: [u32; 2],
         samples: u32,
-        slots: &[Option<usize>],
-    ) -> Result<Plan, String> {
-        if slots.len() != self.meshes.len() {
+        textures: impl ExactSizeIterator<Item = Option<T>>,
+        key: impl Fn(&T) -> K,
+    ) -> Result<(Plan, Vec<T>), String> {
+        if textures.len() != self.meshes.len() {
             return Err("ray-tracing texture slots must match mesh count".into());
         }
         let mut triangles =
             Vec::with_capacity(self.meshes.iter().map(|m| m.indices.len() / 3).sum());
-        for (mesh, slot) in self.meshes.iter().zip(slots) {
+        let mut slots = std::collections::HashMap::new();
+        let mut atlas = Vec::new();
+        for (mesh, texture) in self.meshes.iter().zip(textures) {
+            let slot = texture.map(|texture| {
+                *slots.entry(key(&texture)).or_insert_with(|| {
+                    atlas.push(texture);
+                    atlas.len() - 1
+                })
+            });
             let m = &mesh.material;
             let cam = Mat4::from_affine_rows(mesh.camera);
             let norm_mat = cam.normal_matrix();
@@ -100,26 +94,16 @@ impl Scene<Surface> {
             let wrap_y = m.wrap[1] as f32;
 
             for &tri in mesh.indices.as_chunks::<3>().0 {
-                let (i0, i1, i2) = (tri[0] as usize, tri[1] as usize, tri[2] as usize);
-                let v0 = xform_pos(mesh.vertices[i0]);
-                let v1 = xform_pos(mesh.vertices[i1]);
-                let v2 = xform_pos(mesh.vertices[i2]);
+                let indices = tri.map(|i| i as usize);
+                let [v0, v1, v2] = indices.map(|i| xform_pos(mesh.vertices[i]));
                 let face_n = (v1 - v0).cross(v2 - v0).try_normalize().unwrap_or(Vec3::Z);
-                let n0 = if mesh.normals[i0] == [0.0; 3] {
-                    face_n
-                } else {
-                    xform_norm(mesh.normals[i0])
-                };
-                let n1 = if mesh.normals[i1] == [0.0; 3] {
-                    face_n
-                } else {
-                    xform_norm(mesh.normals[i1])
-                };
-                let n2 = if mesh.normals[i2] == [0.0; 3] {
-                    face_n
-                } else {
-                    xform_norm(mesh.normals[i2])
-                };
+                let [n0, n1, n2] = indices.map(|i| {
+                    if mesh.normals[i] == [0.0; 3] {
+                        face_n
+                    } else {
+                        xform_norm(mesh.normals[i])
+                    }
+                });
                 let color_at = |idx: usize| {
                     m.colors
                         .get(idx)
@@ -129,7 +113,8 @@ impl Scene<Surface> {
                         })
                 };
                 let uv_at = |idx: usize| m.uvs.get(idx).copied().unwrap_or([0.0, 0.0]);
-                let (uv0, uv1, uv2) = (uv_at(i0), uv_at(i1), uv_at(i2));
+                let [uv0, uv1, uv2] = indices.map(uv_at);
+                let [c0, c1, c2] = indices.map(color_at);
                 triangles.push(RtTriangle::new(
                     [v0.x, v0.y, v0.z, 0.42],
                     [v1.x, v1.y, v1.z, 0.05],
@@ -137,9 +122,9 @@ impl Scene<Surface> {
                     [n0.x, n0.y, n0.z, has_tex],
                     [n1.x, n1.y, n1.z, wrap_x],
                     [n2.x, n2.y, n2.z, wrap_y],
-                    color_at(i0),
-                    color_at(i1),
-                    color_at(i2),
+                    c0,
+                    c1,
+                    c2,
                     [uv0[0], uv0[1], uv1[0], uv1[1]],
                     [
                         uv2[0],
@@ -165,6 +150,6 @@ impl Scene<Surface> {
             [0.35, 0.48, 0.75, 1.0],
             [0.65, 0.72, 0.82, 1.0],
         );
-        Ok(Plan::new(params, triangles))
+        Ok((Plan::new(params, triangles), atlas))
     }
 }

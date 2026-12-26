@@ -76,6 +76,20 @@ fn wait_for_preparation(
     Ok(state)
 }
 
+#[derive(PartialEq, Eq)]
+pub enum PrewarmState {
+    Waiting,
+    Recordable,
+    Ready,
+    Failed,
+}
+
+impl PrewarmState {
+    pub fn finished(self) -> bool {
+        matches!(self, Self::Ready | Self::Failed)
+    }
+}
+
 pub enum Status {
     Empty,
     Loading,
@@ -129,7 +143,6 @@ pub struct Source {
     error_changed: bool,
     export: Option<Arc<Prepared>>,
     feedback: Option<feedback::Feedback>,
-    inspection: Option<Arc<inspection::FrameSource>>,
 }
 
 impl Source {
@@ -188,7 +201,6 @@ impl Source {
             error_changed: false,
             export: None,
             feedback: None,
-            inspection: None,
         };
         source.set_waker(None);
         Ok(source)
@@ -344,80 +356,53 @@ impl Source {
             .map(|(prepared, _)| prepared)
     }
 
-    pub fn prepared_animation(&self) -> Option<&ebi_core::Animation> {
-        self.scene.as_ref().map(|(_, _, scene)| scene.animation())
+    pub fn prepared_animation(&self) -> Option<(&str, &Animation)> {
+        self.scene
+            .as_ref()
+            .map(|(fp, _, scene)| (fp.as_str(), scene.animation()))
     }
 
-    pub fn prepared_fingerprint(&self) -> Option<&str> {
-        self.scene.as_ref().map(|(fp, _, _)| fp.as_str())
-    }
-
-    fn has_scene_error(&self, fingerprint: &str, canvas: CanvasSize) -> bool {
-        self.scene_error
+    pub fn prewarm_state(&self, canvas: CanvasSize) -> PrewarmState {
+        use PrewarmState::*;
+        let state = self.runtime.snapshot();
+        if state.preparing {
+            return Waiting;
+        }
+        let Some(prepared) = state.prepared.as_deref() else {
+            return if state.diagnostic.is_some() {
+                Failed
+            } else {
+                Waiting
+            };
+        };
+        let fingerprint = &prepared.fingerprint;
+        if self
+            .scene_error
             .as_ref()
             .is_some_and(|(fp, size, _)| *size == canvas && fp == fingerprint)
-    }
-
-    pub fn has_error(&self, canvas: CanvasSize) -> bool {
-        let state = self.runtime.snapshot();
-        if state.preparing {
-            return false;
-        }
-        let Some(prepared) = state.prepared.as_deref() else {
-            return state.diagnostic.is_some();
-        };
-        self.has_scene_error(&prepared.fingerprint, canvas)
-    }
-
-    fn is_prewarmed(&self, fingerprint: &str, canvas: CanvasSize) -> bool {
-        self.prewarmed.as_ref().is_some_and(|warm| {
-            warm.canvas == canvas
-                && warm.fingerprint == fingerprint
-                && (!warm.has_scene || self.scene_matches(fingerprint, canvas))
-        })
-    }
-
-    pub fn is_scene_ready(&self, canvas: CanvasSize) -> bool {
-        let state = self.runtime.snapshot();
-        if state.preparing {
-            return false;
-        }
-        let Some(prepared) = state.prepared.as_deref() else {
-            return state.diagnostic.is_some();
-        };
-        self.is_prewarmed(&prepared.fingerprint, canvas)
-            || self.has_scene_error(&prepared.fingerprint, canvas)
-    }
-
-    /// True when this upcoming source has a built scene (or a finished background `ScenePrep`
-    /// ready to harvest) and has not yet completed its initial-frame prewarm.
-    pub fn can_finish_prewarm(&self, canvas: CanvasSize) -> bool {
-        let state = self.runtime.snapshot();
-        if state.preparing {
-            return false;
-        }
-        let Some(prepared) = state.prepared.as_deref() else {
-            return false;
-        };
-        if self.has_scene_error(&prepared.fingerprint, canvas)
-            || self.is_prewarmed(&prepared.fingerprint, canvas)
         {
-            return false;
+            return Failed;
         }
-        let scene_ready_to_use = self.scene_matches(&prepared.fingerprint, canvas)
+        let built = self.scene_matches(fingerprint, canvas);
+        if self.prewarmed.as_ref().is_some_and(|warm| {
+            warm.canvas == canvas && &warm.fingerprint == fingerprint && (!warm.has_scene || built)
+        }) {
+            return Ready;
+        }
+        let prepared_scene = built
             || self.scene_prep.as_ref().is_some_and(|prep| {
-                prep.fingerprint == prepared.fingerprint
-                    && prep.canvas == canvas
-                    && prep.task.has_result()
+                &prep.fingerprint == fingerprint && prep.canvas == canvas && prep.task.has_result()
             });
-        if !scene_ready_to_use {
-            return false;
+        // Wait for the video waker instead of spinning on missing frames.
+        if !prepared_scene
+            || (self.renderer.video_missing_frame()
+                && self.renderer.video_pending()
+                && !self.renderer.video_changed())
+        {
+            Waiting
+        } else {
+            Recordable
         }
-        // Avoid busy-spinning while waiting for an embedded video frame to arrive;
-        // the video waker will notify us when a frame is ready.
-        !(self.renderer.video_missing_frame()
-            && self.renderer.video_pending()
-            && !self.renderer.video_changed())
     }
 
     fn poll_prewarm_scene(
@@ -497,7 +482,7 @@ impl Source {
         }
         let result = self.record_frame(&prepared, time, VideoMode::Playback, &Default::default());
         // If embedded video is still decoding asynchronously, leave prewarmed unset
-        // (can_finish_prewarm stays false until the video waker triggers video_changed),
+        // (prewarm_state stays Waiting until the video waker triggers video_changed),
         // but return Ok(true) since record_frame ran so the worker yields to playback frames.
         if result.is_ok() && self.renderer.video_missing_frame() && self.renderer.video_pending() {
             return Ok(true);
@@ -587,7 +572,6 @@ impl Source {
         strict: bool,
         files: Option<&ProjectSources>,
     ) -> Result<Status, String> {
-        self.inspection = None;
         if let Some(prepared) = self.poll_revision(item, canvas, rate, strict, files)? {
             self.record_revision(item, sample, canvas, strict, prepared)
         } else if !strict && let Some(error) = self.error.clone() {
@@ -605,7 +589,6 @@ impl Source {
         strict: bool,
         prepared: Arc<Prepared>,
     ) -> Result<Status, String> {
-        self.inspection = None;
         if let VideoItemContent::Ebi(settings) = &item.content
             && settings.prepared_export::<Prepared>()?.is_some()
         {
@@ -654,21 +637,30 @@ impl Source {
         if !strict && let Some(error) = self.error.clone() {
             return Ok(Status::Ready(self.feedback(canvas, error, Some(frame))?));
         }
-        if !strict {
-            self.inspection = Some(inspection::FrameSource::new(
-                item,
-                prepared,
-                time,
-                self.viewport.clone(),
-                frame.clone(),
-                &self.observation,
-            ));
-        }
         Ok(Status::Ready(frame))
     }
 
-    pub fn inspection(&self) -> Option<Arc<inspection::FrameSource>> {
-        self.inspection.clone()
+    /// Only the inspector needs a token. Never attach a newer revision to a
+    /// recording if the source advanced between presentation and inspection.
+    pub fn inspection(
+        &self,
+        item: &VideoItem,
+        position: Time,
+    ) -> Option<Arc<inspection::FrameSource>> {
+        let state = self.runtime.snapshot();
+        if state.generation != self.generation || state.diagnostic.is_some() {
+            return None;
+        }
+        let prepared = state.prepared?;
+        let time = sample_time(item, position, &prepared)?;
+        Some(inspection::FrameSource::new(
+            item,
+            prepared,
+            time,
+            self.viewport.clone(),
+            &self.observation,
+            state.revision,
+        ))
     }
 
     fn feedback(

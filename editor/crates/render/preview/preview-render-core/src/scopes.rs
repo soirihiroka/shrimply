@@ -454,15 +454,8 @@ impl Tree {
             return;
         };
         if !self.visible.iter().any(|row| row.index == index) {
-            let mut depth = element.depth;
-            for ancestor in self.elements[..index].iter().rev() {
-                if ancestor.depth < depth {
-                    self.expanded.insert(ancestor.id.as_str().into(), true);
-                    depth = ancestor.depth;
-                    if depth == 0 {
-                        break;
-                    }
-                }
+            for ancestor in element.ancestors(&self.elements) {
+                self.expanded.insert(ancestor.id.as_str().into(), true);
             }
             self.rebuild();
         }

@@ -430,25 +430,38 @@ pub fn scene_ports(
 
 impl TransformExpressionCache {
     #[cfg(target_arch = "wasm32")]
+    fn displayed_revision(
+        &self,
+        item: &VideoItem,
+        files: &ProjectSources,
+        viewport: &ebi_lang::core::Viewport,
+    ) -> Option<Arc<SceneEntry>> {
+        self.displayed
+            .get(&item.id)?
+            .upgrade()
+            .filter(|entry| entry.matches(item, files, viewport))
+    }
+
+    #[cfg(target_arch = "wasm32")]
     pub fn browser_revision(
         &mut self,
         item: &VideoItem,
         files: &ProjectSources,
         viewport: &ebi_lang::core::Viewport,
     ) -> Result<Arc<SceneEntry>, String> {
-        if let Some(active) = self
-            .displayed
-            .get(&item.id)
-            .and_then(std::sync::Weak::upgrade)
-            && active.matches(item, files, viewport)
-        {
+        if let Some(active) = self.displayed_revision(item, files, viewport) {
             return Ok(active);
         }
         let revision = match self.scenes.get(&item.id) {
             Some(entry) if entry.matches(item, files, viewport) => entry,
             _ => Arc::new(SceneEntry::new(item, files, viewport)?),
         };
-        self.displayed.retain(|_, entry| entry.strong_count() != 0);
+        // Prune dead visual revisions before growing the map.
+        if self.displayed.len() == self.displayed.capacity()
+            && !self.displayed.contains_key(&item.id)
+        {
+            self.displayed.retain(|_, entry| entry.strong_count() != 0);
+        }
         self.displayed.insert(item.id, Arc::downgrade(&revision));
         Ok(revision)
     }
@@ -459,6 +472,7 @@ impl TransformExpressionCache {
         item: &VideoItem,
         settings: &EbiItem,
     ) -> Result<Arc<Prepared>, String> {
+        #[cfg(not(target_arch = "wasm32"))]
         if let Some(scene) = self.frame_scenes.get(&item.id) {
             return scene.clone();
         }
@@ -483,7 +497,10 @@ impl TransformExpressionCache {
                 return Ok(prepared.clone());
             }
             #[cfg(target_arch = "wasm32")]
-            let revision = self.browser_revision(item, files, &viewport)?;
+            let revision = match self.displayed_revision(item, files, &viewport) {
+                Some(active) => active,
+                None => Arc::new(SceneEntry::new(item, files, &viewport)?),
+            };
             #[cfg(not(target_arch = "wasm32"))]
             let revision = Arc::new(SceneEntry::new(item, files, &viewport)?);
             let prepared = revision

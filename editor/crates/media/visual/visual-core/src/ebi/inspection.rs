@@ -2,12 +2,8 @@
 use ebi_core::Fraction;
 use ebi_runtime::ebi_lang::Prepared;
 pub use ebi_runtime::ebi_render::RenderedElement;
-use shrimply_project_document::project::{CanvasSize, ItemAddress, Time, VideoItem};
-use std::{
-    collections::{HashMap, HashSet},
-    path::PathBuf,
-    sync::Arc,
-};
+use shrimply_project_document::project::{ItemAddress, VideoItem};
+use std::{collections::HashMap, path::PathBuf, sync::Arc};
 
 /// Immutable identity of the exact native scene/time used to draw a source frame.
 /// Only presented frames retain these snapshots; no global scene history is kept.
@@ -19,8 +15,6 @@ pub struct FrameSource {
     observation: std::sync::Weak<ebi_runtime::Observation>,
     #[cfg(not(target_arch = "wasm32"))]
     revision: u64,
-    #[cfg(not(target_arch = "wasm32"))]
-    pub(super) recording: Arc<ebi_runtime::ebi_render::Recording>,
     item_id: uuid::Uuid,
     path: PathBuf,
 }
@@ -28,8 +22,8 @@ pub struct FrameSource {
 /// Each nested clip instance has its own key; conflicting samples of one instance are omitted.
 #[derive(Default)]
 pub struct FrameSources {
-    sources: HashMap<ItemAddress, Arc<FrameSource>>,
-    ambiguous: HashSet<ItemAddress>,
+    // None marks an instance with conflicting samples for the rest of the frame.
+    sources: HashMap<ItemAddress, Option<Arc<FrameSource>>>,
     element_tree: Option<(ItemAddress, ElementTree)>,
 }
 
@@ -41,12 +35,12 @@ pub struct ElementTree {
 
 impl FrameSources {
     pub fn get(&self, address: &ItemAddress) -> Option<&Arc<FrameSource>> {
-        self.sources.get(address)
+        self.sources.get(address)?.as_ref()
     }
 
     pub fn element_tree(&self, address: &ItemAddress) -> Option<&ElementTree> {
         let (target, tree) = self.element_tree.as_ref()?;
-        (target == address && self.sources.contains_key(address)).then_some(tree)
+        (target == address && self.get(address).is_some()).then_some(tree)
     }
 
     pub fn set_element_tree(&mut self, address: ItemAddress, tree: ElementTree) {
@@ -75,24 +69,22 @@ impl FrameSources {
 
     /// Preserve repeated identical samples; omit an instance if it drew conflicting samples.
     pub fn insert(&mut self, address: ItemAddress, source: Arc<FrameSource>) {
-        if self.ambiguous.contains(&address) {
-            return;
-        }
-        if self
-            .sources
-            .get(&address)
-            .is_some_and(|previous| !same_sample(previous, &source))
-        {
-            self.sources.remove(&address);
-            self.ambiguous.insert(address);
-        } else {
-            self.sources.insert(address, source);
-        }
+        self.sources
+            .entry(address)
+            .and_modify(|entry| {
+                if entry
+                    .as_ref()
+                    .is_some_and(|previous| !same_sample(previous, &source))
+                {
+                    *entry = None;
+                }
+            })
+            .or_insert(Some(source));
     }
 }
 
 impl FrameSource {
-    fn owned_source(&self, id: &str) -> Option<&ebi_runtime::ebi_lang::ElementSource> {
+    pub fn owned_source(&self, id: &str) -> Option<&ebi_runtime::ebi_lang::ElementSource> {
         self.prepared
             .element_sources
             .get(id)
@@ -100,22 +92,33 @@ impl FrameSource {
             .filter(|source| source.owner.as_ref() == id)
     }
 
-    pub fn element_name(&self, id: &str) -> Option<&str> {
-        self.owned_source(id)?.name.as_deref()
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn is_current(&self) -> bool {
+        let Some(observation) = self.observation.upgrade() else {
+            return false;
+        };
+        let state = observation.snapshot();
+        !state.preparing
+            && state.diagnostic.is_none()
+            && state.revision == self.revision
+            && state
+                .prepared
+                .is_some_and(|prepared| Arc::ptr_eq(&prepared, &self.prepared))
     }
 
-    pub fn element_utilities(&self, id: &str) -> Option<&str> {
-        self.owned_source(id)?.utilities.as_deref()
-    }
-
-    pub fn element_attributes(&self, id: &str) -> &[(Arc<str>, Arc<str>)] {
-        self.owned_source(id)
-            .map_or(&[], |source| source.attributes.as_ref())
-    }
-
-    pub fn element_location(&self, id: &str) -> Option<(&str, usize, usize)> {
-        let location = &self.prepared.element_sources.get(id)?.creation;
-        Some((&location.source, location.span.line, location.span.column))
+    /// Generated rows inherit the nearest authored ancestor's source.
+    pub fn element_source(
+        &self,
+        elements: &[RenderedElement],
+        element: &RenderedElement,
+    ) -> Option<&ebi_runtime::ebi_lang::ElementSource> {
+        #[cfg(not(target_arch = "wasm32"))]
+        if !self.is_current() {
+            return None;
+        }
+        std::iter::once(element)
+            .chain(element.ancestors(elements))
+            .find_map(|node| self.prepared.element_sources.get(&node.id).map(Arc::as_ref))
     }
 
     pub(super) fn new(
@@ -123,60 +126,21 @@ impl FrameSource {
         prepared: Arc<Prepared>,
         time: Fraction,
         viewport: ebi_core::Viewport,
-        #[cfg(not(target_arch = "wasm32"))] recording: Arc<ebi_runtime::ebi_render::Recording>,
         #[cfg(not(target_arch = "wasm32"))] observation: &Arc<ebi_runtime::Observation>,
+        #[cfg(not(target_arch = "wasm32"))] revision: u64,
     ) -> Arc<Self> {
         Arc::new(Self {
             prepared,
             time,
             viewport,
             #[cfg(not(target_arch = "wasm32"))]
-            recording,
-            #[cfg(not(target_arch = "wasm32"))]
             observation: Arc::downgrade(observation),
             #[cfg(not(target_arch = "wasm32"))]
-            revision: observation.snapshot().revision,
+            revision,
             item_id: item.id,
             path: item.source_path().to_owned(),
         })
     }
-}
-
-pub struct Request {
-    pub source: Arc<FrameSource>,
-    pub item: VideoItem,
-    pub position: Time,
-    pub canvas: CanvasSize,
-    pub rate: Fraction,
-    /// Source-canvas pixels, before the Shrimply clip transform.
-    pub point: [f32; 2],
-    pub tolerance_px: f32,
-}
-
-#[derive(Clone, Debug)]
-pub struct Location {
-    pub path: PathBuf,
-    pub line: usize,
-    pub column: usize,
-    pub line_text: Arc<str>,
-}
-
-pub struct Inspection {
-    pub id: String,
-    pub kind: &'static str,
-    pub ancestors: Vec<String>,
-    pub quad: [[f32; 2]; 4],
-    /// Explicitly absent for scenes with no recorded constructor origin.
-    pub creation: Option<Location>,
-    /// The constructor owner when a lazily generated descendant has no separate source node.
-    pub source_element: Option<String>,
-    pub call_sites: Vec<Location>,
-    source: Arc<FrameSource>,
-}
-
-/// A result remains attached to its exact presented source scene and sample time.
-pub fn matches_frame(inspection: &Inspection, frame: &FrameSource) -> bool {
-    same_sample(&inspection.source, frame)
 }
 
 fn same_sample(source: &FrameSource, frame: &FrameSource) -> bool {
@@ -191,138 +155,4 @@ fn same_sample(source: &FrameSource, frame: &FrameSource) -> bool {
         && source.time == frame.time
         && source.viewport == frame.viewport
         && Arc::ptr_eq(&source.prepared, &frame.prepared)
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-pub use native::*;
-
-#[cfg(not(target_arch = "wasm32"))]
-mod native {
-    use super::*;
-    use ebi_runtime::ebi_lang::SourceLocation;
-    use std::{
-        path::Path,
-        sync::{OnceLock, mpsc},
-    };
-
-    /// Source edits never leave a result pointing into a different prepared revision.
-    pub fn is_current(inspection: &Inspection) -> bool {
-        let source = &inspection.source;
-        let Some(observation) = source.observation.upgrade() else {
-            return false;
-        };
-        let snapshot = observation.snapshot();
-        !snapshot.preparing
-            && snapshot.diagnostic.is_none()
-            && snapshot.revision == source.revision
-            && snapshot
-                .prepared
-                .as_ref()
-                .is_some_and(|prepared| Arc::ptr_eq(prepared, &source.prepared))
-    }
-
-    struct Job {
-        request: Request,
-        result: mpsc::SyncSender<Result<Option<Inspection>, String>>,
-    }
-
-    static WORKER: OnceLock<Result<mpsc::SyncSender<Job>, String>> = OnceLock::new();
-
-    /// Queue a click without source I/O, evaluation, recording, or GPU readback on the caller.
-    /// A bounded queue refuses excess clicks instead of retaining unbounded source snapshots.
-    pub fn request(
-        request: Request,
-    ) -> Result<mpsc::Receiver<Result<Option<Inspection>, String>>, String> {
-        if request.source.item_id != request.item.id
-            || request.source.path != request.item.source_path()
-        {
-            return Err("Ebi inspection source does not match the selected clip".into());
-        }
-        if request.source.observation.strong_count() == 0 {
-            return Err(
-                "Ebi preview source is no longer active; inspect the refreshed preview".into(),
-            );
-        }
-        let sender = WORKER
-            .get_or_init(|| {
-                let (sender, receiver) = mpsc::sync_channel::<Job>(1);
-                std::thread::Builder::new()
-                    .name("ebi-element-inspection".into())
-                    .spawn(move || {
-                        while let Ok(job) = receiver.recv() {
-                            let _ = job.result.send(inspect(&job.request));
-                        }
-                    })
-                    .map_err(|error| format!("could not start Ebi element inspection: {error}"))?;
-                Ok(sender)
-            })
-            .as_ref()
-            .map_err(Clone::clone)?;
-        let (result, receiver) = mpsc::sync_channel(1);
-        sender
-            .try_send(Job { request, result })
-            .map_err(|error| match error {
-                mpsc::TrySendError::Full(_) => {
-                    "Ebi element inspection is busy; try the click again".to_owned()
-                }
-                mpsc::TrySendError::Disconnected(_) => {
-                    "Ebi element inspection worker stopped".to_owned()
-                }
-            })?;
-        Ok(receiver)
-    }
-
-    fn inspect(request: &Request) -> Result<Option<Inspection>, String> {
-        let token = &request.source;
-        let prepared = &token.prepared;
-        if token.viewport.width != request.canvas.width
-            || token.viewport.height != request.canvas.height
-            || token.viewport.rate != request.rate
-        {
-            return Err("Ebi preview viewport changed; inspect the refreshed preview".into());
-        }
-        let Some(time) = super::super::sample_time(&request.item, request.position, prepared)
-        else {
-            return Ok(None);
-        };
-        if time != token.time {
-            return Err("Ebi preview time changed; inspect the refreshed preview".into());
-        }
-        let Some(hit) = token.recording.pick(request.point, request.tolerance_px)? else {
-            return Ok(None);
-        };
-        let origin = std::iter::once(&hit.id)
-            .chain(hit.ancestors.iter().rev())
-            .find_map(|id| prepared.element_sources.get(id).map(|source| (id, source)));
-        let source = origin.map(|(_, source)| source);
-        let parent = if request.item.project_text_path().is_some() {
-            Path::new("")
-        } else {
-            request.item.file.path().parent().unwrap_or(Path::new("."))
-        };
-        let location = |source: &SourceLocation| Location {
-            path: parent.join(source.source.as_ref()),
-            line: source.span.line,
-            column: source.span.column,
-            line_text: Arc::from(prepared.source_line(source).unwrap_or("")),
-        };
-        let inspection = Inspection {
-            source_element: origin.map(|(id, _)| id.clone()),
-            id: hit.id,
-            kind: hit.kind,
-            ancestors: hit.ancestors,
-            quad: hit.quad,
-            creation: source.map(|source| location(&source.creation)),
-            call_sites: source
-                .map(|source| source.call_sites.iter().map(location).collect())
-                .unwrap_or_default(),
-            source: token.clone(),
-        };
-        if !is_current(&inspection) {
-            return Err(
-                "Ebi source changed during inspection; inspect the refreshed preview".into(),
-            );
-        }
-        Ok(Some(inspection))
-    }
 }

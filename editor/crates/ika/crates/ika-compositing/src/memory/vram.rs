@@ -1,5 +1,26 @@
 use super::{Caches, MIB, MemoryPressure};
 use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
+
+/// Charge the texel payload across all mip levels. Driver padding is backend-specific.
+pub fn texture_bytes(desc: &wgpu::TextureDescriptor<'_>) -> usize {
+    // Transient attachments on tile-based GPUs can stay in tile memory.
+    if cfg!(any(
+        target_os = "android",
+        target_os = "ios",
+        target_os = "macos"
+    )) && desc
+        .usage
+        .contains(wgpu::TextureUsages::TRANSIENT_ATTACHMENT)
+    {
+        return 0;
+    }
+    // wgpu's footprint is for a single sample.
+    let bytes = desc
+        .theoretical_memory_footprint()
+        .saturating_mul(u64::from(desc.sample_count));
+    usize::try_from(bytes).unwrap_or(usize::MAX)
+}
+
 /// GPU cache limits derived from `wgpu::AdapterInfo` and `wgpu::Limits`,
 /// with optional runtime override from user preferences (0 = automatic).
 #[derive(serde::Serialize, Clone, Copy, Debug, PartialEq, Eq)]

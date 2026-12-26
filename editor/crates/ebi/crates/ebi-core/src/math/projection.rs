@@ -753,6 +753,10 @@ impl Series {
             .collect())
     }
 
+    fn texture_wrap(&self) -> [u32; 2] {
+        [self.repeat_x, self.repeat_y].map(|repeat| if repeat { 2 } else { 0 })
+    }
+
     fn programmable(&self) -> bool {
         self.vertex_shader.is_some()
             || self.fragment_shader.is_some()
@@ -925,20 +929,13 @@ impl Scene {
         self.camera.view()
     }
 
-    pub fn depth_range_for(&self, view: &View) -> Option<(f64, f64)> {
-        self.depth_range(view)
-    }
-
     pub fn model_series(&self) -> impl Iterator<Item = ModelSeriesView<'_>> {
         self.series.iter().filter_map(|s| {
             s.model_instance.as_ref().map(|instance| ModelSeriesView {
                 instance,
                 model: &s.model,
                 texture: s.texture.as_ref(),
-                wrap: [
-                    if s.repeat_x { 2 } else { 0 },
-                    if s.repeat_y { 2 } else { 0 },
-                ],
+                wrap: s.texture_wrap(),
                 lit: s.lit,
                 fill: &s.paint,
             })
@@ -993,10 +990,6 @@ impl Scene {
             } else {
                 uvs
             };
-            let wrap = [
-                if series.repeat_x { 2 } else { 0 },
-                if series.repeat_y { 2 } else { 0 },
-            ];
             scene.push(ika::scene_3d::Mesh {
                 vertices,
                 normals,
@@ -1011,14 +1004,14 @@ impl Scene {
                     generator: series.generator.clone(),
                     surface_texture: series.texture.clone(),
                     uvs,
-                    wrap,
+                    wrap: series.texture_wrap(),
                 },
             })?;
         }
         Ok(scene)
     }
 
-    fn depth_range(&self, view: &View) -> Option<(f64, f64)> {
+    pub fn depth_range_for(&self, view: &View) -> Option<(f64, f64)> {
         let generated = self.series.iter().any(|s| s.generator.is_some());
         let mut distances = self.series.iter().flat_map(|s| {
             let model_corners = s.model_instance.as_ref().map(|m| m.local_bounds_corners());
@@ -1088,7 +1081,7 @@ impl Scene {
             self.limit,
         )?;
         let view = self.camera.view();
-        let Some((far, near)) = self.depth_range(&view) else {
+        let Some((far, near)) = self.depth_range_for(&view) else {
             return Ok(Vector::new());
         };
         let projection_3d = view.projection(far, near);

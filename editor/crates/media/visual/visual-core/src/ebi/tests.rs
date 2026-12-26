@@ -622,33 +622,25 @@ fn native_ebi_element_inspection_uses_published_state_and_invalidates_on_reload(
     };
     let mut source = Source::new(&item).unwrap();
     ready(&mut source, &item, canvas, true);
-    ready(&mut source, &item, canvas, false);
-    let presented = source.inspection().unwrap();
-    let result = inspection::request(inspection::Request {
-        source: presented.clone(),
-        item: item.clone(),
-        position: Time::ZERO,
-        canvas,
-        rate: 30.into(),
-        point: [50., 50.],
-        tolerance_px: 2.,
-    })
-    .unwrap()
-    .recv_timeout(Duration::from_secs(5))
-    .unwrap()
-    .unwrap()
-    .unwrap();
+    let recording = ready(&mut source, &item, canvas, false);
+    let presented = source.inspection(&item, Time::ZERO).unwrap();
+    let result = recording.pick([50., 50.], 2.).unwrap().unwrap();
     assert_eq!(result.id, "marker");
     assert_eq!(result.kind, "Box");
-    let origin = result.creation.as_ref().expect("constructor origin");
-    assert_eq!(origin.path, fixture.0.join("scene.ebi"));
-    assert_eq!(origin.line, 1);
+    let tree = recording.element_tree();
+    let element = tree.iter().find(|e| e.id == result.id).unwrap();
+    let origin = &presented.element_source(&tree, element).unwrap().creation;
     assert_eq!(
-        origin.line_text.as_ref(),
+        fixture.0.join(origin.source.as_ref()),
+        fixture.0.join("scene.ebi")
+    );
+    assert_eq!(origin.span.line, 1);
+    let prepared = source.runtime.snapshot().prepared.unwrap();
+    assert_eq!(
+        prepared.source_line(origin).unwrap(),
         "let marker=Box(width=2*(10pt), height=2*(10pt), radius=\"full\", fill=Color(\"light1\"), x_align=Align.Center, y_align=Align.Center)"
     );
-    assert!(inspection::is_current(&result));
-    assert!(inspection::matches_frame(&result, &presented));
+    assert!(presented.is_current());
     let track_id = uuid::Uuid::new_v4();
     let address = |parent| shrimply_project_document::project::ItemAddress::Video {
         sequence_path: vec![parent],
@@ -657,14 +649,14 @@ fn native_ebi_element_inspection_uses_published_state_and_invalidates_on_reload(
     };
     let first = address(uuid::Uuid::new_v4());
     let second = address(uuid::Uuid::new_v4());
-    let later = inspection::FrameSource::new(
-        &item,
-        source.runtime.snapshot().prepared.unwrap(),
-        ebi_core::Fraction::new(1u64, 2u64),
-        source.viewport.clone(),
-        presented.recording.clone(),
-        &source.observation,
-    );
+    let later = source
+        .inspection(
+            &item,
+            Time {
+                seconds: ebi_core::Fraction::new(1u64, 2u64),
+            },
+        )
+        .unwrap();
     let mut instances = inspection::FrameSources::default();
     instances.insert(first.clone(), presented.clone());
     instances.insert(first.clone(), presented.clone());
@@ -684,27 +676,15 @@ fn native_ebi_element_inspection_uses_published_state_and_invalidates_on_reload(
     let revision = source.runtime.snapshot().revision;
     fixture.write("let marker=Box(width=2*(20pt), height=2*(20pt), radius=\"full\", fill=Color(\"light1\"), x_align=Align.Center, y_align=Align.Center)\nAnimation(children=[marker])\nwait(1s)\n");
     assert!(changed(&source, revision).revision > revision);
-    assert!(!inspection::is_current(&result));
-    // A completed reload must never pick its newer geometry over older displayed pixels.
-    let stale = inspection::request(inspection::Request {
-        source: presented,
-        item: item.clone(),
-        position: Time::ZERO,
-        canvas,
-        rate: 30.into(),
-        point: [50., 50.],
-        tolerance_px: 2.,
-    })
-    .unwrap()
-    .recv_timeout(Duration::from_secs(5))
-    .unwrap();
-    assert!(matches!(stale,Err(error) if error.contains("source changed")));
+    assert!(!presented.is_current());
+    assert!(presented.element_source(&tree, element).is_none());
+    assert!(source.inspection(&item, Time::ZERO).is_none());
 }
 
 #[test]
 fn native_ebi_inspection_maps_lazy_code_glyphs_to_their_constructor_owner() {
     // Use a system family so this hit test never triggers font downloads or a
-    // subsequent font revision while the inspection worker is reading the frame.
+    // subsequent font revision while inspecting the frame.
     let script = r#"bg(Color("transparent"))
 mut count=1
 sig source="x = {count}"
@@ -738,28 +718,26 @@ wait(1s)
         .max_by_key(|(_, pixel)| pixel[3])
         .expect("nonempty frame");
     assert_ne!(color[3], 0, "visible native code glyph");
-    let hit = inspection::request(inspection::Request {
-        source: source.inspection().unwrap(),
-        item,
-        position,
-        canvas,
-        rate: 30.into(),
-        point: [
-            (pixel % frame.width as usize) as f32 + 0.5,
-            (pixel / frame.width as usize) as f32 + 0.5,
-        ],
-        tolerance_px: 0.,
-    })
-    .unwrap()
-    .recv_timeout(Duration::from_secs(5))
-    .unwrap()
-    .unwrap()
-    .unwrap();
+    let hit = recording
+        .pick(
+            [
+                (pixel % frame.width as usize) as f32 + 0.5,
+                (pixel / frame.width as usize) as f32 + 0.5,
+            ],
+            0.,
+        )
+        .unwrap()
+        .unwrap();
     assert!(hit.id.contains("/@live/"));
-    assert_eq!(hit.source_element.as_deref(), Some("view"));
-    assert_eq!(hit.creation.as_ref().unwrap().line, 4);
+    let presented = source.inspection(&item, position).unwrap();
+    let tree = recording.element_tree();
+    let element = tree.iter().find(|e| e.id == hit.id).unwrap();
+    let source_info = presented.element_source(&tree, element).unwrap();
+    assert_eq!(&*source_info.owner, "view");
+    assert_eq!(source_info.creation.span.line, 4);
+    let prepared = source.runtime.snapshot().prepared.unwrap();
     assert_eq!(
-        hit.creation.as_ref().unwrap().line_text.as_ref(),
+        prepared.source_line(&source_info.creation).unwrap(),
         script.lines().nth(3).unwrap()
     );
 }

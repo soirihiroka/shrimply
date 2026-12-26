@@ -2,24 +2,18 @@
 //! uses native `wgpu::Features::EXPERIMENTAL_RAY_QUERY` (hardware BLAS/TLAS on Vulkan,
 //! DX12, and Metal 3) whenever supported, with an automatic GPU compute BVH fallback.
 
-#[cfg(not(target_arch = "wasm32"))]
 use crate::shaders::scene_raytrace as shader;
-#[cfg(not(target_arch = "wasm32"))]
 use ika_compositing::wgpu_util::{self, Stage};
-#[cfg(not(target_arch = "wasm32"))]
 use panko::Vec3;
 
-#[cfg(not(target_arch = "wasm32"))]
 pub use crate::shaders::scene_raytrace::{RaytraceParams, RtBvhNode, RtTriangle};
 
-#[cfg(not(target_arch = "wasm32"))]
 pub struct Plan {
     pub(crate) params: RaytraceParams,
     triangles: Vec<RtTriangle>,
     revision: u64,
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 impl Plan {
     pub fn new(params: RaytraceParams, triangles: Vec<RtTriangle>) -> Self {
         use std::sync::atomic::{AtomicU64, Ordering};
@@ -52,14 +46,12 @@ impl Plan {
     }
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 pub(crate) struct RaytracePipelines {
     sw: std::cell::OnceCell<Stage<wgpu::ComputePipeline>>,
     hw: std::cell::OnceCell<Stage<wgpu::ComputePipeline>>,
     sampler: wgpu::Sampler,
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 impl RaytracePipelines {
     pub(crate) fn new(device: &wgpu::Device) -> Self {
         let sampler = wgpu_util::sampler(
@@ -77,7 +69,6 @@ impl RaytracePipelines {
     }
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 fn build_linear_bvh(tris: &mut [RtTriangle]) -> Vec<RtBvhNode> {
     if tris.is_empty() {
         return vec![RtBvhNode::new([0.0; 4], [0.0; 4], [0, 0, 0, 0])];
@@ -132,7 +123,6 @@ fn build_linear_bvh(tris: &mut [RtTriangle]) -> Vec<RtBvhNode> {
     nodes
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 fn storage_buffer<T>(
     device: &wgpu::Device,
     label: &str,
@@ -163,7 +153,6 @@ fn storage_buffer<T>(
     Ok(buffer)
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 impl RaytracePipelines {
     pub(crate) fn encode(
         &self,
@@ -360,7 +349,7 @@ impl RaytracePipelines {
     }
 }
 
-#[cfg(all(test, not(target_arch = "wasm32")))]
+#[cfg(test)]
 mod tests {
     use super::*;
 

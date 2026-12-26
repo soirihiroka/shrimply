@@ -390,11 +390,7 @@ impl PreparedMeshTexture {
                     render::MeshPixels::Linear16,
                 ),
             },
-            PreparedMeshTexture::Bitmap(bm) => render::MeshTexture {
-                revision: bm.revision(),
-                size: bm.size(),
-                pixels: render::MeshPixels::Bitmap(bm),
-            },
+            PreparedMeshTexture::Bitmap(bm) => bm.into(),
             PreparedMeshTexture::Scene {
                 revision,
                 size,
@@ -412,11 +408,18 @@ impl PreparedMeshTexture {
     }
 }
 
+#[derive(Default)]
+struct PreparedMaterial {
+    surface: Option<render::MeshSurface>,
+    vertex: Option<Arc<math::mesh_shader::Program>>,
+    fragment: Option<Arc<math::mesh_shader::Program>>,
+    generator: Option<Arc<math::mesh_shader::Generator>>,
+}
+
 pub(crate) struct PreparedMesh {
     geometry: render::Geometry,
     projection: ika::scene_3d::Projection,
-    mesh: ika::scene_3d::Mesh<math::mesh_shader::Material>,
-    surface: Option<render::MeshSurface>,
+    mesh: ika::scene_3d::Mesh<PreparedMaterial>,
     textures: Vec<PreparedMeshTexture>,
     opaque: bool,
 }
@@ -540,7 +543,7 @@ impl render::DrawCommand for Command {
                 render::Command::Mesh {
                     geometry: &prepared.geometry,
                     mesh: render::ProgrammableMesh {
-                        surface: prepared.surface.as_ref(),
+                        surface: material.surface.as_ref(),
                         vertex: material.vertex.as_deref().map(program),
                         fragment: material.fragment.as_deref().map(program),
                         textures: prepared
@@ -769,7 +772,7 @@ impl Command {
                 }
                 Self::Mesh(prepared, _, hit) => {
                     let mesh = &prepared.mesh;
-                    let surface_bytes = prepared.surface.as_ref().map_or(0, |s| {
+                    let surface_bytes = mesh.material.surface.as_ref().map_or(0, |s| {
                         size_of_val(s.colors.as_slice()) + size_of_val(s.uvs.as_slice())
                     });
                     hit.bytes()
@@ -814,15 +817,20 @@ pub(crate) struct Context {
 
 impl Context {
     pub(crate) fn new(options: &crate::Options) -> Result<Self, String> {
-        let (lw, lh) = (
-            to_f64(options.logical_width)? as f32,
-            to_f64(options.logical_height)? as f32,
-        );
-        let transform = Affine2::from_scale(Point::new(
-            options.width as f32 / lw,
-            options.height as f32 / lh,
-        ));
-        if !transform.is_finite() || lw <= 0. || lh <= 0. {
+        Self::viewport(
+            [options.width, options.height],
+            [
+                to_f64(options.logical_width)?,
+                to_f64(options.logical_height)?,
+            ],
+        )
+    }
+
+    fn viewport(size: [u32; 2], logical: [f64; 2]) -> Result<Self, String> {
+        let size = size.map(|v| v as f32);
+        let [lw, lh] = logical.map(|v| v as f32);
+        let transform = Affine2::from_scale(Point::new(size[0] / lw, size[1] / lh));
+        if !transform.is_finite() || !lw.is_finite() || !lh.is_finite() || lw <= 0. || lh <= 0. {
             return Err("logical viewport must have positive finite dimensions".into());
         }
         Ok(Self {
@@ -832,7 +840,7 @@ impl Context {
             normal: None,
             clips: Arc::default(),
             ancestors: Default::default(),
-            viewport: rect_size([options.width as f32, options.height as f32]),
+            viewport: rect_size(size),
         })
     }
 
@@ -1332,239 +1340,185 @@ impl<'a> Drawing<'a> {
         context.transform *=
             Affine2::from_translation(Point::new(width as f32 * 0.5, height as f32 * 0.5));
 
-        let view = scene.view();
-        let depth_range = scene.depth_range_for(&view);
-
-        // Collect all Model3D series alongside any optional Texture / live 2D SceneTexture override.
-        struct ModelMeshEntry {
-            mesh: ika::scene_3d::Mesh<ika::scene_3d::Surface>,
-            override_texture: Option<PreparedMeshTexture>,
-        }
-        let mut model_entries: Vec<ModelMeshEntry> = Vec::new();
-        let mut model_projection = None;
-        if let Some((far, near)) = depth_range {
-            let projection = view.projection(far, near);
-            model_projection = Some(projection);
-            for ms in scene.model_series() {
-                let mut ika_scene =
-                    ika::scene_3d::Scene::<ika::scene_3d::Surface>::new(projection)?;
-                let model_mat = ms.model.as_mat4();
-                let model = &ms.instance.model;
-                let textures = if ms.texture.is_some() {
-                    None
-                } else if let Some(textures) = self.renderer.model_textures.get(&model.revision()) {
-                    Some(textures)
-                } else {
-                    let textures = Arc::new(ika::scene_3d::Scene::model_textures(&model.asset)?);
-                    let bytes = textures.iter().map(|t| t.pixels().len()).sum();
-                    self.renderer
-                        .model_textures
-                        .insert(model.revision(), textures.clone(), bytes);
-                    Some(textures)
-                };
-                ika_scene.push_scene_asset_with_textures(
-                    (&model.asset, textures.as_deref().map(Vec::as_slice)),
-                    ms.instance.pose.as_deref().map(|p| &p.pose),
-                    &view,
-                    model_mat,
-                    scene.depth,
-                    ms.instance.dual_quat,
-                )?;
-                let tint = match ms.fill {
-                    Paint::Solid(color) => Some(color.srgba()?),
-                    _ => None,
-                };
-                for mut mesh in ika_scene.meshes {
-                    mesh.material.lit &= ms.lit;
-                    if let Some(srgba) = tint
-                        && srgba != [1.0, 1.0, 1.0, 1.0]
-                        && ms.texture.is_some()
-                    {
-                        mesh.material.colors.fill(pack_linear_rgba8(srgba));
-                    }
-                    let override_texture = if let Some(tex_ref) = ms.texture {
-                        let texture = self.prepare_mesh_texture(tex_ref, || {
-                            projection.texture_extent(
-                                &mesh,
-                                &mesh.material.uvs,
-                                context.transform,
-                                [viewport.width(), viewport.height()],
-                            )
-                        })?;
-                        mesh.material.wrap = ms.wrap;
-                        if mesh.material.alpha_cutoff == Some(0.) && !texture.is_opaque() {
-                            mesh.material.alpha_cutoff = None;
-                        }
-                        Some(texture)
-                    } else {
-                        None
-                    };
-                    model_entries.push(ModelMeshEntry {
-                        mesh,
-                        override_texture,
-                    });
-                }
-            }
-        }
-
-        if scene.renderer == ika::core_3d::asset::SceneRendererMode::RayTracing {
-            #[cfg(target_arch = "wasm32")]
+        let raytrace = scene.renderer == ika::core_3d::asset::SceneRendererMode::RayTracing;
+        #[cfg(target_arch = "wasm32")]
+        if raytrace {
             return Err(
                 "Scene3D renderer=\"ray_tracing\" requires a desktop GPU; use renderer=\"raster\" on WebAssembly".into(),
             );
-            #[cfg(not(target_arch = "wasm32"))]
-            {
-                let Some(projection) = model_projection else {
-                    return Ok(());
-                };
-                let (target_size, proj) = projection.render_target(
-                    Point::new(width as f32, height as f32),
-                    box_context.transform,
-                    math::texture::MAX_TEXTURE_DIMENSION,
-                );
-                let mut rt_scene = ika::scene_3d::Scene::<ika::scene_3d::Surface>::new(proj)?;
-                let mut textures = Vec::new();
-                let mut slots = Vec::new();
-                let mut indices = std::collections::HashMap::new();
-                let mut push_texture = |texture: Option<PreparedMeshTexture>| {
-                    slots.push(texture.map(|tex| {
-                        let key = (std::mem::discriminant(&tex), tex.as_texture().revision);
-                        *indices.entry(key).or_insert_with(|| {
-                            let index = textures.len();
-                            textures.push(tex);
-                            index
-                        })
-                    }));
-                };
-                for entry in model_entries {
-                    let mut mesh = entry.mesh;
-                    push_texture(entry.override_texture.or_else(|| {
-                        mesh.material
-                            .texture
-                            .take()
-                            .map(PreparedMeshTexture::Bitmap)
-                    }));
-                    rt_scene.push(mesh)?;
-                }
-
-                // 2. Add all procedural Mesh / Surface solids (Cube, Sphere, Prism, SurfaceGrid, Mesh3D,
-                //    including any live 2D SceneTexture / SVG or raster Texture mapped onto them).
-                {
-                    let proc_scene = scene.shader_meshes(&view, projection)?;
-                    for mesh in proc_scene.meshes {
-                        let material = &mesh.material;
-                        let srgba = match &material.fill {
-                            Paint::Solid(c) => c.srgba()?,
-                            Paint::LinearGradient { stops, .. } => stops
-                                .first()
-                                .map(|s| s.color.srgba())
-                                .transpose()?
-                                .unwrap_or([0.8, 0.8, 0.8, 1.0]),
-                        };
-                        let packed = pack_linear_rgba8(srgba);
-                        let tex_bm = if let Some(tex_ref) = &material.surface_texture {
-                            Some(self.prepare_mesh_texture(tex_ref, || {
-                                proc_scene.projection.texture_extent(
-                                    &mesh,
-                                    &material.uvs,
-                                    context.transform,
-                                    [viewport.width(), viewport.height()],
-                                )
-                            })?)
-                        } else {
-                            None
-                        };
-                        let colors = vec![packed; mesh.vertices.len()];
-                        rt_scene.push(ika::scene_3d::Mesh {
-                            vertices: mesh.vertices,
-                            normals: mesh.normals,
-                            indices: mesh.indices,
-                            camera: mesh.camera,
-                            material: ika::scene_3d::Surface {
-                                colors,
-                                atlas: [0.0, 0.0, 1.0, 1.0],
-                                wrap: material.wrap,
-                                alpha_cutoff: (srgba[3] >= 1.0
-                                    && tex_bm.as_ref().is_none_or(PreparedMeshTexture::is_opaque))
-                                .then_some(0.0),
-                                nearest: false,
-                                lit: material.lit,
-                                uvs: mesh.material.uvs,
-                                texture: None,
-                            },
-                        })?;
-                        push_texture(tex_bm);
+        }
+        let view = scene.view();
+        let Some((far, near)) = scene.depth_range_for(&view) else {
+            return Ok(());
+        };
+        let projection = view.projection(far, near);
+        let fallback = [viewport.width(), viewport.height()];
+        let mut models = ika::scene_3d::Scene::<ika::scene_3d::Surface>::new(projection)?;
+        let mut mesh_textures = Vec::new();
+        for ms in scene.model_series() {
+            let model_mat = ms.model.as_mat4();
+            let model = &ms.instance.model;
+            let textures = if ms.texture.is_some() {
+                None
+            } else if let Some(textures) = self.renderer.model_textures.get(&model.revision()) {
+                Some(textures)
+            } else {
+                let textures = Arc::new(ika::scene_3d::Scene::model_textures(&model.asset)?);
+                let bytes = textures.iter().map(|t| t.pixels().len()).sum();
+                self.renderer
+                    .model_textures
+                    .insert(model.revision(), textures.clone(), bytes);
+                Some(textures)
+            };
+            let start = models.meshes.len();
+            models.push_scene_asset_with_textures(
+                (&model.asset, textures.as_deref().map(Vec::as_slice)),
+                ms.instance.pose.as_deref().map(|p| &p.pose),
+                &view,
+                model_mat,
+                scene.depth,
+                ms.instance.dual_quat,
+            )?;
+            let tint = match ms.fill {
+                Paint::Solid(color) => Some(color.srgba()?)
+                    .filter(|rgba| *rgba != [1.; 4])
+                    .map(pack_linear_rgba8),
+                _ => None,
+            };
+            for mesh in &mut models.meshes[start..] {
+                mesh.material.lit &= ms.lit;
+                let texture = if let Some(tex_ref) = ms.texture {
+                    if let Some(tint) = tint {
+                        mesh.material.colors.fill(tint);
                     }
-                }
-
-                if !rt_scene.meshes.is_empty() {
-                    let [w, h] = target_size.map(|n| n as usize);
-                    self.charge(w.saturating_mul(h).saturating_mul(4))?;
-                    let plan = rt_scene.raytrace_plan(target_size, 16, &slots)?;
-                    let mut prim = Self::primitive(
-                        self.box_mesh(box_rect, None),
-                        &box_context,
-                        box_rect,
-                        render::Brush::solid(panko::Color::WHITE),
-                        1.,
-                        Some(hit.clone()),
-                    );
-
-                    prim.geometry.depth = None;
-                    prim.geometry.normal = None;
-                    prim.payload = Payload::Raytrace(Arc::new(plan), textures);
-                    self.commands.push(Command::Draw(Box::new(prim)));
-                }
-                return Ok(());
+                    let texture = self.prepare_mesh_texture(tex_ref, || {
+                        projection.texture_extent(
+                            mesh,
+                            &mesh.material.uvs,
+                            context.transform,
+                            fallback,
+                        )
+                    })?;
+                    mesh.material.wrap = ms.wrap;
+                    if mesh.material.alpha_cutoff == Some(0.) && !texture.is_opaque() {
+                        mesh.material.alpha_cutoff = None;
+                    }
+                    Some(texture)
+                } else {
+                    mesh.material
+                        .texture
+                        .take()
+                        .map(PreparedMeshTexture::Bitmap)
+                };
+                mesh_textures.push(texture);
             }
         }
 
-        if let Some(projection) = model_projection
-            && !model_entries.is_empty()
-        {
-            let bounds = rect_size([1., 1.]);
+        let prepare_surface = |drawing: &mut Self,
+                               mesh: &mut ika::scene_3d::Mesh<math::mesh_shader::Material>,
+                               srgba: [f32; 4]|
+         -> Result<_, String> {
+            let material = &mesh.material;
+            let texture = material
+                .surface_texture
+                .as_ref()
+                .map(|tex| {
+                    drawing.prepare_mesh_texture(tex, || {
+                        // GPU programs can deform the mesh or generate arbitrary UVs.
+                        if material.vertex.is_some() || material.generator.is_some() {
+                            fallback
+                        } else {
+                            projection.texture_extent(
+                                mesh,
+                                &material.uvs,
+                                context.transform,
+                                fallback,
+                            )
+                        }
+                    })
+                })
+                .transpose()?;
+            let opaque =
+                srgba[3] >= 1.0 && texture.as_ref().is_none_or(PreparedMeshTexture::is_opaque);
+            let surface = render::MeshSurface {
+                colors: vec![pack_linear_rgba8(srgba); mesh.vertices.len()],
+                atlas: [0., 0., 1., 1.],
+                wrap: material.wrap,
+                alpha_cutoff: (raytrace && opaque).then_some(0.),
+                nearest: false,
+                lit: material.lit,
+                uvs: std::mem::take(&mut mesh.material.uvs),
+                texture: None,
+            };
+            Ok((surface, texture, opaque))
+        };
+
+        #[cfg(not(target_arch = "wasm32"))]
+        if raytrace {
+            let (target_size, proj) = projection.render_target(
+                Point::new(width as f32, height as f32),
+                box_context.transform,
+                math::texture::MAX_TEXTURE_DIMENSION,
+            );
+            let mut rt_scene = ika::scene_3d::Scene::new(proj)?;
+            rt_scene.meshes = models.meshes;
+            for mut mesh in scene.shader_meshes(&view, projection)?.meshes {
+                let srgba = match &mesh.material.fill {
+                    Paint::Solid(c) => c.srgba()?,
+                    Paint::LinearGradient { stops, .. } => stops
+                        .first()
+                        .map(|s| s.color.srgba())
+                        .transpose()?
+                        .unwrap_or([0.8, 0.8, 0.8, 1.0]),
+                };
+                let (surface, texture, _) = prepare_surface(self, &mut mesh, srgba)?;
+                // shader_meshes has already validated the unchanged geometry.
+                rt_scene.meshes.push(mesh.map_material(|_| surface));
+                mesh_textures.push(texture);
+            }
+            if !rt_scene.meshes.is_empty() {
+                let [w, h] = target_size.map(|n| n as usize);
+                self.charge(w.saturating_mul(h).saturating_mul(4))?;
+                let (plan, textures) =
+                    rt_scene.raytrace_plan(target_size, 16, mesh_textures.into_iter(), |tex| {
+                        (std::mem::discriminant(tex), tex.as_texture().revision)
+                    })?;
+                let mut prim = Self::primitive(
+                    self.box_mesh(box_rect, None),
+                    &box_context,
+                    box_rect,
+                    render::Brush::solid(panko::Color::WHITE),
+                    1.,
+                    Some(hit),
+                );
+                prim.geometry.depth = None;
+                prim.geometry.normal = None;
+                prim.payload = Payload::Raytrace(Arc::new(plan), textures);
+                self.commands.push(Command::Draw(Box::new(prim)));
+            }
+            return Ok(());
+        }
+
+        let bounds = rect_size([1., 1.]);
+        if !models.meshes.is_empty() {
             let brush = render::Brush::solid(panko::Color::WHITE);
             let mut geometry =
                 Self::primitive(Arc::default(), &context, bounds, brush, 1., None).geometry;
             geometry.normal = Some([0.; 3]);
-            for entry in model_entries {
-                let mut mesh = entry.mesh;
+            for (mesh, texture) in models.meshes.into_iter().zip(mesh_textures) {
                 let work = mesh_compute_work(mesh.vertices.len(), 1)
                     .saturating_add(mesh_fragment_work(viewport, 1));
                 self.charge(work)?;
-                let mut textures = Vec::new();
-                if let Some(ov) = entry.override_texture {
-                    textures.push(ov);
-                } else if let Some(bm) = mesh.material.texture.take() {
-                    textures.push(PreparedMeshTexture::Bitmap(bm));
-                }
-                // Match `Scene::render` convention: Opaque => Some(0.0), Mask => Some(cutoff), Blend => None.
                 let opaque = mesh.material.alpha_cutoff.is_some();
-                let surface = mesh.material;
-                let shader_mesh = ika::scene_3d::Mesh {
-                    vertices: mesh.vertices,
-                    normals: mesh.normals,
-                    indices: mesh.indices,
-                    camera: mesh.camera,
-                    material: math::mesh_shader::Material {
-                        vertex: None,
-                        fragment: None,
-                        fill: Paint::Solid(Color::parse("white")?),
-                        lit: surface.lit,
-                        opaque,
-                        generator: None,
-                        surface_texture: None,
-                        uvs: Vec::new(),
-                        wrap: surface.wrap,
-                    },
-                };
                 self.commands.push(Command::Mesh(
                     Box::new(PreparedMesh {
                         geometry: geometry.clone(),
                         projection,
-                        mesh: shader_mesh,
-                        surface: Some(surface),
-                        textures,
+                        mesh: mesh.map_material(|surface| PreparedMaterial {
+                            surface: Some(surface),
+                            ..Default::default()
+                        }),
+                        textures: texture.into_iter().collect(),
                         opaque,
                     }),
                     viewport,
@@ -1572,11 +1526,7 @@ impl<'a> Drawing<'a> {
                 ));
             }
         }
-        let Some(projection) = model_projection else {
-            return Ok(());
-        };
-        let scene = scene.shader_meshes(&view, projection)?;
-        for mut mesh in scene.meshes {
+        for mut mesh in scene.shader_meshes(&view, projection)?.meshes {
             let material = &mesh.material;
             let vertex_work = material.vertex.as_ref().map_or(1, |s| s.work(0));
             let varying_text = material.vertex.as_ref().map_or(0, |s| s.text[1]);
@@ -1600,62 +1550,43 @@ impl<'a> Drawing<'a> {
             self.charge(work).map_err(|error| {
                 format!("{error} (mesh needs {work} units with {remaining} remaining)")
             })?;
-            if material.fragment.is_none() && !matches!(material.fill, Paint::Solid(_)) {
-                return Err(
-                    "a programmable mesh requires a solid fill or a fragment function".into(),
-                );
-            }
-            let bounds = rect_size([1., 1.]);
-            let brush = brush_for_paint(&material.fill, bounds)?;
-            let mut geometry =
-                Self::primitive(Arc::default(), &context, bounds, brush, 1., None).geometry;
-            geometry.normal = material.lit.then_some([0.; 3]);
-            // GPU programs can deform the mesh or generate arbitrary UVs.
-            let fallback = [viewport.width(), viewport.height()];
+            let normal = material.lit.then_some([0.; 3]);
             let mut surface = None;
             let mut textures = Vec::new();
             let mut opaque = material.opaque;
-            if let Some(fragment) = &material.fragment {
+            let brush = if let Some(fragment) = &material.fragment {
+                let brush = brush_for_paint(&material.fill, bounds)?;
                 for tex_ref in fragment.textures.iter() {
                     textures.push(self.prepare_mesh_texture(tex_ref, || fallback)?);
                 }
-            } else if let Some(tex_ref) = &material.surface_texture {
-                let Paint::Solid(color) = &material.fill else {
-                    unreachable!("validated solid fill");
-                };
+                brush
+            } else if let Paint::Solid(color) = &material.fill {
                 let srgba = color.srgba()?;
-                let tint = pack_linear_rgba8(srgba);
-                let prepared_tex = self.prepare_mesh_texture(tex_ref, || {
-                    if material.vertex.is_some() || material.generator.is_some() {
-                        fallback
-                    } else {
-                        scene.projection.texture_extent(
-                            &mesh,
-                            &material.uvs,
-                            context.transform,
-                            fallback,
-                        )
-                    }
-                })?;
-                opaque |= srgba[3] >= 1.0 && prepared_tex.is_opaque();
-                textures.push(prepared_tex);
-                surface = Some(render::MeshSurface {
-                    colors: vec![tint; mesh.vertices.len()],
-                    atlas: [0.0, 0.0, 1.0, 1.0],
-                    wrap: material.wrap,
-                    alpha_cutoff: None,
-                    nearest: false,
-                    lit: material.lit,
-                    uvs: std::mem::take(&mut mesh.material.uvs),
-                    texture: None,
-                });
-            }
+                if material.surface_texture.is_some() {
+                    let (prepared, texture, solid) = prepare_surface(self, &mut mesh, srgba)?;
+                    opaque |= solid;
+                    textures.extend(texture);
+                    surface = Some(prepared);
+                }
+                Brush::solid(panko::Color::from(srgba))
+            } else {
+                return Err(
+                    "a programmable mesh requires a solid fill or a fragment function".into(),
+                );
+            };
+            let mut geometry =
+                Self::primitive(Arc::default(), &context, bounds, brush, 1., None).geometry;
+            geometry.normal = normal;
             self.commands.push(Command::Mesh(
                 Box::new(PreparedMesh {
                     geometry,
-                    projection: scene.projection,
-                    mesh,
-                    surface,
+                    projection,
+                    mesh: mesh.map_material(|material| PreparedMaterial {
+                        surface,
+                        vertex: material.vertex,
+                        fragment: material.fragment,
+                        generator: material.generator,
+                    }),
                     textures,
                     opaque,
                 }),
@@ -1763,18 +1694,7 @@ impl<'a> Drawing<'a> {
                         ebi_data::resolve_pending,
                     )?;
                 }
-                let context = Context {
-                    transform: Affine2::from_scale(Point::new(
-                        pixel_size[0] as f32 / logical[0] as f32,
-                        pixel_size[1] as f32 / logical[1] as f32,
-                    )),
-                    depth: None,
-                    in_depth_group: false,
-                    normal: None,
-                    clips: Arc::default(),
-                    ancestors: Default::default(),
-                    viewport: rect_size(pixel_size.map(|s| s as f32)),
-                };
+                let context = Context::viewport(pixel_size, logical)?;
                 let work_before = self.work;
                 let mut child = Drawing {
                     renderer: self.renderer,
@@ -1789,13 +1709,8 @@ impl<'a> Drawing<'a> {
                 child.element(&context, &sampled, Reveal::default())?;
                 let child_work = work_before.saturating_sub(child.work);
                 self.work = child.work;
-                let revision = if has_nested || has_video {
-                    scene_texture_dynamic_revision(base_key, &child.commands)
-                } else {
-                    base_key
-                };
                 let commands = Arc::new(child.commands);
-                if cacheable {
+                let revision = if cacheable {
                     let mut seen = Vec::new();
                     let bytes: usize = commands.iter().map(|c| c.bytes_dedup(&mut seen)).sum();
                     self.renderer.scene_textures.insert(
@@ -1806,7 +1721,10 @@ impl<'a> Drawing<'a> {
                         }),
                         bytes,
                     );
-                }
+                    base_key
+                } else {
+                    scene_texture_dynamic_revision(base_key, &commands)
+                };
                 Ok(PreparedMeshTexture::Scene {
                     revision,
                     size: pixel_size,

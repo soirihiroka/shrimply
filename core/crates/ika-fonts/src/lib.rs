@@ -156,7 +156,7 @@ pub fn register_application_fonts<P: AsRef<std::path::Path>>(
 }
 
 /// Explicit font assets or ordered family fallbacks.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Font {
     Asset(Arc<Vec<u8>>),
     Family(Arc<[String]>),

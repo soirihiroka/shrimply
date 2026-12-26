@@ -1,5 +1,8 @@
 //! Two-dimensional gradient noise with analytic derivatives.
-use panko::Vec2;
+use panko::{
+    Vec2,
+    math::noise::{GOLDEN_RATIO_32, MURMUR3_FIRST_MULTIPLIER, mix_bits},
+};
 
 pub fn perlin(point: Vec2) -> [f32; 3] {
     let origin = point.floor();
@@ -31,18 +34,14 @@ pub fn perlin(point: Vec2) -> [f32; 3] {
 }
 
 fn direction(x: u32, y: u32) -> Vec2 {
-    let index = hash(x, y) >> 29;
+    let bits = x.wrapping_mul(GOLDEN_RATIO_32) ^ y.wrapping_mul(MURMUR3_FIRST_MULTIPLIER);
+    let index = mix_bits(bits) >> 29;
     let sign = |mask| if index & mask == 0 { -1. } else { 1. };
     match index {
         0..=3 => Vec2::new(sign(1), sign(2)) * std::f32::consts::FRAC_1_SQRT_2,
         4 | 6 => Vec2::new(sign(2), 0.),
         _ => Vec2::new(0., sign(2)),
     }
-}
-
-fn hash(x: u32, y: u32) -> u32 {
-    let bits = x.wrapping_mul(0x9e3779b9) ^ y.wrapping_mul(0x85ebca6b);
-    panko::math::noise::mix_bits(bits)
 }
 
 pub fn simplex(point: Vec2) -> [f32; 3] {

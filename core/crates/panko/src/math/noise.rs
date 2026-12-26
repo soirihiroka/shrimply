@@ -4,6 +4,8 @@ use crate::Vec2;
 
 /// Floor of 2^32 divided by the golden ratio, for multiplicative hashing.
 pub const GOLDEN_RATIO_32: u32 = 0x9e37_79b9;
+/// First MurmurHash3 finalizer multiplier, also used as a coordinate stride in noise_bits.slang.
+pub const MURMUR3_FIRST_MULTIPLIER: u32 = 0x85eb_ca6b;
 
 /// lowbias32 finalizer. The two odd multipliers spread changes across bits
 /// with wrapping arithmetic. Keep in sync with noise_bits.slang so existing

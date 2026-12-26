@@ -13,13 +13,7 @@ use crate::{
 use panko::code_theme::{CodePalette, CodeTheme, rgb};
 use panko::{Color, Mat3, Vec2};
 use shrimply_resource_pipeline::cache::Cache;
-use std::{
-    cell::RefCell,
-    collections::hash_map::DefaultHasher,
-    hash::{Hash, Hasher},
-    rc::Rc,
-    sync::Arc,
-};
+use std::{cell::RefCell, rc::Rc, sync::Arc};
 
 const MAX_GLYPH_BYTES: usize = 8 * 1024 * 1024;
 const MAX_RUN_CACHE_ENTRIES: usize = 4096;
@@ -33,19 +27,22 @@ struct CellMetrics {
     glyph_height: f32,
 }
 
-#[derive(Clone, Eq, Hash, PartialEq)]
-struct MetricsKey {
-    font_epoch: FontEpoch,
-    font_hash: u64,
-    font_size: u32,
-    line_height: u32,
+#[derive(Clone, Copy, Eq, Hash, PartialEq)]
+struct FontKey {
+    epoch: FontEpoch,
+    hash: u64,
+    size_bits: u32,
+}
+
+impl FontKey {
+    fn size(self) -> f32 {
+        f32::from_bits(self.size_bits)
+    }
 }
 
 #[derive(Clone, Eq, Hash, PartialEq)]
 struct RunKey {
-    font_epoch: FontEpoch,
-    font_hash: u64,
-    font_size: u32,
+    font: FontKey,
     bold: bool,
     italic: bool,
     text: Box<str>,
@@ -57,44 +54,22 @@ struct CachedRun {
 }
 
 thread_local! {
-    static METRICS_CACHE: RefCell<Cache<MetricsKey, CellMetrics>> =
+    static METRICS_CACHE: RefCell<Cache<(FontKey, u32), CellMetrics>> =
         RefCell::new(Cache::new(64 * 1024, 128));
     static RUN_CACHE: RefCell<Cache<RunKey, CachedRun, Rc<CachedRun>>> =
         RefCell::new(Cache::new(MAX_RUN_CACHE_BYTES, MAX_RUN_CACHE_ENTRIES));
 }
 
-fn hash_font(font: &Font) -> u64 {
-    let mut hasher = DefaultHasher::new();
-    match font {
-        Font::Family(families) => {
-            0u8.hash(&mut hasher);
-            families.hash(&mut hasher);
-        }
-        Font::Asset(bytes) => {
-            1u8.hash(&mut hasher);
-            bytes.hash(&mut hasher);
-        }
-    }
-    hasher.finish()
-}
-
-fn measure_cell(style: &Style) -> CellMetrics {
-    let font = style.resolved_font();
-    let font_size = style.clamped_font_size();
-    let line_height = style.clamped_line_height();
-    let key = MetricsKey {
-        font_epoch: epoch(),
-        font_hash: hash_font(&font),
-        font_size: font_size.to_bits(),
-        line_height: line_height.to_bits(),
-    };
+fn measure_cell(font: &Font, font_key: FontKey, line_height: f32) -> CellMetrics {
+    let key = (font_key, line_height.to_bits());
     if let Some(hit) = METRICS_CACHE.with_borrow_mut(|cache| cache.get(&key).map(|v| *v)) {
         return hit;
     }
 
+    let font_size = font_key.size();
     let cell_h = (font_size * line_height).max(1.0);
     let measured = shaping::paragraph(
-        &font,
+        font,
         "00000000",
         &shaping::Options::new(f64::from(font_size)),
     );
@@ -129,16 +104,9 @@ fn measure_cell(style: &Style) -> CellMetrics {
     metrics
 }
 
-fn grid_natural_size(recording: &Recording, cell: CellMetrics, pad: f32) -> [f32; 2] {
-    let (cols, rows) = recording.layout_grid();
-    [
-        (cols as f32 * cell.width + pad * 2.0).max(1.0),
-        (rows as f32 * cell.height + pad * 2.0).max(1.0),
-    ]
-}
-
 pub fn natural_size(recording: &Recording, style: &Style) -> [f32; 2] {
-    grid_natural_size(recording, measure_cell(style), style.clamped_padding())
+    let cell = RunContext::new(style).cell;
+    recording.grid_size(cell.width, cell.height, style.clamped_padding())
 }
 
 fn resolve_cell_colors(cell: &Cell, palette: &CodePalette) -> (Color, Option<Color>) {
@@ -173,12 +141,22 @@ fn resolve_cell_colors(cell: &Cell, palette: &CodePalette) -> (Color, Option<Col
 
 struct RunContext {
     font: Font,
-    font_hash: u64,
-    font_epoch: FontEpoch,
-    font_size: f32,
+    key: FontKey,
+    cell: CellMetrics,
 }
 
 impl RunContext {
+    fn new(style: &Style) -> Self {
+        let font = style.resolved_font();
+        let key = FontKey {
+            epoch: epoch(),
+            hash: super::fingerprint(&font),
+            size_bits: style.clamped_font_size().to_bits(),
+        };
+        let cell = measure_cell(&font, key, style.clamped_line_height());
+        Self { font, key, cell }
+    }
+
     fn draw(
         &self,
         canvas: &Canvas,
@@ -192,9 +170,7 @@ impl RunContext {
             return Ok(());
         }
         let key = RunKey {
-            font_epoch: self.font_epoch,
-            font_hash: self.font_hash,
-            font_size: self.font_size.to_bits(),
+            font: self.key,
             bold,
             italic,
             text: text.into(),
@@ -203,7 +179,7 @@ impl RunContext {
             if let Some(hit) = cache.get(&key) {
                 return Ok(hit);
             }
-            let mut opts = shaping::Options::new(f64::from(self.font_size));
+            let mut opts = shaping::Options::new(f64::from(self.key.size()));
             if bold {
                 opts.weight = 700;
             }
@@ -258,22 +234,15 @@ pub fn draw(
         (CodeTheme::Auto, Some(palette)) => *palette,
         (theme, _) => CodePalette::for_theme(theme),
     };
-    let cell = measure_cell(style);
+    let run_ctx = RunContext::new(style);
+    let cell = run_ctx.cell;
     let pad = style.clamped_padding();
-    let font_size = style.clamped_font_size();
-    let [nat_w, nat_h] = grid_natural_size(recording, cell, pad);
+    let [nat_w, nat_h] = recording.grid_size(cell.width, cell.height, pad);
     let sx = bounds.width() / nat_w;
     let sy = bounds.height() / nat_h;
     let transform = Mat3::from_translation(Vec2::new(bounds.min.x, bounds.min.y))
         * Mat3::from_scale(Vec2::new(sx, sy));
 
-    let font = style.resolved_font();
-    let run_ctx = RunContext {
-        font_hash: hash_font(&font),
-        font,
-        font_epoch: epoch(),
-        font_size,
-    };
     let cursor_on = style.cursor_visible_at(time_seconds);
 
     crate::with_opacity(canvas, opacity, || {
@@ -283,7 +252,7 @@ pub fn draw(
             // Terminal background fill.
             fill_rect(canvas, 0.0, 0.0, nat_w, nat_h, palette.bg_color());
 
-            let stroke_h = (font_size * 0.075).max(1.0);
+            let stroke_h = (run_ctx.key.size() * 0.075).max(1.0);
             let underline_y_offset = cell.glyph_top + cell.glyph_height * 0.90;
             let strike_y_offset = cell.glyph_top + cell.glyph_height * 0.52;
 

@@ -501,7 +501,15 @@ impl GpuRenderer {
             false,
             [AddressMode::Repeat; 2],
         );
-        let white = image_view(&device, &queue, [1, 1], &[255; 4], RGBA);
+        let (pixel, white) = crate::texture_view_2d(
+            &device,
+            "Ika white",
+            [1, 1],
+            RGBA,
+            1,
+            wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        );
+        write_image_pixels(&queue, &pixel, &[255; 4]);
         let materials =
             materials::Renderer::new(&device, &scene_layout, mip_sampler.clone(), white.clone());
         #[cfg(target_os = "android")]
@@ -513,6 +521,8 @@ impl GpuRenderer {
             &sampler,
             wgpu::BindingResource::TextureView(&white),
         ));
+        let budget_gen = crate::memory::gpu_cache_budget_generation();
+        let budget = crate::memory::gpu_cache_budget();
         Self {
             cache: FrameCache::default(),
             frame: FrameData::default(),
@@ -541,20 +551,11 @@ impl GpuRenderer {
             mip_sampler,
             repeat_sampler,
             white,
-            images: {
-                let b = crate::memory::gpu_cache_budget();
-                Cache::new(
-                    b.image_cache_bytes,
-                    b.image_cache_entries.max(IMAGE_CACHE_ENTRIES),
-                )
-            },
+            images: Cache::new(budget.image_cache_bytes, IMAGE_CACHE_ENTRIES),
             sampled_tiles: Cache::new(16 * 1024 * 1024, 256),
             // Independent of glyph/icon eviction. Bounded even when a scrolling
             // view generates a new display list on every frame.
-            retained_layers: Cache::new(
-                crate::memory::gpu_cache_budget().retained_layers_bytes,
-                512,
-            ),
+            retained_layers: Cache::new(budget.retained_layers_bytes, 512),
             input_textures: HashMap::new(),
             shader_digests: HashMap::new(),
             #[cfg(target_arch = "wasm32")]
@@ -563,9 +564,9 @@ impl GpuRenderer {
             video_uploads: Cache::new(128 * 1024 * 1024, 16),
             strokes: Cache::new(32 * 1024 * 1024, 128),
             shaders: Cache::new(4 * 1024 * 1024, 32),
-            shader_targets: Cache::new(crate::memory::gpu_cache_budget().shader_targets_bytes, 256),
+            shader_targets: Cache::new(budget.shader_targets_bytes, 256),
             scratch: scratch::Scratch::default(),
-            budget_gen: crate::memory::gpu_cache_budget_generation(),
+            budget_gen,
             #[cfg(not(target_arch = "wasm32"))]
             raytrace: Default::default(),
             meshes,
@@ -661,10 +662,8 @@ impl GpuRenderer {
         let generation = crate::memory::gpu_cache_budget_generation();
         if self.budget_gen != generation {
             let b = crate::memory::gpu_cache_budget();
-            self.images.configure(
-                b.image_cache_bytes,
-                b.image_cache_entries.max(IMAGE_CACHE_ENTRIES),
-            );
+            self.images
+                .configure(b.image_cache_bytes, IMAGE_CACHE_ENTRIES);
             self.retained_layers.configure(b.retained_layers_bytes, 512);
             self.shader_targets.configure(b.shader_targets_bytes, 256);
             self.budget_gen = generation;
@@ -1017,7 +1016,7 @@ impl GpuRenderer {
                 flat.render(encoder, index_pass, clear, None, 0);
                 if let Some(dst) = &pass.post_mipgen {
                     self.meshes
-                        .resolve_and_mipgen(&self.device, encoder, &pass.target, dst);
+                        .generate_mips(&self.device, encoder, dst, Some(&pass.target));
                 }
                 continue;
             };
@@ -1268,25 +1267,10 @@ impl GpuRenderer {
                             let premul = matches!(texture.pixels, MeshPixels::Scene { .. });
                             images.push((self.mesh_texture(texture, frame, encoder)?, premul));
                         }
-                        let target = crate::texture_2d_with_mips(
-                            &self.device,
-                            "Ika RT result",
-                            size,
-                            1,
-                            1,
-                            RGBA,
-                            wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-                        );
-                        target_view = target.create_view(&Default::default());
-                        let bytes = (size[0] as usize) * (size[1] as usize) * 4;
-                        self.images.insert(
-                            key,
-                            Arc::new(CachedImage {
-                                view: target_view.clone(),
-                                bindings: Default::default(),
-                            }),
-                            bytes,
-                        );
+                        let (image, bytes) = self.image_target(key, size, &frame.used_images);
+                        target_view = image.view.clone();
+                        let target = target_view.texture().clone();
+                        self.images.insert(key, image, bytes);
                         frame.raytraces.push(RaytraceJob {
                             before_pass: frame.passes.len(),
                             plan: plan.clone(),
@@ -1561,6 +1545,7 @@ impl GpuRenderer {
                                     size,
                                     pixels,
                                     &mut frame.used_images,
+                                    None,
                                 )?;
                                 (
                                     self.image_binding(&mask, false, ImageSampling::Linear),
@@ -2332,7 +2317,13 @@ impl GpuRenderer {
         } else {
             RGBA
         };
-        let image = self.cached_image((revision, format, ImageKind::Bitmap), size, pixels, used)?;
+        let image = self.cached_image(
+            (revision, format, ImageKind::Bitmap),
+            size,
+            pixels,
+            used,
+            None,
+        )?;
         Ok(self.image_binding(&image, repeat, sampling))
     }
 
@@ -2353,30 +2344,46 @@ impl GpuRenderer {
         binding.clone()
     }
 
-    fn take_reusable_image(
+    /// Recycle only matching textures that are no longer used by this batch.
+    fn image_target(
         &mut self,
-        format: wgpu::TextureFormat,
-        kind: ImageKind,
+        (_, format, kind): ImageKey,
         size: [u32; 2],
-        mips: u32,
-        incoming_bytes: usize,
         used: &HashSet<ImageKey>,
-    ) -> Option<Arc<CachedImage>> {
-        let (used_bytes, used_entries) = self.images.usage();
-        let image_budget = crate::memory::gpu_cache_budget().image_cache_bytes;
-        (used_bytes.saturating_add(incoming_bytes) > image_budget
-            || used_entries >= IMAGE_CACHE_ENTRIES)
-            .then(|| {
-                self.images.take_oldest_matching(|candidate, image| {
-                    let texture = image.view.texture();
-                    !used.contains(candidate)
-                        && candidate.1 == format
-                        && candidate.2 == kind
-                        && [texture.width(), texture.height()] == size
-                        && texture.mip_level_count() == mips
-                })
+    ) -> (Arc<CachedImage>, usize) {
+        use wgpu::TextureUsages as Usage;
+        let (label, usage) = match kind {
+            ImageKind::Bitmap | ImageKind::Glyph => ("Ika bitmap", Usage::COPY_DST),
+            ImageKind::MeshBitmap | ImageKind::MeshTexture => (
+                "Ika mesh bitmap",
+                Usage::COPY_DST | Usage::RENDER_ATTACHMENT,
+            ),
+            ImageKind::MeshScene => ("Ika mesh scene texture", Usage::RENDER_ATTACHMENT),
+            #[cfg(not(target_arch = "wasm32"))]
+            ImageKind::Raytrace => ("Ika RT result", Usage::COPY_DST),
+        };
+        let mut desc =
+            crate::texture_descriptor_2d(label, size, 1, 1, format, usage | Usage::TEXTURE_BINDING);
+        if usage.contains(Usage::RENDER_ATTACHMENT) {
+            desc.mip_level_count = desc.size.max_mips(desc.dimension);
+        }
+        let bytes = crate::memory::texture_bytes(&desc);
+        if !self.images.has_room_for(bytes)
+            && let Some(image) = self.images.take_oldest_matching(|candidate, image| {
+                candidate.1 == format
+                    && candidate.2 == kind
+                    && !used.contains(candidate)
+                    && image.view.texture().size() == desc.size
             })
-            .flatten()
+        {
+            return (image, bytes);
+        }
+        let texture = self.device.create_texture(&desc);
+        let image = Arc::new(CachedImage {
+            view: texture.create_view(&Default::default()),
+            bindings: Default::default(),
+        });
+        (image, bytes)
     }
 
     fn cached_image(
@@ -2385,8 +2392,8 @@ impl GpuRenderer {
         size: [u32; 2],
         pixels: &[u8],
         used: &mut HashSet<ImageKey>,
+        mip_encoder: Option<&mut wgpu::CommandEncoder>,
     ) -> Result<Arc<CachedImage>, String> {
-        let format = key.1;
         used.insert(key);
         if let Some(image) = self.images.get(&key) {
             return Ok(image);
@@ -2394,73 +2401,20 @@ impl GpuRenderer {
         crate::check_dimensions(&self.device, size)?;
         let pixel_bytes = (size[0] as usize)
             .checked_mul(size[1] as usize)
-            .and_then(|count| count.checked_mul(image_block_size(format) as usize));
+            .and_then(|count| count.checked_mul(image_block_size(key.1) as usize));
         if pixel_bytes != Some(pixels.len()) {
             return Err("image pixels do not match its dimensions".into());
         }
-        let image = if let Some(image) =
-            self.take_reusable_image(format, key.2, size, 1, pixels.len(), used)
+        let (image, bytes) = self.image_target(key, size, used);
+        let texture = image.view.texture();
+        write_image_pixels(&self.queue, texture, pixels);
+        if let Some(encoder) = mip_encoder
+            && texture.mip_level_count() > 1
         {
-            write_image_pixels(&self.queue, image.view.texture(), size, pixels, format);
-            image
-        } else {
-            Arc::new(CachedImage {
-                view: image_view(&self.device, &self.queue, size, pixels, format),
-                bindings: Default::default(),
-            })
-        };
-        self.images.insert(key, image.clone(), pixels.len());
-        Ok(image)
-    }
-
-    fn cached_mesh_image(
-        &mut self,
-        key: ImageKey,
-        size: [u32; 2],
-        pixels: &[u8],
-        used: &mut HashSet<ImageKey>,
-        encoder: &mut wgpu::CommandEncoder,
-    ) -> Result<Arc<CachedImage>, String> {
-        let format = key.1;
-        used.insert(key);
-        if let Some(image) = self.images.get(&key) {
-            return Ok(image);
+            self.meshes
+                .generate_mips(&self.device, encoder, texture, None);
         }
-        crate::check_dimensions(&self.device, size)?;
-        let pixel_bytes = (size[0] as usize)
-            .checked_mul(size[1] as usize)
-            .and_then(|count| count.checked_mul(image_block_size(format) as usize));
-        if pixel_bytes != Some(pixels.len()) {
-            return Err("image pixels do not match its dimensions".into());
-        }
-        let mips = mesh::mip_count(size);
-        let mip_bytes = pixels.len().saturating_mul(4) / 3;
-        let image = if let Some(image) =
-            self.take_reusable_image(format, key.2, size, mips, mip_bytes, used)
-        {
-            write_image_pixels(&self.queue, image.view.texture(), size, pixels, format);
-            image
-        } else {
-            let texture = crate::texture_2d_with_mips(
-                &self.device,
-                "Ika mesh bitmap",
-                size,
-                mips,
-                1,
-                format,
-                wgpu::TextureUsages::TEXTURE_BINDING
-                    | wgpu::TextureUsages::COPY_DST
-                    | wgpu::TextureUsages::RENDER_ATTACHMENT,
-            );
-            write_image_pixels(&self.queue, &texture, size, pixels, format);
-            Arc::new(CachedImage {
-                view: texture.create_view(&Default::default()),
-                bindings: Default::default(),
-            })
-        };
-        self.meshes
-            .generate_mips(&self.device, encoder, image.view.texture(), false);
-        self.images.insert(key, image.clone(), mip_bytes);
+        self.images.insert(key, image.clone(), bytes);
         Ok(image)
     }
 
@@ -2500,12 +2454,12 @@ impl GpuRenderer {
                 );
             }
         };
-        self.cached_mesh_image(
+        self.cached_image(
             (texture.revision, format, kind),
             texture.size,
             pixels,
             &mut frame.used_images,
-            encoder,
+            Some(encoder),
         )
     }
 
@@ -2525,37 +2479,7 @@ impl GpuRenderer {
             return Ok(image);
         }
         crate::check_dimensions(&self.device, size)?;
-        self.meshes.ensure_mipgen(&self.device);
-        let mips = mesh::mip_count(size);
-        let base_bytes = (size[0] as usize)
-            .checked_mul(size[1] as usize)
-            .and_then(|count| count.checked_mul(image_block_size(format) as usize))
-            .ok_or("scene texture dimensions overflow")?;
-        let mip_bytes = base_bytes.saturating_mul(4) / 3;
-        let image = if let Some(image) = self.take_reusable_image(
-            format,
-            ImageKind::MeshScene,
-            size,
-            mips,
-            mip_bytes,
-            &frame.used_images,
-        ) {
-            image
-        } else {
-            let texture = crate::texture_2d_with_mips(
-                &self.device,
-                "Ika mesh scene texture",
-                size,
-                mips,
-                1,
-                format,
-                wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::RENDER_ATTACHMENT,
-            );
-            Arc::new(CachedImage {
-                view: texture.create_view(&Default::default()),
-                bindings: Default::default(),
-            })
-        };
+        let (image, bytes) = self.image_target(key, size, &frame.used_images);
         let (pass, _, _) = self.collect_layer(
             commands,
             Region::full(size),
@@ -2573,7 +2497,7 @@ impl GpuRenderer {
             a: f64::from(a),
         });
         frame.passes[pass].post_mipgen = Some(image.view.texture().clone());
-        self.images.insert(key, image.clone(), mip_bytes);
+        self.images.insert(key, image.clone(), bytes);
         Ok(image)
     }
 
@@ -3594,42 +3518,17 @@ fn image_block_size(format: wgpu::TextureFormat) -> u32 {
         .expect("uncompressed image texture format")
 }
 
-fn write_image_pixels(
-    queue: &wgpu::Queue,
-    image: &wgpu::Texture,
-    size: [u32; 2],
-    pixels: &[u8],
-    format: wgpu::TextureFormat,
-) {
+fn write_image_pixels(queue: &wgpu::Queue, image: &wgpu::Texture, pixels: &[u8]) {
     queue.write_texture(
         image.as_image_copy(),
         pixels,
         wgpu::TexelCopyBufferLayout {
             offset: 0,
-            bytes_per_row: Some(size[0] * image_block_size(format)),
-            rows_per_image: Some(size[1]),
+            bytes_per_row: Some(image.width() * image_block_size(image.format())),
+            rows_per_image: Some(image.height()),
         },
         image.size(),
     );
-}
-
-fn image_view(
-    device: &wgpu::Device,
-    queue: &wgpu::Queue,
-    size: [u32; 2],
-    pixels: &[u8],
-    format: wgpu::TextureFormat,
-) -> wgpu::TextureView {
-    let (image, view) = gpu::texture_view_2d(
-        device,
-        "Ika bitmap",
-        size,
-        format,
-        1,
-        wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-    );
-    write_image_pixels(queue, &image, size, pixels, format);
-    view
 }
 
 fn bind_resource(

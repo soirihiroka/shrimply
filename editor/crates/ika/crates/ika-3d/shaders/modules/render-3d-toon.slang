@@ -75,7 +75,7 @@ float toon_shadow_hash(int index, uint channel) {
 }
 
 float toon_shadow_hash(int2 index, uint channel) {
-    return toon_hash_finish(asuint(index.x) * GOLDEN_RATIO_32 ^ asuint(index.y) * HASH_Y_STRIDE ^ channel);
+    return toon_hash_finish(coordinate_seed(asuint(index.x), asuint(index.y), 0u) ^ channel);
 }
 
 float toon_jittered_size(float base_size, float randomness, float hash) {
@@ -96,7 +96,7 @@ float toon_shadow_dots(float2 position, ToonSettings settings) {
             int2 cell = base_cell + int2(x, y);
             float diameter = toon_jittered_size(
                 settings.shadow_dot_size, settings.shadow_dot_size_randomness,
-                toon_shadow_hash(cell, HASH_Y_STRIDE));
+                toon_shadow_hash(cell, MURMUR3_FIRST_MULTIPLIER));
             float2 jitter = float2(
                 toon_shadow_hash(cell, 0u),
                 toon_shadow_hash(cell, GOLDEN_RATIO_32)) - 0.5;
@@ -120,8 +120,8 @@ float toon_shadow_lines(float2 position, ToonSettings settings, float direction,
         int line = base_line + offset;
         float line_width = toon_jittered_size(
             settings.shadow_line_width, settings.shadow_line_width_randomness,
-            toon_shadow_hash(line, HASH_Y_STRIDE ^ family * GOLDEN_RATIO_32));
-        float jitter = (toon_shadow_hash(line, family * HASH_Y_STRIDE) - 0.5)
+            toon_shadow_hash(line, MURMUR3_FIRST_MULTIPLIER ^ family * GOLDEN_RATIO_32));
+        float jitter = (toon_shadow_hash(line, family * MURMUR3_FIRST_MULTIPLIER) - 0.5)
             * max(period - line_width, 0.0) * settings.shadow_line_distribution_randomness;
         float center = (float(line) + 0.5) * period + jitter;
         coverage = max(coverage, toon_soft_coverage(line_width * 0.5, softness, abs(coordinate - center)));

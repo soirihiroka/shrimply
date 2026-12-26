@@ -137,14 +137,9 @@ pub(super) fn evaluate(
                 ));
             }
             bill_work(1, c)?;
-            let i = (at[1] as usize * orig[0] as usize + at[0] as usize) * 4;
-            let px: [u8; 4] = source.pixels()[i..i + 4]
-                .try_into()
-                .expect("validated pixel");
-            math::color::from_rgba(
-                panko::Color::<f32>::from_rgba_u32(u32::from_le_bytes(px)).to_array(),
-            )
-            .map(Value::Color)
+            let i = at[1] as usize * orig[0] as usize + at[0] as usize;
+            let px = source.pixels().as_chunks::<4>().0[i];
+            math::color::from_rgba(panko::Color::<u8>::from(px).to_srgba()).map(Value::Color)
         }
         Op::Sample => {
             let uv = math::projection::read_vector(a.req("uv")?, Unit::Number)?;
