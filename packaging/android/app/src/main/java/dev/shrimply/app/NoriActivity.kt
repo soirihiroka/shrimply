@@ -14,6 +14,7 @@ import android.os.Bundle
 import android.provider.OpenableColumns
 import android.view.View
 import android.view.WindowInsets
+import android.view.WindowInsetsAnimation
 import android.view.WindowInsetsController
 import android.webkit.MimeTypeMap
 import android.widget.Toast
@@ -50,8 +51,32 @@ open class NoriActivity : NativeActivity() {
         window.setDecorFitsSystemWindows(false)
         val decor = window.decorView
         window.applySystemBarsAppearance(resources.configuration.isNightModeActive)
+        // As in Compose WindowInsets.android.kt, onApply receives the destination
+        // before the first animated frame. Resize Nori from the live IME edge.
+        var imeAnimation: WindowInsetsAnimation? = null
+        decor.setWindowInsetsAnimationCallback(object : WindowInsetsAnimation.Callback(
+            WindowInsetsAnimation.Callback.DISPATCH_MODE_CONTINUE_ON_SUBTREE
+        ) {
+            override fun onPrepare(animation: WindowInsetsAnimation) {
+                if (animation.typeMask and WindowInsets.Type.ime() != 0) imeAnimation = animation
+            }
+
+            override fun onProgress(
+                insets: WindowInsets,
+                runningAnimations: MutableList<WindowInsetsAnimation>,
+            ): WindowInsets {
+                if (imeAnimation != null) dispatchInsets(decor, insets)
+                return insets
+            }
+
+            override fun onEnd(animation: WindowInsetsAnimation) {
+                if (animation !== imeAnimation) return
+                imeAnimation = null
+                decor.requestApplyInsets()
+            }
+        })
         decor.setOnApplyWindowInsetsListener { view, insets ->
-            dispatchInsets(view, insets)
+            if (imeAnimation == null) dispatchInsets(view, insets)
             view.onApplyWindowInsets(insets)
         }
         decor.addOnLayoutChangeListener { view, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom ->
@@ -196,12 +221,7 @@ open class NoriActivity : NativeActivity() {
                 login?.close(commit = true)
                 login = null
             }
-            "insets" -> {
-                val resolved = window.decorView.rootWindowInsets?.let {
-                    resolveInsets(it, window.decorView.width)
-                } ?: windowInsets
-                return resolved.joinToString(",")
-            }
+            "insets" -> return windowInsets.joinToString(",")
             "systemBars" -> runOnUiThread {
                 window.applySystemBarsAppearance(data != "light")
                 val immersive = data == "fullscreen"
@@ -321,7 +341,9 @@ open class NoriActivity : NativeActivity() {
 
     private fun resolveInsets(insets: WindowInsets, viewWidth: Int): IntArray {
         // Transient bars overlay the preview. Never resize playback on a swipe.
-        if (fullscreen && !isInMultiWindowMode) return IntArray(7)
+        if (fullscreen && !isInMultiWindowMode) {
+            return intArrayOf(0, 0, 0, insets.getInsets(WindowInsets.Type.ime()).bottom, 0, 0, 0)
+        }
         if (Build.VERSION.SDK_INT >= 35) {
             val caption = insets.getInsets(WindowInsets.Type.captionBar())
             val bars = insets.getInsets(NON_CAPTION_INSET_TYPES)
