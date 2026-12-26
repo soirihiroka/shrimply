@@ -46,7 +46,6 @@ pub enum ExportProgress {
 }
 
 pub(crate) trait VideoBackend {
-    fn name(&self) -> &'static str;
     fn validate(&self, project: &Project, settings: &ExportSettings) -> Result<(), String>;
     fn open_video_encoder(
         &mut self,
@@ -64,6 +63,8 @@ pub(crate) trait VideoBackend {
 
 #[derive(Default, Serialize)]
 struct StageBench {
+    #[serde(skip)]
+    backend: &'static str,
     audio_mix_ns: u128,
     setup_ns: u128,
     audio_encode_ns: u128,
@@ -177,7 +178,7 @@ pub(crate) fn export_project_to<B: VideoBackend, F: FnMut(ExportProgress) + Send
     let _span = tracing::info_span!(
         "video_export",
         path = %settings.path.display(),
-        backend = backend.name(),
+        backend = tracing::field::Empty,
         duration = %duration.as_label(),
         fps.numerator = project::fraction_numerator(settings.fps),
         fps.denominator = project::fraction_denominator(settings.fps),
@@ -185,7 +186,6 @@ pub(crate) fn export_project_to<B: VideoBackend, F: FnMut(ExportProgress) + Send
         audio_encoder = ?settings.audio_encoder,
     )
     .entered();
-    tracing::info!("video export started");
 
     let gif = settings.container == ExportContainer::Gif;
     let (has_audio, has_subs) = (
@@ -283,7 +283,6 @@ pub(crate) fn export_project_to<B: VideoBackend, F: FnMut(ExportProgress) + Send
         write_benchmark(
             &project,
             &settings,
-            backend.name(),
             duration,
             export_started,
             &stages,
@@ -308,6 +307,9 @@ fn run_video_stage<B: VideoBackend>(
     check_cancelled(cx.cancelled)?;
     let mut compositor = Compositor::new()?;
     compositor.set_decoder_limit(decoder_limit);
+    let gpu_backend = compositor.renderer.device().adapter_info().backend.to_str();
+    tracing::Span::current().record("backend", gpu_backend);
+    tracing::info!("video export started");
     check_cancelled(cx.cancelled)?;
     let mut encoder = if cx.settings.container == ExportContainer::Gif {
         open_video_encoder(cx.settings.video_encoder.format().ffmpeg, |e, _| {
@@ -338,6 +340,7 @@ fn run_video_stage<B: VideoBackend>(
     });
     let mut output = mux::Muxer::new(dest, wait_hdr, order)?;
     let mut stages = StageBench {
+        backend: gpu_backend,
         setup_ns: setup_started.elapsed().as_nanos(),
         ..Default::default()
     };
@@ -823,7 +826,6 @@ fn check_cancelled(c: &AtomicBool) -> Result<(), String> {
 fn write_benchmark(
     project: &Project,
     settings: &ExportSettings,
-    backend: &str,
     duration: Time,
     started: Instant,
     stages: &StageBench,
@@ -835,7 +837,7 @@ fn write_benchmark(
     let data = serde_json::json!({
         "version": 4,
         "output": settings.path,
-        "backend": backend,
+        "backend": stages.backend,
         "encoder": settings.video_encoder.format().ffmpeg,
         "canvas_width": project.canvas_size.width,
         "canvas_height": project.canvas_size.height,

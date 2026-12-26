@@ -1,4 +1,4 @@
-//! Desktop export using Ika's Vulkan compositor and FFmpeg hardware encoders.
+//! Desktop export using Ika's wgpu compositor and FFmpeg hardware encoders.
 use crate::video::{
     self, VideoBackend,
     settings::{self, EncoderKind},
@@ -81,10 +81,6 @@ struct Backend {
 }
 
 impl VideoBackend for Backend {
-    fn name(&self) -> &'static str {
-        "vulkan"
-    }
-
     fn validate(&self, project: &Project, s: &video::ExportSettings) -> Result<(), String> {
         if !s.video_encoder.format().hardware {
             return Ok(());
