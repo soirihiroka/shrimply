@@ -118,8 +118,8 @@ impl Renderer {
             encoder.finish(),
             transfer.release,
             move || {
-                drop(keepalive);
                 state_done.mark_done();
+                wgpu_util::defer_drop(keepalive);
             },
         )?;
         state.set_index(index);

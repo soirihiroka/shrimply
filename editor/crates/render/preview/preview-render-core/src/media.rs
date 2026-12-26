@@ -410,11 +410,11 @@ struct StillCache {
 }
 
 impl StillCache {
-    fn clear(&mut self) {
-        self.entries.clear();
+    fn clear(&mut self) -> Vec<StillEntry> {
         self.by_request.clear();
         self.protected.clear();
         self.bytes = 0;
+        std::mem::take(&mut self.entries)
     }
 
     fn set_context(
@@ -423,16 +423,22 @@ impl StillCache {
         forward: bool,
         requests: &[Request],
         upcoming: &[Request],
+        evicted: &mut Vec<StillEntry>,
     ) -> bool {
         self.playhead = playhead;
         self.forward = forward;
         self.protected.clear();
         self.protected.extend(requests.iter().map(|r| r.id.clone()));
         self.protected.extend(upcoming.iter().map(|r| r.id.clone()));
-        self.trim_to_budget()
+        self.trim_to_budget(evicted)
     }
 
-    fn evict_one(&mut self, min_rank: Option<(bool, (u8, Time, u64))>, changed: &mut bool) -> bool {
+    fn evict_one(
+        &mut self,
+        min_rank: Option<(bool, (u8, Time, u64))>,
+        changed: &mut bool,
+        evicted: &mut Vec<StillEntry>,
+    ) -> bool {
         let Some((idx, victim_rank)) = self
             .entries
             .iter()
@@ -452,14 +458,15 @@ impl StillCache {
         let before = self.by_request.len();
         self.by_request.retain(|_, (_, sk)| sk != &removed.key);
         *changed |= self.by_request.len() != before;
+        evicted.push(removed);
         true
     }
 
-    fn trim_to_budget(&mut self) -> bool {
+    fn trim_to_budget(&mut self, evicted: &mut Vec<StillEntry>) -> bool {
         let max_bytes = still_cache_max_bytes();
         let mut changed = false;
         while (self.bytes > max_bytes || self.entries.len() > STILL_CACHE_MAX_ENTRIES)
-            && self.evict_one(None, &mut changed)
+            && self.evict_one(None, &mut changed, evicted)
         {}
         changed
     }
@@ -514,6 +521,7 @@ impl StillCache {
         req: Option<&Request>,
         frame: Frame,
         speculative: bool,
+        evicted: &mut Vec<StillEntry>,
     ) -> bool {
         if self.entries.iter().any(|e| e.key == key) {
             return req.is_some_and(|req| {
@@ -559,7 +567,7 @@ impl StillCache {
         while (self.bytes + bytes > max_bytes || self.entries.len() >= STILL_CACHE_MAX_ENTRIES)
             && !self.entries.is_empty()
         {
-            if !self.evict_one(min_rank, &mut changed) {
+            if !self.evict_one(min_rank, &mut changed, evicted) {
                 return changed;
             }
         }
@@ -900,27 +908,30 @@ impl Media {
 
     pub fn invalidate(&mut self) {
         self.shared.epoch.fetch_add(1, Ordering::Relaxed);
-        self.frames.clear();
+        let dropped_frames = std::mem::take(&mut self.frames);
         self.requested.clear();
         self.playback_time = None;
         self.error = None;
         self.revision += 1;
         self.request_seq = self.request_seq.wrapping_add(1);
-        self.shared
+        let dropped_stills = self
+            .shared
             .stills
             .lock()
             .expect("preview still cache poisoned")
             .clear();
-        clear_published_videos(&self.shared);
-        {
+        clear_published_videos(&self.shared, true);
+        let (dropped_uploads, dropped_completed, dropped_partial) = {
             let mut s = self.shared.lock();
             s.request_seq = self.request_seq;
             s.pending = None;
             s.upcoming = Arc::default();
-            s.uploads.clear();
-            s.completed = None;
-            s.partial.clear();
-        }
+            (
+                std::mem::take(&mut s.uploads),
+                s.completed.take(),
+                std::mem::take(&mut s.partial),
+            )
+        };
         self.shared
             .cache_states
             .lock()
@@ -929,6 +940,13 @@ impl Media {
             .clear();
         self.shared.wake.notify_one();
         publish_clip_cache_states(&self.shared);
+        ika_video_render::device::defer_slow_drop((
+            dropped_frames,
+            dropped_stills,
+            dropped_uploads,
+            dropped_completed,
+            dropped_partial,
+        ));
     }
 
     pub fn request(
@@ -973,62 +991,80 @@ impl Media {
                 .iter()
                 .all(|r| crate::is_interactive_scrub(r.accuracy));
         let previous_revision = self.revision;
+        let mut deferred_frames: Vec<Frame> = Vec::new();
+        let mut deferred_stills: Vec<StillEntry> = Vec::new();
         let epoch = self.shared.epoch.load(Ordering::Relaxed);
         let mut slots = self.shared.lock();
         if rewound {
-            self.frames.clear();
+            deferred_frames.extend(self.frames.drain().map(|(_, (_, f))| f));
             self.revision += 1;
         }
         let generation = self.shared.generation.load(Ordering::Relaxed);
-        if let Some(done) = slots.completed.take().filter(|r| {
-            !rewound
+        if let Some(done) = slots.completed.take() {
+            if !rewound
                 && !sources_changed
-                && r.epoch == epoch
-                && r.generation == generation
-                && r.request_seq == self.request_seq
-        }) {
-            match done.frames {
-                Ok(frames) => {
-                    let mut updated = self.frames.len() != frames.len()
-                        || self.frames.keys().any(|k| !frames.contains_key(k));
-                    self.frames.retain(|k, _| frames.contains_key(k));
-                    for (id, (done_req, frame)) in frames {
-                        let dominated = self.frames.get(&id).is_some_and(|(cur_req, cur_frame)| {
-                            !matches!(cur_frame, Frame::Loading(_))
-                                && !cur_frame.is_decode_progress()
-                                && (cur_req.satisfies_decode(&done_req)
-                                    || requests
-                                        .iter()
-                                        .any(|r| r.id == id && cur_req.satisfies_decode(r)))
-                        });
-                        if !dominated {
-                            self.frames.insert(id, (done_req, frame));
-                            updated = true;
+                && done.epoch == epoch
+                && done.generation == generation
+                && done.request_seq == self.request_seq
+            {
+                match done.frames {
+                    Ok(frames) => {
+                        let mut updated = self.frames.len() != frames.len()
+                            || self.frames.keys().any(|k| !frames.contains_key(k));
+                        deferred_frames.extend(
+                            self.frames
+                                .extract_if(|k, _| !frames.contains_key(k))
+                                .map(|(_, (_, f))| f),
+                        );
+                        for (id, (done_req, frame)) in frames {
+                            let dominated =
+                                self.frames.get(&id).is_some_and(|(cur_req, cur_frame)| {
+                                    !matches!(cur_frame, Frame::Loading(_))
+                                        && !cur_frame.is_decode_progress()
+                                        && (cur_req.satisfies_decode(&done_req)
+                                            || requests
+                                                .iter()
+                                                .any(|r| r.id == id && cur_req.satisfies_decode(r)))
+                                });
+                            if !dominated {
+                                if let Some((_, old)) = self.frames.insert(id, (done_req, frame)) {
+                                    deferred_frames.push(old);
+                                }
+                                updated = true;
+                            } else {
+                                deferred_frames.push(frame);
+                            }
                         }
+                        if updated {
+                            self.revision += 1;
+                        }
+                        self.error = None;
                     }
-                    if updated {
-                        self.revision += 1;
-                    }
-                    self.error = None;
+                    Err(error) => self.error = Some(error),
                 }
-                Err(error) => self.error = Some(error),
+            } else if let Ok(frames) = done.frames {
+                deferred_frames.extend(frames.into_values().map(|(_, f)| f));
             }
         }
         if !rewound && !sources_changed && !slots.partial.is_empty() {
-            self.frames.extend(slots.partial.drain());
+            for (id, entry) in slots.partial.drain() {
+                if let Some((_, old)) = self.frames.insert(id, entry) {
+                    deferred_frames.push(old);
+                }
+            }
             self.revision += 1;
         }
         if changed {
             if sources_changed {
                 self.request_seq = self.request_seq.wrapping_add(1);
                 slots.request_seq = self.request_seq;
-                slots.partial.clear();
+                deferred_frames.extend(slots.partial.drain().map(|(_, (_, f))| f));
             }
             let keep_in_flight = !rewound
                 && (!sources_changed || self.error.is_none())
                 && ((continuous && was_continuous) || (!sources_changed && interactive_scrub));
             if !keep_in_flight {
-                slots.partial.clear();
+                deferred_frames.extend(slots.partial.drain().map(|(_, (_, f))| f));
                 self.shared.generation.fetch_add(1, Ordering::Relaxed);
                 self.error = None;
             }
@@ -1036,8 +1072,11 @@ impl Media {
         }
         let generation = self.shared.generation.load(Ordering::Relaxed);
         if sources_changed {
-            self.frames
-                .retain(|_, (done, _)| requests.iter().any(|r| r.matches_source(done)));
+            deferred_frames.extend(
+                self.frames
+                    .extract_if(|_, (done, _)| !requests.iter().any(|r| r.matches_source(done)))
+                    .map(|(_, (_, f))| f),
+            );
         }
         let has_exact_frame = |frames: &Frames, req: &Request| {
             frames.get(&req.id).is_some_and(|(done, frame)| {
@@ -1074,8 +1113,12 @@ impl Media {
                                 && (f.content_accurate || !req.accuracy.content_accurate())
                         })
                     {
-                        self.frames
-                            .insert(req.id.clone(), (req.clone(), hit.frame.clone()));
+                        if let Some((_, old)) = self
+                            .frames
+                            .insert(req.id.clone(), (req.clone(), hit.frame.clone()))
+                        {
+                            deferred_frames.push(old);
+                        }
                         self.revision += 1;
                         shrimply_profiling::increment("Video decode / Prefetched frames used");
                     } else if !videos.waiting.contains(&req.id) {
@@ -1089,14 +1132,23 @@ impl Media {
                     .stills
                     .lock()
                     .expect("preview still cache poisoned");
-                stills_trimmed =
-                    stills.set_context(playhead, forward_playback, &requests, &upcoming);
+                stills_trimmed = stills.set_context(
+                    playhead,
+                    forward_playback,
+                    &requests,
+                    &upcoming,
+                    &mut deferred_stills,
+                );
                 for req in requests.iter().filter(|r| r.source.is_still()) {
                     if has_exact_frame(&self.frames, req) {
                         continue;
                     }
                     if let Some(frame) = stills.get_ready(req) {
-                        self.frames.insert(req.id.clone(), (req.clone(), frame));
+                        if let Some((_, old)) =
+                            self.frames.insert(req.id.clone(), (req.clone(), frame))
+                        {
+                            deferred_frames.push(old);
+                        }
                         self.revision += 1;
                     }
                 }
@@ -1127,9 +1179,12 @@ impl Media {
             && self.frames.values().any(|(_, f)| f.is_decode_progress());
         let window_changed = *slots.upcoming != upcoming;
         if window_changed {
-            slots
-                .uploads
-                .retain(|(key, _)| upcoming.iter().any(|r| r.id == *key));
+            deferred_frames.extend(
+                slots
+                    .uploads
+                    .extract_if(.., |(key, _)| !upcoming.iter().any(|r| r.id == *key))
+                    .map(|(_, f)| f),
+            );
             slots.upcoming = upcoming.into();
         }
         let delivered_sync = exact_ready && self.error.is_none();
@@ -1170,6 +1225,9 @@ impl Media {
             self.shared.wake.notify_one();
         }
         drop(slots);
+        if !deferred_frames.is_empty() || !deferred_stills.is_empty() {
+            ika_video_render::device::defer_slow_drop((deferred_frames, deferred_stills));
+        }
         if window_changed || stills_trimmed {
             publish_clip_cache_states(&self.shared);
         }
@@ -1381,16 +1439,17 @@ fn worker(shared: Arc<Shared>) {
             if current_epoch != epoch || maximum.is_some() {
                 for lane in lanes.drain(..) {
                     remove_published_video(&shared, &lane.source.id, lane.id);
-                    lane.stop();
+                    retiring_lanes.push(lane.retire());
                 }
-                for handle in retiring_lanes.drain(..) {
-                    let _ = handle.join();
-                }
+                reap_retiring(&mut retiring_lanes, true);
                 debug_assert_eq!(shared.warm_in_flight.load(Ordering::Acquire), 0);
             }
             if current_epoch != epoch {
-                cache.clear();
-                clear_published_videos(&shared);
+                let old_cache = std::mem::take(&mut cache);
+                if !old_cache.is_empty() {
+                    ika_video_render::device::defer_slow_drop(old_cache);
+                }
+                clear_published_videos(&shared, true);
                 last_upcoming = None;
                 epoch = current_epoch;
             }
@@ -1563,22 +1622,25 @@ fn worker(shared: Arc<Shared>) {
         }
         let mut slots = shared.lock();
         slots.working = false;
-        let wake = if batch.decode.is_current(&shared) {
+        let (wake, dropped_partial, dropped_completed) = if batch.decode.is_current(&shared) {
             if continuous && slots.completed.is_some() {
                 shrimply_profiling::increment("Video media / Completed playback batches replaced");
             }
-            slots.partial.clear();
-            slots.completed = Some(Completed {
+            let old_partial = std::mem::take(&mut slots.partial);
+            let old_completed = slots.completed.replace(Completed {
                 epoch,
                 generation: batch.decode.generation,
                 request_seq: batch.decode.request_seq,
                 frames: result,
             });
-            slots.source_waker.clone()
+            (slots.source_waker.clone(), old_partial, old_completed)
         } else {
-            None
+            (None, HashMap::new(), None)
         };
         drop(slots);
+        if !dropped_partial.is_empty() || dropped_completed.is_some() {
+            ika_video_render::device::defer_slow_drop((dropped_partial, dropped_completed));
+        }
         if let Some(wake) = wake {
             wake();
         }
@@ -1596,12 +1658,10 @@ fn worker(shared: Arc<Shared>) {
         }
     }
     for lane in lanes {
-        lane.stop();
+        retiring_lanes.push(lane.retire());
     }
-    for handle in retiring_lanes {
-        let _ = handle.join();
-    }
-    clear_published_videos(&shared);
+    reap_retiring(&mut retiring_lanes, true);
+    clear_published_videos(&shared, false);
 }
 
 fn eviction_victim_lane_index(
@@ -1625,6 +1685,7 @@ fn eviction_victim_lane_index(
 }
 
 const VRAM_CRITICAL_HEADROOM_BYTES: u64 = 1024 * 1024 * 1024;
+const VRAM_EMERGENCY_JOIN_BYTES: u64 = 512 * 1024 * 1024;
 const VRAM_TIGHT_HEADROOM_BYTES: u64 = 2048 * 1024 * 1024;
 const VRAM_COMFORTABLE_HEADROOM_BYTES: u64 = 3072 * 1024 * 1024;
 
@@ -1632,6 +1693,12 @@ fn vram_headroom_tight() -> bool {
     ika_video_render::device::vram_pressure() >= ika_video_render::device::MemoryPressure::Moderate
         || ika_video_render::device::vram_headroom_bytes()
             .is_some_and(|headroom| headroom < VRAM_TIGHT_HEADROOM_BYTES)
+}
+
+fn vram_headroom_emergency() -> bool {
+    ika_video_render::device::vram_pressure() == ika_video_render::device::MemoryPressure::Critical
+        || ika_video_render::device::vram_headroom_bytes()
+            .is_some_and(|headroom| headroom < VRAM_EMERGENCY_JOIN_BYTES)
 }
 
 fn idle_lane_limit() -> usize {
@@ -1675,7 +1742,6 @@ fn evict_idle_lanes(
     forward: bool,
     shared: &Shared,
 ) {
-    let tight = vram_headroom_tight();
     let idle_limit = idle_lane_limit().min(lane_limit.saturating_sub(reserved));
     let max_lanes = reserved + idle_limit;
     while lanes.len() > max_lanes {
@@ -1685,15 +1751,10 @@ fn evict_idle_lanes(
         let evicted = lanes.remove(victim);
         let owner = evicted.id;
         let key = evicted.source.id.clone();
-        let handle = evicted.retire();
-        if tight {
-            let _ = handle.join();
-        } else {
-            retiring.push(handle);
-        }
+        retiring.push(evicted.retire());
         remove_published_video(shared, &key, owner);
     }
-    reap_retiring(retiring, tight);
+    reap_retiring(retiring, false);
 }
 
 fn reap_retiring(retiring: &mut Vec<JoinHandle<()>>, join_all: bool) {
@@ -1714,28 +1775,32 @@ fn remove_published_video(shared: &Shared, key: &Key, owner: u64) {
             .lock()
             .expect("preview ready videos poisoned");
         if videos.map.get(key).is_some_and(|p| p.owner == owner) {
-            videos.map.remove(key).is_some()
+            videos.map.remove(key)
         } else {
-            false
+            None
         }
     };
-    if removed {
+    if let Some(removed) = removed {
+        ika_video_render::device::defer_slow_drop(removed);
         publish_clip_cache_states(shared);
     }
 }
 
-fn clear_published_videos(shared: &Shared) {
-    let had_entries = {
+fn clear_published_videos(shared: &Shared, defer: bool) {
+    let removed = {
         let mut videos = shared
             .ready_videos
             .lock()
             .expect("preview ready videos poisoned");
-        let had = !videos.map.is_empty();
-        videos.map.clear();
         videos.waiting.clear();
-        had
+        std::mem::take(&mut videos.map)
     };
-    if had_entries {
+    if !removed.is_empty() {
+        if defer {
+            ika_video_render::device::defer_slow_drop(removed);
+        } else {
+            drop(removed);
+        }
         publish_clip_cache_states(shared);
     }
 }
@@ -1788,20 +1853,20 @@ fn publish_video_frames(
         .retired
         .is_some_and(|flag| flag.load(Ordering::Acquire))
     {
+        drop(videos);
+        ika_video_render::device::defer_slow_drop(frames);
         return;
     }
-    let inserted = videos
-        .map
-        .insert(
-            key.clone(),
-            PublishedVideo {
-                source: source.clone(),
-                epoch,
-                owner: owner.id,
-                frames,
-            },
-        )
-        .is_none();
+    let replaced = videos.map.insert(
+        key.clone(),
+        PublishedVideo {
+            source: source.clone(),
+            epoch,
+            owner: owner.id,
+            frames,
+        },
+    );
+    let inserted = replaced.is_none();
     let should_wake = if let Some(pos) = videos.waiting.iter().position(|k| k == key) {
         videos.waiting.swap_remove(pos);
         true
@@ -1809,6 +1874,9 @@ fn publish_video_frames(
         false
     };
     drop(videos);
+    if let Some(replaced) = replaced {
+        ika_video_render::device::defer_slow_drop(replaced);
+    }
     if should_wake {
         let wake = shared.lock().source_waker.clone();
         if let Some(wake) = wake {
@@ -1871,7 +1939,9 @@ fn prefetch_playback(
                 ika_video_render::device::report_vram_pressure_critical();
             }
             tracing::debug!(%error, "Reopen decoder after read-ahead failed");
-            entry.decoder = None;
+            if let Some(decoder) = entry.decoder.take() {
+                ika_video_render::device::defer_slow_drop(decoder);
+            }
             remove_published_video(shared, key, owner);
         }
     }
@@ -1916,21 +1986,20 @@ fn assign_lane<'a>(
         .position(|lane| lane.source.matches_source(req))
         .map(|i| i + target.slot)
         .unwrap_or_else(|| {
-            if cache.remove(&req.id).is_some() {
+            if let Some(old) = cache.remove(&req.id) {
+                ika_video_render::device::defer_slow_drop(old);
                 remove_published_video(shared, &req.id, 0);
             }
             let _ = ika_video_render::device::poll_vram_pressure();
-            reap_retiring(retiring, vram_headroom_tight());
+            reap_retiring(retiring, false);
             let max_live = target
                 .limit
                 .min(target.slot.saturating_add(1 + idle_lane_limit()));
             let can_spawn =
                 lanes.len() < max_live && lanes.len().saturating_add(retiring.len()) < target.limit;
             if can_spawn || lanes.len() <= target.slot {
-                // Ensure dying NVDEC threads finish releasing CUDA memory before opening another.
-                if !retiring.is_empty()
-                    && lanes.len().saturating_add(retiring.len()) >= target.limit.min(2)
-                {
+                // Only block on dying NVDEC threads under genuinely critical VRAM headroom.
+                if !retiring.is_empty() && vram_headroom_emergency() {
                     reap_retiring(retiring, true);
                 }
                 let id = *next_lane_id;
@@ -2014,14 +2083,7 @@ impl DecodeLane {
                         continue;
                     }
                     reuse_split_decoder(&mut cache, &shared, id, &req, |_| false);
-                    cache.retain(|k, _| {
-                        if k == &req.id {
-                            true
-                        } else {
-                            remove_published_video(&shared, k, id);
-                            false
-                        }
-                    });
+                    evict_cache(&mut cache, &shared, id, |k, _| *k == req.id);
                     let frame = decode_request(
                         &req,
                         &mut cache,
@@ -2057,7 +2119,10 @@ impl DecodeLane {
                             for k in cache.keys() {
                                 remove_published_video(&shared, k, id);
                             }
-                            cache.clear();
+                            let old_cache = std::mem::take(&mut cache);
+                            if !old_cache.is_empty() {
+                                ika_video_render::device::defer_slow_drop(old_cache);
+                            }
                         }
                         continue;
                     }
@@ -2105,9 +2170,20 @@ impl DecodeLane {
         drop(self.jobs);
         self.worker
     }
+}
 
-    fn stop(self) {
-        self.retire().join().expect("preview decoder stopped");
+fn evict_cache(
+    cache: &mut HashMap<Key, Cached>,
+    shared: &Shared,
+    owner: u64,
+    mut keep: impl FnMut(&Key, &Cached) -> bool,
+) {
+    let evicted: Vec<(Key, Cached)> = cache.extract_if(|k, v| !keep(k, v)).collect();
+    if !evicted.is_empty() {
+        for (k, _) in &evicted {
+            remove_published_video(shared, k, owner);
+        }
+        ika_video_render::device::defer_slow_drop(evicted);
     }
 }
 
@@ -2301,15 +2377,11 @@ fn decode_batch(
         .filter(|(id, e)| !active.contains(*id) && e.decoder.is_some() && e.source.is_raw_video())
         .max_by_key(|(_, e)| e.last_used)
         .map(|(id, _)| id.clone());
-    cache.retain(|id, entry| {
-        let keep = active.contains(id)
+    evict_cache(cache, shared, 0, |id, entry| {
+        active.contains(id)
             || entry.source.is_still()
             || (entry.decoder.is_some()
-                && (!entry.source.is_raw_video() || Some(id) == warm_raw.as_ref()));
-        if !keep {
-            remove_published_video(shared, id, 0);
-        }
-        keep
+                && (!entry.source.is_raw_video() || Some(id) == warm_raw.as_ref()))
     });
     trim_decoders(cache, shared, decoder_limit);
 
@@ -2387,11 +2459,13 @@ fn warm_upcoming_stills(
             Ok(_) => {}
             Err(error) => {
                 tracing::debug!(%error, "Could not warm upcoming still");
-                cache.remove(&req.id);
+                if let Some(old) = cache.remove(&req.id) {
+                    ika_video_render::device::defer_slow_drop(old);
+                }
             }
         }
     }
-    cache.retain(|id, entry| {
+    evict_cache(cache, shared, 0, |id, entry| {
         !entry.source.is_still()
             || batch.requests.iter().any(|r| r.id == *id)
             || pinned_active.contains(id)
@@ -2411,7 +2485,7 @@ fn decode_request(
     decode: DecodeTarget,
     decoder_limit: usize,
     owner: u64,
-    retired: Option<&AtomicBool>,
+    retired: Option<&Arc<AtomicBool>>,
 ) -> Result<Frame, String> {
     if !decode.is_current(shared) {
         return Err("preview request cancelled".into());
@@ -2452,9 +2526,15 @@ fn trim_decoders(cache: &mut HashMap<Key, Cached>, shared: &Shared, maximum: usi
     let excess = pooled.len().saturating_sub(maximum);
     if excess > 0 {
         pooled.sort_unstable_by_key(|(_, e)| e.last_used);
+        let mut dropped = Vec::with_capacity(excess);
         for (key, entry) in pooled.into_iter().take(excess) {
-            entry.decoder = None;
+            if let Some(decoder) = entry.decoder.take() {
+                dropped.push(decoder);
+            }
             remove_published_video(shared, key, 0);
+        }
+        if !dropped.is_empty() {
+            ika_video_render::device::defer_slow_drop(dropped);
         }
     }
 }
@@ -2470,6 +2550,7 @@ fn cache_still(
     if !decode.is_current(shared) || matches!(frame, Frame::Loading(_)) {
         return;
     }
+    let mut evicted = Vec::new();
     let changed = {
         let mut stills = shared.stills.lock().expect("preview still cache poisoned");
         decode.is_current(shared)
@@ -2478,8 +2559,12 @@ fn cache_still(
                 Some(request),
                 frame.clone(),
                 decode.speculative,
+                &mut evicted,
             )
     };
+    if !evicted.is_empty() {
+        ika_video_render::device::defer_slow_drop(evicted);
+    }
     if changed {
         publish_clip_cache_states(shared);
     }
@@ -2492,15 +2577,16 @@ fn load(
     decode: DecodeTarget,
     decoder_limit: usize,
     owner: u64,
-    retired: Option<&AtomicBool>,
+    retired: Option<&Arc<AtomicBool>>,
 ) -> Result<LoadOutcome, String> {
     let source = &request.source;
     let snapshot = source.file.snapshot()?;
     if cache
         .get(&request.id)
         .is_some_and(|e| !e.matches(source, &snapshot))
+        && let Some(old) = cache.remove(&request.id)
     {
-        cache.remove(&request.id);
+        ika_video_render::device::defer_slow_drop(old);
     }
     if !cache.contains_key(&request.id) {
         source.file.retry_failed_inputs();
@@ -2583,6 +2669,7 @@ fn load(
                     shared.epoch.clone(),
                     decode.epoch,
                     reduced_raw,
+                    retired.cloned(),
                 )?);
             }
             let (presentation_time, image, decode_progress) =
@@ -2692,7 +2779,9 @@ fn load(
         decode_frame()
     };
     if result.is_err() && (source.file.remote() || decode.is_current(shared)) {
-        entry.decoder = None;
+        if let Some(decoder) = entry.decoder.take() {
+            ika_video_render::device::defer_slow_drop(decoder);
+        }
         remove_published_video(shared, &request.id, owner);
     }
     if decode.is_current(shared) {
@@ -2710,7 +2799,10 @@ fn load(
                 &request.id,
                 source,
                 decode.epoch,
-                VideoOwner { id: owner, retired },
+                VideoOwner {
+                    id: owner,
+                    retired: retired.map(Arc::as_ref),
+                },
                 img.display_scale,
                 decoder,
             );

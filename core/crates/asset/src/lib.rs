@@ -203,8 +203,13 @@ struct Entry {
     version: RwLock<Version>,
 }
 
+enum WatchOp {
+    Watch(PathBuf),
+    Unwatch(PathBuf),
+}
+
 struct Registry {
-    watcher: Box<dyn Watcher + Send>,
+    watch_tx: mpsc::Sender<WatchOp>,
     entries: HashMap<PathBuf, Weak<Entry>>,
     watched_directories: HashMap<PathBuf, usize>,
     next_id: u64,
@@ -742,12 +747,41 @@ fn start_registry() -> Result<Mutex<Registry>, String> {
             )
         }
     };
+    let (watch_tx, watch_rx) = mpsc::channel::<WatchOp>();
+    thread::Builder::new()
+        .name("asset-watch-ops".into())
+        .spawn(move || {
+            let mut watcher = watcher;
+            while let Ok(op) = watch_rx.recv() {
+                match op {
+                    WatchOp::Watch(directory) => {
+                        if let Err(error) = watcher.watch(&directory, RecursiveMode::Recursive) {
+                            tracing::warn!(
+                                path = %directory.display(),
+                                %error,
+                                "could not watch asset directory"
+                            );
+                        }
+                    }
+                    WatchOp::Unwatch(directory) => {
+                        if let Err(error) = watcher.unwatch(&directory) {
+                            tracing::warn!(
+                                path = %directory.display(),
+                                %error,
+                                "could not stop watching asset directory"
+                            );
+                        }
+                    }
+                }
+            }
+        })
+        .map_err(|e| format!("could not start asset watch control thread: {e}"))?;
     thread::Builder::new()
         .name("asset-watcher".into())
         .spawn(move || watch_loop(rx))
         .map_err(|e| format!("could not start asset watcher thread: {e}"))?;
     Ok(Mutex::new(Registry {
-        watcher,
+        watch_tx,
         entries: HashMap::new(),
         watched_directories: HashMap::new(),
         next_id: 0,
@@ -815,15 +849,8 @@ impl Registry {
         if let Some(count) = self.watched_directories.get_mut(&directory) {
             *count += 1;
         } else {
-            self.watcher
-                .watch(&directory, RecursiveMode::Recursive)
-                .map_err(|e| {
-                    format!(
-                        "could not watch asset directory {}: {e}",
-                        directory.display()
-                    )
-                })?;
             self.watched_directories.insert(directory.clone(), 1);
+            let _ = self.watch_tx.send(WatchOp::Watch(directory.clone()));
         }
         self.next_id = self.next_id.wrapping_add(1);
         let entry = Arc::new(Entry {
@@ -854,9 +881,9 @@ impl Registry {
         *count = count.saturating_sub(1);
         if *count == 0 {
             self.watched_directories.remove(watched_directory);
-            if let Err(error) = self.watcher.unwatch(watched_directory) {
-                tracing::warn!(path = %watched_directory.display(), %error, "could not stop watching asset directory");
-            }
+            let _ = self
+                .watch_tx
+                .send(WatchOp::Unwatch(watched_directory.to_path_buf()));
         }
     }
 }

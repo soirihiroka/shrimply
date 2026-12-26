@@ -24,6 +24,7 @@ const PLAYBACK_RESTART_INTERVAL: Duration = Duration::from_secs(1);
 pub struct DecodeControl {
     generation: u64,
     latest_generation: Arc<AtomicU64>,
+    retired: Option<Arc<std::sync::atomic::AtomicBool>>,
 }
 
 impl DecodeControl {
@@ -31,11 +32,21 @@ impl DecodeControl {
         Self {
             generation,
             latest_generation,
+            retired: None,
         }
+    }
+
+    pub fn with_retired(mut self, retired: Arc<std::sync::atomic::AtomicBool>) -> Self {
+        self.retired = Some(retired);
+        self
     }
 
     pub fn superseded(&self) -> bool {
         self.latest_generation.load(Ordering::Acquire) != self.generation
+            || self
+                .retired
+                .as_ref()
+                .is_some_and(|retired| retired.load(Ordering::Acquire))
     }
 }
 

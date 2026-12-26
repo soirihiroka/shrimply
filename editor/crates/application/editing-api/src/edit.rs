@@ -11,17 +11,17 @@ use shrimply_project_document::project::{
 use shrimply_property_model::timeline_value::{TimelineBase, TimelineValue};
 use shrimply_timeline_edit::edit;
 use shrimply_visual_modifiers::{
-    ModifierEffect, RasterModifierEffect,
+    ModifierEffect, ModifierModel, RasterModifierEffect, VisualKind,
     crop::{CropEdges as ModelCropEdges, CropModifier},
 };
 use uuid::Uuid;
 
 use crate::protocol::{
-    ClipAddress, ClipKind, ClipSummary, ClipTransitionInput, CollisionBehavior, CropEdges,
-    CropMode, DuplicateClipRequest, EditOperation, ExactFraction, InsertCaptionsRequest,
-    InsertTextRequest, ReorderTrackRequest, ReplaceClipSourceRequest, ScopeRef,
-    SetClipPropertiesRequest, SetClipTransitionsRequest, SetVideoTransformRequest,
-    SplitClipRequest, TrackAddress, VideoFitMode,
+    AddClipModifierRequest, ClipAddress, ClipKind, ClipSummary, ClipTransitionInput,
+    CollisionBehavior, CropEdges, CropMode, DuplicateClipRequest, EditOperation, ExactFraction,
+    InsertCaptionsRequest, InsertTextRequest, RemoveClipModifierRequest, ReorderTrackRequest,
+    ReplaceClipSourceRequest, ScopeRef, SetClipPropertiesRequest, SetClipTransitionsRequest,
+    SetVideoTransformRequest, SplitClipRequest, TrackAddress, VideoFitMode,
 };
 
 #[derive(Default)]
@@ -412,6 +412,8 @@ pub fn apply_non_import(
         | EditOperation::UpsertPropertyExpression(_)
         | EditOperation::DeletePropertyExpression(_) => crate::property::apply(project, operation),
         EditOperation::SetClipTransitions(req) => set_clip_transitions(project, req),
+        EditOperation::AddClipModifier(req) => add_clip_modifier(project, req),
+        EditOperation::RemoveClipModifier(req) => remove_clip_modifier(project, req),
         EditOperation::SetTrackEnabled(req) => {
             edit::set_track_enabled(project, &req.address, req.enabled)
                 .ok_or("track was not found")?;
@@ -979,6 +981,116 @@ fn set_crop(item: &mut VideoItem, crop: CropEdges) -> Result<(), String> {
     }
     item.modifiers.push(VisualModifier::new(effect));
     Ok(())
+}
+
+fn normalize_modifier_key(input: &str) -> String {
+    input
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .map(|c| c.to_ascii_lowercase())
+        .collect()
+}
+
+fn modifier_serde_key(effect: &ModifierEffect) -> Option<String> {
+    let value = serde_json::to_value(effect).ok()?;
+    let key = value
+        .pointer("/effect/kind")
+        .or_else(|| value.get("stage"))
+        .and_then(serde_json::Value::as_str)?;
+    Some(normalize_modifier_key(key))
+}
+
+fn validate_modifier_chain(item: &VideoItem, modifiers: &[VisualModifier]) -> Result<(), String> {
+    let state = item.modifier_output_state_for(modifiers)?;
+    if item
+        .compositing
+        .alpha_mask
+        .as_ref()
+        .is_some_and(|mask| mask.enabled)
+        && state.kind != VisualKind::Raster
+    {
+        return Err("enabled alpha mask requires a raster modifier output".into());
+    }
+    Ok(())
+}
+
+fn resolve_catalog_modifier(query: &str) -> Result<ModifierEffect, String> {
+    let target = normalize_modifier_key(query);
+    if target.is_empty() {
+        return Err("modifier name must not be empty".into());
+    }
+    let catalog: Vec<ModifierEffect> = ModifierEffect::catalog().collect();
+    if let Some(effect) = catalog.iter().find(|e| {
+        normalize_modifier_key(e.display_name()) == target
+            || modifier_serde_key(e).as_deref() == Some(target.as_str())
+    }) {
+        return Ok(effect.clone());
+    }
+    let names: Vec<&str> = catalog.iter().map(ModifierModel::display_name).collect();
+    Err(format!(
+        "unknown visual modifier '{query}'; available modifiers: {}",
+        names.join(", ")
+    ))
+}
+
+fn add_clip_modifier(
+    project: &mut Project,
+    request: &AddClipModifierRequest,
+) -> Result<MutationResult, String> {
+    let effect = resolve_catalog_modifier(&request.modifier)?;
+    let item = project
+        .video_item_mut(&request.address)
+        .ok_or("video clip was not found")?;
+    let index = request.index.unwrap_or(item.modifiers.len());
+    if index > item.modifiers.len() {
+        return Err(format!(
+            "modifier index {index} is out of bounds for {} modifiers",
+            item.modifiers.len()
+        ));
+    }
+    let input_state = item.modifier_output_state_for(&item.modifiers[..index])?;
+    let adapted = effect.adapted_for(input_state).ok_or_else(|| {
+        format!(
+            "modifier '{}' cannot be applied to {:?} input",
+            effect.display_name(),
+            input_state.kind
+        )
+    })?;
+    let name = adapted.display_name();
+    let modifier = VisualModifier::new(adapted);
+    let modifier_id = modifier.id;
+    let mut candidate = item.modifiers.clone();
+    candidate.insert(index, modifier);
+    validate_modifier_chain(item, &candidate)?;
+    item.modifiers = candidate;
+    Ok(MutationResult {
+        details: Some(serde_json::json!({
+            "modifier_id": modifier_id,
+            "modifier": name,
+            "index": index,
+        })),
+        changed_item_ids: vec![item.id],
+        ..Default::default()
+    })
+}
+
+fn remove_clip_modifier(
+    project: &mut Project,
+    request: &RemoveClipModifierRequest,
+) -> Result<MutationResult, String> {
+    let item = project
+        .video_item_mut(&request.address)
+        .ok_or("video clip was not found")?;
+    let index = item
+        .modifiers
+        .iter()
+        .position(|m| m.id == request.modifier_id)
+        .ok_or_else(|| format!("modifier {} was not found", request.modifier_id))?;
+    let mut candidate = item.modifiers.clone();
+    candidate.remove(index);
+    validate_modifier_chain(item, &candidate)?;
+    item.modifiers = candidate;
+    Ok(changed(item.id))
 }
 
 fn set_clip_transitions(

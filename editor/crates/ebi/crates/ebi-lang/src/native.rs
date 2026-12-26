@@ -690,7 +690,7 @@ pub(crate) fn make_element_with_geometry(
     if layout.gap < 0.into() || layout.padding < 0.into() {
         return Err("layout gap and padding must be nonnegative".into());
     }
-    let border_width = number(
+    let border_width = nonnegative(
         args,
         "border_width",
         if args.contains_key("border_color") {
@@ -699,9 +699,6 @@ pub(crate) fn make_element_with_geometry(
             0.into()
         },
     )?;
-    if !math::finite(&border_width) || border_width < 0.into() {
-        return Err("border_width must be finite and nonnegative".into());
-    }
     let stroke = (border_width > 0.into())
         .then(|| {
             Ok::<_, String>(paint::Stroke {
@@ -715,7 +712,7 @@ pub(crate) fn make_element_with_geometry(
         geometry: geometry.into(),
         position,
         rotation: number(args, "rotation", 0.into())?,
-        scale: positive(args, "scale", 1.into())?,
+        scale: nonnegative(args, "scale", 1.into())?,
         opacity,
         fill,
         stroke,
@@ -871,6 +868,19 @@ fn positive(
     let value = number(args, name, default)?;
     if value <= 0.into() {
         Err(format!("{name} must be positive"))
+    } else {
+        Ok(value)
+    }
+}
+
+fn nonnegative(
+    args: &crate::prelude::ArgMap,
+    name: &str,
+    default: Fraction,
+) -> Result<Fraction, String> {
+    let value = number(args, name, default)?;
+    if !math::finite(&value) || value < 0.into() {
+        Err(format!("{name} must be finite and nonnegative"))
     } else {
         Ok(value)
     }

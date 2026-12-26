@@ -2,7 +2,6 @@ use std::cell::{Cell, RefCell};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::sync::mpsc::Sender;
-use std::thread;
 use std::time::Instant;
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
@@ -83,7 +82,6 @@ struct AudioRuntime {
     stream: cpal::Stream,
     started: Cell<bool>,
     command_tx: Sender<AudioCommand>,
-    worker: Option<thread::JoinHandle<()>>,
     sample_rate: u32,
     output: OutputState,
 }
@@ -119,13 +117,11 @@ impl AudioRuntime {
             output_config.sample_format(),
             output_state.clone(),
         )?;
-        let (command_tx, worker) =
-            worker::spawn(project.clone(), sample_rate, output_state.clone());
+        let (command_tx, _) = worker::spawn(project.clone(), sample_rate, output_state.clone());
         Ok(Self {
             stream,
             started: Cell::new(false),
             command_tx,
-            worker: Some(worker),
             sample_rate,
             output: output_state,
         })
@@ -210,11 +206,6 @@ impl Drop for AudioRuntime {
         self.output.shutting_down.store(true, Ordering::SeqCst);
         self.output.stop_transport();
         let _ = self.command_tx.send(AudioCommand::Stop);
-        if let Some(worker) = self.worker.take() {
-            worker
-                .join()
-                .expect("streaming audio worker panicked during shutdown");
-        }
     }
 }
 

@@ -103,6 +103,8 @@ commands! {
     ("upsert_property_expression", "property-expressions upsert", UpsertPropertyExpressionRequest, false, "Create, update, or toggle an expression by its clip property path"),
     ("delete_property_expression", "property-expressions delete", DeletePropertyExpressionRequest, false, "Remove the expression from a scalar or vec2 TimelineValue addressed by its get_clip JSON property path"),
     ("set_clip_transitions", "clips set-transitions", SetClipTransitionsRequest, false, "Add, edit, or remove per-clip intro/outro transitions. Each update names one side; a null transition removes it"),
+    ("add_clip_modifier", "clips add-modifier", AddClipModifierRequest, false, "Add a visual modifier from the catalog to a video clip by display name or slug, returning its modifier_id"),
+    ("remove_clip_modifier", "clips remove-modifier", RemoveClipModifierRequest, false, "Remove a visual modifier from a video clip by modifier_id"),
     ("set_manim_clip", "manim set", SetManimClipRequest, false, "Set a Manim clip's discovered scene and/or typed reflected parameter overrides as one validated undoable edit; null resets a parameter to its scene default"),
     ("reload_manim_source", "manim reload", ReloadManimSourceRequest, false, "Invalidate a Manim clip's cached Python scene state and rebuild it from the current source file"),
     ("set_track_enabled", "tracks set-enabled", SetTrackEnabledRequest, false, "Enable or disable a fully addressed caption, visual, or audio track"),

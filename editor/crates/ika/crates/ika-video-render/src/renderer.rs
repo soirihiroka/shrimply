@@ -79,12 +79,12 @@ impl SubmissionState {
         if index.is_some() {
             let state = self.clone();
             device.queue.on_submitted_work_done(move || {
-                drop(keepalive);
                 state.mark_done();
+                wgpu_util::defer_drop(keepalive);
             });
         } else {
-            drop(keepalive);
             self.mark_done();
+            wgpu_util::defer_drop(keepalive);
         }
     }
 }
@@ -534,14 +534,17 @@ impl Renderer {
     pub fn clear_video_contexts(&mut self) {
         #[cfg(any(target_os = "linux", windows))]
         {
-            self.cuda_input = Default::default();
-            self.cuda_output = Default::default();
+            let cuda_input = std::mem::take(&mut self.cuda_input);
+            let cuda_output = std::mem::take(&mut self.cuda_output);
+            wgpu_util::defer_slow_drop((cuda_input, cuda_output));
         }
         #[cfg(target_os = "android")]
-        self.android_images.clear();
+        wgpu_util::defer_drop(std::mem::take(&mut self.android_images));
         #[cfg(windows)]
-        self.windows_images.clear();
-        self.nv12_upload = None;
+        wgpu_util::defer_drop(std::mem::take(&mut self.windows_images));
+        if let Some(nv12) = self.nv12_upload.take() {
+            wgpu_util::defer_drop(nv12);
+        }
     }
     pub fn retire_native_transfers(&mut self) -> Result<(), String> {
         Ok(())
@@ -895,8 +898,9 @@ impl Renderer {
                     .iter()
                     .min_by_key(|(_, entry)| entry.last_used)
                     .map(|(&k, _)| k)
+                && let Some(old) = self.unpack_pool.remove(&oldest)
             {
-                self.unpack_pool.remove(&oldest);
+                wgpu_util::defer_drop(old);
             }
             self.unpack_clock = self.unpack_clock.wrapping_add(1);
             let clock = self.unpack_clock;

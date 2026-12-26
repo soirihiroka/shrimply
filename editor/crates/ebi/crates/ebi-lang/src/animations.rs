@@ -256,21 +256,19 @@ fn motion(
                 kind == Kind::GrowFromCenter,
             )
         }
-        Kind::ScaleTo => {
-            let to = a.req("to")?;
-            if to.number()?.value <= 0.into() {
-                return Err("scale must be positive".into());
-            }
-            (Property::Scale, to.clone(), None)
-        }
         Kind::ExpandX => enter_exit(Property::StretchX, Value::scalar(1), true),
-        Kind::StretchXTo => {
+        Kind::ScaleTo | Kind::StretchXTo => {
             let to = a.req("to")?;
             let n = to.number()?;
+            let (property, label) = if kind == Kind::ScaleTo {
+                (Property::Scale, "scale")
+            } else {
+                (Property::StretchX, "horizontal scale")
+            };
             if !math::finite(&n.value) || n.value < 0.into() {
-                return Err("horizontal scale must be finite and nonnegative".into());
+                return Err(format!("{label} must be finite and nonnegative"));
             }
-            (Property::StretchX, to.clone(), None)
+            (property, to.clone(), None)
         }
         Kind::Ripple => {
             if !matches!(element.geometry.as_ref(), Geometry::Box { .. }) {

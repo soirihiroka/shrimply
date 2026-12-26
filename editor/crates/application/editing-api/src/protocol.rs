@@ -564,6 +564,14 @@ def_structs! { [derive(Clone, Debug, Serialize, Deserialize, JsonSchema), serde(
         property_path: String,
     }
     SetClipTransitionsRequest { address: ClipAddress, updates: Vec<ClipTransitionUpdate> }
+    AddClipModifierRequest {
+        address: ClipAddress,
+        /// Visual modifier display name or slug (for example "Gaussian Blur" or "gaussian_blur").
+        modifier: String,
+        /// Optional zero-based insertion index; appends to the end when omitted.
+        index: Option<usize>,
+    }
+    RemoveClipModifierRequest { address: ClipAddress, modifier_id: Uuid }
     SetTrackEnabledRequest { address: TrackAddress, enabled: bool }
     SetCaptionTrackLanguageRequest {
         address: TrackAddress,
@@ -702,6 +710,8 @@ pub enum EditOperation {
     UpsertPropertyExpression(UpsertPropertyExpressionRequest),
     DeletePropertyExpression(DeletePropertyExpressionRequest),
     SetClipTransitions(SetClipTransitionsRequest),
+    AddClipModifier(AddClipModifierRequest),
+    RemoveClipModifier(RemoveClipModifierRequest),
     SetTrackEnabled(SetTrackEnabledRequest),
     SetCaptionTrackLanguage(SetCaptionTrackLanguageRequest),
     DeleteTrack(DeleteTrackRequest),

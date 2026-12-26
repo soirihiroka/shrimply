@@ -138,52 +138,47 @@ impl BufferPool {
         found
     }
 
-    fn evict_oldest(&mut self) -> bool {
-        let Some(oldest_key) = self
+    fn evict_oldest(&mut self) -> Option<PooledBuffer> {
+        let oldest_key = self
             .buckets
             .iter()
             .filter_map(|(&key, list)| list.first().map(|(_, stamp)| (key, *stamp)))
             .min_by_key(|&(_, stamp)| stamp)
-            .map(|(key, _)| key)
-        else {
-            return false;
-        };
-        if let Some(list) = self.buckets.get_mut(&oldest_key) {
-            list.remove(0);
-            self.total_bytes = self.total_bytes.saturating_sub(oldest_key);
-            self.total_count = self.total_count.saturating_sub(1);
-            if list.is_empty() {
-                self.buckets.remove(&oldest_key);
-            }
-            return true;
+            .map(|(key, _)| key)?;
+        let list = self.buckets.get_mut(&oldest_key)?;
+        let (buffer, _) = list.remove(0);
+        self.total_bytes = self.total_bytes.saturating_sub(oldest_key);
+        self.total_count = self.total_count.saturating_sub(1);
+        if list.is_empty() {
+            self.buckets.remove(&oldest_key);
         }
-        false
+        Some(buffer)
     }
 
-    fn trim_to_budget(&mut self) -> bool {
+    fn trim_to_budget(&mut self) -> Vec<PooledBuffer> {
         let (max_bytes, max_count) = buffer_pool_limits();
-        let mut evicted = false;
+        let mut evicted = Vec::new();
         while self.total_count > max_count || self.total_bytes > max_bytes {
-            if !self.evict_oldest() {
+            let Some(buffer) = self.evict_oldest() else {
                 break;
-            }
-            evicted = true;
+            };
+            evicted.push(buffer);
         }
         evicted
     }
 
-    fn recycle(&mut self, buffer: PooledBuffer) -> bool {
+    fn recycle(&mut self, buffer: PooledBuffer) -> Vec<PooledBuffer> {
         let (max_bytes, max_count) = buffer_pool_limits();
         let size = buffer.raw.size();
-        if size == 0 || size > max_bytes {
-            return true;
+        if size == 0 || max_count == 0 || size > max_bytes {
+            return vec![buffer];
         }
-        let mut evicted = false;
+        let mut evicted = Vec::new();
         while self.total_count >= max_count || self.total_bytes.saturating_add(size) > max_bytes {
-            if !self.evict_oldest() {
+            let Some(old) = self.evict_oldest() else {
                 break;
-            }
-            evicted = true;
+            };
+            evicted.push(old);
         }
         self.clock = self.clock.wrapping_add(1);
         self.buckets
@@ -211,10 +206,11 @@ pub fn set_shared_device(device: wgpu::Device, queue: wgpu::Queue) {
 }
 
 pub use ika_compositing::wgpu_util::{
-    GpuCacheBudget, HostCacheBudget, MemoryPressure, gpu_cache_budget, gpu_cache_budget_generation,
-    host_cache_budget, host_cache_budget_generation, host_ram_pressure, poll_host_ram_pressure,
-    poll_vram_pressure, register_host_memory_bytes, report_vram_pressure_critical,
-    set_user_gpu_memory_budget_bytes, vram_headroom_bytes, vram_pressure,
+    GpuCacheBudget, HostCacheBudget, MemoryPressure, defer_drop, defer_slow_drop, gpu_cache_budget,
+    gpu_cache_budget_generation, host_cache_budget, host_cache_budget_generation,
+    host_ram_pressure, poll_host_ram_pressure, poll_vram_pressure, register_host_memory_bytes,
+    report_vram_pressure_critical, set_user_gpu_memory_budget_bytes, vram_headroom_bytes,
+    vram_pressure,
 };
 
 pub type CompiledPipeline = Stage<wgpu::ComputePipeline>;
@@ -336,7 +332,7 @@ impl Device {
             .clone();
         drop(cache);
         if compiled_lazy {
-            wgpu_util::flush_pipeline_cache();
+            wgpu_util::flush_pipeline_cache_async();
         }
         stage
     }
@@ -404,8 +400,9 @@ impl Device {
             .lock()
             .expect("buffer pool poisoned")
             .recycle(buffer);
-        if evicted {
+        if !evicted.is_empty() {
             self.pool_eviction_gen.fetch_add(1, Ordering::Release);
+            wgpu_util::defer_drop(evicted);
         }
     }
 
@@ -416,14 +413,19 @@ impl Device {
             .lock()
             .expect("buffer pool poisoned")
             .trim_to_budget();
-        if evicted {
+        if !evicted.is_empty() {
             self.pool_eviction_gen.fetch_add(1, Ordering::Release);
+            wgpu_util::defer_drop(evicted);
         }
         if wgpu_util::vram_pressure() == wgpu_util::MemoryPressure::Critical {
-            *self
+            let staging = self
                 .readback_staging
                 .lock()
-                .expect("readback staging poisoned") = None;
+                .expect("readback staging poisoned")
+                .take();
+            if let Some(staging) = staging {
+                wgpu_util::defer_drop(staging);
+            }
         }
     }
 }

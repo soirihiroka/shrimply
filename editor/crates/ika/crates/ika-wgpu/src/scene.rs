@@ -632,11 +632,18 @@ impl GpuRenderer {
 
     pub fn trim_critical(&mut self) {
         self.sync_cache_budget();
-        self.scratch = scratch::Scratch::default();
-        self.shader_targets.clear();
-        self.sampled_tiles.clear();
-        self.retained_layers.clear();
-        self.cache.textures.clear();
+        let scratch = std::mem::take(&mut self.scratch);
+        let shader_targets = self.shader_targets.take_values();
+        let sampled_tiles = self.sampled_tiles.take_values();
+        let retained_layers = self.retained_layers.take_values();
+        let textures = std::mem::take(&mut self.cache.textures);
+        crate::wgpu_util::defer_drop((
+            scratch,
+            shader_targets,
+            sampled_tiles,
+            retained_layers,
+            textures,
+        ));
         self.materials.discard_bindings();
         self.meshes.discard_generated();
     }

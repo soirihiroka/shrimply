@@ -96,6 +96,16 @@ impl<K: Eq + Hash + Clone, V, R: Clone> Cache<K, V, R> {
         self.ages.clear();
         self.bytes = 0;
     }
+    /// Clear all cached entries while preserving configured capacity limits,
+    /// returning removed values so callers can defer their drop.
+    pub fn take_values(&mut self) -> Vec<R> {
+        self.ages.clear();
+        self.bytes = 0;
+        std::mem::take(&mut self.entries)
+            .into_values()
+            .map(|entry| entry.value)
+            .collect()
+    }
     /// Drop exactly one invalidated resource without scanning unrelated entries.
     pub fn remove(&mut self, key: &K) -> Option<R> {
         let entry = self.entries.remove(key)?;

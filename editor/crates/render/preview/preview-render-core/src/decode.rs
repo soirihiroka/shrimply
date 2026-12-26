@@ -11,7 +11,10 @@ use shrimply_video_decoder::{
 use shrimply_visual_frame::VideoFrame;
 use std::{
     collections::VecDeque,
-    sync::{Arc, atomic::AtomicU64},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, AtomicU64},
+    },
 };
 
 #[derive(Clone)]
@@ -107,8 +110,12 @@ impl Decoder {
         cancellation: Arc<AtomicU64>,
         epoch: u64,
         reduced_raw: bool,
+        retired: Option<Arc<AtomicBool>>,
     ) -> Result<Self, String> {
-        let cancellation = DecodeControl::new(epoch, cancellation);
+        let mut cancellation = DecodeControl::new(epoch, cancellation);
+        if let Some(retired) = retired {
+            cancellation = cancellation.with_retired(retired);
+        }
         let open = if reduced_raw {
             VideoDecoderSession::open_preview
         } else {

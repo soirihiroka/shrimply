@@ -1181,6 +1181,60 @@ pub fn report_vram_pressure_critical() {
     gpu_budget_store::report_critical();
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+fn send_deferred<T: Send + 'static>(
+    queue: &std::sync::OnceLock<std::sync::mpsc::Sender<Box<dyn std::any::Any + Send>>>,
+    name: &'static str,
+    value: T,
+) {
+    if !std::mem::needs_drop::<T>() {
+        return;
+    }
+    let tx = queue.get_or_init(|| {
+        let (tx, rx) = std::sync::mpsc::channel::<Box<dyn std::any::Any + Send>>();
+        let _ = std::thread::Builder::new()
+            .name(name.into())
+            .spawn(move || {
+                while let Ok(item) = rx.recv() {
+                    drop(item);
+                }
+            });
+        tx
+    });
+    let _ = tx.send(Box::new(value));
+}
+
+/// Defer releasing GPU buffers, textures, and completed frame keepalives onto a
+/// dedicated OS thread so UI submissions and mutex-protected pools never block.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn defer_drop<T: Send + 'static>(value: T) {
+    static GPU_REAPER: std::sync::OnceLock<std::sync::mpsc::Sender<Box<dyn std::any::Any + Send>>> =
+        std::sync::OnceLock::new();
+    send_deferred(&GPU_REAPER, "ika-gpu-reaper", value);
+}
+
+/// Browser WebGPU handles are single-threaded; drop inline on wasm32.
+#[cfg(target_arch = "wasm32")]
+pub fn defer_drop<T>(value: T) {
+    drop(value);
+}
+
+/// Defer slow media/decoder/CUDA teardowns onto a separate OS thread so they
+/// never head-of-line block fast GPU buffer and hardware-surface releases.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn defer_slow_drop<T: Send + 'static>(value: T) {
+    static MEDIA_REAPER: std::sync::OnceLock<
+        std::sync::mpsc::Sender<Box<dyn std::any::Any + Send>>,
+    > = std::sync::OnceLock::new();
+    send_deferred(&MEDIA_REAPER, "ika-media-reaper", value);
+}
+
+/// Browser teardowns stay single-threaded on wasm32.
+#[cfg(target_arch = "wasm32")]
+pub fn defer_slow_drop<T>(value: T) {
+    drop(value);
+}
+
 mod host_budget_store {
     use super::{HostCacheBudget, MemoryPressure};
     use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
