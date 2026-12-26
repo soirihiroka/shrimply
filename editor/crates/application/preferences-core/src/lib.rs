@@ -648,9 +648,15 @@ impl PreferencesStore {
 
 #[cfg(not(target_arch = "wasm32"))]
 fn open_db() -> Option<Connection> {
-    let path = settings_db_path();
+    open_db_at(&settings_db_path())
+        .inspect_err(|error| tracing::warn!("{error}"))
+        .ok()
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn open_db_at(path: &Path) -> Result<Connection, String> {
     db::run(async {
-        let conn = db::open(&path)
+        let conn = db::open(path)
             .await
             .map_err(|e| format!("Could not open preferences DB at {}: {e}", path.display()))?;
         conn.execute(
@@ -680,8 +686,23 @@ fn open_db() -> Option<Connection> {
         }
         Ok(conn)
     })
-    .inspect_err(|error| tracing::warn!("{error}"))
-    .ok()
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
+#[test]
+fn preferences_database_reopens_with_saved_settings() -> Result<(), String> {
+    let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
+    let path = dir.path().join("settings.sqlite");
+    let conn = open_db_at(&path)?;
+    write_string(&conn, KEY_PREVIEW_IMAGE_FOLDER, "previews")?;
+    drop(conn);
+
+    let reopened = open_db_at(&path)?;
+    assert_eq!(
+        read_raw(&reopened, KEY_PREVIEW_IMAGE_FOLDER)?.as_deref(),
+        Some("previews")
+    );
+    Ok(())
 }
 
 #[cfg(not(target_arch = "wasm32"))]
