@@ -10,7 +10,7 @@ use ebi_core::{
 use ebi_data::media::Prepared;
 use ika::draw::{self, Corners, FillRule, Path, StrokeOptions};
 use panko::{Affine2, Vec2 as Point};
-use std::{rc::Rc, sync::Arc};
+use std::{collections::HashSet, sync::Arc};
 
 pub(crate) use ika::gpu::scene::Brush;
 use ika::gpu::{
@@ -86,7 +86,7 @@ pub(crate) enum Image {
     Shader(Arc<ebi_core::math::texture::shader::Image>),
     #[cfg(target_arch = "wasm32")]
     WebVideo {
-        frame: Rc<ika::video::BrowserFrame>,
+        frame: std::rc::Rc<ika::video::BrowserFrame>,
         depth: bool,
     },
     #[cfg(not(target_arch = "wasm32"))]
@@ -705,18 +705,18 @@ impl Command {
         }
     }
 
-    pub fn bytes_dedup(&self, seen_textures: &mut Vec<usize>) -> usize {
+    pub fn retained_bytes(commands: &[Self]) -> usize {
+        let mut seen = HashSet::new();
+        commands.iter().map(|c| c.bytes_dedup(&mut seen)).sum()
+    }
+
+    fn bytes_dedup(&self, seen: &mut HashSet<usize>) -> usize {
         use std::mem::{size_of, size_of_val};
-        fn first_seen(seen: &mut Vec<usize>, ptr: usize) -> bool {
-            if seen.contains(&ptr) {
-                false
-            } else {
-                seen.push(ptr);
-                true
-            }
-        }
-        fn charge_texture(seen: &mut Vec<usize>, texture: &Arc<math::texture::Texture>) -> usize {
-            if first_seen(seen, Arc::as_ptr(texture) as usize) {
+        fn charge_texture(
+            seen: &mut HashSet<usize>,
+            texture: &Arc<math::texture::Texture>,
+        ) -> usize {
+            if seen.insert(Arc::as_ptr(texture) as usize) {
                 texture.retained_bytes()
             } else {
                 0
@@ -726,18 +726,18 @@ impl Command {
             .mesh_textures()
             .iter()
             .map(|t| match t {
-                PreparedMeshTexture::Raster(r) => charge_texture(seen_textures, r),
+                PreparedMeshTexture::Raster(r) => charge_texture(seen, r),
                 PreparedMeshTexture::Bitmap(bm) => {
                     let pixels = bm.pixels();
-                    if first_seen(seen_textures, pixels.as_ptr() as usize) {
+                    if seen.insert(pixels.as_ptr() as usize) {
                         pixels.len()
                     } else {
                         0
                     }
                 }
                 PreparedMeshTexture::Scene { commands, .. } => {
-                    if first_seen(seen_textures, Arc::as_ptr(commands) as usize) {
-                        commands.iter().map(|c| c.bytes_dedup(seen_textures)).sum()
+                    if seen.insert(Arc::as_ptr(commands) as usize) {
+                        commands.iter().map(|c| c.bytes_dedup(seen)).sum()
                     } else {
                         0
                     }
@@ -762,20 +762,20 @@ impl Command {
                             Payload::Stroke(s, _) => {
                                 size_of_val(s.as_ref()) + size_of_val(s.points.as_slice())
                             }
-                            Payload::Image(Image::Bitmap(b)) => charge_texture(seen_textures, b),
+                            Payload::Image(Image::Bitmap(b)) => charge_texture(seen, b),
                             Payload::Image(Image::Shader(s)) => s.kernel.bytes(),
                             Payload::Image(_) => 0,
                             Payload::Surface(Surface::Shader { source, .. }) => source.len(),
                             Payload::Surface(Surface::BuiltIn(_)) => 0,
                         }
-                        + draw.hit.as_ref().map_or(0, |h| h.bytes())
+                        + draw.hit.as_ref().map_or(0, |h| h.bytes(seen))
                 }
                 Self::Mesh(prepared, _, hit) => {
                     let mesh = &prepared.mesh;
                     let surface_bytes = mesh.material.surface.as_ref().map_or(0, |s| {
                         size_of_val(s.colors.as_slice()) + size_of_val(s.uvs.as_slice())
                     });
-                    hit.bytes()
+                    hit.bytes(seen)
                         + prepared.geometry.retained_bytes()
                         + size_of_val(mesh.vertices.as_slice())
                         + size_of_val(mesh.normals.as_slice())
@@ -795,9 +795,9 @@ impl Command {
                             .as_ref()
                             .map_or(0, |g| g.vertices.bytes() + g.triangles.bytes())
                 }
-                Self::Canvas { list, hit } => list.bytes() + hit.bytes(),
+                Self::Canvas { list, hit } => list.bytes() + hit.bytes(seen),
                 Self::Layer { commands, .. } | Self::Transform { commands, .. } => {
-                    commands.iter().map(|c| c.bytes_dedup(seen_textures)).sum()
+                    commands.iter().map(|c| c.bytes_dedup(seen)).sum()
                 }
                 Self::Replay(recording) => recording.bytes(),
             }
@@ -811,7 +811,7 @@ pub(crate) struct Context {
     in_depth_group: bool,
     normal: Option<[f32; 3]>,
     clips: Arc<Vec<Clip>>,
-    ancestors: Rc<Vec<String>>,
+    ancestors: Arc<Vec<String>>,
     viewport: Rect,
 }
 
@@ -886,6 +886,12 @@ impl Context {
         (0.25 / self.scale()).clamp(0.001, 0.25)
     }
 
+    fn child(&self, parent: &Element) -> Self {
+        let mut child = self.clone();
+        Arc::make_mut(&mut child.ancestors).push(parent.id.clone());
+        child
+    }
+
     fn hit(&self, element: &Element, bounds: Rect) -> Arc<crate::Hit> {
         let kind = match element.geometry.as_ref() {
             Geometry::Circle { .. } => "Circle",
@@ -914,7 +920,7 @@ impl Context {
             kind,
             text,
             opacity: to_f64(element.opacity).expect("validated element opacity") as f32,
-            ancestors: self.ancestors.as_ref().clone(),
+            ancestors: self.ancestors.clone(),
             quad: corners(bounds).map(|p| {
                 self.transform
                     .transform_point2(Point::from_array(p))
@@ -1332,7 +1338,6 @@ impl<'a> Drawing<'a> {
         };
         let [x, y, width, height] = ebi_core::scrolling::viewport(element)?;
         let mut context = context.clone();
-        Rc::make_mut(&mut context.ancestors).pop();
         let box_rect = rect([x, y, width, height].map(|v| v as f32));
         let hit = context.hit(element, box_rect);
         #[cfg(not(target_arch = "wasm32"))]
@@ -1711,8 +1716,7 @@ impl<'a> Drawing<'a> {
                 self.work = child.work;
                 let commands = Arc::new(child.commands);
                 let revision = if cacheable {
-                    let mut seen = Vec::new();
-                    let bytes: usize = commands.iter().map(|c| c.bytes_dedup(&mut seen)).sum();
+                    let bytes = Command::retained_bytes(&commands);
                     self.renderer.scene_textures.insert(
                         base_key,
                         Arc::new(CachedSceneTexture {
@@ -1890,7 +1894,6 @@ impl<'a> Drawing<'a> {
         if bounds.is_empty() && prepared.corners().is_some() {
             return Ok(());
         }
-        let hit = context.hit(element, bounds);
         let progress = to_f64(reveal.progress)? as f32;
         let start = match element.reveal.span {
             Some(span) => (progress - geometry::f32_frac(span)?).max(0.),
@@ -1899,6 +1902,7 @@ impl<'a> Drawing<'a> {
         if start >= progress {
             return Ok(());
         }
+        let hit = context.hit(element, bounds);
         let partial_reveal = progress < 1. || start > 0.;
         let sdf_box = prepared
             .corners()
@@ -2406,6 +2410,7 @@ impl<'a> Drawing<'a> {
         if reveal.progress < 1.into() {
             // Partial create/write needs the actual vector outline. Materialize
             // only the circle being drawn, not an entire retained element tree.
+            let local = local.child(root);
             for disc in batch.points.iter() {
                 let marker = plane.marker(root, disc.index, disc.center.map(f64::from));
                 self.element(&local, &marker, reveal)?;
@@ -2414,7 +2419,6 @@ impl<'a> Drawing<'a> {
         }
         // Match the work charged by element() and the six indices of paint_box.
         self.charge(batch.points.len() * 7)?;
-        Rc::make_mut(&mut local.ancestors).pop();
         let mut primitive = Self::primitive(
             Arc::default(),
             &local,
@@ -2463,41 +2467,43 @@ impl<'a> Drawing<'a> {
             } => {
                 let cursors = &element.layout.text.cursor_elements;
                 let draw = |drawing: &mut Self, text_opacity| -> Result<(), String> {
-                    let mut content = local.clone();
-                    Rc::make_mut(&mut content.ancestors).push(element.id.clone());
-                    if let Some(edit) = edit {
-                        for fragment in &edit.fragments {
-                            drawing.element(&content, fragment, reveal)?;
-                        }
-                    } else {
-                        let border = element
-                            .stroke
-                            .as_ref()
-                            .map(|s| to_f64(s.width))
-                            .transpose()?
-                            .unwrap_or(0.) as f32
-                            / 2.
-                            + 1.;
-                        let bounds = rect([
-                            bounds.min.values[0] as f32,
-                            bounds.min.values[1] as f32,
-                            bounds.max.values[0] as f32,
-                            bounds.max.values[1] as f32,
-                        ])
-                        .inflate(border, border);
-                        if local.visible(bounds) {
-                            drawing.shape(&local, element, reveal, text_opacity)?;
-                        }
-                    }
-                    for cursor in cursors.iter() {
-                        drawing.element(&content, cursor, reveal)?;
+                    let border = element
+                        .stroke
+                        .as_ref()
+                        .map(|s| to_f64(s.width))
+                        .transpose()?
+                        .unwrap_or(0.) as f32
+                        / 2.
+                        + 1.;
+                    let bounds = rect([
+                        bounds.min.values[0] as f32,
+                        bounds.min.values[1] as f32,
+                        bounds.max.values[0] as f32,
+                        bounds.max.values[1] as f32,
+                    ])
+                    .inflate(border, border);
+                    if local.visible(bounds) {
+                        drawing.shape(&local, element, reveal, text_opacity)?;
                     }
                     Ok(())
                 };
-                if edit.is_some() || !cursors.is_empty() {
-                    self.layer(&local, opacity, |drawing| draw(drawing, 1.))?;
-                } else {
+                if edit.is_none() && cursors.is_empty() {
                     draw(self, opacity)?;
+                } else {
+                    self.layer(&local, opacity, |drawing| {
+                        let content = local.child(element);
+                        if let Some(edit) = edit {
+                            for fragment in &edit.fragments {
+                                drawing.element(&content, fragment, reveal)?;
+                            }
+                        } else {
+                            draw(drawing, 1.)?;
+                        }
+                        for cursor in cursors.iter() {
+                            drawing.element(&content, cursor, reveal)?;
+                        }
+                        Ok(())
+                    })?;
                 }
             }
             Geometry::Media { .. } => self.media(&local, element, reveal, opacity)?,
@@ -2537,7 +2543,6 @@ impl<'a> Drawing<'a> {
                             -offset.values[1] as f32,
                         ));
                     }
-                    Rc::make_mut(&mut content.ancestors).push(element.id.clone());
                     let scene = element.layout.plot.as_deref().and_then(|plot| match plot {
                         math::projection::Plot::Scene(scene) => Some(scene),
                         _ => None,
@@ -2545,8 +2550,11 @@ impl<'a> Drawing<'a> {
                     let spatial = scene.is_some();
                     content.in_depth_group |= spatial;
                     drawing.group(&content, 1., spatial, |drawing| {
-                        for child in children {
-                            drawing.element(&content, child, reveal)?;
+                        if !children.is_empty() {
+                            let child_context = content.child(element);
+                            for child in children {
+                                drawing.element(&child_context, child, reveal)?;
+                            }
                         }
                         if let Some(math::projection::Plot::Plane(plane)) =
                             element.layout.plot.as_deref()

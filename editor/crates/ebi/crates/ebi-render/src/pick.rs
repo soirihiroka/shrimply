@@ -5,7 +5,11 @@ use crate::{
 };
 use ebi_core::Fraction;
 use panko::Vec2;
-use std::{borrow::Cow, collections::HashMap, sync::Arc};
+use std::{
+    borrow::Cow,
+    collections::{HashMap, HashSet},
+    sync::Arc,
+};
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Hit {
@@ -14,16 +18,25 @@ pub struct Hit {
     pub text: Option<Arc<str>>,
     pub opacity: f32,
     /// Outer to inner container identities, excluding this element.
-    pub ancestors: Vec<String>,
+    pub ancestors: Arc<Vec<String>>,
     /// Full geometry bounds transformed to source canvas pixels, clockwise.
     pub quad: [[f32; 2]; 4],
 }
 
 impl Hit {
-    pub(crate) fn bytes(&self) -> usize {
-        self.id.len()
-            + self.text.as_deref().map_or(0, str::len)
-            + self.ancestors.iter().map(String::len).sum::<usize>()
+    pub(crate) fn bytes(&self, seen: &mut HashSet<usize>) -> usize {
+        let mut bytes = self.id.len();
+        if let Some(text) = &self.text
+            && seen.insert(text.as_ptr() as usize)
+        {
+            bytes += text.len();
+        }
+        if seen.insert(Arc::as_ptr(&self.ancestors) as usize) {
+            bytes += std::mem::size_of_val(self.ancestors.as_ref())
+                + std::mem::size_of_val(self.ancestors.as_slice())
+                + self.ancestors.iter().map(String::len).sum::<usize>();
+        }
+        bytes
     }
 }
 
@@ -298,7 +311,7 @@ fn pick_primitive(
             .find(|d| local.distance_squared(Vec2::from_array(d.center)) <= d.radius * d.radius)?;
         let (id, quad) = marker(&hit.id, draw.geometry.transform, disc);
         let mut ancestors = hit.ancestors.clone();
-        ancestors.push(hit.id.clone());
+        Arc::make_mut(&mut ancestors).push(hit.id.clone());
         return Some((
             Cow::Owned(Hit {
                 id,

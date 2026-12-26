@@ -23,7 +23,7 @@ fn topmost_visible_native_path_wins_and_keeps_ancestry() {
         .unwrap()
         .unwrap();
     assert_eq!(center.id, "circle");
-    assert_eq!(center.ancestors, ["panel"]);
+    assert_eq!(center.ancestors.as_slice(), ["panel"]);
     assert_eq!(
         renderer
             .pick(&scene, 0.into(), &options, point(19., 19.), 0.)

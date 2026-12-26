@@ -134,12 +134,7 @@ impl Recording {
         has_video: bool,
         clear: [f32; 4],
     ) -> Self {
-        let mut seen_textures = Vec::new();
-        let bytes = std::mem::size_of::<Self>()
-            + commands
-                .iter()
-                .map(|c| c.bytes_dedup(&mut seen_textures))
-                .sum::<usize>();
+        let bytes = std::mem::size_of::<Self>() + draw::Command::retained_bytes(&commands);
         let backdrop = commands
             .iter()
             .any(ika::gpu::scene::DrawCommand::reads_backdrop);
