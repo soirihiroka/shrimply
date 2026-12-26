@@ -14,7 +14,7 @@ import org.json.JSONObject
 
 internal fun Context.touchSettings(): String {
     val slop = ViewConfiguration.get(this).scaledTouchSlop / resources.displayMetrics.density
-    return JSONArray(listOf(slop, ViewConfiguration.getTapTimeout())).toString()
+    return JSONArray(listOf(slop, ViewConfiguration.getTapTimeout(), ViewConfiguration.getLongPressTimeout())).toString()
 }
 
 internal val fontResources: String by lazy {

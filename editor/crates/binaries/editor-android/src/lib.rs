@@ -17,6 +17,20 @@ pub extern "system" fn Java_dev_shrimply_app_NoriActivity_frameReady(
 }
 
 #[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_shrimply_app_NoriActivity_loginEdit<'local>(
+    mut unowned: EnvUnowned<'local>,
+    _: JObject<'local>,
+    data: JString<'local>,
+) {
+    unowned
+        .with_env(|env| -> jni::errors::Result<()> {
+            shrimply_editor_nori::login_edit(&data.try_to_string(env)?);
+            Ok(())
+        })
+        .resolve::<ThrowRuntimeExAndDefault>();
+}
+
+#[unsafe(no_mangle)]
 pub extern "system" fn Java_dev_shrimply_app_NoriActivity_requestBack(
     _: EnvUnowned<'_>,
     _: JObject<'_>,

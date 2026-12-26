@@ -5,6 +5,10 @@ use shrimply_editor_state::preferences::remote::{
 };
 
 pub(crate) struct Form {
+    #[cfg(target_os = "android")]
+    login: Option<u64>,
+    #[cfg(target_os = "android")]
+    login_serial: u64,
     pub spec: FormSpec,
     pub fields: Vec<TextField>,
     pub pending: bool,
@@ -80,6 +84,11 @@ impl App {
         let mut dialog =
             Dialog::new(spec.title.clone(), vec![]).return_to(self.settings.current_page());
         let mut form = Form {
+            #[cfg(target_os = "android")]
+            login_serial: 0,
+            #[cfg(target_os = "android")]
+            login: matches!(spec.submit, FormSubmit::ProjectServerSignIn(_))
+                .then(|| fields[0].revision()),
             spec,
             fields,
             discovery,
@@ -158,6 +167,10 @@ impl App {
                 return;
             }
         }
+        #[cfg(target_os = "android")]
+        if form.login.is_some() {
+            nori_sys::android::call("loginCommit", "").expect("commit Android autofill");
+        }
         let category = self.settings.current_page();
         let closed = self.mount_settings_panel(Page::Category(category), &document);
         self.animate_closed_dialog(closed);
@@ -222,5 +235,127 @@ impl App {
             })
             .collect();
         self.present_dropdown(Action::Field(0), choices);
+    }
+}
+
+// The Android views expose IME and autofill semantics only. Nori owns field
+// layout, focus, text, scrolling, selection and painting.
+#[cfg(target_os = "android")]
+#[derive(PartialEq)]
+pub(in crate::app) struct LoginState {
+    session: u64,
+    serial: u64,
+    focus: Option<usize>,
+    fields: [(u64, [i32; 4]); 3],
+}
+
+#[cfg(target_os = "android")]
+#[derive(serde::Deserialize)]
+pub struct LoginEdit {
+    session: u64,
+    serial: u64,
+    index: usize,
+    text: String,
+    selection: [usize; 2],
+    advance: bool,
+    action: Option<TextToolbarAction>,
+}
+
+#[cfg(target_os = "android")]
+impl App {
+    pub(in crate::app) fn login_form(&self) -> Option<&Form> {
+        self.ui
+            .dialog
+            .as_ref()?
+            .form
+            .as_deref()
+            .filter(|f| f.login.is_some())
+    }
+
+    pub(in crate::app) fn sync_login(&mut self) {
+        let Some(form) = self.login_form() else {
+            if self.ui.android_login.take().is_some() {
+                nori_sys::android::call("login", "").expect("cancel Android autofill");
+            }
+            return;
+        };
+        let origin = self.window_host().content_origin();
+        let scale = self.window().scale_factor() as f32;
+        let state = LoginState {
+            session: form.login.unwrap(),
+            serial: form.login_serial,
+            focus: match self.ui.controls.focused() {
+                Some(Action::Field(i)) if !form.pending && self.ui.dropdown.is_none() => Some(i),
+                _ => None,
+            },
+            fields: std::array::from_fn(|i| {
+                let bounds = self.ui.target_bounds(Action::Field(i)).unwrap_or_default();
+                let pos = ((bounds.min + origin) * scale).round();
+                let size = (bounds.size() * scale).round();
+                (
+                    form.fields[i].revision(),
+                    [pos.x as i32, pos.y as i32, size.x as i32, size.y as i32],
+                )
+            }),
+        };
+        if self.ui.android_login.as_ref() == Some(&state) {
+            return;
+        }
+        let fields: Vec<_> = form
+            .fields
+            .iter()
+            .enumerate()
+            .map(|(i, field)| {
+                serde_json::json!({
+                    "bounds": state.fields[i].1, "hint": form.spec.fields[i].label,
+                    "text": field.text(), "selection": field.selection_chars()
+                })
+            })
+            .collect();
+        let data = serde_json::json!({
+            "session": state.session, "serial": state.serial,
+            "focus": state.focus, "fields": fields
+        });
+        nori_sys::android::call("login", &data.to_string()).expect("sync Android login");
+        self.ui.android_login = Some(state);
+    }
+
+    pub(in crate::app) fn login_edit(&mut self, edit: LoginEdit) {
+        let Some(form) = self
+            .ui
+            .dialog
+            .as_mut()
+            .and_then(|d| d.form.as_mut())
+            .filter(|f| f.login == Some(edit.session) && edit.serial > f.login_serial)
+        else {
+            return;
+        };
+        form.login_serial = edit.serial;
+        if form.pending {
+            return;
+        }
+        let field = &mut form.fields[edit.index];
+        let changed = field.text() != edit.text;
+        if changed {
+            field.replace_all(&edit.text);
+        }
+        if field.selection_chars() != edit.selection {
+            field.select_chars(edit.selection[0], edit.selection[1]);
+        }
+        if changed {
+            form.changed();
+        }
+        if self.ui.controls.focused() != Some(Action::Field(edit.index)) {
+            return;
+        }
+        if let Some(action) = edit.action {
+            self.activate_floating_text_toolbar(action);
+        } else if edit.advance {
+            if edit.index + 1 < form.fields.len() {
+                self.focus_text_action(Action::Field(edit.index + 1));
+            } else {
+                self.submit_form();
+            }
+        }
     }
 }

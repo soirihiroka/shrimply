@@ -113,6 +113,10 @@ impl Sheet {
                 (d, None, None)
             }
         };
+        if let Some(grip) = ui.controls.scope.sheet_handle {
+            let state = ui.control_state(dismiss, grip, false, false);
+            ui.register_control(dismiss, "Dismiss", grip, state, crate::Role::Button);
+        }
         let placement = if primary.is_some() && !style.actions_in_header {
             DismissPlacement::Footer
         } else {
@@ -167,6 +171,8 @@ impl Sheet {
                     place(ui, secondary, true, inset).max(place(ui, primary, false, inset))
                 } else if done {
                     place(ui, done_button(), false, inset)
+                } else if ui.controls.scope.sheet_handle.is_some() {
+                    secondary.map_or(0., |button| place(ui, button, false, inset))
                 } else {
                     ui.draw(
                         Button::new("Close", dismiss)
@@ -178,8 +184,13 @@ impl Sheet {
                     secondary.map_or(h, |button| place(ui, button, false, h))
                 };
                 if style.dialog_chrome {
-                    header.min.x += 12.;
-                    header.max.x = (header.right() - clearance).max(header.left());
+                    let padding = if ui.controls.scope.sheet_handle.is_some() {
+                        24.
+                    } else {
+                        12.
+                    };
+                    header.min.x += padding;
+                    header.max.x = (header.right() - clearance.max(padding)).max(header.left());
                 } else {
                     header = inset_x(header, clearance);
                 }
@@ -270,10 +281,14 @@ impl Sheet {
         ui: &mut Frame<'_, A, T>,
         action: A,
     ) {
-        Self::draw_back(ui, self.leading.center(), action);
+        ui.with_activation_area(action, self.leading, |ui| {
+            Self::draw_back(ui, self.leading.center(), action)
+        });
         let clearance = self.leading.right() - self.content.left();
         self.header.min.x = self.header.left().max(self.leading.right());
-        self.header.max.x = self.header.right().min(self.content.right() - clearance);
+        if ui.controls.scope.sheet_handle.is_none() {
+            self.header.max.x = self.header.right().min(self.content.right() - clearance);
+        }
     }
 
     pub fn title<A: Copy + Eq + Hash, T: Theme>(
@@ -335,17 +350,25 @@ impl Sheet {
 /// Keep the previous page stationary and slide the detail page over it.
 /// Only the destination participates in focus, input and accessibility.
 #[derive(Default)]
-pub struct NavigationSlide(Transition);
+pub struct NavigationSlide {
+    position: Transition,
+    exit: Option<crate::modal::BackPreview>,
+}
 
 impl NavigationSlide {
     pub(crate) fn settle(&mut self, detail: bool) {
-        self.0 = Transition::new(f64::from(detail as u8));
+        self.position = Transition::new(f64::from(detail as u8));
+        self.exit = None;
     }
 
     /// Seed the slide transition from a predictive back preview so invoking back continues smoothly.
     pub fn seed_back(&mut self, back: crate::modal::BackPreview) {
-        let p = back.interpolated();
-        self.0 = Transition::new(f64::from((1.0 - 0.18 * p).clamp(0.0, 1.0)));
+        self.settle(true);
+        self.exit = Some(back);
+    }
+
+    pub fn exiting(&self) -> bool {
+        self.exit.is_some()
     }
 
     pub fn show<A: Copy + Eq + Hash, T: Theme>(
@@ -366,15 +389,24 @@ impl NavigationSlide {
         back: Option<crate::modal::BackPreview>,
         mut draw: impl FnMut(&mut Frame<'_, A, T>, bool),
     ) -> bool {
-        if detail
-            && let Some(preview) = back
-            && preview.progress > 0.0
-        {
+        let active = self.position.advance(
+            Instant::now(),
+            f64::from(detail as u8),
+            ui.theme.sheet_style().navigation,
+        );
+        ui.controls.animating |= active;
+        let offset = 1. - self.position.value().clamp(0., 1.) as f32;
+        if detail || !active {
+            self.exit = None;
+        }
+        if let Some(preview) = back.filter(|b| detail && b.progress > 0.).or(self.exit) {
+            // Continue from the last gesture transform, including its edge and scale.
+            let remaining = if detail { 1. } else { 1. - offset };
             // AOSP CrossActivityBackAnimation.kt + MaterialMainContainerBackHelper.java:
             // reveal the previous page underneath while shrinking and shifting the detail page.
             let p = preview.interpolated();
             let dir = if preview.swipe_edge == 0 { 1.0 } else { -1.0 };
-            let under_shift = vec2(-dir * bounds.width() * 0.08 * (1.0 - p), 0.0);
+            let under_shift = vec2(-dir * bounds.width() * 0.08 * (1.0 - p) * remaining, 0.0);
             ui.with_modal_transform(panko::Affine2::from_translation(under_shift), |ui| {
                 ui.with_clip(bounds.translated(-under_shift), |ui| {
                     ui.with_input(false, |ui| draw(ui, false));
@@ -383,10 +415,11 @@ impl NavigationSlide {
             ui.painter.rect_filled(
                 bounds,
                 0.0,
-                Color::<f32>::BLACK.alpha_multiply(0.18 * (1.0 - p)),
+                Color::<f32>::BLACK.alpha_multiply(0.18 * (1.0 - p) * remaining),
             );
             let mut transform = preview.main_container_transform(bounds);
             transform.translation.x += dir * bounds.width() * 0.08 * p;
+            transform.translation.x += dir * bounds.width() * (1. - remaining);
             let corner = (24.0 * p).min(bounds.size().min_element() * 0.5);
             ui.with_modal_transform(transform, |ui| {
                 ui.with_rounded_clip(bounds, corner, |ui| {
@@ -397,13 +430,7 @@ impl NavigationSlide {
             });
             return true;
         }
-        let active = self.0.advance(
-            Instant::now(),
-            f64::from(detail as u8),
-            ui.theme.sheet_style().navigation,
-        );
-        ui.controls.animating |= active;
-        let offset = ((1. - self.0.value() as f32).clamp(0., 1.) * bounds.width()).round();
+        let offset = (offset * bounds.width()).round();
         if !active {
             draw(ui, detail);
             return false;

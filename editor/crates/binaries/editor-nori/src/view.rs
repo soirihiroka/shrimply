@@ -92,6 +92,10 @@ pub fn draw(
         theme.colors.window_bg
     };
     let canvas = Canvas::new(physical_size);
+    #[cfg(target_os = "android")]
+    let back_gesture = app.back_preview();
+    #[cfg(not(target_os = "android"))]
+    let back_gesture: Option<nori_ui::BackPreview> = None;
     let window = app.ui.window.as_ref().expect("active Nori window");
     let inset = window.inset();
     let origin = window.content_origin();
@@ -150,19 +154,6 @@ pub fn draw(
         .window_preferences
         .as_ref()
         .expect("active Nori preferences");
-    #[cfg(target_os = "android")]
-    let back_gesture = {
-        let preview = app
-            .ui
-            .back_gesture
-            .and_then(crate::app::BackGesture::preview);
-        if preview.is_none() {
-            app.ui.back_gesture = None;
-        }
-        preview
-    };
-    #[cfg(not(target_os = "android"))]
-    let back_gesture: Option<nori_ui::BackPreview> = None;
     app.ui.controls.safe_area = nori_ui::SafeArea::new(size, safe);
     app.ui.controls.window_active = window.active();
     app.ui.controls.cursor_blink = prefs.blink;
@@ -505,6 +496,19 @@ pub fn draw(
                 let search = popup.search.as_ref().map(|s| s.hint.as_str());
                 let style = theme.dropdown_style();
                 let transition = popup.pages.outgoing(style.page_motion.duration);
+                // Back from a submenu keeps the sheet open. Restore its scale
+                // alongside the page slide, starting at the last gesture frame.
+                let sheet_back = match (exit, popup.exit_preview, transition) {
+                    (Some(_), preview, _) => preview,
+                    (None, Some(mut preview), Some((_, elapsed, false))) => {
+                        preview.progress *= style.page_motion.sample(1., 0., elapsed).0 as f32;
+                        Some(preview)
+                    }
+                    _ => {
+                        popup.exit_preview = None;
+                        back_gesture
+                    }
+                };
                 let choices = &popup.choices;
                 let state = &mut popup.state;
                 fn options<'a>(
@@ -526,6 +530,7 @@ pub fn draw(
                     nori_ui::Dropdown::indexed(choices.len(), selected, trigger, &option)
                         .stable_labels()
                         .arrow_anchor(arrow)
+                        .back_preview(sheet_back)
                         .opening_elapsed(opened)
                         .exit_elapsed(exit);
                 if matches!(popup.anchor, MenuAnchor::Context(..)) {
@@ -594,8 +599,7 @@ pub fn draw(
                         menu.show(&mut ui, content_bounds, state);
                     }
                 } else {
-                    menu.back_preview(back_gesture.filter(|_| popup.closed.is_none()))
-                        .show(&mut ui, content_bounds, state);
+                    menu.show(&mut ui, content_bounds, state);
                 }
                 #[cfg(target_arch = "wasm32")]
                 menu.show(&mut ui, content_bounds, state);

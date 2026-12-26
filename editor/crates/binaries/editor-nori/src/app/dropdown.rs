@@ -35,6 +35,7 @@ pub(crate) struct Popup {
     pub(crate) state: nori_ui::DropdownState,
     pub(crate) opened: Instant,
     pub(crate) closed: Option<Instant>,
+    pub(crate) exit_preview: Option<nori_ui::BackPreview>,
 }
 
 #[derive(Default)]
@@ -42,11 +43,16 @@ pub(crate) struct Pages {
     parents: Vec<Page>,
     // While descending the parent is still on the stack. Only the return
     // transition needs to retain an extra page.
-    leaving: Option<Page>,
+    pub(super) leaving: Option<Page>,
     switched: Option<Instant>,
 }
 
 impl Pages {
+    #[cfg(target_os = "android")]
+    pub(super) fn depth(&self) -> usize {
+        self.parents.len()
+    }
+
     pub(crate) fn outgoing(&mut self, duration: Duration) -> Option<(&Page, Duration, bool)> {
         if let Some(elapsed) = self.switched.map(|t| t.elapsed()).filter(|&t| t < duration) {
             self.leaving
@@ -263,6 +269,7 @@ impl App {
             state,
             opened: Instant::now(),
             closed: None,
+            exit_preview: None,
         });
     }
 

@@ -16,12 +16,16 @@ pub const TOUCH_SLOP: f32 = 8.0;
 
 // Hosts with a ViewConfiguration override the defaults on the event loop thread.
 thread_local! {
-    static TOUCH_SETTINGS: std::cell::Cell<(f32, Duration)> =
-        const { std::cell::Cell::new((TOUCH_SLOP, Duration::from_millis(100))) };
+    static TOUCH_SETTINGS: std::cell::Cell<(f32, Duration, Duration)> =
+        const { std::cell::Cell::new((TOUCH_SLOP, Duration::from_millis(100), LONG_PRESS_DELAY)) };
 }
 
-pub fn set_touch_settings(slop: f32, tap_timeout: Duration) {
-    TOUCH_SETTINGS.set((slop, tap_timeout));
+pub fn set_touch_settings(slop: f32, tap_timeout: Duration, long_press: Duration) {
+    TOUCH_SETTINGS.set((slop, tap_timeout, long_press));
+}
+
+pub fn long_press_delay() -> Duration {
+    TOUCH_SETTINGS.get().2
 }
 
 pub fn touch_slop() -> f32 {
@@ -231,7 +235,7 @@ impl TouchInput {
             ..
         } = self.mode
             && !*pressed
-            && began.elapsed() >= LONG_PRESS_DELAY
+            && began.elapsed() >= long_press_delay()
         {
             self.tap = None;
             self.tap_origins.clear();
@@ -379,7 +383,7 @@ impl TouchInput {
                     self.tap_origins.clear();
                     if !tap.moved
                         && tap.maximum_contacts == 1
-                        && tap.began.elapsed() < LONG_PRESS_DELAY
+                        && tap.began.elapsed() < long_press_delay()
                         && let TouchMode::Single {
                             origin,
                             pressed: false,

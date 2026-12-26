@@ -37,6 +37,8 @@ open class NoriActivity : NativeActivity() {
     @Volatile private var nextDialog: String? = null
     @Volatile private var fullscreen = false
     @Volatile private var windowInsets = IntArray(7)
+    private var login: NoriLogin? = null
+    external fun loginEdit(data: String)
     private var backCallback: OnBackInvokedCallback? = null
 
     val motion by lazy { NoriMotion(this) }
@@ -176,6 +178,24 @@ open class NoriActivity : NativeActivity() {
             "accent" -> return hexColor(android.R.color.system_accent1_500)
             "materialPalette" -> return materialPalette()
             "touchSettings" -> return touchSettings()
+            "login" -> runOnUiThread {
+                if (data.isEmpty()) {
+                    login?.close()
+                    login = null
+                } else {
+                    val state = JSONObject(data)
+                    if (login?.session != state.getLong("session")) {
+                        login?.close()
+                        login = NoriLogin(this, state.getLong("session"))
+                    }
+                    login?.update(state)
+                }
+            }
+            "loginKeyboard" -> runOnUiThread { login?.showKeyboard() }
+            "loginCommit" -> runOnUiThread {
+                login?.close(commit = true)
+                login = null
+            }
             "insets" -> {
                 val resolved = window.decorView.rootWindowInsets?.let {
                     resolveInsets(it, window.decorView.width)
@@ -254,7 +274,8 @@ open class NoriActivity : NativeActivity() {
                 setResult(RESULT_OK, Intent().putExtra("dialog", data))
             }
             "copy" -> clipboard.setPrimaryClip(ClipData.newPlainText("Shrimply", data))
-            "paste" -> return clipboard.primaryClip?.getItemAt(0)?.text?.toString()
+            "paste" -> return clipboard.primaryClip?.takeIf { it.itemCount > 0 }
+                ?.getItemAt(0)?.coerceToText(this)?.toString()
             "imagePath" -> return File.createTempFile("preview-", ".png",
                 File(cacheDir, "exports/preview-images").apply { mkdirs() }).path
             "copyImage" -> {

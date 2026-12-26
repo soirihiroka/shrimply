@@ -465,6 +465,16 @@ impl App {
         }
     }
 
+    fn touch_sheet(&mut self) -> Option<(&mut nori_ui::modal::SheetSwipe, nori_ui::canvas::Rect)> {
+        if let Some(popup) = &mut self.ui.dropdown {
+            let state = &mut popup.state;
+            return (state.bottom_sheet && popup.closed.is_none())
+                .then_some((&mut state.swipe, state.bounds?));
+        }
+        let dialog = self.ui.dialog.as_mut()?;
+        dialog.sheet_swipe.as_mut().zip(dialog.modal_bounds)
+    }
+
     pub(super) fn cancel_touch_scroll(&mut self) {
         if self.ui.touch_scroll.owner().is_some() {
             self.end_pull(true, 0.0);
@@ -472,8 +482,8 @@ impl App {
         if self.ui.touch_scroll.animating() {
             self.end_scroll_momentum();
         }
-        if let Some(popup) = &mut self.ui.dropdown {
-            popup.state.swipe.end(true, 0.);
+        if let Some((swipe, _)) = self.touch_sheet() {
+            swipe.end(true, 0.);
         }
         if self.ui.touch_scroll.take_pressed() {
             self.ui.pointer.pressed = false;
@@ -615,6 +625,12 @@ impl App {
         } else {
             ControlEvent::Release(position)
         };
+        if press
+            && self.on_text_toolbar(position)
+            && !matches!(self.ui.controls.hit(position), Some(Action::TextToolbar(_)))
+        {
+            return;
+        }
         // The floating close button takes precedence over timeline and pane gestures.
         if primary
             && self.ui.toasts.current().is_some()
@@ -1592,6 +1608,10 @@ impl App {
     }
 
     pub(super) fn touch(&mut self, change: TouchChange, event_loop: &ActiveEventLoop) -> bool {
+        #[cfg(target_os = "android")]
+        if self.ui.back_gesture.is_some_and(|g| g.cancel.is_none()) {
+            return false;
+        }
         let TouchChange { id, point, phase } = change;
         if self.ui.touch_pointer.is_none()
             && self.ui.touch_scroll.owner().is_none()
@@ -1639,9 +1659,8 @@ impl App {
                             self.ui.cancel_controls();
                             self.leave();
                         }
-                        if let Some(popup) = &mut self.ui.dropdown
-                            && let Some(bounds) = popup.state.bounds
-                            && popup.state.swipe.drag(point - origin, bounds.height())
+                        if let Some((swipe, bounds)) = self.touch_sheet()
+                            && swipe.drag(point - origin, bounds.height())
                         {
                             return true;
                         }
@@ -1658,19 +1677,17 @@ impl App {
                         .release_velocity(now)
                         .unwrap_or_default();
                     let dismiss = self
-                        .ui
-                        .dropdown
-                        .as_mut()
-                        .and_then(|popup| popup.state.swipe.end(cancelled, velocity.y));
+                        .touch_sheet()
+                        .and_then(|(swipe, _)| swipe.end(cancelled, velocity.y));
                     let had_press = self.ui.touch_scroll.take_pressed();
                     let tap = self
                         .ui
                         .touch_scroll
                         .end(point, cancelled || dismiss.is_some(), now);
-                    if dismiss == Some(true) {
-                        self.close_dropdown();
-                    }
                     self.end_pull(cancelled || dismiss.is_some(), velocity.y);
+                    if dismiss == Some(true) && !self.close_dropdown() {
+                        self.dismiss(event_loop);
+                    }
                     if let Some(origin) = tap {
                         // Scroll arbitration deferred this contact until release.
                         // Preserve its source during the whole activation; Press keeps
@@ -1734,10 +1751,7 @@ impl App {
                 && (self.projects_at(point)
                 || self.scroll_axes(point).is_some()
                 // A short sheet has no scrollbar. Its surface still owns a downward drag.
-                || self.ui.dropdown.as_ref().is_some_and(|popup| {
-                    popup.state.bottom_sheet
-                        && popup.state.bounds.is_some_and(|bounds| bounds.contains(point))
-                }))
+                || self.touch_sheet().is_some_and(|(_, bounds)| bounds.contains(point)))
                 && !matches!(
                     self.ui.controls.hit(point),
                     Some(
@@ -1748,11 +1762,11 @@ impl App {
                     )
                 )
             {
-                if let Some(popup) = &mut self.ui.dropdown {
-                    popup
-                        .state
-                        .swipe
-                        .begin(popup.state.bottom_sheet && popup.state.list.offset == 0.);
+                let at_top = self
+                    .scroll_target(Some(point))
+                    .is_none_or(|list| list.offset <= 0.);
+                if let Some((swipe, bounds)) = self.touch_sheet() {
+                    swipe.begin(at_top && bounds.contains(point));
                 }
                 let target =
                     nori::input::Dispatcher::target_at(self.ui.controls.targets().iter(), point)

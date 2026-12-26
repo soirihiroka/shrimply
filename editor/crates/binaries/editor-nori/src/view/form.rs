@@ -74,24 +74,25 @@ impl Layout {
                     focus(action, slot);
                 }
                 let mut field = TextField::new(&mut form.fields[index]);
+                let accessory = form
+                    .discovery
+                    .as_ref()
+                    .filter(|nearby| index == 0 && (nearby.pending || !nearby.servers.is_empty()));
+                let side = 48_f32.min(slot.height());
                 if index == 0 {
                     field = field.autofocus();
                 }
+                if accessory.is_some() {
+                    field = field.trailing(side - ui.theme.entry_style(false).horizontal_padding);
+                }
                 field.show_row(ui, slot, action, label, form.pending);
-                if index == 0
-                    && let Some(nearby) = &form.discovery
-                {
+                if let Some(nearby) = accessory {
+                    let center = vec2(slot.right() - side * 0.5, slot.center().y);
                     if nearby.pending {
-                        let indicator = Rect::from_center_size(
-                            vec2(slot.right() - 22., slot.center().y),
-                            Vec2::splat(16.),
-                        );
+                        let indicator = Rect::from_center_size(center, Vec2::splat(16.));
                         ui.draw(Spinner::default(), indicator);
                     } else if !nearby.servers.is_empty() {
-                        let trigger = Rect::from_center_size(
-                            vec2(slot.right() - 22., slot.center().y),
-                            Vec2::splat(30.),
-                        );
+                        let trigger = Rect::from_center_size(center, Vec2::splat(side));
                         if !form.pending {
                             focus(Action::Nearby, trigger);
                         }

@@ -167,7 +167,7 @@ impl Preferences {
     #[cfg(target_os = "android")]
     pub fn reload(&mut self) {
         let prefs = nori_sys::android::preferences();
-        nori::input::set_touch_settings(prefs.slop, prefs.tap_timeout);
+        nori::input::set_touch_settings(prefs.slop, prefs.tap_timeout, prefs.long_press);
         self.dark = Some(prefs.dark);
         self.accent = Some(prefs.accent);
         self.material = prefs.material;

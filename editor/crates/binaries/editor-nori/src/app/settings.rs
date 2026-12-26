@@ -423,6 +423,7 @@ impl Dialog {
         self.opened_at = previous.opened_at;
         self.navigation = previous.navigation;
         self.slide = std::mem::take(&mut previous.slide);
+        self.sheet_swipe = previous.sheet_swipe.take();
         self.search_scroll = std::mem::take(&mut previous.search_scroll);
     }
 

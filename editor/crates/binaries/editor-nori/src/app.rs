@@ -187,6 +187,7 @@ pub(super) struct ActiveTextTouch {
     pub(super) origin: Vec2,
 }
 
+#[cfg_attr(target_os = "android", derive(serde::Deserialize))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum TextToolbarAction {
     Cut,
@@ -230,6 +231,8 @@ pub enum Screen {
 }
 
 pub enum Event {
+    #[cfg(target_os = "android")]
+    LoginEdit(settings::form::LoginEdit),
     #[cfg(target_os = "linux")]
     WaylandDrag(nori_sys::clipboard::FileDrag),
     #[cfg(target_arch = "wasm32")]
@@ -584,6 +587,7 @@ pub struct Dialog {
     pub(crate) focus_order: Vec<FocusTarget>,
     pub(crate) settings_section: Option<(usize, Option<usize>)>,
     pub(crate) modal_bounds: Option<nori_ui::canvas::Rect>,
+    pub(crate) sheet_swipe: Option<nori_ui::modal::SheetSwipe>,
     pub(crate) opened_at: Option<Instant>,
     pub(crate) closed_at: Option<Instant>,
     pub(crate) form: Option<Box<settings::form::Form>>,
@@ -644,6 +648,7 @@ impl Dialog {
             focus_order: Vec::new(),
             settings_section: None,
             modal_bounds: None,
+            sheet_swipe: None,
             opened_at: None,
             closed_at: None,
             form: None,
@@ -961,14 +966,27 @@ pub(crate) struct WindowState {
     #[cfg(target_os = "android")]
     android_back_intercept: Option<bool>,
     #[cfg(target_os = "android")]
+    android_login: Option<settings::form::LoginState>,
+    #[cfg(target_os = "android")]
     android_system_bars: Option<&'static str>,
     #[cfg(target_os = "android")]
     android_caption_exclusions: Vec<[i32; 4]>,
 }
 
 #[cfg(target_os = "android")]
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum BackTarget {
+    Menu(Instant, usize),
+    Dialog(Option<Instant>, nori_ui::NavigationPage, Option<About>),
+    Fullscreen,
+    Blocked,
+}
+
+#[cfg(target_os = "android")]
 #[derive(Clone, Copy)]
 pub(crate) struct BackGesture {
+    target: BackTarget,
+    start_progress: f32,
     progress: f32,
     swipe_edge: u8,
     initial_y: f32,
@@ -981,7 +999,7 @@ impl BackGesture {
     // AOSP MaterialBackAnimationHelper.CANCEL_DURATION_DEFAULT = 100ms
     const CANCEL_DURATION: Duration = Duration::from_millis(100);
 
-    pub(crate) fn preview(self) -> Option<nori_ui::BackPreview> {
+    fn preview(self) -> Option<nori_ui::BackPreview> {
         let progress = if let Some((started, from)) = self.cancel {
             let t = started.elapsed().div_duration_f64(Self::CANCEL_DURATION) as f32;
             if t >= 1.0 {
@@ -1768,7 +1786,10 @@ impl App {
             self.sync_android_chrome();
             // Register the next animation pulse before a swapchain wait can
             // carry us past vsync. Idle frames never schedule a successor.
-            if self.ui.controls.animating || self.ui.touch_scroll.animating() {
+            if self.ui.controls.animating
+                || self.ui.touch_scroll.animating()
+                || self.ui.back_gesture.is_some_and(|g| g.animating())
+            {
                 self.request_android_frame();
             }
         }
@@ -1839,6 +1860,8 @@ impl App {
             self.window().request_redraw();
         }
         self.update_ime();
+        #[cfg(target_os = "android")]
+        self.sync_login();
         if self.ui.gesture.is_none()
             && self.ui.drag.is_idle()
             && self.ui.active_dropdown().is_none()
@@ -2685,6 +2708,8 @@ impl ApplicationHandler<Event> for App {
                 }
             }
             #[cfg(target_os = "android")]
+            Event::LoginEdit(edit) => self.login_edit(edit),
+            #[cfg(target_os = "android")]
             Event::Back => self.navigate_back(event_loop),
             #[cfg(target_os = "android")]
             Event::BackProgress(progress, swipe_edge, touch_y) => {
@@ -2694,18 +2719,22 @@ impl ApplicationHandler<Event> for App {
                 } else {
                     touch_y
                 };
-                let starting = self.ui.back_gesture.is_none_or(|g| g.cancel.is_some());
-                if starting {
-                    self.cancel_touch_scroll();
-                    self.ui.cancel_controls();
-                }
-                let initial_y = self
-                    .ui
-                    .back_gesture
-                    .filter(|g| g.cancel.is_none())
-                    .map_or(logical_y, |g| g.initial_y);
+                let target = self.back_target().unwrap_or(BackTarget::Blocked);
+                let (target, initial_y, start_progress) = match self.ui.back_gesture {
+                    Some(g) if g.cancel.is_none() => (g.target, g.initial_y, g.start_progress),
+                    previous => {
+                        self.cancel_input();
+                        let start = previous
+                            .filter(|g| g.target == target)
+                            .and_then(BackGesture::preview)
+                            .map_or(0., |b| b.progress);
+                        (target, logical_y, start)
+                    }
+                };
                 self.ui.back_gesture = Some(BackGesture {
-                    progress,
+                    target,
+                    start_progress,
+                    progress: start_progress + (1. - start_progress) * progress,
                     swipe_edge,
                     initial_y,
                     touch_y: logical_y,
@@ -3191,50 +3220,88 @@ impl App {
     }
 
     #[cfg(target_os = "android")]
-    fn can_navigate_back(&self) -> bool {
-        self.ui.active_dropdown().is_some()
-            || self.ui.dialog.is_some()
-            || matches!(&self.screen, Screen::Editor(editor) if editor.fullscreen)
+    fn back_target(&self) -> Option<BackTarget> {
+        if self.ui.exiting_dialog.is_some() || self.pending_file_op {
+            return Some(BackTarget::Blocked);
+        }
+        if let Some(popup) = &self.ui.dropdown {
+            return Some(if popup.closed.is_some() || popup.pages.leaving.is_some() {
+                BackTarget::Blocked
+            } else {
+                BackTarget::Menu(popup.opened, popup.pages.depth())
+            });
+        }
+        if let Some(d) = &self.ui.dialog {
+            return Some(
+                if d.slide.exiting() || d.form.as_ref().is_some_and(|f| f.pending) {
+                    BackTarget::Blocked
+                } else {
+                    BackTarget::Dialog(d.opened_at, d.navigation, d.about)
+                },
+            );
+        }
+        matches!(&self.screen, Screen::Editor(editor) if editor.fullscreen)
+            .then_some(BackTarget::Fullscreen)
+    }
+
+    #[cfg(target_os = "android")]
+    pub(crate) fn back_preview(&mut self) -> Option<nori_ui::BackPreview> {
+        let gesture = self.ui.back_gesture?;
+        let preview = gesture.preview();
+        if preview.is_none() {
+            self.ui.back_gesture = None;
+        }
+        preview.filter(|_| {
+            gesture.target != BackTarget::Blocked && Some(gesture.target) == self.back_target()
+        })
     }
 
     #[cfg(target_os = "android")]
     fn navigate_back(&mut self, event_loop: &ActiveEventLoop) {
-        let preview = self.ui.back_gesture.take().and_then(BackGesture::preview);
-        if self.close_dropdown() {
+        let gesture = self.ui.back_gesture.take();
+        let target = self.back_target();
+        // A callback queued before an overlay changed must never close its parent.
+        if gesture.is_some_and(|g| Some(g.target) != target) {
             return;
         }
-        if let Some(dialog) = &mut self.ui.dialog
-            && dialog.navigation == nori_ui::NavigationPage::Detail
-        {
-            if let Some(preview) = preview {
-                dialog.slide.seed_back(preview);
+        let preview = gesture.and_then(BackGesture::preview);
+        match target {
+            Some(BackTarget::Menu(..)) => {
+                let popup = self.ui.active_dropdown_mut().unwrap();
+                popup.exit_preview = preview;
+                if !popup.back() {
+                    self.close_dropdown();
+                }
             }
-            self.activate(Action::SettingsBack, event_loop);
-            return;
-        }
-        if let Some(dialog) = &mut self.ui.dialog
-            && dialog.about.is_some_and(|page| page != About::Overview)
-        {
-            if let Some(preview) = preview {
-                dialog.slide.seed_back(preview);
+            Some(BackTarget::Dialog(_, page, about)) => {
+                let settings = page == nori_ui::NavigationPage::Detail;
+                if settings || about.is_some_and(|page| page != About::Overview) {
+                    if let Some(preview) = preview {
+                        self.ui.dialog.as_mut().unwrap().slide.seed_back(preview);
+                    }
+                    self.activate(
+                        if settings {
+                            Action::SettingsBack
+                        } else {
+                            Action::Choice(0)
+                        },
+                        event_loop,
+                    );
+                } else {
+                    self.dismiss(event_loop);
+                    if let Some(dialog) = &mut self.ui.exiting_dialog {
+                        dialog.back_preview = preview;
+                    }
+                }
             }
-            self.activate(Action::Choice(0), event_loop);
-            return;
+            Some(BackTarget::Fullscreen) => self.activate(Action::Fullscreen, event_loop),
+            Some(BackTarget::Blocked) | None => {}
         }
-        if self.ui.dialog.is_some() {
-            self.dismiss(event_loop);
-            return;
-        }
-        if matches!(&self.screen, Screen::Editor(editor) if editor.fullscreen) {
-            self.activate(Action::Fullscreen, event_loop);
-            return;
-        }
-        self.activate(Action::Window(window::Command::Close), event_loop);
     }
 
     #[cfg(target_os = "android")]
     fn sync_android_chrome(&mut self) {
-        let intercept = self.can_navigate_back();
+        let intercept = self.back_target().is_some();
         if self.ui.android_back_intercept != Some(intercept) {
             self.ui.android_back_intercept = Some(intercept);
             let _ =

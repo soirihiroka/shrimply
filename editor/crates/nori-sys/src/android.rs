@@ -124,6 +124,7 @@ pub fn call(action: &str, data: &str) -> Result<Option<String>, String> {
 pub struct Preferences {
     pub slop: f32,
     pub tap_timeout: std::time::Duration,
+    pub long_press: std::time::Duration,
     pub dark: bool,
     pub accent: Color<u8>,
     pub material: Option<[Expressive; 2]>,
@@ -135,11 +136,12 @@ pub fn preferences() -> Preferences {
             .expect("Android preferences")
             .expect("missing Android resource")
     };
-    let (slop, timeout) =
+    let (slop, timeout, long_press) =
         serde_json::from_str(&get("touchSettings")).expect("Android touch settings");
     Preferences {
         slop,
         tap_timeout: std::time::Duration::from_millis(timeout),
+        long_press: std::time::Duration::from_millis(long_press),
         dark: get("dark") == "true",
         accent: panko::parse_css_color(&get("accent")).expect("Android system accent"),
         material: call("materialPalette", "")

@@ -2,7 +2,7 @@
 use std::time::Duration;
 
 use nori::animation::Instant;
-pub use nori::input::LONG_PRESS_DELAY as LONG_PRESS_TIMEOUT;
+
 use panko::{Affine2, Color, Vec2, vec2};
 use panko_geometry::Rect;
 
@@ -10,9 +10,9 @@ pub use nori_input::{DOUBLE_TAP_SLOP, DOUBLE_TAP_TIMEOUT};
 // AOSP Editor.InsertionHandleView.DELAY_BEFORE_HANDLE_FADES_OUT (4000ms).
 pub const HANDLE_FADE_DELAY: Duration = Duration::from_millis(4000);
 
-// AOSP Material text_select_handle_*_mtrl (22dp) and text_handle_min_size (40dp).
-pub const HANDLE_VISUAL_SIZE: f32 = 22.0;
-pub const HANDLE_MIN_TOUCH_SIZE: f32 = 40.0;
+// AndroidX SelectionHandles.kt and AndroidCursorHandle.android.kt.
+pub const HANDLE_VISUAL_SIZE: f32 = 25.0;
+pub const HANDLE_MIN_TOUCH_SIZE: f32 = 48.0;
 pub const TOUCH_HIT_SLOP: f32 = 12.0;
 pub const MOUSE_HIT_SLOP: f32 = 2.0;
 // AOSP core/res/res/values/dimens.xml default_magnifier_*.
@@ -20,7 +20,7 @@ pub const MAGNIFIER_SIZE: Vec2 = vec2(100.0, 48.0);
 pub const MAGNIFIER_ZOOM: f32 = 1.25;
 pub const MAGNIFIER_VERTICAL_OFFSET: f32 = -42.0;
 // AOSP core/res/res/values/dimens.xml floating_toolbar_height (48dp, compact 44dp).
-pub const FLOATING_TOOLBAR_HEIGHT: f32 = 44.0;
+pub const FLOATING_TOOLBAR_HEIGHT: f32 = 48.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HandleKind {
@@ -97,19 +97,16 @@ impl CaretAnchor {
         }
     }
 
-    /// 40dp AOSP touch target extending into the handle area along `+down` so it never
+    /// 48dp Compose touch target extending into the handle area along `+down` so it never
     /// overlaps the text line above `anchor.bottom` and hijacks double/triple taps.
     pub fn hit_rect(self, kind: HandleKind) -> Rect {
         let half = HANDLE_MIN_TOUCH_SIZE * 0.5;
-        let r = HANDLE_VISUAL_SIZE * 0.5;
-        let (right, down) = (self.right(), self.down());
-        let center = match kind {
-            HandleKind::Insertion => self.bottom + down * (half - 2.0),
-            HandleKind::Start | HandleKind::End => {
-                let sign = if self.points_left(kind) { -1.0 } else { 1.0 };
-                self.bottom + right * (sign * r) + down * (half - 2.0)
-            }
+        let side = match kind {
+            HandleKind::Insertion => 0.,
+            _ if self.points_left(kind) => -half,
+            _ => half,
         };
+        let center = self.bottom + self.right() * side + self.down() * half;
         Rect::from_center_size(center, Vec2::splat(HANDLE_MIN_TOUCH_SIZE))
     }
 }
@@ -207,17 +204,13 @@ impl TouchState {
             || self.show_toolbar
             || self.magnifier_active
             || !matches!(self.mode, TouchMode::Idle);
-        self.mode = TouchMode::Idle;
-        self.show_handles = false;
-        self.show_toolbar = false;
-        self.insertion_fade_at = None;
-        self.magnifier_active = false;
+        *self = Self::default();
         had
     }
 
     pub(crate) fn deadline(&self) -> Option<Instant> {
         let long_press = match self.mode {
-            TouchMode::Pending { started, .. } => Some(started + LONG_PRESS_TIMEOUT),
+            TouchMode::Pending { started, .. } => Some(started + nori_input::long_press_delay()),
             _ => None,
         };
         let fade = self.insertion_fade_at.filter(|_| {

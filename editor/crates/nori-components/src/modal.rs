@@ -27,17 +27,21 @@ impl SheetSwipe {
         if !self.tracking || height <= 0. {
             return false;
         }
+        let slop = nori_input::touch_slop();
         if !self.claimed {
+            if travel.length() < slop {
+                return false;
+            }
             if travel.y <= travel.x.abs() {
                 self.tracking = false;
                 return false;
             }
-            if travel.y < nori_input::touch_slop() {
+            if travel.y < slop {
                 return true;
             }
             self.claimed = true;
         }
-        self.pull = Transition::new(f64::from((travel.y / height).clamp(0., 1.)));
+        self.pull = Transition::new(f64::from(((travel.y - slop) / height).clamp(0., 1.)));
         true
     }
 
@@ -378,7 +382,18 @@ impl Modal {
                         );
                         content.min.y = (content.min.y + handle_height).min(content.bottom());
                     }
-                    frame.with_scope(|s| s.alert = alert, |frame| draw(frame, content));
+                    frame.with_scope(
+                        |s| {
+                            s.alert = alert;
+                            s.sheet_handle = handle.then(|| {
+                                Rect::from_center_size(
+                                    vec2(surface.center().x, surface.top() + 24.),
+                                    Vec2::splat(48.),
+                                )
+                            });
+                        },
+                        |frame| draw(frame, content),
+                    );
                 });
                 frame.painter.canvas().restore();
                 // Draw exterior shadows AFTER overlay_surface AND sheet/dialog content
