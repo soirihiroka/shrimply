@@ -371,14 +371,7 @@ impl Renderer {
         #[cfg(not(target_arch = "wasm32"))]
         install_texture_drawing();
         install_texture_shader();
-        self.geometry_hints.retain(|_, hint| hint.alive());
-        let live: std::collections::BTreeSet<_> = self
-            .geometry_hints
-            .values()
-            .map(|h| h.key.as_str())
-            .collect();
-        self.geometry_cache
-            .rekey(|key| live.contains(key.as_str()).then_some(key));
+        self.retain_live_geometry();
         let key = digest(&animation.visual_key()?);
         let times = SampleTimes::new(&animation);
         let layer_times = SampleTimes::for_layers(&animation);
@@ -460,16 +453,34 @@ impl Renderer {
         Ok(())
     }
 
+    fn retain_live_geometry(&mut self) {
+        self.geometry_hints.retain(|_, hint| hint.alive());
+        let live: std::collections::BTreeSet<_> = self
+            .geometry_hints
+            .values()
+            .map(|h| h.key.as_str())
+            .collect();
+        self.geometry_cache
+            .rekey(|key| live.contains(key.as_str()).then_some(key));
+    }
+
     pub fn clear_cache(&mut self) {
+        self.geometry_cache.clear();
+        self.geometry_hints.clear();
+        self.clear_scene_cache();
+    }
+
+    /// A refreshed scene can still reference the same immutable paths. Keep
+    /// their bounded, content-keyed cache while discarding scene-dependent data.
+    pub fn clear_scene_cache(&mut self) {
         self.box_meshes = [None, None];
         self.recordings.clear();
         self.scene_textures.clear();
         self.model_textures.clear();
         self.states.clear();
-        self.geometry_cache.clear();
-        self.geometry_hints.clear();
         self.previous = None;
         self.video.clear();
+        self.retain_live_geometry();
     }
 
     pub fn frame_state(

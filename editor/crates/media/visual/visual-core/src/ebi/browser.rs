@@ -202,7 +202,7 @@ impl Source {
             &project.project_sources(),
             Some(expressions),
         )? {
-            self.renderer.clear_cache();
+            self.renderer.clear_scene_cache();
             *self.decoder_mut() = ika::video::BrowserDecoder::for_scene();
             self.renderer
                 .set_video_webgpu(gpu.device().clone(), gpu.queue().clone(), true);

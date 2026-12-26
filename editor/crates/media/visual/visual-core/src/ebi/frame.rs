@@ -101,6 +101,7 @@ impl Source {
         let prep = self.scene_prep.take().expect("finished Ebi scene");
         match result {
             Ok(PreparedScene { scene, warm }) => {
+                self.scene = Some((prep.fingerprint, canvas, scene));
                 self.prewarmed = if let Some((attempt, renderer)) = warm {
                     self.renderer = *renderer;
                     self.renderer.set_video_waker(self.waker.clone());
@@ -109,10 +110,9 @@ impl Source {
                     }
                     Some(attempt)
                 } else {
-                    self.renderer.clear_cache();
+                    self.renderer.clear_scene_cache();
                     None
                 };
-                self.scene = Some((prep.fingerprint, canvas, scene));
                 Ok(true)
             }
             Err(error) => {
