@@ -120,6 +120,7 @@ pub(crate) struct SubpixelFill {
 #[derive(Clone, PartialEq)]
 pub struct PreparedFill {
     pub(crate) edges: Arc<Vec<[f32; 4]>>,
+    pub(crate) block_y: Option<Arc<[[f32; 2]]>>,
     pub(crate) even_odd: bool,
     pub(crate) subpixel: Option<SubpixelFill>,
     bounds: Rect,
@@ -146,17 +147,32 @@ impl PreparedFill {
         ))
     }
 
-    fn from_edges(edges: Vec<[f32; 4]>, rule: FillRule) -> Self {
-        let bounds =
-            if edges.is_empty() {
-                draw::rect([0.; 4])
-            } else {
+    // A 16 KiB block typically spans a short run of adjacent glyphs.
+    pub(crate) const EDGES_PER_BLOCK: usize = 16 * 1024 / size_of::<[f32; 4]>();
+
+    fn from_edges(mut edges: Vec<[f32; 4]>, rule: FillRule) -> Self {
+        let edge_bounds =
+            |edges: &[[f32; 4]]| {
                 Rect::from_points(edges.iter().flat_map(|&[ax, ay, bx, by]| {
                     [draw::Point::new(ax, ay), draw::Point::new(bx, by)]
                 }))
             };
+        let (bounds, block_y) = if edges.len() <= Self::EDGES_PER_BLOCK {
+            (edge_bounds(&edges), None)
+        } else {
+            edges.shrink_to_fit();
+            let blocks = edges.chunks(Self::EDGES_PER_BLOCK);
+            let mut block_y = Vec::with_capacity(blocks.len());
+            let bounds = Rect::from_points(blocks.flat_map(|block| {
+                let bounds = edge_bounds(block);
+                block_y.push([bounds.min.y, bounds.max.y]);
+                [bounds.min, bounds.max]
+            }));
+            (bounds, Some(block_y.into()))
+        };
         Self {
             bounds,
+            block_y,
             edges: Arc::new(edges),
             even_odd: rule == FillRule::EvenOdd,
             subpixel: None,
@@ -177,6 +193,7 @@ impl PreparedFill {
 
     pub fn retained_bytes(&self) -> usize {
         self.edges.capacity() * size_of::<[f32; 4]>()
+            + self.block_y.as_deref().map_or(0, size_of_val)
     }
 }
 

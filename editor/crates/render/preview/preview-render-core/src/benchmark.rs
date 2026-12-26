@@ -61,6 +61,8 @@ pub struct Pass {
     pub fps: String,
     pub steady_fps: String,
     pub first_frame_ns: u128,
+    /// Request to completion in schedule order, including startup at index zero.
+    pub frame_times_ns: Box<[u128]>,
     pub p50_ns: u128,
     pub p95_ns: u128,
     pub p95_delivery_interval_ns: u128,
@@ -94,6 +96,8 @@ enum Event<F> {
 #[derive(Serialize)]
 pub struct Replay {
     pub frames: u64,
+    /// Scheduled tick to first on-time delivery. A missed deadline has no sample.
+    pub frame_times_ns: Box<[Option<u128>]>,
     pub missed_frames: Box<[u64]>,
     pub clip_starts: Box<[ClipStart]>,
     pub profile: serde_json::Value,
@@ -123,16 +127,18 @@ fn replay<F>(
 ) -> Result<Replay, String> {
     shrimply_profiling::clear();
     let mut ready = std::collections::HashMap::new();
-    let mut missed = Vec::new();
+    let mut frame_times = Vec::with_capacity(count as usize);
     let started = Instant::now();
+    let mut deadline = started;
     for frame in 0..count {
+        let tick = deadline;
         let position = time_from_frame(frame, fps).ok_or("Invalid frame position")?;
-        let deadline = started
+        deadline = started
             + time_from_frame(frame + 1, fps)
                 .ok_or("Invalid frame deadline")?
                 .as_nonnegative_duration_ceil();
         if Instant::now() >= deadline {
-            missed.push(frame);
+            frame_times.push(None);
             continue;
         }
         commands
@@ -141,7 +147,7 @@ fn replay<F>(
                 accuracy: CompositeAccuracy::CONTINUOUS_TIME_ACCURATE,
             })
             .map_err(|e| e.to_string())?;
-        let mut delivered = false;
+        let mut delivered = None;
         while let Some(remaining) = deadline.checked_duration_since(Instant::now()) {
             match events.recv_timeout(remaining) {
                 Ok(Event::MediaPrepared(id, at)) if at >= started => {
@@ -158,10 +164,11 @@ fn replay<F>(
                         playback: Some(timing),
                         ..
                     },
-                )) => {
-                    delivered |= timing.requested >= started
-                        && shown == position
-                        && Instant::now() <= deadline;
+                )) if delivered.is_none() && timing.requested >= started && shown == position => {
+                    let now = Instant::now();
+                    if now <= deadline {
+                        delivered = Some(now.duration_since(tick).as_nanos());
+                    }
                 }
                 Ok(Event::Render(
                     VideoEvent::Error(error) | VideoEvent::RenderError { error, .. },
@@ -171,14 +178,17 @@ fn replay<F>(
                 Err(error) => return Err(error.to_string()),
             }
         }
-        if !delivered {
-            missed.push(frame);
-        }
+        frame_times.push(delivered);
     }
+    let missed_frames: Box<[_]> = frame_times
+        .iter()
+        .enumerate()
+        .filter_map(|(frame, time)| time.is_none().then_some(frame as u64))
+        .collect();
     let clip_starts = clips
         .iter()
         .map(|&(item_id, frame, end)| {
-            let first_on_time_frame = (frame..end).find(|f| missed.binary_search(f).is_err());
+            let first_on_time_frame = (frame..end).find(|&f| frame_times[f as usize].is_some());
             let media_ready_before_start_ns = ready.get(&item_id).and_then(|at| {
                 let entry = started + time_from_frame(frame, fps)?.as_nonnegative_duration_ceil();
                 entry
@@ -197,7 +207,8 @@ fn replay<F>(
         frames: count,
         clip_starts,
         profile: profile_snapshot(),
-        missed_frames: missed.into_boxed_slice(),
+        frame_times_ns: frame_times.into_boxed_slice(),
+        missed_frames,
     })
 }
 
@@ -285,8 +296,9 @@ pub fn run<F: Send + 'static>(
         ] {
             let pass_frames = schedule.len() as u64;
             shrimply_profiling::clear();
+            let mut samples = Vec::with_capacity(schedule.len());
+            let mut intervals = Vec::with_capacity(schedule.len() - 1);
             let started = Instant::now();
-            let (mut samples, mut intervals) = (Vec::new(), Vec::new());
             let mut overruns = accuracy.continuous_playback().then(Vec::new);
             let mut last_completed = None;
             let mut first_frame = Duration::ZERO;
@@ -371,8 +383,8 @@ pub fn run<F: Send + 'static>(
                     }
                 }
                 let completed = Instant::now();
+                samples.push(completed.duration_since(frame_started).as_nanos());
                 if let Some(previous) = last_completed.replace(completed) {
-                    samples.push(completed.duration_since(frame_started).as_nanos());
                     let interval = completed.duration_since(previous);
                     intervals.push(interval.as_nanos());
                     if let Some(overruns) = &mut overruns
@@ -399,6 +411,8 @@ pub fn run<F: Send + 'static>(
             }
             let elapsed = started.elapsed();
             let steady = elapsed.saturating_sub(first_frame);
+            let frame_times_ns = samples.into_boxed_slice();
+            let mut samples = frame_times_ns[1..].to_vec();
             samples.sort_unstable();
             intervals.sort_unstable();
             let rate = frame_rate_from_duration(elapsed).ok_or("Empty benchmark duration")?
@@ -413,6 +427,7 @@ pub fn run<F: Send + 'static>(
                 fps: rate.to_string(),
                 steady_fps: steady_rate.to_string(),
                 first_frame_ns: first_frame.as_nanos(),
+                frame_times_ns,
                 p50_ns: percentile(&samples, 50),
                 p95_ns: percentile(&samples, 95),
                 p95_delivery_interval_ns: percentile(&intervals, 95),

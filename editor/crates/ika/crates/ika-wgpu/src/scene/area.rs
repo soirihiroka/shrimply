@@ -712,14 +712,27 @@ fn bin_tiled(
 
     let mut remaining = MAX_EDGES - edges_out.len();
     let rows_f = rows as f32;
-    for &[ax, ay, bx, by] in fill.edges.iter() {
+    let outside = |a: f32, b: f32| a.max(b) + pad_y <= row_y0 || a.min(b) - pad_y >= row_y1;
+    // Preserve edge order and winding. Only skip blocks for which both
+    // transformed Y extrema fail the same padded row test as each edge.
+    let block_y = fill.block_y.as_deref().filter(|_| m.x_axis.y == 0.);
+    let edges = fill
+        .edges
+        .chunks(PreparedFill::EDGES_PER_BLOCK)
+        .enumerate()
+        .filter_map(|(i, block)| {
+            if let Some(bounds) = block_y {
+                let [a, b] = bounds[i].map(|y| m.y_axis.y * y + t.y);
+                if outside(a, b) {
+                    return None;
+                }
+            }
+            Some(block)
+        });
+    for &[ax, ay, bx, by] in edges.flatten() {
         let a = m.x_axis * ax + m.y_axis * ay + t;
         let b = m.x_axis * bx + m.y_axis * by + t;
-        if a.y == b.y
-            || a.x.max(b.x) + pad_x <= min_x_f
-            || a.y.max(b.y) + pad_y <= row_y0
-            || a.y.min(b.y) - pad_y >= row_y1
-        {
+        if a.y == b.y || a.x.max(b.x) + pad_x <= min_x_f || outside(a.y, b.y) {
             continue;
         }
         let first = ((a.y.min(b.y) - pad_y).max(0.) as usize / rows).clamp(row_base, row_cap);
