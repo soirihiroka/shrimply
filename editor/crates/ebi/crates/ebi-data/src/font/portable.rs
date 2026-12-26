@@ -115,12 +115,64 @@ impl FontKey {
 #[derive(Clone, PartialEq, Eq, Hash)]
 struct ShapeKey {
     font: FontKey,
-    epoch: Option<FontEpoch>,
     text: String,
     size: Fraction,
     weight: Fraction,
     italic: bool,
     recipe: Option<Recipe>,
+}
+
+struct CachedShape {
+    // Keep pointer-based asset keys alive until eviction.
+    _font: Font,
+    epoch: Option<FontEpoch>,
+    outline_key: Option<String>,
+    shape: Arc<ShapedText>,
+}
+
+/// Registering a family for a later scene changes the global epoch. Always
+/// lay text out again, but avoid tracing a whole paragraph when Parley
+/// resolves exactly the same faces, variations, metrics and glyph positions.
+fn paragraph_outline_key(layout: &Layout<()>) -> String {
+    use std::io::Write;
+    // Blob IDs are unique, but different layout threads can load the same face.
+    static FONTS: SharedCache<u64, [u8; 32]> = SharedCache::new(usize::MAX, 256);
+    ebi_core::digest_with(|out| -> std::io::Result<()> {
+        for value in [first_baseline(layout), layout.full_width(), layout.height()] {
+            out.write_all(&value.to_le_bytes())?;
+        }
+        let mut last: Option<(u64, Arc<[u8; 32]>)> = None;
+        for glyphs in portable::glyph_runs(layout, None) {
+            let run = glyphs.run();
+            let font = run.font();
+            let id = font.data.id();
+            if last.as_ref().is_none_or(|(previous, _)| *previous != id) {
+                let digest = FONTS.get(&id).unwrap_or_else(|| {
+                    let key = ebi_core::digest_bytes(font.data.as_ref());
+                    FONTS.insert(id, Arc::new(key), size_of_val(&key))
+                });
+                last = Some((id, digest));
+            }
+            out.write_all(last.as_ref().expect("resolved font").1.as_ref())?;
+            out.write_all(&font.index.to_le_bytes())?;
+            out.write_all(&run.font_size().to_le_bytes())?;
+            out.write_all(&run.synthesis().skew().unwrap_or_default().to_le_bytes())?;
+            out.write_all(&[run.synthesis().embolden().into()])?;
+            out.write_all(&run.normalized_coords().len().to_le_bytes())?;
+            for coord in run.normalized_coords() {
+                out.write_all(&coord.to_bits().to_le_bytes())?;
+            }
+            for glyph in glyphs.positioned_glyphs() {
+                out.write_all(&[1])?;
+                out.write_all(&glyph.id.to_le_bytes())?;
+                out.write_all(&glyph.x.to_le_bytes())?;
+                out.write_all(&glyph.y.to_le_bytes())?;
+            }
+            out.write_all(&[0])?;
+        }
+        Ok(())
+    })
+    .expect("paragraph digest")
 }
 
 fn shape_outlines(
@@ -144,7 +196,7 @@ pub(super) fn shape(
     italic: bool,
     recipe: Option<Recipe>,
 ) -> Result<Arc<ShapedText>, String> {
-    static CACHE: SharedCache<ShapeKey, (Font, Arc<ShapedText>, f32)> =
+    static CACHE: SharedCache<ShapeKey, CachedShape> =
         SharedCache::new(crate::Limits::DEFAULT.max_bytes, 2048);
     let max_bytes = crate::Limits::DEFAULT.max_bytes;
     if text.len() > max_bytes {
@@ -158,38 +210,62 @@ pub(super) fn shape(
     });
     let font_key = FontKey::of(font);
     let epoch = matches!(font, Font::Family(_)).then(portable::epoch);
-    let lookup_or_shape =
-        |target_recipe: Option<Recipe>| -> Result<Arc<(Font, Arc<ShapedText>, f32)>, String> {
-            let key = ShapeKey {
-                font: font_key.clone(),
-                epoch,
-                text: text.to_owned(),
-                size,
-                weight,
-                italic,
-                recipe: target_recipe,
-            };
-            CACHE.get_or_try_insert_with(key, || {
-                let layout =
-                    paragraph_layout(font, text, size, weight, italic, target_recipe, &mut [])?;
-                let full_width = layout.full_width();
-                let shape = shape_outlines(font, &layout, max_bytes)?;
-                let retained = text.len()
-                    + std::mem::size_of_val(shape.outline.as_slice())
-                    + font_retained_bytes(font);
-                Ok((Arc::new((font.clone(), shape, full_width)), retained))
-            })
+    let lookup_or_shape = |target_recipe: Option<Recipe>| -> Result<Arc<ShapedText>, String> {
+        let key = ShapeKey {
+            font: font_key.clone(),
+            text: text.to_owned(),
+            size,
+            weight,
+            italic,
+            recipe: target_recipe,
         };
+        let previous = CACHE.get(&key);
+        if let Some(hit) = &previous
+            && hit.epoch == epoch
+        {
+            return Ok(hit.shape.clone());
+        }
+        let layout = paragraph_layout(font, text, size, weight, italic, target_recipe, &mut [])?;
+        let outline_key =
+            (epoch.is_some() && layout.len() > 1).then(|| paragraph_outline_key(&layout));
+        let shape = match previous {
+            Some(hit) if outline_key.is_some() && hit.outline_key == outline_key => {
+                hit.shape.clone()
+            }
+            _ => shape_outlines(font, &layout, max_bytes)?,
+        };
+        let retained = text.len()
+            + std::mem::size_of_val(shape.outline.as_slice())
+            + font_retained_bytes(font)
+            + size_of::<CachedShape>()
+            + outline_key.as_ref().map_or(0, String::capacity);
+        let entry = Arc::new(CachedShape {
+            _font: font.clone(),
+            epoch,
+            outline_key,
+            shape: shape.clone(),
+        });
+        let mut cache = CACHE.lock();
+        if let Some(hit) = cache.peek(&key)
+            && hit.epoch == epoch
+        {
+            return Ok(hit.shape.clone());
+        }
+        if epoch.is_none_or(|e| e == portable::epoch()) {
+            cache.insert(key, entry, retained);
+        }
+        Ok(shape)
+    };
     if let Some(r) = recipe
         && let Some(max_w) = r.width
     {
         let max_w_f32 = to_f64(max_w)? as f32;
         let unconstrained = lookup_or_shape(Some(Recipe { width: None, ..r }))?;
-        if unconstrained.2 + 1e-3 <= max_w_f32 {
-            return Ok(unconstrained.1.clone());
+        if unconstrained.advance as f32 + 1e-3 <= max_w_f32 {
+            return Ok(unconstrained);
         }
     }
-    lookup_or_shape(recipe).map(|entry| entry.1.clone())
+    lookup_or_shape(recipe)
 }
 
 fn font_retained_bytes(font: &Font) -> usize {

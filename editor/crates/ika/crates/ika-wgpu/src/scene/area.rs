@@ -362,8 +362,9 @@ fn f32_bits(value: f32) -> u32 {
 
 #[inline(always)]
 fn ceil_nonneg(value: f32) -> usize {
-    let i = value as usize;
-    i + usize::from(value > i as f32)
+    // Pixel coordinates fit in u32. Widen only after converting from float.
+    let i = value as u32;
+    i as usize + usize::from(value > i as f32)
 }
 
 #[inline(always)]
@@ -612,7 +613,7 @@ fn build_local_area(
         }
         let ey_min = a.y.min(b.y);
         let ey_max = a.y.max(b.y);
-        let first = (ey_min.floor().max(0.) as usize / ROWS).min(num_rows);
+        let first = (ey_min as u32 as usize / ROWS).min(num_rows);
         let end = ceil_nonneg((ey_max + 1.).max(0.))
             .div_ceil(ROWS)
             .min(num_rows);
@@ -699,8 +700,18 @@ fn bin_tiled(
         return Err("Ika outline target exceeds tile coordinate range".into());
     }
 
-    let row_base = ((bounds_y.0 - pad_y).max(0.) as usize / rows).min(max_row_limit);
-    let row_cap = (ceil_nonneg((bounds_y.1 + pad_y).min(size.y)).div_ceil(rows)).min(max_row_limit);
+    // Strips are one pixel tall for vertical subpixel coverage, otherwise ROWS.
+    // Both heights are powers of two. Avoid two runtime divides per edge.
+    debug_assert!(rows.is_power_of_two());
+    let row_shift = rows.trailing_zeros();
+    let strip_range = |min: f32, max: f32| {
+        let first = ((min - pad_y) as u32 >> row_shift) as usize;
+        let end = (ceil_nonneg((max + pad_y).min(size.y)) + (rows - 1)) >> row_shift;
+        first..end
+    };
+    let visible = strip_range(bounds_y.0, bounds_y.1);
+    let row_base = visible.start.min(max_row_limit);
+    let row_cap = visible.end.min(max_row_limit);
     if row_base >= row_cap || min_x_px >= target_size[0] {
         return Ok(edges_out.len());
     }
@@ -735,10 +746,9 @@ fn bin_tiled(
         if a.y == b.y || a.x.max(b.x) + pad_x <= min_x_f || outside(a.y, b.y) {
             continue;
         }
-        let first = ((a.y.min(b.y) - pad_y).max(0.) as usize / rows).clamp(row_base, row_cap);
-        let end = ceil_nonneg((a.y.max(b.y) + pad_y).min(size.y))
-            .div_ceil(rows)
-            .clamp(row_base, row_cap);
+        let range = strip_range(a.y.min(b.y), a.y.max(b.y));
+        let first = range.start.max(row_base);
+        let end = range.end.min(row_cap);
         if first >= end {
             continue;
         }
@@ -746,7 +756,7 @@ fn bin_tiled(
         scratch.edges.push([a.x, a.y, b.x, b.y]);
         let packed_base = edge_idx << 2;
         let mut insert = |row: usize, x0: f32, x1: f32| -> Result<(), String> {
-            let left = (x0.min(x1) - pad_x).clamp(min_x_f, size.x) as usize / WIDTH;
+            let left = (x0.min(x1) - pad_x).clamp(min_x_f, size.x) as u32 as usize / WIDTH;
             let right = ceil_nonneg((x0.max(x1) + pad_x).clamp(min_x_f, size.x)).div_ceil(WIDTH);
             let span = right.saturating_sub(left);
             remaining = remaining

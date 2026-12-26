@@ -116,18 +116,24 @@ pub mod text;
 pub use template::{Template, TemplatePart};
 pub mod sql;
 
+/// Stream a fingerprint without materializing the complete encoded value.
+pub fn digest_with<E>(
+    write: impl FnOnce(
+        &mut std::io::BufWriter<shrimply_resource_pipeline::fingerprint::Writer>,
+    ) -> Result<(), E>,
+) -> Result<String, E> {
+    let mut out =
+        std::io::BufWriter::new(shrimply_resource_pipeline::fingerprint::Writer::default());
+    write(&mut out)?;
+    Ok(out
+        .into_inner()
+        .unwrap_or_else(|_| unreachable!("in-memory digest"))
+        .finish())
+}
+
 pub fn digest_json(value: &impl Serialize) -> Result<String, String> {
-    use std::io::Write;
-    let mut hash = shrimply_resource_pipeline::fingerprint::Writer::default();
-    {
-        let mut writer = std::io::BufWriter::new(&mut hash);
-        serde_json::to_writer(&mut writer, value)
-            .map_err(|error| format!("serialization digest failed: {error}"))?;
-        writer
-            .flush()
-            .map_err(|error| format!("serialization digest failed: {error}"))?;
-    }
-    Ok(hash.finish())
+    digest_with(|out| serde_json::to_writer(out, value))
+        .map_err(|error| format!("serialization digest failed: {error}"))
 }
 
 pub fn earlier(a: Option<Fraction>, b: Option<Fraction>) -> Option<Fraction> {
