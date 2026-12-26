@@ -4,7 +4,7 @@ use crate::{
     prelude::{Builtin, corner_radius_parameter, element_parameters, parameter, register_builtins},
 };
 use ebi_core::{args::Args, *};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 pub(crate) fn register(output: &mut Vec<Builtin>) {
     let fit = || Type::string_choices(["fill", "cover"]);
@@ -13,6 +13,25 @@ pub(crate) fn register(output: &mut Vec<Builtin>) {
         p.push(corner_radius_parameter());
         p
     };
+    let qr_doc: &'static str = {
+        static DOC: OnceLock<String> = OnceLock::new();
+        DOC.get_or_init(|| {
+            let params = math::texture::Op::QrCode
+                .documentation()
+                .split_once('\n')
+                .map_or("", |(_, rest)| rest);
+            format!(
+                "Render a QR code from UTF-8 text as a crisp image element. Defaults to fit=\"contain\" to keep modules square and scannable.\n{params}"
+            )
+        })
+        .as_str()
+    };
+    let qr_options = math::texture::Op::QrCode
+        .signature()
+        .0
+        .into_iter()
+        .filter(|(name, _, _)| *name != "data")
+        .map(|(name, ty, required)| parameter(name, ty, required));
     register_builtins! { output;
         source "Image"("src": Type::union_of([Type::String, Type::Texture, Type::Shader]), ..base(), ?"fit": fit(), ?"part": Type::String, ?"exclude": Type::String)
             -> Type::Element, image, r#"Render an image or texture. Use fit="cover" for a centered crop. For SVG images, use part or exclude with a single node id, preserving the original frame."#;
@@ -28,20 +47,8 @@ pub(crate) fn register(output: &mut Vec<Builtin>) {
                 "@param set Choose \"adw\" (default), \"fluent\", or \"material\".\n",
                 "@param variant Artwork style within the selected set. Fluent defaults to regular and Material defaults to outlined."
             );
-        pure "QrCode"("data": Type::String, ..base(), ..qr_optional_parameters(), ?"fit": Type::string_choices(["contain", "fill", "cover"]))
-            -> Type::Element, qrcode, concat!(
-                "Render a QR code from UTF-8 text as a crisp image element. ",
-                "Defaults to fit=\"contain\" to keep modules square and scannable.\n",
-                "@param data UTF-8 text to encode.\n",
-                "@param ec Error correction level: \"L\" (7%), \"M\" (15%, default), \"Q\" (25%), or \"H\" (30%).\n",
-                "@param quiet_zone Quiet-zone border width in modules (default 4).\n",
-                "@param dark Color for dark modules (default black).\n",
-                "@param light Color for light modules and quiet zone (default white).\n",
-                "@param module_size Pixel width and height of each module (default 1).\n",
-                "@param version Optional fixed QR code version from 1 to 40.\n",
-                "@param mask Optional fixed mask pattern from 0 to 7.\n",
-                "@param boost_ec Automatically raise error correction when it fits in the selected version (default false)."
-            );
+        pure "QrCode"("data": Type::String, ..base(), ..qr_options, ?"fit": media::Fit::ty())
+            -> Type::Element, qrcode, qr_doc;
     }
 }
 
@@ -87,33 +94,11 @@ fn image(
         },
         _ => return Err(format!("{name} requires a supported media source")),
     };
-    let fit = parse_fit(&a, name, media::Fit::Fill, false)?;
-    sized_element(name, args, context, asset, fit)
-}
-
-fn parse_fit(
-    a: &Args<'_>,
-    name: &str,
-    default: media::Fit,
-    allow_contain: bool,
-) -> Result<media::Fit, String> {
-    match a.opt_str("fit")? {
-        None => Ok(default),
-        Some("fill") => Ok(media::Fit::Fill),
-        Some("cover") => Ok(media::Fit::Cover),
-        Some("contain") if allow_contain => Ok(media::Fit::Contain),
-        Some(fit) => Err(format!("unknown {name} fit '{fit}'")),
+    let fit = a.parsed("fit", media::Fit::Fill, media::Fit::parse)?;
+    if fit == media::Fit::Contain {
+        return Err(format!("unknown {name} fit 'contain'"));
     }
-}
-
-fn qr_optional_parameters() -> Vec<crate::prelude::Parameter> {
-    math::texture::Op::QrCode
-        .signature()
-        .0
-        .into_iter()
-        .filter(|(name, _, _)| *name != "data")
-        .map(|(name, ty, required)| parameter(name, ty, required))
-        .collect()
+    sized_element(name, args, context, asset, fit)
 }
 
 fn icon(
@@ -135,18 +120,12 @@ fn qrcode(
     args: &crate::prelude::ArgMap,
     mut context: native::Context<'_>,
 ) -> Result<Value, String> {
-    let mut qr_args = crate::prelude::ArgMap::new();
-    for &param in math::texture::QR_PARAMETERS {
-        if let Some(value) = args.get(param) {
-            qr_args.insert(param.into(), value.clone());
-        }
-    }
-    let Value::Texture(texture) =
-        native::evaluate_configuration(math::texture::Op::QrCode.name(), &qr_args, &mut context)?
+    let op = math::texture::Op::QrCode;
+    let Value::Texture(texture) = op.evaluate(args, |cost| context.charge_cost(op.name(), cost))?
     else {
-        return Err("QrCode requires a Texture".into());
+        unreachable!("QrCode always produces a Texture");
     };
-    let fit = parse_fit(&Args::new(args), name, media::Fit::Contain, true)?;
+    let fit = Args::new(args).parsed("fit", media::Fit::Contain, media::Fit::parse)?;
     sized_element(
         name,
         args,

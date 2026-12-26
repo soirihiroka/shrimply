@@ -43,6 +43,21 @@ impl Context<'_> {
         Ok(())
     }
 
+    pub(crate) fn charge_cost(
+        &mut self,
+        name: &str,
+        cost: ebi_core::code::values::NativeCost,
+    ) -> Result<(), String> {
+        let bytes = cost.bytes.max(cost.output_bytes);
+        if bytes > self.limits.data.max_bytes {
+            return Err(format!(
+                "{name} requires {bytes} construction or retained bytes, exceeding the host byte budget {}",
+                self.limits.data.max_bytes
+            ));
+        }
+        self.charge_work(cost.work)
+    }
+
     pub(crate) fn is_reactive(&self, id: &str, property: Property) -> bool {
         self.animation.reactive.binding(id, property).is_some()
     }
@@ -121,14 +136,6 @@ pub(crate) fn configuration(
     args: &crate::prelude::ArgMap,
     mut context: Context<'_>,
 ) -> Result<Value, String> {
-    evaluate_configuration(name, args, &mut context)
-}
-
-pub(crate) fn evaluate_configuration(
-    name: &str,
-    args: &crate::prelude::ArgMap,
-    context: &mut Context<'_>,
-) -> Result<Value, String> {
     let native = ebi_core::code::values::Native::from_name(name)
         .expect("registered native value constructor");
     #[cfg(feature = "media")]
@@ -142,11 +149,7 @@ pub(crate) fn evaluate_configuration(
         }
         _ => {}
     }
-    native.evaluate(args,|cost|{
-        let bytes=cost.bytes.max(cost.output_bytes);
-        if bytes>context.limits.data.max_bytes{return Err(format!("{name} requires {bytes} construction or retained bytes, exceeding the host byte budget {}",context.limits.data.max_bytes));}
-        context.charge_work(cost.work)
-    })
+    native.evaluate(args, |cost| context.charge_cost(name, cost))
 }
 
 pub(crate) fn fraction(

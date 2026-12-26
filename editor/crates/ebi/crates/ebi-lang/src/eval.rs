@@ -1800,7 +1800,7 @@ impl<'a, 's> Runtime<'a, 's> {
                             binding_name,
                         )
                     });
-                    let (value, chart) = self.native(&name, evaluated, expr.span)?;
+                    let (value, static_args) = self.native(&name, evaluated, expr.span)?;
                     if let Some(metadata) = metadata {
                         self.record_element_metadata(&value, metadata, expr.span)?;
                     }
@@ -1815,7 +1815,7 @@ impl<'a, 's> Runtime<'a, 's> {
                             env,
                             reactive_animation::Constructor {
                                 receiver: receiver_expr,
-                                chart,
+                                static_args,
                                 span: expr.span,
                             },
                         )?;

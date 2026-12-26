@@ -64,7 +64,7 @@ impl Runtime<'_, '_> {
         self.inject_native_resources(builtin, &mut args, span)?;
         // Retain the same resolved resources (including the default font)
         // before sampling adds temporary coordinates to the argument map.
-        let chart = ((builtin.chart || name == "QrCode")
+        let static_args = ((builtin.chart || name == "QrCode")
             && builtin.result == Type::Element
             && self.host.is_none())
         .then(|| args.clone());
@@ -80,7 +80,7 @@ impl Runtime<'_, '_> {
         if builtin.result == Type::Element {
             self.record_element_source(&value, span)?;
         }
-        Ok((value, chart))
+        Ok((value, static_args))
     }
 
     fn inject_native_resources(

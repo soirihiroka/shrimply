@@ -12,7 +12,6 @@ use crate::code::values::NativeCost as Cost;
 use crate::{Type, Unit, Value, math};
 pub use cache::{CacheStats, cache_stats};
 pub use pixels::{MAX_TEXTURE_DIMENSION, Texture, texture_bytes};
-pub use qrcode::PARAMETERS as QR_PARAMETERS;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 pub const MAX_BYTES: usize = crate::reactive::MAX_REACTIVE_BYTES;
@@ -261,7 +260,6 @@ impl Op {
                 shader::execute(args, key.as_deref().expect("cached shader"))?
             }
             Self::QrCode => qr_spec
-                .as_ref()
                 .expect("parsed QR spec")
                 .generate(|c| self.charge(c, &mut reserve).map(|_| ()))?,
             _ => edit::evaluate(self, args, |c| self.charge(c, &mut reserve).map(|_| ()))?,

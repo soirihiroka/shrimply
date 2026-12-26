@@ -19,13 +19,15 @@ pub enum Kind {
     Video,
     Asciinema,
 }
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Fit {
-    #[default]
-    Fill,
-    Cover,
-    Contain,
+define_string_enum! {
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+    #[serde(rename_all = "snake_case")]
+    pub enum Fit ("media fit") {
+        #[default]
+        Fill => "fill",
+        Cover => "cover",
+        Contain => "contain",
+    }
 }
 
 /// A path through the normalized SVG tree, relative to its document root.
