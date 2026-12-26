@@ -919,38 +919,33 @@ impl Tiling<'_> {
 
         // Within each row, visit columns right to left. Each edge contributes at
         // most once per column, so stable scatter preserves packed edge order.
+        let base_edge = edges_out.len();
+        let edges = scratch.edges.as_slice();
         let mut start = 0;
         for (&end, &[min, max]) in scratch.row_counts.iter().zip(&scratch.row_columns) {
-            let range = start..end as usize;
-            start = range.end;
-            let row = &scratch.sorted[range.clone()];
-            let output = &mut scratch.entries[range];
-            if row.is_empty() {
+            let entries = &mut scratch.sorted[start..end as usize];
+            start = end as usize;
+            if entries.is_empty() {
                 continue;
             }
+            let row = entry_row(entries[0]);
             let columns = usize::from(max - min) + 1;
-            if columns == 1 || row.len() <= columns {
-                output.copy_from_slice(row);
-                if columns > 1 {
-                    output.sort_unstable();
+            let entries = if columns == 1 {
+                entries
+            } else if entries.len() <= columns {
+                entries.sort_unstable();
+                entries
+            } else {
+                let bucket = |entry| usize::from(max) - entry_col(entry);
+                scratch.offsets.clear();
+                scratch.offsets.resize(columns, 0);
+                for &entry in entries.iter() {
+                    scratch.offsets[bucket(entry)] += 1;
                 }
-                continue;
-            }
-            let bucket = |entry| usize::from(max) - entry_col(entry);
-            scratch.offsets.clear();
-            scratch.offsets.resize(columns, 0);
-            for &entry in row.iter() {
-                scratch.offsets[bucket(entry)] += 1;
-            }
-            scatter(row, output, &mut scratch.offsets, bucket);
-        }
-
-        let base_edge = edges_out.len();
-        let entries = scratch.entries.as_slice();
-        let edges = scratch.edges.as_slice();
-        let mut i = 0;
-        while i < entries.len() {
-            let row = entry_row(entries[i]);
+                let output = &mut scratch.entries[..entries.len()];
+                scatter(entries, output, &mut scratch.offsets, bucket);
+                output
+            };
             let top = (row * rows) as f32;
             let mut winding = [0.; ROWS];
             let mut emit = |x: Range<usize>,
@@ -979,15 +974,8 @@ impl Tiling<'_> {
                 Ok(())
             };
             let mut right = target_size[0];
-            while i < entries.len() && entry_row(entries[i]) == row {
-                let entry_k = entry_key(entries[i]);
-                let column = entry_col(entries[i]);
-                let mut j = i + 1;
-                while j < entries.len() && entry_key(entries[j]) == entry_k {
-                    j += 1;
-                }
-                let bin_entries = &entries[i..j];
-                i = j;
+            for bin_entries in entries.chunk_by(|a, b| entry_key(*a) == entry_key(*b)) {
+                let column = entry_col(bin_entries[0]);
                 let left = column * WIDTH;
                 if left < right {
                     let edge_count = bin_entries
