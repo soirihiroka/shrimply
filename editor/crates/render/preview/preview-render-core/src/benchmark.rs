@@ -1,4 +1,4 @@
-//! Production-worker throughput and optional clock-paced replays.
+//! Playback benchmark protocol and production-worker throughput.
 use crate::{
     CompositeAccuracy,
     worker::{
@@ -14,6 +14,15 @@ use std::{
     sync::{Arc, mpsc},
     time::{Duration, Instant},
 };
+
+pub const EDITOR_BENCHMARK_ENV: &str = "SHRIMPLY_NORI_BENCHMARK";
+
+#[derive(serde::Deserialize, Serialize)]
+pub struct EditorBenchmark {
+    pub frames: u64,
+    pub replays: u32,
+    pub content_revision: String,
+}
 
 const WORKER_TIMEOUT: Duration = Duration::from_secs(180);
 const DEFAULT_FRAMES: u64 = 120;

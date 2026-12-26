@@ -354,10 +354,13 @@ mod desktop {
             true
         }
 
-        pub fn frame_presented(&self) {
-            if let Some((timing, position)) = self.inner.pending_presentation.take()
-                && let Some(observer) = &self.inner.video_tx.playback_observer
-            {
+        pub fn presentation_pending(&self) -> bool {
+            self.inner.pending_presentation.get().is_some()
+        }
+
+        pub fn frame_presented(&self) -> Option<(PlaybackTiming, Time)> {
+            let (timing, position) = self.inner.pending_presentation.take()?;
+            if let Some(observer) = &self.inner.video_tx.playback_observer {
                 shrimply_profiling::record(
                     "Preview / Worker ready to presentation",
                     timing.ready.elapsed(),
@@ -368,6 +371,11 @@ mod desktop {
                     elapsed: timing.requested.elapsed(),
                 });
             }
+            Some((timing, position))
+        }
+
+        pub fn preview_extent(&self) -> Option<[u32; 2]> {
+            self.inner.preview_extent.get()
         }
 
         pub fn poll(&self, surface: &mut Surface) -> PreviewMediaUpdate<F> {

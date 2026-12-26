@@ -70,6 +70,7 @@ pub struct EditorSession {
     commit_status: Rc<RefCell<project::CommitStatus>>,
     project_metadata: RefCell<(String, Vec<String>)>,
     title_dirty: Rc<Cell<bool>>,
+    pub persist_view_state: bool,
     view_state_dirty: Cell<bool>,
     #[cfg(not(target_arch = "wasm32"))]
     sync_error: RefCell<Option<String>>,
@@ -223,6 +224,7 @@ impl EditorSession {
             commit_status,
             project_metadata: RefCell::new(meta),
             title_dirty,
+            persist_view_state: true,
             view_state_dirty: Cell::new(false),
             #[cfg(not(target_arch = "wasm32"))]
             sync_error: RefCell::new(None),
@@ -290,7 +292,9 @@ impl EditorSession {
                 );
             }
             let player = player_state::snapshot(&self.player_state);
-            if project.cursor_position.unwrap_or(project::Time::ZERO) != player.position {
+            if self.persist_view_state
+                && project.cursor_position.unwrap_or(project::Time::ZERO) != player.position
+            {
                 project.cursor_position = Some(player.position);
                 self.view_state_dirty.set(true);
             }

@@ -451,6 +451,12 @@ fn advance_to(s: &mut PlayerState, now: Instant, stopping: bool) -> bool {
     true
 }
 
+/// Unsnapped media clock used to schedule preview frames, including audio sync.
+pub fn playback_clock(state: &SharedPlayerState, now: Instant) -> Option<Time> {
+    let s = state.borrow();
+    Some(playback_time_at(&s, s.clock?, now))
+}
+
 fn playback_time_at(s: &PlayerState, (origin, started_at): (Time, Instant), now: Instant) -> Time {
     #[cfg(feature = "audio")]
     if let Some(pos) = s

@@ -125,7 +125,7 @@ commands! {
     ("tracks_list", "tracks list", EmptyRequest, true, "List all tracks, including empty tracks, in root and nested scopes"),
     ("player_get", "player get", EmptyRequest, true, "Read playhead position, duration, and playback state"),
     ("player_performance", "player performance", EmptyRequest, true, "Read rolling timing statistics from editors attached to an active project"),
-    ("player_benchmark", "player benchmark", PlayerBenchmarkRequest, true, "Measure playback performance and GPU frame completion on a saved project"),
+    ("player_benchmark", "player benchmark", PlayerBenchmarkRequest, true, "Benchmark the preview worker alone or use --editor to measure playback in a new editor window"),
 }
 
 impl Command {

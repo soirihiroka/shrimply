@@ -17,6 +17,8 @@ use crate::cross_ui::editor::{LoadEvent, ProjectLoader, VersionChoice};
 use crate::inspect;
 #[cfg(not(target_arch = "wasm32"))]
 use nori_winit::accessibility as access;
+#[cfg(not(target_arch = "wasm32"))]
+mod benchmark;
 #[cfg(target_arch = "wasm32")]
 mod browser;
 mod caption;
@@ -1139,6 +1141,8 @@ pub struct App {
     error: Option<String>,
     exit_status: u8,
     #[cfg(not(target_arch = "wasm32"))]
+    benchmark: Option<Box<benchmark::Run>>,
+    #[cfg(not(target_arch = "wasm32"))]
     inspector_backend: bool,
     #[cfg(not(target_arch = "wasm32"))]
     waiters: Vec<automation::Waiter>,
@@ -1155,6 +1159,8 @@ pub fn run(
 ) -> Result<u8, String> {
     shrimply_process_reporting::diagnostics::init_editor();
     #[cfg(not(target_arch = "wasm32"))]
+    let benchmark = benchmark::Run::from_env()?;
+    #[cfg(not(target_arch = "wasm32"))]
     let (path, editing, inspect) = {
         #[cfg(target_os = "android")]
         let path = nori_sys::android::call("project", "")?.map(PathBuf::from);
@@ -1162,7 +1168,10 @@ pub fn run(
         let path = launcher::project_path_argument()?;
         let inspect = std::env::var_os("SHRIMPLY_NORI_INSPECT").is_some();
         let editing = path.is_some()
-            && (cfg!(target_os = "android") || launcher::is_editor_child() || inspect);
+            && (cfg!(target_os = "android")
+                || launcher::is_editor_child()
+                || inspect
+                || benchmark.is_some());
         if let Ok(cache_dir) = shrimply_path_core::cache_directory() {
             ika::gpu::wgpu_util::set_default_pipeline_cache_dir(cache_dir.join("wgpu-pipelines"));
         }
@@ -1347,6 +1356,8 @@ pub fn run(
         export: None,
         error: None,
         exit_status: 0,
+        #[cfg(not(target_arch = "wasm32"))]
+        benchmark,
         #[cfg(not(target_arch = "wasm32"))]
         inspector_backend: inspect,
         #[cfg(not(target_arch = "wasm32"))]
@@ -1802,9 +1813,14 @@ impl App {
         let recording_time = frame_start.elapsed().saturating_sub(acquire_time);
         let native = self.window_host().surface_handle();
         let first_or_retry = self.ui.last_frame.is_none() || self.ui.retry_present;
+        // Winit gates Wayland redraws on the previous frame callback. That
+        // callback can stall even as the transport and preview keep advancing.
+        // Pace the editor locally, including the transition out of loading.
         let notify = || {
-            // Some Wayland compositors only acknowledge the first buffer after
-            // another commit. Start throttling once the window has presented.
+            #[cfg(target_os = "linux")]
+            if matches!(self.screen, Screen::Loading(_) | Screen::Editor(_)) {
+                return;
+            }
             if !first_or_retry {
                 native.pre_present_notify();
             }
@@ -1817,7 +1833,10 @@ impl App {
                 if let Screen::Editor(editor) = &self.screen
                     && editor.layers.preview_drawn
                 {
-                    editor.media.frame_presented();
+                    let frame = editor.media.frame_presented();
+                    if let Some(run) = &mut self.benchmark {
+                        run.present(editor, frame, native.has_focus());
+                    }
                 }
             })
         };
@@ -2285,6 +2304,23 @@ impl App {
             }
         }
         #[cfg(not(target_arch = "wasm32"))]
+        if let Some(run) = &mut self.benchmark {
+            match run.tick(
+                &self.screen,
+                self.ui
+                    .dialog
+                    .as_ref()
+                    .map(|dialog| dialog.message.as_str()),
+            ) {
+                Ok(false) => {}
+                result => {
+                    self.error = result.err();
+                    event_loop.exit();
+                    return;
+                }
+            }
+        }
+        #[cfg(not(target_arch = "wasm32"))]
         if self.ui.dialog.is_none()
             && !self.alert_blocked()
             && let Screen::Editor(editor) = &self.screen
@@ -2400,6 +2436,17 @@ impl App {
             self.ui.refresh_interval
         };
         let frame_due = self.ui.last_frame.map_or(now, |last| last + frame_interval);
+        // Coalesce playhead and meter updates between refreshes. A new
+        // picture already paced by the transport should go straight through.
+        #[cfg(target_os = "linux")]
+        if redraw
+            && let Screen::Editor(editor) = &self.screen
+            && player_state::snapshot(&editor.session.player_state).playing
+            && !editor.media.presentation_pending()
+        {
+            paced = true;
+            redraw = false;
+        }
         #[cfg(target_os = "android")]
         if redraw || paced {
             self.request_android_frame();
@@ -2454,6 +2501,8 @@ impl App {
         let scheduled = [
             (!self.ui.occluded).then_some(deadline).flatten(),
             child_deadline,
+            #[cfg(not(target_arch = "wasm32"))]
+            self.benchmark.as_ref().map(|run| run.deadline),
         ]
         .into_iter()
         .flatten()
@@ -3454,7 +3503,7 @@ impl App {
                 project, forced, ..
             } => {
                 let _ = self.poll_gpu_warmup();
-                let session = match EditorSession::with_preferences(
+                let mut session = match EditorSession::with_preferences(
                     *project,
                     &forced,
                     self.preferences.clone(),
@@ -3466,6 +3515,7 @@ impl App {
                         return;
                     }
                 };
+                session.persist_view_state = self.benchmark.is_none();
                 match &self.gpu_warmup {
                     GpuWarmup::Ready | GpuWarmup::Idle => self.enter_editor(session),
                     GpuWarmup::Pending(_) => {

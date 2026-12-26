@@ -315,9 +315,11 @@ def_structs! { [derive(Clone, Debug, Serialize, Deserialize, JsonSchema), serde(
     PlayerBenchmarkRequest {
         /// Frames per pass from the start of the project. Defaults to 120 or the project length.
         frames: Option<u64>,
-        /// Measure initial playback and this many repeats at the project frame rate before throughput passes.
+        /// Open a separate editor window and measure playback at its actual preview size.
+        #[serde(default)] editor: bool,
+        /// Repeats after initial playback. In worker-only mode, a positive count adds paced playback before throughput passes.
         #[serde(default)] replays: u32,
-        /// Physical preview bounds [width, height] for paced playback. Omit for full canvas.
+        /// Worker-only preview bounds [width, height] in pixels. Defaults to the full canvas.
         preview_extent: Option<[u32; 2]>,
     }
     #[derive(Default)]
