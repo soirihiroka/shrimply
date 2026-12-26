@@ -2199,6 +2199,16 @@ impl App {
         }
     }
 
+    // Coalesce meter and playhead redraws from both ticks and direct signal
+    // invalidations. A completed video frame is already paced by the transport.
+    #[cfg(target_os = "linux")]
+    fn pace_playback_redraw(&self) -> bool {
+        self.ui.presenter.is_none()
+            && matches!(&self.screen, Screen::Editor(editor)
+                if player_state::snapshot(&editor.session.player_state).playing
+                    && !(editor.layers.preview_drawn && editor.media.presentation_pending()))
+    }
+
     fn tick(&mut self, event_loop: &ActiveEventLoop) {
         #[cfg(target_arch = "wasm32")]
         self.poll_files();
@@ -2437,6 +2447,11 @@ impl App {
             self.ui.refresh_interval
         };
         let frame_due = self.ui.last_frame.map_or(now, |last| last + frame_interval);
+        #[cfg(target_os = "linux")]
+        if redraw && now < frame_due && self.pace_playback_redraw() {
+            paced = true;
+            redraw = false;
+        }
         #[cfg(target_os = "android")]
         if redraw || paced {
             self.request_android_frame();
@@ -3058,17 +3073,12 @@ impl App {
                 self.activate(Action::Window(window::Command::Close), event_loop)
             }
             WindowEvent::RedrawRequested => {
-                // Both signal invalidations and transport ticks request redraws.
-                // Pace them together, but never delay a completed picture.
                 #[cfg(target_os = "linux")]
-                if self.ui.presenter.is_none()
-                    && self
-                        .ui
-                        .last_frame
-                        .is_some_and(|last| last.elapsed() < self.ui.refresh_interval)
-                    && let Screen::Editor(editor) = &self.screen
-                    && player_state::snapshot(&editor.session.player_state).playing
-                    && !(editor.layers.preview_drawn && editor.media.presentation_pending())
+                if self
+                    .ui
+                    .last_frame
+                    .is_some_and(|last| last.elapsed() < self.ui.refresh_interval)
+                    && self.pace_playback_redraw()
                 {
                     self.ui.deferred_redraw = true;
                     return;
