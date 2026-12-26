@@ -18,9 +18,18 @@ impl Runtime<'_, '_> {
         } else {
             ebi_core::Font::DEFAULT_SANS_SERIF_FAMILY
         };
-        if matches!(ebi_data::font::family_available(family), Ok(false)) {
-            // Keep the system font available when an offline host cannot fetch the bundled default.
-            let _ = self.load_google_family(family, span);
+        // A failed optional download must not invalidate the system-font fallback.
+        if matches!(ebi_data::font::family_available(family), Ok(false))
+            && self.load_google_family(family, span).is_err()
+        {
+            let Snapshot { reads, hashes, .. } = &mut *self.snapshot;
+            reads.retain(|path, read| {
+                if read.is_err() && source::is_google_font_resource(path) {
+                    hashes.remove(path);
+                    return false;
+                }
+                true
+            });
         }
     }
 

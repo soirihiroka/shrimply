@@ -1,5 +1,5 @@
 use ebi_core::{Fraction, Number, Type, Value};
-use ebi_lang::{Engine, FileSources, MemorySources, Reload, Session, Sources};
+use ebi_lang::{Engine, MemorySources, Reload, Session, Sources};
 use std::collections::BTreeMap;
 
 const GUIDE_SCENES: &str = "../../../../../docs/source/ebi/scenes";
@@ -215,8 +215,7 @@ fn source_changes_during_prepare_discard_revision() {
         "S203"
     );
 }
-#[test]
-fn all_guide_scenes_prepare() {
+fn guide_sources() -> MemorySources {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(GUIDE_SCENES);
     let mut sources = MemorySources::default();
     for entry in std::fs::read_dir(root).unwrap() {
@@ -230,6 +229,12 @@ fn all_guide_scenes_prepare() {
         "https://dl.polyhaven.org/file/ph-assets/HDRIs/hdr/1k/kloppenheim_06_puresky_1k.hdr",
         b"#?RADIANCE\nFORMAT=32-bit_rle_rgbe\n\n-Y 1 +X 1\n\x80\x80\x80\x82",
     );
+    sources
+}
+
+#[test]
+fn all_guide_scenes_prepare() {
+    let sources = guide_sources();
     for path in sources
         .files
         .keys()
@@ -242,10 +247,9 @@ fn all_guide_scenes_prepare() {
     }
 }
 
-#[tokio::test]
-async fn demo_labels_change_at_their_placed_timeline_boundaries() {
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(GUIDE_SCENES);
-    let sources = FileSources::new(root).unwrap();
+#[test]
+fn demo_labels_change_at_their_placed_timeline_boundaries() {
+    let sources = guide_sources();
     for (path, id, samples) in [
         (
             "text_wrapping.ebi",
@@ -276,9 +280,8 @@ async fn demo_labels_change_at_their_placed_timeline_boundaries() {
             ],
         ),
     ] {
-        let prepared = sources
-            .evaluate(|sources| Engine::default().prepare(path, sources, &BTreeMap::new()))
-            .await
+        let prepared = Engine::default()
+            .prepare(path, &sources, &BTreeMap::new())
             .unwrap();
         let element = prepared.animation.find(id).unwrap();
         for (time, expected) in samples {
