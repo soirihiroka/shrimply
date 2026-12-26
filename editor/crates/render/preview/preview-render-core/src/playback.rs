@@ -533,6 +533,13 @@ mod desktop {
             }
             self.flush_live_base(surface);
             let player = player_state::snapshot(&self.inner.player_state);
+            if !update.running
+                || !update.errors.is_empty()
+                || (self.inner.displayed_position.get() == Some(player.position)
+                    && render_loading == Some(false))
+            {
+                player_state::set_preview_pending(&self.inner.player_state, false);
+            }
             // Nearby seeks and playback frames can share a generation. An older
             // picture is useful, but the newest position is still outstanding.
             if update.visual.is_some()
@@ -662,6 +669,7 @@ mod desktop {
             } else {
                 self.inner.pipeline.borrow_mut().clear();
                 self.inner.media_status.update(&Default::default());
+                player_state::set_preview_pending(&self.inner.player_state, false);
             }
         }
 
@@ -700,6 +708,9 @@ mod desktop {
                 playing,
                 Instant::now(),
             ) {
+                if !playing {
+                    player_state::set_preview_pending(&self.inner.player_state, true);
+                }
                 self.render(position, accuracy);
             }
         }

@@ -83,6 +83,8 @@ type ListenerEntry = (
 pub struct PlayerState {
     state: Snapshot,
     clock: Option<(Time, Instant)>,
+    preview_pending: bool,
+    start_deadline: Option<Instant>,
     #[cfg(feature = "audio")]
     audio_player: std::rc::Weak<shrimply_audio_engine::AudioPlayer>,
     listeners: Vec<ListenerEntry>,
@@ -102,6 +104,8 @@ pub fn new(duration: Time, frame_rate: Fraction) -> SharedPlayerState {
             revision: 0,
         },
         clock: None,
+        preview_pending: false,
+        start_deadline: None,
         #[cfg(feature = "audio")]
         audio_player: std::rc::Weak::new(),
         listeners: Vec::new(),
@@ -288,10 +292,34 @@ pub fn step_playback_speed_reverse(state: &SharedPlayerState) {
     set_transport(state, true, Some(speed));
 }
 
+/// A visible preview can still be decoding the frame requested at open or seek.
+/// Keep audio and the playhead together until that picture arrives.
+pub fn set_preview_pending(state: &SharedPlayerState, pending: bool) {
+    let mut s = state.borrow_mut();
+    s.preview_pending = pending;
+    if !pending && s.start_deadline.is_some() {
+        start_playback(&mut s);
+    }
+}
+
+fn start_playback(s: &mut PlayerState) {
+    reset_clock(s, Instant::now());
+    #[cfg(feature = "audio")]
+    if let Some(player) = s.audio_player.upgrade() {
+        player.set_playing(true, s.state.position, s.state.playback_speed);
+    }
+}
+
 /// Advance from the playback clock and report whether the player moved or stopped.
 pub fn tick(state: &SharedPlayerState) -> bool {
     update(state, |s| {
         let previous = s.state.position;
+        if let Some(deadline) = s.start_deadline {
+            if Instant::now() >= deadline {
+                start_playback(s);
+            }
+            return None;
+        }
         let stopped = advance_to(s, Instant::now(), false);
         let speed_changed = stopped && s.state.playback_speed != default_playback_speed();
         if stopped {
@@ -316,6 +344,9 @@ pub fn next_update(state: &SharedPlayerState, minimum_interval: Duration) -> Opt
         "playback wake interval must be positive"
     );
     let s = state.borrow();
+    if let Some(deadline) = s.start_deadline {
+        return Some(deadline.saturating_duration_since(Instant::now()));
+    }
     let anchor = s.clock?;
     let now = Instant::now();
     let elapsed = Time::from_duration(now.saturating_duration_since(anchor.1));
@@ -395,7 +426,13 @@ fn set_transport(state: &SharedPlayerState, playing: bool, speed: Option<Fractio
         }
         s.state.playing = playing;
         s.state.playback_speed = next_speed;
-        reset_clock(s, now);
+        if playing_changed && playing && s.preview_pending {
+            // Never stall the transport indefinitely on missing or remote media.
+            const MAX_PREROLL: Duration = Duration::from_secs(1);
+            s.start_deadline = Some(now + MAX_PREROLL);
+        } else {
+            reset_clock(s, now);
+        }
         Some(PlayerEvent::State(StateChange {
             position: moved.then_some(PositionChange::Playback),
             playing: playing_changed,
@@ -475,6 +512,7 @@ fn playback_time_at(s: &PlayerState, (origin, started_at): (Time, Instant), now:
 }
 
 fn reset_clock(s: &mut PlayerState, now: Instant) {
+    s.start_deadline = None;
     s.clock = s.state.playing.then_some((s.state.position, now));
 }
 

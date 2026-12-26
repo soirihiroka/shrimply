@@ -47,7 +47,11 @@ pub fn connect_audio_playback(
             if prev_playing != snap.playing
                 || (snap.playing && (seek || prev_speed != snap.playback_speed || audio_changed))
             {
-                player.set_playing(snap.playing, snap.position, snap.playback_speed);
+                player.set_playing(
+                    state.borrow().clock.is_some(),
+                    snap.position,
+                    snap.playback_speed,
+                );
             }
             if prev_pos != snap.position && !snap.playing && seek {
                 player.preview_from(snap.position);
