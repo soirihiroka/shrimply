@@ -135,25 +135,15 @@ struct CachedShape {
 /// resolves exactly the same faces, variations, metrics and glyph positions.
 fn paragraph_outline_key(layout: &Layout<()>) -> String {
     use std::io::Write;
-    // Blob IDs are unique, but different layout threads can load the same face.
-    static FONTS: SharedCache<u64, [u8; 32]> = SharedCache::new(usize::MAX, 256);
     ebi_core::digest_with(|out| -> std::io::Result<()> {
         for value in [first_baseline(layout), layout.full_width(), layout.height()] {
             out.write_all(&value.to_le_bytes())?;
         }
-        let mut last: Option<(u64, Arc<[u8; 32]>)> = None;
         for glyphs in portable::glyph_runs(layout, None) {
             let run = glyphs.run();
             let font = run.font();
-            let id = font.data.id();
-            if last.as_ref().is_none_or(|(previous, _)| *previous != id) {
-                let digest = FONTS.get(&id).unwrap_or_else(|| {
-                    let key = ebi_core::digest_bytes(font.data.as_ref());
-                    FONTS.insert(id, Arc::new(key), size_of_val(&key))
-                });
-                last = Some((id, digest));
-            }
-            out.write_all(last.as_ref().expect("resolved font").1.as_ref())?;
+            // Process-local cache. Clones retain the immutable font blob's ID.
+            out.write_all(&font.data.id().to_le_bytes())?;
             out.write_all(&font.index.to_le_bytes())?;
             out.write_all(&run.font_size().to_le_bytes())?;
             out.write_all(&run.synthesis().skew().unwrap_or_default().to_le_bytes())?;

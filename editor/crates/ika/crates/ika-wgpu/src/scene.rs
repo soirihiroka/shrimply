@@ -678,6 +678,7 @@ impl GpuRenderer {
         let retained_layers = self.retained_layers.take_values();
         let textures = std::mem::take(&mut self.cache.textures);
         crate::wgpu_util::defer_drop((
+            std::mem::take(&mut self.frame.area),
             scratch,
             shader_targets,
             sampled_tiles,

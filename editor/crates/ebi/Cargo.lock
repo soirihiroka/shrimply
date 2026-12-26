@@ -2846,6 +2846,7 @@ dependencies = [
  "naga",
  "panko",
  "pollster",
+ "rayon",
  "shrimply-resource-pipeline",
  "shrimply-slang-build",
  "tracing",

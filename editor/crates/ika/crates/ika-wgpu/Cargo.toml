@@ -6,7 +6,7 @@ license = "GPL-3.0-or-later"
 
 [features]
 webgl = []
-scene = ["dep:tracing", "dep:bytemuck", "dep:ika-2d", "dep:ika-compositing", "dep:naga", "dep:pollster", "dep:shrimply-resource-pipeline", "dep:shrimply-slang-build"]
+scene = ["dep:tracing", "dep:bytemuck", "dep:ika-2d", "dep:ika-compositing", "dep:naga", "dep:pollster", "dep:rayon", "dep:shrimply-resource-pipeline", "dep:shrimply-slang-build"]
 
 [build-dependencies]
 naga = { workspace = true, optional = true, features = ["wgsl-out"] }
@@ -28,3 +28,4 @@ wgpu = { workspace = true, features = ["webgpu"] }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 pollster = { version = "1", optional = true }
+rayon = { workspace = true, optional = true }

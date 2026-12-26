@@ -333,6 +333,21 @@ impl AreaCache {
 
 #[derive(Default)]
 pub(super) struct AreaScratch {
+    bins: Bins,
+    cache: AreaCache,
+    #[cfg(not(target_arch = "wasm32"))]
+    bands: Vec<Band>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Default)]
+struct Band {
+    bins: Bins,
+    packed: Vec<[f32; 4]>,
+}
+
+#[derive(Default)]
+struct Bins {
     edges: Vec<[f32; 4]>,
     entries: Vec<u64>,
     sorted: Vec<u64>,
@@ -340,11 +355,10 @@ pub(super) struct AreaScratch {
     offsets: Vec<u32>,
     row_columns: Vec<[u16; 2]>,
     strips: Vec<AreaStrip>,
-    cache: AreaCache,
 }
 
-impl AreaScratch {
-    pub(super) fn clear(&mut self) {
+impl Bins {
+    fn clear(&mut self) {
         self.edges.clear();
         self.entries.clear();
         self.sorted.clear();
@@ -598,7 +612,7 @@ fn build_local_area(
     m: panko::Mat2,
     local_min: Vec2,
     local_h: f32,
-    scratch: &mut AreaScratch,
+    scratch: &mut Bins,
 ) -> (Vec<[f32; 4]>, Vec<LocalStrip>) {
     let num_rows = (ceil_nonneg((local_h + 1e-3).max(0.)) + 1).div_ceil(ROWS);
     if num_rows == 0 || num_rows > u16::MAX as usize {
@@ -674,282 +688,345 @@ fn scatter(entries: &[u64], output: &mut [u64], counts: &mut [u32], bucket: impl
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn bin_tiled(
-    edges_out: &mut Vec<[f32; 4]>,
-    fill: &PreparedFill,
+struct Tiling<'a> {
+    fill: &'a PreparedFill,
     m: panko::Mat2,
     t: Vec2,
-    bounds_y: (f32, f32),
     min_x_px: usize,
     target_size: [usize; 2],
     rows: usize,
     pad_x: f32,
     pad_y: f32,
     vertical_shift: Option<f32>,
-    scratch: &mut AreaScratch,
-) -> Result<usize, String> {
-    let min_x_px = (min_x_px / WIDTH * WIDTH).min(target_size[0]);
-    let min_x_f = min_x_px as f32;
-    let size = Vec2::new(target_size[0] as f32, target_size[1] as f32);
-    let max_row_limit = target_size[1].div_ceil(rows);
-    if max_row_limit > u16::MAX as usize
-        || target_size[0].div_ceil(WIDTH) >= u16::MAX as usize
-        || target_size[0] > u16::MAX as usize
-    {
-        return Err("Ika outline target exceeds tile coordinate range".into());
-    }
+}
 
-    // Strips are one pixel tall for vertical subpixel coverage, otherwise ROWS.
-    // Both heights are powers of two. Avoid two runtime divides per edge.
-    debug_assert!(rows.is_power_of_two());
-    let row_shift = rows.trailing_zeros();
-    let strip_range = |min: f32, max: f32| {
-        let first = ((min - pad_y) as u32 >> row_shift) as usize;
-        let end = (ceil_nonneg((max + pad_y).min(size.y)) + (rows - 1)) >> row_shift;
+impl Tiling<'_> {
+    fn strip_range(&self, min: f32, max: f32) -> Range<usize> {
+        // Strip heights are one pixel or ROWS, both powers of two.
+        let shift = self.rows.trailing_zeros();
+        let first = ((min - self.pad_y) as u32 >> shift) as usize;
+        let end = (ceil_nonneg((max + self.pad_y).min(self.target_size[1] as f32))
+            + (self.rows - 1))
+            >> shift;
         first..end
-    };
-    let visible = strip_range(bounds_y.0, bounds_y.1);
-    let row_base = visible.start.min(max_row_limit);
-    let row_cap = visible.end.min(max_row_limit);
-    if row_base >= row_cap || min_x_px >= target_size[0] {
-        return Ok(edges_out.len());
     }
-    let row_y0 = (row_base * rows) as f32;
-    let row_y1 = (row_cap * rows) as f32;
-    let num_rows = row_cap - row_base;
-    scratch.row_counts.resize(num_rows, 0);
-    scratch.row_columns.resize(num_rows, [u16::MAX, 0]);
 
-    let mut remaining = MAX_EDGES - edges_out.len();
-    let rows_f = rows as f32;
-    let outside = |a: f32, b: f32| a.max(b) + pad_y <= row_y0 || a.min(b) - pad_y >= row_y1;
-    // Preserve edge order and winding. Only skip blocks for which both
-    // transformed Y extrema fail the same padded row test as each edge.
-    let block_y = fill.block_y.as_deref().filter(|_| m.x_axis.y == 0.);
-    let edges = fill
-        .edges
-        .chunks(PreparedFill::EDGES_PER_BLOCK)
-        .enumerate()
-        .filter_map(|(i, block)| {
-            if let Some(bounds) = block_y {
-                let [a, b] = bounds[i].map(|y| m.y_axis.y * y + t.y);
-                if outside(a, b) {
-                    return None;
+    fn bin(
+        &self,
+        edges_out: &mut Vec<[f32; 4]>,
+        bounds_y: (f32, f32),
+        scratch: &mut AreaScratch,
+    ) -> Result<usize, String> {
+        let Self {
+            target_size,
+            rows,
+            min_x_px,
+            ..
+        } = *self;
+        debug_assert!(rows.is_power_of_two());
+        let max_row_limit = target_size[1].div_ceil(rows);
+        if max_row_limit > u16::MAX as usize
+            || target_size[0].div_ceil(WIDTH) >= u16::MAX as usize
+            || target_size[0] > u16::MAX as usize
+        {
+            return Err("Ika outline target exceeds tile coordinate range".into());
+        }
+
+        let base = edges_out.len();
+        let visible = self.strip_range(bounds_y.0, bounds_y.1);
+        let visible = visible.start..visible.end.min(max_row_limit);
+        if visible.is_empty() || min_x_px >= target_size[0] {
+            return Ok(base);
+        }
+
+        // Amortize dispatch over at least four 16 KiB edge blocks and 16
+        // strips per band. Bound scratch storage on high core count machines.
+        #[cfg(not(target_arch = "wasm32"))]
+        const MAX_BANDS: usize = 4;
+        // Rows carry winding horizontally only. Split large axis-aligned fills
+        // where the Y index lets each worker skip the other bands' glyphs.
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.m.x_axis.y == 0.
+            && self.fill.edges.len() >= MAX_BANDS * 4 * PreparedFill::EDGES_PER_BLOCK
+            && visible.len() >= MAX_BANDS * 16
+            && rayon::current_num_threads() > 1
+        {
+            use rayon::prelude::*;
+            let count = rayon::current_num_threads().min(MAX_BANDS);
+            scratch.bands.resize_with(count, Band::default);
+            let boundary = |i: usize| visible.start + visible.len() * i / count;
+            let share = (MAX_EDGES - base) / count;
+            // For unevenly distributed edges retry serially with the full budget.
+            let fits = scratch.bands.par_iter_mut().enumerate().all(|(i, band)| {
+                band.bins.clear();
+                band.packed.clear();
+                self.bin_rows(
+                    &visible,
+                    boundary(i)..boundary(i + 1),
+                    &mut band.bins,
+                    &mut band.packed,
+                    share,
+                )
+                .is_ok()
+            });
+            if fits {
+                for band in &scratch.bands {
+                    let offset = (edges_out.len() - base) as u32;
+                    scratch
+                        .bins
+                        .strips
+                        .extend(band.bins.strips.iter().map(|strip| AreaStrip {
+                            rel_base: strip.rel_base + offset,
+                            ..*strip
+                        }));
+                    edges_out.extend_from_slice(&band.packed);
                 }
+                return Ok(base);
             }
-            Some(block)
-        });
-    for &[ax, ay, bx, by] in edges.flatten() {
-        let a = m.x_axis * ax + m.y_axis * ay + t;
-        let b = m.x_axis * bx + m.y_axis * by + t;
-        if a.y == b.y || a.x.max(b.x) + pad_x <= min_x_f || outside(a.y, b.y) {
-            continue;
         }
-        let range = strip_range(a.y.min(b.y), a.y.max(b.y));
-        let first = range.start.max(row_base);
-        let end = range.end.min(row_cap);
-        if first >= end {
-            continue;
-        }
-        let edge_idx = scratch.edges.len() as u32;
-        scratch.edges.push([a.x, a.y, b.x, b.y]);
-        let packed_base = edge_idx << 2;
-        let mut insert = |row: usize, x0: f32, x1: f32| -> Result<(), String> {
-            let left = (x0.min(x1) - pad_x).clamp(min_x_f, size.x) as u32 as usize / WIDTH;
-            let right = ceil_nonneg((x0.max(x1) + pad_x).clamp(min_x_f, size.x)).div_ceil(WIDTH);
-            let span = right.saturating_sub(left);
-            remaining = remaining
-                .checked_sub(span + 1)
-                .ok_or("Ika outline exceeds frame edge budget")?;
+        self.bin_rows(
+            &visible,
+            visible.clone(),
+            &mut scratch.bins,
+            edges_out,
+            MAX_EDGES,
+        )?;
+        Ok(base)
+    }
 
-            // An edge past the right boundary still contributes its winding delta.
-            let count = span.max(1);
-            let r = row - row_base;
-            scratch.row_counts[r] += count as u32;
-            let [min, max] = &mut scratch.row_columns[r];
-            *min = (*min).min(left as u16);
-            *max = (*max).max((left + count - 1) as u16);
-            let flags = if span == 0 {
-                HAS_DELTA
-            } else {
-                HAS_DELTA | HAS_EDGE
-            };
-            scratch
-                .entries
-                .push(pack_entry(row, left, packed_base | flags));
-            for x in (left + 1)..right {
+    fn bin_rows(
+        &self,
+        visible: &Range<usize>,
+        band: Range<usize>,
+        scratch: &mut Bins,
+        edges_out: &mut Vec<[f32; 4]>,
+        limit: usize,
+    ) -> Result<(), String> {
+        let Self {
+            fill,
+            m,
+            t,
+            target_size,
+            rows,
+            min_x_px,
+            pad_x,
+            pad_y,
+            vertical_shift,
+        } = *self;
+        let min_x_f = min_x_px as f32;
+        let size = Vec2::new(target_size[0] as f32, target_size[1] as f32);
+        let row_base = band.start;
+        let row_cap = band.end;
+        let row_y0 = (row_base * rows) as f32;
+        let row_y1 = (row_cap * rows) as f32;
+        let num_rows = row_cap - row_base;
+        scratch.row_counts.resize(num_rows, 0);
+        scratch.row_columns.resize(num_rows, [u16::MAX, 0]);
+
+        let mut remaining = limit - edges_out.len();
+        let rows_f = rows as f32;
+        let outside = |a: f32, b: f32| a.max(b) + pad_y <= row_y0 || a.min(b) - pad_y >= row_y1;
+        // Preserve edge order and winding. Only skip blocks for which both
+        // transformed Y extrema fail the same padded row test as each edge.
+        let block_y = fill.block_y.as_deref().filter(|_| m.x_axis.y == 0.);
+        let edges = fill
+            .edges
+            .chunks(PreparedFill::EDGES_PER_BLOCK)
+            .enumerate()
+            .filter_map(|(i, block)| {
+                if let Some(bounds) = block_y {
+                    let [a, b] = bounds[i].map(|y| m.y_axis.y * y + t.y);
+                    if outside(a, b) {
+                        return None;
+                    }
+                }
+                Some(block)
+            });
+        for &[ax, ay, bx, by] in edges.flatten() {
+            let a = m.x_axis * ax + m.y_axis * ay + t;
+            let b = m.x_axis * bx + m.y_axis * by + t;
+            if a.y == b.y || a.x.max(b.x) + pad_x <= min_x_f || outside(a.y, b.y) {
+                continue;
+            }
+            let range = self.strip_range(a.y.min(b.y), a.y.max(b.y));
+            let first = range.start.max(row_base);
+            let end = range.end.min(row_cap);
+            if first >= end {
+                continue;
+            }
+            let edge_idx = scratch.edges.len() as u32;
+            scratch.edges.push([a.x, a.y, b.x, b.y]);
+            let packed_base = edge_idx << 2;
+            let mut insert = |row: usize, x0: f32, x1: f32| -> Result<(), String> {
+                let left = (x0.min(x1) - pad_x).clamp(min_x_f, size.x) as u32 as usize / WIDTH;
+                let right =
+                    ceil_nonneg((x0.max(x1) + pad_x).clamp(min_x_f, size.x)).div_ceil(WIDTH);
+                let span = right.saturating_sub(left);
+                remaining = remaining
+                    .checked_sub(span + 1)
+                    .ok_or("Ika outline exceeds frame edge budget")?;
+
+                // An edge past the right boundary still contributes its winding delta.
+                let count = span.max(1);
+                let r = row - row_base;
+                scratch.row_counts[r] += count as u32;
+                let [min, max] = &mut scratch.row_columns[r];
+                *min = (*min).min(left as u16);
+                *max = (*max).max((left + count - 1) as u16);
+                let flags = if span == 0 {
+                    HAS_DELTA
+                } else {
+                    HAS_DELTA | HAS_EDGE
+                };
                 scratch
                     .entries
-                    .push(pack_entry(row, x, packed_base | HAS_EDGE));
+                    .push(pack_entry(row, left, packed_base | flags));
+                for x in (left + 1)..right {
+                    scratch
+                        .entries
+                        .push(pack_entry(row, x, packed_base | HAS_EDGE));
+                }
+                Ok(())
+            };
+            // Only use the endpoint shortcut for a single row in the full
+            // viewport. A worker boundary must not change clipping arithmetic.
+            if range.start.max(visible.start) + 1 == range.end.min(visible.end) {
+                insert(first, a.x, b.x)?;
+                continue;
             }
-            Ok(())
-        };
-        if first + 1 == end {
-            insert(first, a.x, b.x)?;
-            continue;
+            let inv_dy = 1.0 / (b.y - a.y);
+            let dx = b.x - a.x;
+            for row in first..end {
+                let top = (row * rows) as f32;
+                let t0 = ((top - pad_y - a.y) * inv_dy).clamp(0., 1.);
+                let t1 = ((top + rows_f + pad_y - a.y) * inv_dy).clamp(0., 1.);
+                let x0 = a.x + t0 * dx;
+                let x1 = a.x + t1 * dx;
+                insert(row, x0, x1)?;
+            }
         }
-        let inv_dy = 1.0 / (b.y - a.y);
-        let dx = b.x - a.x;
-        for row in first..end {
+        if scratch.entries.is_empty() {
+            return Ok(());
+        }
+
+        scratch.sorted.resize(scratch.entries.len(), 0);
+        scatter(
+            &scratch.entries,
+            &mut scratch.sorted,
+            &mut scratch.row_counts,
+            |entry| entry_row(entry) - row_base,
+        );
+
+        // Within each row, visit columns right to left. Each edge contributes at
+        // most once per column, so stable scatter preserves packed edge order.
+        let mut start = 0;
+        for (&end, &[min, max]) in scratch.row_counts.iter().zip(&scratch.row_columns) {
+            let row = &mut scratch.sorted[start..end as usize];
+            start = end as usize;
+            if min >= max {
+                continue;
+            }
+            let columns = usize::from(max - min) + 1;
+            if row.len() <= columns {
+                row.sort_unstable();
+                continue;
+            }
+            let bucket = |entry| usize::from(max) - entry_col(entry);
+            scratch.offsets.clear();
+            scratch.offsets.resize(columns, 0);
+            for &entry in row.iter() {
+                scratch.offsets[bucket(entry)] += 1;
+            }
+            let output = &mut scratch.entries[..row.len()];
+            scatter(row, output, &mut scratch.offsets, bucket);
+            row.copy_from_slice(output);
+        }
+
+        let base_edge = edges_out.len();
+        let entries = scratch.sorted.as_slice();
+        let edges = scratch.edges.as_slice();
+        let mut i = 0;
+        while i < entries.len() {
+            let row = entry_row(entries[i]);
             let top = (row * rows) as f32;
-            let t0 = ((top - pad_y - a.y) * inv_dy).clamp(0., 1.);
-            let t1 = ((top + rows_f + pad_y - a.y) * inv_dy).clamp(0., 1.);
-            let x0 = a.x + t0 * dx;
-            let x1 = a.x + t1 * dx;
-            insert(row, x0, x1)?;
-        }
-    }
-    if scratch.entries.is_empty() {
-        return Ok(edges_out.len());
-    }
-
-    scratch.sorted.resize(scratch.entries.len(), 0);
-    scatter(
-        &scratch.entries,
-        &mut scratch.sorted,
-        &mut scratch.row_counts,
-        |entry| entry_row(entry) - row_base,
-    );
-
-    // Within each row, visit columns right to left. Each edge contributes at
-    // most once per column, so stable scatter preserves packed edge order.
-    let mut start = 0;
-    for (&end, &[min, max]) in scratch.row_counts.iter().zip(&scratch.row_columns) {
-        let row = &mut scratch.sorted[start..end as usize];
-        start = end as usize;
-        if min >= max {
-            continue;
-        }
-        let columns = usize::from(max - min) + 1;
-        if row.len() <= columns {
-            row.sort_unstable();
-            continue;
-        }
-        let bucket = |entry| usize::from(max) - entry_col(entry);
-        scratch.offsets.clear();
-        scratch.offsets.resize(columns, 0);
-        for &entry in row.iter() {
-            scratch.offsets[bucket(entry)] += 1;
-        }
-        let output = &mut scratch.entries[..row.len()];
-        scatter(row, output, &mut scratch.offsets, bucket);
-        row.copy_from_slice(output);
-    }
-
-    let base_edge = edges_out.len();
-    let entries = scratch.sorted.as_slice();
-    let edges = scratch.edges.as_slice();
-    let mut i = 0;
-    while i < entries.len() {
-        let row = entry_row(entries[i]);
-        let top = (row * rows) as f32;
-        let mut winding = [0.; ROWS];
-        let mut right = target_size[0];
-        while i < entries.len() && entry_row(entries[i]) == row {
-            let entry_k = entry_key(entries[i]);
-            let column = entry_col(entries[i]);
-            let mut j = i + 1;
-            while j < entries.len() && entry_key(entries[j]) == entry_k {
-                j += 1;
-            }
-            let bin_entries = &entries[i..j];
-            i = j;
-            let left = column * WIDTH;
-            if left < right {
-                let edge_count = bin_entries
-                    .iter()
-                    .filter(|&&e| entry_packed(e) & HAS_EDGE != 0)
-                    .count();
-                if edge_count == 0 {
-                    if winding.iter().any(|&v| v != 0.) {
-                        if edges_out.len() + 1 > MAX_EDGES {
-                            edges_out.truncate(base_edge);
-                            return Err("Ika outline exceeds frame edge budget".into());
-                        }
-                        let rel_base = (edges_out.len() - base_edge) as u32;
-                        edges_out.push(winding);
-                        scratch.strips.push(AreaStrip {
-                            row: row as u16,
-                            x0: left as u16,
-                            x1: right as u16,
-                            rel_base,
-                            edge_count: 0,
-                        });
-                    }
-                } else {
-                    let gap = (left + WIDTH).min(right);
-                    if gap < right && winding.iter().any(|&v| v != 0.) {
-                        if edges_out.len() + 1 > MAX_EDGES {
-                            edges_out.truncate(base_edge);
-                            return Err("Ika outline exceeds frame edge budget".into());
-                        }
-                        let rel_base = (edges_out.len() - base_edge) as u32;
-                        edges_out.push(winding);
-                        scratch.strips.push(AreaStrip {
-                            row: row as u16,
-                            x0: gap as u16,
-                            x1: right as u16,
-                            rel_base,
-                            edge_count: 0,
-                        });
-                    }
-                    if edges_out.len() + edge_count + 1 > MAX_EDGES {
-                        edges_out.truncate(base_edge);
-                        return Err("Ika outline exceeds frame edge budget".into());
-                    }
-                    let rel_base = (edges_out.len() - base_edge) as u32;
-                    edges_out.push(winding);
-                    for &e in bin_entries {
-                        let packed = entry_packed(e);
-                        if packed & HAS_EDGE != 0 {
-                            edges_out.push(edges[(packed >> 2) as usize]);
-                        }
-                    }
-                    scratch.strips.push(AreaStrip {
-                        row: row as u16,
-                        x0: left as u16,
-                        x1: gap as u16,
-                        rel_base,
-                        edge_count: edge_count as u32,
-                    });
+            let mut winding = [0.; ROWS];
+            let mut emit = |x: Range<usize>,
+                            winding,
+                            entries: &[u64],
+                            edge_count: usize|
+             -> Result<(), String> {
+                if edges_out.len() + edge_count + 1 > limit {
+                    edges_out.truncate(base_edge);
+                    return Err("Ika outline exceeds frame edge budget".into());
                 }
-            }
-            for &e in bin_entries {
-                let packed = entry_packed(e);
-                if packed & HAS_DELTA != 0 {
-                    let [_, ay, _, by] = edges[(packed >> 2) as usize];
-                    if let Some(shift) = vertical_shift {
-                        for (k, y) in [top - shift, top, top + shift].into_iter().enumerate() {
-                            winding[k] += (by - y).clamp(0., 1.) - (ay - y).clamp(0., 1.);
-                        }
+                scratch.strips.push(AreaStrip {
+                    row: row as u16,
+                    x0: x.start as u16,
+                    x1: x.end as u16,
+                    rel_base: (edges_out.len() - base_edge) as u32,
+                    edge_count: edge_count as u32,
+                });
+                edges_out.push(winding);
+                for &entry in entries {
+                    let packed = entry_packed(entry);
+                    if packed & HAS_EDGE != 0 {
+                        edges_out.push(edges[(packed >> 2) as usize]);
+                    }
+                }
+                Ok(())
+            };
+            let mut right = target_size[0];
+            while i < entries.len() && entry_row(entries[i]) == row {
+                let entry_k = entry_key(entries[i]);
+                let column = entry_col(entries[i]);
+                let mut j = i + 1;
+                while j < entries.len() && entry_key(entries[j]) == entry_k {
+                    j += 1;
+                }
+                let bin_entries = &entries[i..j];
+                i = j;
+                let left = column * WIDTH;
+                if left < right {
+                    let edge_count = bin_entries
+                        .iter()
+                        .filter(|&&e| entry_packed(e) & HAS_EDGE != 0)
+                        .count();
+                    let gap = if edge_count == 0 {
+                        left
                     } else {
-                        for (k, value) in winding.iter_mut().enumerate() {
-                            let y = top + k as f32;
-                            *value += (by - y).clamp(0., 1.) - (ay - y).clamp(0., 1.);
+                        (left + WIDTH).min(right)
+                    };
+                    if gap < right && winding.iter().any(|&v| v != 0.) {
+                        emit(gap..right, winding, &[], 0)?;
+                    }
+                    if edge_count != 0 {
+                        emit(left..gap, winding, bin_entries, edge_count)?;
+                    }
+                }
+                for &e in bin_entries {
+                    let packed = entry_packed(e);
+                    if packed & HAS_DELTA != 0 {
+                        let [_, ay, _, by] = edges[(packed >> 2) as usize];
+                        if let Some(shift) = vertical_shift {
+                            for (k, y) in [top - shift, top, top + shift].into_iter().enumerate() {
+                                winding[k] += (by - y).clamp(0., 1.) - (ay - y).clamp(0., 1.);
+                            }
+                        } else {
+                            for (k, value) in winding.iter_mut().enumerate() {
+                                let y = top + k as f32;
+                                *value += (by - y).clamp(0., 1.) - (ay - y).clamp(0., 1.);
+                            }
                         }
                     }
                 }
+                right = left;
             }
-            right = left;
-        }
-        if right > min_x_px && winding.iter().any(|&v| v.abs() > 0.001) {
-            if edges_out.len() + 1 > MAX_EDGES {
-                edges_out.truncate(base_edge);
-                return Err("Ika outline exceeds frame edge budget".into());
+            if right > min_x_px && winding.iter().any(|&v| v.abs() > 0.001) {
+                emit(min_x_px..right, winding, &[], 0)?;
             }
-            let rel_base = (edges_out.len() - base_edge) as u32;
-            edges_out.push(winding);
-            scratch.strips.push(AreaStrip {
-                row: row as u16,
-                x0: min_x_px as u16,
-                x1: right as u16,
-                rel_base,
-                edge_count: 0,
-            });
         }
+        Ok(())
     }
-    Ok(base_edge)
 }
 
 fn clip_visible_rect(clips: &[super::Clip], region: Region) -> Option<[f32; 4]> {
@@ -1001,7 +1078,7 @@ impl FrameData {
     ) -> Result<Range<u32>, String> {
         let mut scratch = std::mem::take(&mut self.area);
         let result = self.area_fill_with(shape, fill, region, &mut scratch);
-        scratch.clear();
+        scratch.bins.clear();
         self.area = scratch;
         result
     }
@@ -1093,7 +1170,8 @@ impl FrameData {
                 matrix: matrix_bits,
             };
             if scratch.cache.get_local(&local_key).is_none() {
-                let (packed_edges, strips) = build_local_area(fill, m, local_min, local_h, scratch);
+                let (packed_edges, strips) =
+                    build_local_area(fill, m, local_min, local_h, &mut scratch.bins);
                 scratch.cache.insert_local(
                     local_key,
                     Arc::clone(&fill.edges),
@@ -1216,21 +1294,19 @@ impl FrameData {
             let local_tw = ceil_nonneg(local_w + 1e-3) + 2;
             let local_th = ceil_nonneg(local_h + 1. + 1e-3) + 1;
             let local_t = Vec2::new(-local_min.x, fy - local_min.y);
-            let base_edge = bin_tiled(
-                &mut self.edges,
+            let base_edge = Tiling {
                 fill,
                 m,
-                local_t,
-                (0., local_h + 1. + 1e-3),
-                0,
-                [local_tw, local_th],
-                ROWS,
-                1.0,
-                0.0,
-                None,
-                scratch,
-            )?;
-            if scratch.strips.is_empty() {
+                t: local_t,
+                min_x_px: 0,
+                target_size: [local_tw, local_th],
+                rows: ROWS,
+                pad_x: 1.,
+                pad_y: 0.,
+                vertical_shift: None,
+            }
+            .bin(&mut self.edges, (0., local_h + 1. + 1e-3), scratch)?;
+            if scratch.bins.strips.is_empty() {
                 if scratch.cache.should_admit_tiled(tiled_key) {
                     scratch.cache.insert_tiled(
                         tiled_key,
@@ -1255,7 +1331,7 @@ impl FrameData {
             emitter.emit_shifted_strips(
                 self,
                 base_edge,
-                &scratch.strips,
+                &scratch.bins.strips,
                 sx_base,
                 sy_base,
                 size,
@@ -1265,7 +1341,7 @@ impl FrameData {
                     tiled_key,
                     Arc::clone(&fill.edges),
                     self.edges[base_edge..].to_vec(),
-                    scratch.strips.clone(),
+                    scratch.bins.strips.clone(),
                 );
                 scratch.cache.frame_tiled_bases.insert(tiled_key, base_edge);
             }
@@ -1331,21 +1407,19 @@ impl FrameData {
             return Ok(start..self.indices.len() as u32);
         }
 
-        let base_edge = bin_tiled(
-            &mut self.edges,
+        let base_edge = Tiling {
             fill,
             m,
             t,
-            clipped_y,
             min_x_px,
-            [target_w, region.size[1] as usize],
+            target_size: [target_w, region.size[1] as usize],
             rows,
             pad_x,
             pad_y,
-            subpixel.filter(|_| vertical).map(|s| s.axis.y / 3.),
-            scratch,
-        )?;
-        if scratch.strips.is_empty() {
+            vertical_shift: subpixel.filter(|_| vertical).map(|s| s.axis.y / 3.),
+        }
+        .bin(&mut self.edges, clipped_y, scratch)?;
+        if scratch.bins.strips.is_empty() {
             if scratch.cache.should_admit(key) {
                 scratch
                     .cache
@@ -1374,13 +1448,13 @@ impl FrameData {
             step_x: inverse.matrix2.x_axis,
             step_y: inverse.matrix2.y_axis,
         };
-        emitter.emit_strips(self, base_edge, &scratch.strips)?;
+        emitter.emit_strips(self, base_edge, &scratch.bins.strips)?;
         if scratch.cache.should_admit(key) {
             scratch.cache.insert(
                 key,
                 Arc::clone(&fill.edges),
                 self.edges[base_edge..].to_vec(),
-                scratch.strips.clone(),
+                scratch.bins.strips.clone(),
             );
         }
         scratch.cache.last_edges_len = self.edges.len();

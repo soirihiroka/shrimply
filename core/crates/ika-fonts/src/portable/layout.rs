@@ -14,7 +14,7 @@ use std::{
     },
 };
 
-type Faces = Vec<([u8; 32], Arc<Vec<u8>>)>;
+type Faces = Vec<([u8; 32], Blob<u8>)>;
 struct Registry {
     faces: Faces,
     asset_bytes: usize,
@@ -28,14 +28,14 @@ static LOCALE: Mutex<Option<String>> = Mutex::new(None);
 static REVISION: AtomicU64 = AtomicU64::new(0);
 
 #[cfg(all(feature = "system", not(target_arch = "wasm32")))]
-static SYSTEM_FONTS: std::sync::LazyLock<Collection> = std::sync::LazyLock::new(|| {
-    #[cfg(target_os = "linux")]
-    {
-        linux_fonts()
-    }
-    #[cfg(not(target_os = "linux"))]
-    {
-        Collection::default()
+static SYSTEM_FONTS: std::sync::LazyLock<FontContext> = std::sync::LazyLock::new(|| {
+    FontContext {
+        #[cfg(target_os = "linux")]
+        collection: linux_fonts(),
+        #[cfg(not(target_os = "linux"))]
+        collection: Collection::default(),
+        // Workers share source bytes and their identity, but have independent layout state.
+        source_cache: parley::fontique::SourceCache::new_shared(),
     }
 });
 
@@ -108,10 +108,7 @@ pub fn preload_system_fonts() {
 pub(crate) fn font_context() -> FontContext {
     #[cfg(all(feature = "system", not(target_arch = "wasm32")))]
     {
-        FontContext {
-            collection: SYSTEM_FONTS.clone(),
-            source_cache: Default::default(),
-        }
+        SYSTEM_FONTS.clone()
     }
     #[cfg(any(not(feature = "system"), target_arch = "wasm32"))]
     {
@@ -150,12 +147,8 @@ pub fn epoch() -> FontEpoch {
     }
 }
 
-fn register(context: &mut FontContext, bytes: Arc<Vec<u8>>) -> Result<(), String> {
-    if context
-        .collection
-        .register_fonts(Blob::new(bytes), None)
-        .is_empty()
-    {
+fn register(context: &mut FontContext, data: Blob<u8>) -> Result<(), String> {
+    if context.collection.register_fonts(data, None).is_empty() {
         return Err("font resource has no usable family".into());
     }
     Ok(())
@@ -182,8 +175,9 @@ pub fn register_font_faces(faces: &[Arc<Vec<u8>>], max_bytes: Option<usize>) -> 
                 .filter(|size| *size <= limit)
                 .ok_or("registered font assets exceed the font byte budget")?;
         }
-        register(&mut isolated, bytes.clone())?;
-        new.push((key, bytes.clone()));
+        let data = Blob::new(bytes.clone());
+        register(&mut isolated, data.clone())?;
+        new.push((key, data));
     }
     if !new.is_empty() {
         registered.faces.extend(new);
@@ -310,8 +304,8 @@ impl Context {
             return Ok(());
         }
         let faces = FACES.lock().expect("font registry poisoned");
-        for (_, bytes) in &faces.faces[self.faces..] {
-            register(&mut self.fonts, bytes.clone())?;
+        for (_, data) in &faces.faces[self.faces..] {
+            register(&mut self.fonts, data.clone())?;
             self.faces += 1;
         }
         drop(faces);
@@ -325,13 +319,9 @@ impl Context {
             }
             let files = crate::APPLICATION_FILES
                 .read()
-                .expect("application font registry poisoned")[self.files..]
-                .to_vec();
-            for path in files {
-                register(
-                    &mut self.fonts,
-                    Arc::new(std::fs::read(path).map_err(|e| e.to_string())?),
-                )?;
+                .expect("application font registry poisoned");
+            for file in &files[self.files..] {
+                register(&mut self.fonts, file.data.clone())?;
                 self.files += 1;
             }
         }

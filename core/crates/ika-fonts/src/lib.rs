@@ -51,7 +51,13 @@ pub(crate) fn notify_subscribers() {
 }
 
 #[cfg(all(feature = "portable", not(target_arch = "wasm32")))]
-pub(crate) static APPLICATION_FILES: std::sync::RwLock<Vec<std::path::PathBuf>> =
+struct ApplicationFont {
+    path: std::path::PathBuf,
+    data: parley::fontique::Blob<u8>,
+}
+
+#[cfg(all(feature = "portable", not(target_arch = "wasm32")))]
+static APPLICATION_FILES: std::sync::RwLock<Vec<ApplicationFont>> =
     std::sync::RwLock::new(Vec::new());
 #[cfg(feature = "portable")]
 pub(crate) static APPLICATION_REVISION: std::sync::atomic::AtomicU64 =
@@ -138,17 +144,22 @@ pub fn register_application_fonts<P: AsRef<std::path::Path>>(
             .expect("application font registry lock died");
         paths.sort();
         paths.dedup();
-        paths.retain(|p| !files.contains(p));
+        paths.retain(|p| !files.iter().any(|file| file.path == *p));
         if paths.is_empty() {
             return Ok(());
         }
-        for path in &paths {
-            let bytes = std::fs::read(path)
+        let mut validated = Vec::with_capacity(paths.len());
+        for path in paths {
+            let bytes = std::fs::read(&path)
                 .map_err(|e| format!("could not read font {}: {e}", path.display()))?;
             portable::validate(&bytes)
                 .map_err(|e| format!("could not register font {}: {e}", path.display()))?;
+            validated.push(ApplicationFont {
+                path,
+                data: parley::fontique::Blob::new(Arc::new(bytes)),
+            });
         }
-        files.extend(paths);
+        files.extend(validated);
         APPLICATION_REVISION.fetch_add(1, std::sync::atomic::Ordering::Release);
     }
     notify_subscribers();
