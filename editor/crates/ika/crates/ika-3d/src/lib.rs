@@ -9,8 +9,10 @@ macro_rules! map_enum {
 mod environment;
 pub mod hw_rt;
 mod math;
+mod model;
 mod raster;
 pub use environment::{DecodedEnvironment, load_environment};
+pub use model::load_model;
 
 use std::{fmt, sync::Arc};
 
@@ -317,8 +319,8 @@ impl ObjRenderSession {
     pub fn load(asset: &Asset) -> Result<Self, Render3dError> {
         let identity = asset.snapshot().map_err(Render3dError::message)?;
         let mut sources = vec![identity.clone()];
-        let mesh = shrimply_scene_3d::load_model_tracked(&identity, &mut sources)
-            .map_err(Render3dError::message)?;
+        let mesh =
+            model::load_model_tracked(&identity, &mut sources).map_err(Render3dError::message)?;
         let scene_identity = SceneIdentity {
             sources,
             ..Default::default()
@@ -330,18 +332,14 @@ impl ObjRenderSession {
     /// directly from a canonical `ika-3d-core::SceneAsset` and optional KineFX/physics `Pose`.
     pub fn from_scene_asset(
         geometry: Vec<u32>,
-        asset: &shrimply_scene_3d::ika_3d_core::SceneAsset,
-        pose: Option<&shrimply_scene_3d::ika_3d_core::Pose>,
+        asset: &ika_3d_core::SceneAsset,
+        pose: Option<&ika_3d_core::Pose>,
         convert_to_yup: bool,
         normalize_unit_sphere: bool,
     ) -> Result<Self, Render3dError> {
-        let mesh = shrimply_scene_3d::obj_mesh_from_scene_asset(
-            asset,
-            pose,
-            convert_to_yup,
-            normalize_unit_sphere,
-        )
-        .map_err(Render3dError::message)?;
+        let mesh =
+            model::obj_mesh_from_scene_asset(asset, pose, convert_to_yup, normalize_unit_sphere)
+                .map_err(Render3dError::message)?;
         Ok(Self::generated(geometry, mesh))
     }
 

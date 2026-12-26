@@ -115,6 +115,7 @@ fn extract_object(effect: &mut ModifierEffect) -> Option<&mut Object3dModifier> 
 }
 
 impl InspectorController {
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn set_object_3d_model(
         &self,
         target: &InspectorTarget,
@@ -122,7 +123,7 @@ impl InspectorController {
         path: &Path,
     ) -> Result<(), String> {
         let asset = shrimply_project_document::project::Asset::new(path);
-        shrimply_scene_3d::load_model(&asset.snapshot()?)?;
+        ika_3d::load_model(&asset.snapshot()?)?;
         self.edit_visual_modifier(
             target,
             modifier_id,

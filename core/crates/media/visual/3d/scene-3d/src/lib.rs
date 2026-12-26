@@ -1,9 +1,9 @@
 pub mod extrude;
-mod obj;
+mod mesh;
 
 use panko::Vec3;
 use serde::{Deserialize, Serialize};
-use shrimply_asset::{Asset, AssetSnapshot};
+use shrimply_asset::Asset;
 use shrimply_property_model::Color;
 use shrimply_property_model::timeline_value::*;
 pub use shrimply_transform_3d::{
@@ -13,23 +13,7 @@ pub use shrimply_transform_3d::{
     TrackingSettings, Transform3D, VGGT_SLAM_TRACKING_MODEL, focal_length_mm, vertical_fov_degrees,
 };
 
-pub use ika_3d_core;
-pub use obj::{
-    MeshMaterial, ObjMesh, TextureAtlas, TextureMapping, load_scene_asset,
-    obj_mesh_from_scene_asset,
-};
-
-pub fn load_model(asset: &AssetSnapshot) -> Result<ObjMesh, String> {
-    load_model_tracked(asset, &mut Vec::new())
-}
-
-pub fn load_model_tracked(
-    asset: &AssetSnapshot,
-    dependencies: &mut Vec<AssetSnapshot>,
-) -> Result<ObjMesh, String> {
-    let scene = obj::load_scene_asset_tracked(asset, dependencies)?;
-    obj_mesh_from_scene_asset(&scene, None, true, true)
-}
+pub use mesh::{MeshMaterial, ObjMesh, TextureAtlas, TextureMapping};
 
 const DEFAULT_CAMERA_VERTICAL_FOV_DEGREES: f32 = 50.0;
 pub const DEFAULT_COMPOSED_PLANE_INTENSITY: f32 = 1.0;

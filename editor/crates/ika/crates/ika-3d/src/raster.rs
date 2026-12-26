@@ -82,7 +82,7 @@ impl PreparedFrame {
                     for (j, material) in materials[start..end].iter().enumerate() {
                         let map = &material.base_color_texture;
                         let uv = textured.then(|| {
-                            shrimply_scene_3d::ika_3d_core::math::mapped_uv(
+                            ika_3d_core::math::mapped_uv(
                                 map.settings[1],
                                 map.transform,
                                 map.rotation_filter[0],

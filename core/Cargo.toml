@@ -45,7 +45,6 @@ version = "0.2.1"
 async-channel = "2"
 cached = { version = "4", default-features = false, features = ["ahash"] }
 ebi-core = { path = "../editor/crates/ebi/crates/ebi-core" }
-ika-3d-core = { path = "../editor/crates/ika/crates/ika-3d-core" }
 ffmpeg-next = "9"
 flate2 = "1"
 base64 = "0.23"

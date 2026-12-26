@@ -1,92 +1,22 @@
-//! Unified `ObjMesh` / atlas layout and adapter from `ika-3d-core::SceneAsset` (+ optional `Pose`).
-//! Replaces the legacy duplicated OBJ and GLB loaders; all 3D formats (OBJ+MTL, glTF/GLB/VRM,
-//! Mixamo FBX via `ufbx`, OpenUSD `.usd`/`.usda`/`.usdc`/`.usdz`) flow through `ika-3d-core`.
-
+//! Convert imported models and optional poses to renderable triangle meshes.
 use ika_3d_core::asset::{AlphaMode, Material3d, SceneAsset, Texture3d, TextureRef};
 use ika_3d_core::import::{ImportOptions, load_bytes, load_path_with};
 use ika_3d_core::math::zup_to_yup_mat4;
 use ika_3d_core::pose::{Pose, evaluate_scene_primitives};
 use panko::{Color, Mat3, Mat4, Vec3};
 use shrimply_asset::{Asset, AssetSnapshot};
+use shrimply_scene_3d::{MeshMaterial, ObjMesh, TextureAtlas, TextureMapping};
 
 const TEXTURE_GUTTER: u32 = 1;
 
-#[derive(Clone, Debug)]
-pub struct ObjMesh {
-    pub positions: Vec<[f32; 4]>,
-    pub normals: Vec<[f32; 4]>,
-    pub tangents: Vec<[f32; 4]>,
-    pub tex_coords_0: Vec<[f32; 4]>,
-    pub tex_coords_1: Vec<[f32; 4]>,
-    pub colors: Vec<Color>,
-    pub materials: Vec<MeshMaterial>,
-    pub texture_atlas: TextureAtlas,
-    pub face_normals: Vec<[f32; 4]>,
-    pub triangles: Vec<[u32; 4]>,
-    pub source_center: Vec3,
-    pub source_radius: f32,
+pub fn load_model(asset: &AssetSnapshot) -> Result<ObjMesh, String> {
+    load_model_tracked(asset, &mut Vec::new())
 }
 
-#[derive(Clone, Copy, Debug)]
-#[repr(C)]
-pub struct MeshMaterial {
-    pub base_color_factor: Color,
-    pub metallic_roughness_normal_alpha: [f32; 4],
-    pub flags: [u32; 4],
-    pub base_color_texture: TextureMapping,
-    pub metallic_roughness_texture: TextureMapping,
-    pub normal_texture: TextureMapping,
-}
-
-#[derive(Clone, Copy, Debug, Default)]
-#[repr(C)]
-pub struct TextureMapping {
-    pub atlas: [f32; 4],
-    pub transform: [f32; 4],
-    pub settings: [u32; 4],
-    pub rotation_filter: [f32; 4],
-}
-
-#[derive(Clone, Debug)]
-pub struct TextureAtlas {
-    pub pixels: Vec<Color<u8>>,
-    pub width: u32,
-    pub height: u32,
-}
-
-impl Default for TextureAtlas {
-    fn default() -> Self {
-        Self {
-            pixels: vec![Color::WHITE],
-            width: 1,
-            height: 1,
-        }
-    }
-}
-
-impl Default for MeshMaterial {
-    fn default() -> Self {
-        Self {
-            base_color_factor: Color::WHITE,
-            metallic_roughness_normal_alpha: [1.0, 1.0, 1.0, 0.0],
-            flags: [0; 4],
-            base_color_texture: TextureMapping::default(),
-            metallic_roughness_texture: TextureMapping::default(),
-            normal_texture: TextureMapping::default(),
-        }
-    }
-}
-
-/// Load any supported 3D model (`obj`, `glb`, `gltf`, `vrm`, `fbx`, `usd`, `usda`, `usdc`, `usdz`)
-/// as a canonical Z-up meters `ika_3d_core::SceneAsset`.
-pub fn load_scene_asset(asset: &AssetSnapshot) -> Result<SceneAsset, String> {
-    load_scene_asset_tracked(asset, &mut Vec::new())
-}
-
-pub(crate) fn load_scene_asset_tracked(
+pub(super) fn load_model_tracked(
     asset: &AssetSnapshot,
     dependencies: &mut Vec<AssetSnapshot>,
-) -> Result<SceneAsset, String> {
+) -> Result<ObjMesh, String> {
     let path = asset.path();
     let name = path.file_stem().and_then(|s| s.to_str()).unwrap_or("model");
     let ext = path.extension().and_then(|s| s.to_str());
@@ -121,12 +51,12 @@ pub(crate) fn load_scene_asset_tracked(
     }
     .map_err(|e| format!("could not load {}: {e}", path.display()))?;
     asset.verify_current()?;
-    Ok(loaded)
+    obj_mesh_from_scene_asset(&loaded, None, true, true)
 }
 
 /// Convert any `ika_3d_core::SceneAsset` (optionally deformed by a KineFX/physics `Pose`)
 /// into the flat GPU triangle/atlas `ObjMesh` consumed by `ika-3d`'s ray-tracer & rasterizer.
-pub fn obj_mesh_from_scene_asset(
+pub(super) fn obj_mesh_from_scene_asset(
     asset: &SceneAsset,
     pose: Option<&Pose>,
     convert_to_yup: bool,
@@ -169,7 +99,7 @@ pub fn obj_mesh_from_scene_asset(
                 .map(|m| convert_material(m, &atlas_regions))
                 .unwrap_or_default();
 
-            for tri in prim.indices.chunks_exact(3) {
+            for tri in prim.indices.as_chunks::<3>().0 {
                 let idxs = [tri[0] as usize, tri[1] as usize, tri[2] as usize];
                 if idxs.iter().any(|&i| i >= pos_slice.len()) {
                     continue;

@@ -718,7 +718,7 @@ pub fn inspect_asset(
                     .map_err(|error| format!("could not parse {}: {error}", path.display()))?;
                 snapshot.verify_current()?;
             } else {
-                shrimply_scene_3d::load_model(&snapshot)?;
+                ika_3d::load_model(&snapshot)?;
             }
             Ok(MediaInfo::single_visual(
                 source,

@@ -3991,6 +3991,7 @@ name = "ika-3d"
 version = "0.1.0"
 dependencies = [
  "ika",
+ "ika-3d-core",
  "naga",
  "panko",
  "shrimply-asset",
@@ -9217,6 +9218,7 @@ dependencies = [
  "ffmpeg-next",
  "hashbrown 0.17.2",
  "ika",
+ "ika-3d",
  "panko",
  "panko-core",
  "percent-encoding",
@@ -9231,7 +9233,6 @@ dependencies = [
  "shrimply-project-document",
  "shrimply-property-model",
  "shrimply-resource-pipeline",
- "shrimply-scene-3d",
  "shrimply-timeline-edit",
  "shrimply-trust-core",
  "shrimply-video-decoder",
@@ -9874,7 +9875,6 @@ dependencies = [
 name = "shrimply-scene-3d"
 version = "0.2.1"
 dependencies = [
- "ika-3d-core",
  "panko",
  "serde",
  "shrimply-3d-control-core",
