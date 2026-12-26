@@ -2,6 +2,7 @@ import abi;
 import color;
 import common;
 import math;
+import noise_bits;
 import pixel_effects;
 
 [shader("compute")][numthreads(COMPUTE_GROUP_SIZE, 1, 1)]

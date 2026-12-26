@@ -276,9 +276,11 @@ struct RecordKey {
 }
 
 pub struct Renderer {
-    marker_mesh: Option<draw::MarkerMesh>,
+    // Keep both meshes for alternating fills and outlines.
+    box_meshes: [Option<draw::BoxMesh>; 2],
     states: Cache<StateKey, FrameState>,
     recordings: Cache<RecordKey, Recording>,
+    model_textures: Cache<u64, Vec<ika::gpu::canvas::Bitmap>>,
     pub(crate) scene_textures: Cache<u64, draw::CachedSceneTexture>,
     previous: Option<(String, Arc<Animation>)>,
     pub cache_hits: u64,
@@ -302,6 +304,24 @@ impl Default for Renderer {
 }
 
 impl Renderer {
+    /// Include this scene's host caches and the active presentation device, if any.
+    pub fn memory_usage(&self, gpu: Option<&GpuRenderer>) -> ika::gpu::memory::MemoryUsage {
+        let usage = gpu.map(GpuRenderer::memory_usage);
+        #[cfg(not(target_arch = "wasm32"))]
+        let usage = usage.or_else(ika::gpu::scene::headless_memory_usage);
+        let mut usage = usage.unwrap_or_else(|| ika::gpu::memory::MemoryUsage::capture(None));
+        let textures = ebi_core::math::texture::cache_stats();
+        usage.ram.caches.extend([
+            ("states", self.states.usage().into()),
+            ("recordings", self.recordings.usage().into()),
+            ("model_textures", self.model_textures.usage().into()),
+            ("scene_textures", self.scene_textures.usage().into()),
+            ("geometry", self.geometry_cache.usage().into()),
+            ("shared_textures", (textures.bytes, textures.entries).into()),
+        ]);
+        usage
+    }
+
     fn record_with(
         &mut self,
         options: &Options,
@@ -325,8 +345,9 @@ impl Renderer {
     pub fn with_cache_limits(limits: CacheLimits) -> Self {
         Self {
             states: Cache::new(limits.state_bytes, limits.entries),
-            marker_mesh: None,
+            box_meshes: [None, None],
             recordings: Cache::new(limits.recording_bytes, limits.entries),
+            model_textures: Cache::new(limits.recording_bytes, limits.entries),
             scene_textures: Cache::new(limits.recording_bytes, limits.entries),
             previous: None,
             cache_hits: 0,
@@ -442,9 +463,10 @@ impl Renderer {
     }
 
     pub fn clear_cache(&mut self) {
-        self.marker_mesh = None;
+        self.box_meshes = [None, None];
         self.recordings.clear();
         self.scene_textures.clear();
+        self.model_textures.clear();
         self.states.clear();
         self.geometry_cache.clear();
         self.geometry_hints.clear();

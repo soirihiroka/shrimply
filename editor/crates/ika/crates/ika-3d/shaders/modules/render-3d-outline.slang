@@ -1,16 +1,13 @@
 module render_3d_outline;
 
 import render_3d_abi;
+import noise_bits;
 import render_3d_sampling;
 import render_3d_toon;
 
 static const uint OUTLINE_NOISE_X_CHANNEL = 0x68bc21ebu;
 static const uint OUTLINE_NOISE_Y_CHANNEL = 0x02e5be93u;
 static const uint OUTLINE_NOISE_WIDTH_CHANNEL = 0x967a889bu;
-static const uint OUTLINE_NOISE_HASH_X = 0x9e3779b9u;
-static const uint OUTLINE_NOISE_HASH_Y = 0x85ebca6bu;
-static const uint OUTLINE_NOISE_HASH_Z = 0xc2b2ae35u;
-static const float OUTLINE_UINT_TO_UNIT_FLOAT = 1.0 / 4294967296.0;
 static const float OUTLINE_DETECTION_THRESHOLD = 0.1;
 static const uint OUTLINE_DOG_RING_COUNT = 3u;
 static const int OUTLINE_CONTINUATION_STEPS = 3;
@@ -43,9 +40,8 @@ struct OutlineContext {
 };
 
 float outline_noise_value(int3 cell, uint channel, ToonSettings s) {
-    uint state = asuint(cell.x) * OUTLINE_NOISE_HASH_X ^ asuint(cell.y) * OUTLINE_NOISE_HASH_Y
-        ^ asuint(cell.z) * OUTLINE_NOISE_HASH_Z ^ s.outline_noise_seed ^ channel;
-    return float(hash_finalize(state)) * OUTLINE_UINT_TO_UNIT_FLOAT;
+    uint state = coordinate_seed(asuint(cell.x), asuint(cell.y), asuint(cell.z)) ^ s.outline_noise_seed ^ channel;
+    return float(mix_bits(state)) * UINT32_TO_UNIT;
 }
 
 float outline_noise_plane(int3 cell, uint channel, ToonSettings s, float2 blend) {

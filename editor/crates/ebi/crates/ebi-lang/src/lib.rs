@@ -555,6 +555,17 @@ impl Engine {
             ..Self::default()
         }
     }
+    /// Playback evaluates only bindings needed by the clip. Validation keeps Full.
+    pub fn configure_clip(
+        &mut self,
+        viewport: ebi_core::Viewport,
+        duration: Option<ebi_core::Fraction>,
+    ) {
+        self.preparation = Preparation::Demand;
+        self.viewport = viewport;
+        self.available_duration = duration;
+    }
+
     /// Allow the entry module to return an inspectable value.
     pub fn with_result(mut self) -> Self {
         self.mode = checker::ModuleMode::Result;

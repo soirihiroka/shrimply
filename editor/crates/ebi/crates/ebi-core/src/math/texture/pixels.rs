@@ -45,10 +45,19 @@ impl Texture {
         if rgba.len() != samples {
             return Err("linear texture samples do not match its dimensions".into());
         }
+        Self::from_linear_pixels(width, height, rgba.as_chunks::<4>().0.iter().copied())
+    }
+
+    pub(super) fn from_linear_pixels(
+        width: u32,
+        height: u32,
+        rgba: impl Iterator<Item = [f32; 4]>,
+    ) -> Result<Self, String> {
+        let samples = texture_bytes(width, height)?;
         let (mut pixels, mut linear) =
             (Vec::with_capacity(samples), Vec::with_capacity(samples * 2));
         let limit = f16::MAX.to_f32();
-        for &px in rgba.as_chunks::<4>().0 {
+        for px in rgba {
             let [r, g, b, a] = px.map(|c| {
                 if c.is_nan() {
                     0.
@@ -63,6 +72,36 @@ impl Texture {
         }
         let mut texture = Self::new(width, height, pixels.into())?;
         texture.linear = Some(linear.into());
+        Ok(texture)
+    }
+
+    /// Copy both representations verbatim for operations that only change pixel indices.
+    pub(super) fn remap(
+        &self,
+        [width, height]: [u32; 2],
+        fill: [u8; 4],
+        at: impl Fn(u32, u32) -> Option<[u32; 2]>,
+    ) -> Result<Self, String> {
+        let bytes = texture_bytes(width, height)?;
+        let mut pixels = Vec::with_capacity(bytes);
+        let mut linear = self.linear.as_ref().map(|_| Vec::with_capacity(bytes * 2));
+        let display = self.pixels.as_chunks::<4>().0;
+        let source = self.linear.as_ref().map(|v| v.as_chunks::<8>().0);
+        let fill_linear = panko::Color::<u8>::from(fill)
+            .to_linear()
+            .to_array()
+            .map(|c| f16::from_f32(c).to_le_bytes());
+        for y in 0..height {
+            for x in 0..width {
+                let i = at(x, y).map(|[u, v]| (v * self.width + u) as usize);
+                pixels.extend_from_slice(i.map_or(&fill, |i| &display[i]));
+                if let (Some(src), Some(dst)) = (source, &mut linear) {
+                    dst.extend_from_slice(i.map_or(fill_linear.as_flattened(), |i| &src[i]));
+                }
+            }
+        }
+        let mut texture = Self::new(width, height, pixels.into())?;
+        texture.linear = linear.map(Arc::from);
         Ok(texture)
     }
 

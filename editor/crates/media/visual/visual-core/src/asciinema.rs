@@ -5,7 +5,7 @@ use std::{
 };
 
 use ika::{
-    asciinema::{CursorStyle, Recording, Style, ThemePreset},
+    asciinema::{CursorStyle, Recording, Style},
     draw::Rect,
     fonts::Font,
     gpu::canvas::Canvas,
@@ -41,14 +41,13 @@ pub fn resolve_style(
     expressions: &mut TransformExpressionCache,
 ) -> Style {
     Style {
-        theme: ThemePreset::from_name(asciinema.theme.as_str()).unwrap_or(ThemePreset::Auto),
+        theme: asciinema.theme,
         font: font_from_families(&asciinema.font_families),
         font_size: resolve(&asciinema.font_size, evaluation, expressions),
         line_height: resolve(&asciinema.line_height, evaluation, expressions),
         padding: resolve(&asciinema.padding, evaluation, expressions),
         show_cursor: resolve_bool(&asciinema.show_cursor, evaluation, expressions),
-        cursor_style: CursorStyle::from_name(asciinema.cursor_style.as_str())
-            .unwrap_or(CursorStyle::Block),
+        cursor_style: asciinema.cursor_style,
         cursor_blink: resolve_bool(&asciinema.cursor_blink, evaluation, expressions),
     }
 }
@@ -58,7 +57,7 @@ pub struct RasterKey {
     fingerprint: u64,
     event_index: usize,
     cursor_visible: bool,
-    theme: ThemePreset,
+    theme: panko::code_theme::CodeTheme,
     cursor_style: CursorStyle,
     font_hash: u64,
     font_epoch: ika::fonts::FontEpoch,

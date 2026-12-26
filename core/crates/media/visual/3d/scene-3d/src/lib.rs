@@ -20,7 +20,14 @@ pub use obj::{
 };
 
 pub fn load_model(asset: &AssetSnapshot) -> Result<ObjMesh, String> {
-    let scene = load_scene_asset(asset)?;
+    load_model_tracked(asset, &mut Vec::new())
+}
+
+pub fn load_model_tracked(
+    asset: &AssetSnapshot,
+    dependencies: &mut Vec<AssetSnapshot>,
+) -> Result<ObjMesh, String> {
+    let scene = obj::load_scene_asset_tracked(asset, dependencies)?;
     obj_mesh_from_scene_asset(&scene, None, true, true)
 }
 

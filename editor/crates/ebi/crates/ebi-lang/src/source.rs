@@ -334,6 +334,13 @@ impl std::fmt::Debug for FileSources {
 }
 #[cfg(not(target_arch = "wasm32"))]
 impl FileSources {
+    /// A bare filename has an empty parent, which cannot be canonicalized.
+    pub fn entry_directory(path: &Path) -> &Path {
+        path.parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or(Path::new("."))
+    }
+
     /// Immutable canonical boundary shared with dependency watchers.
     pub fn root(&self) -> &Path {
         &self.root

@@ -2,11 +2,18 @@
 
 use crate::Vec2;
 
-/// Integer mixer shared with Ika's Slang noise functions.
+/// Floor of 2^32 divided by the golden ratio, for multiplicative hashing.
+pub const GOLDEN_RATIO_32: u32 = 0x9e37_79b9;
+
+/// lowbias32 finalizer. The two odd multipliers spread changes across bits
+/// with wrapping arithmetic. Keep in sync with noise_bits.slang so existing
+/// seeds produce the same noise and dissolve coverage on CPU and GPU.
 #[inline]
 pub fn mix_bits(bits: u32) -> u32 {
-    let bits = (bits ^ (bits >> 16)).wrapping_mul(0x7feb352d);
-    let bits = (bits ^ (bits >> 15)).wrapping_mul(0x846ca68b);
+    const FIRST_MULTIPLIER: u32 = 0x7feb_352d;
+    const SECOND_MULTIPLIER: u32 = 0x846c_a68b;
+    let bits = (bits ^ (bits >> 16)).wrapping_mul(FIRST_MULTIPLIER);
+    let bits = (bits ^ (bits >> 15)).wrapping_mul(SECOND_MULTIPLIER);
     bits ^ (bits >> 16)
 }
 

@@ -7,7 +7,7 @@ use ebi_lang::{
 };
 use project::{
     AudioTrack, EbiItem, ItemRef, ProjectSources, TrackRef, VideoItemContent, VideoTrack,
-    generated_source_time_with_extent, generated_time_viewport,
+    generated_source_time_with_extent,
 };
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -98,11 +98,72 @@ pub(super) struct Context {
     sequence: Arc<Sequence>,
 }
 
+#[derive(Clone, Copy)]
+enum Clip {
+    Video(usize, usize),
+    Audio(usize, usize),
+}
+
+#[derive(Clone)]
 struct Sequence {
     settings: ProjectSettings,
     files: ProjectSources,
     video: Box<[VideoTrack]>,
     audio: Box<[AudioTrack]>,
+    sources: BTreeMap<Uuid, Option<Clip>>,
+}
+
+impl Sequence {
+    // Resolve each dependency level with at most one scan. Keep only referenced
+    // slots in this immutable track snapshot, including known missing sources.
+    fn index_sources(&mut self, owners: &[Owner]) {
+        let mut needed = 0;
+        for &(id, _) in owners {
+            if let std::collections::btree_map::Entry::Vacant(entry) = self.sources.entry(id) {
+                entry.insert(None);
+                needed += 1;
+            }
+        }
+        if needed == 0 {
+            return;
+        }
+        for (track, index, item) in clips(&self.video, &self.audio) {
+            if let [(id, _)] = owners
+                && *id != item.id()
+            {
+                continue;
+            }
+            if let Some(slot) = self.sources.get_mut(&item.id())
+                && slot.is_none()
+            {
+                *slot = Some(match item {
+                    ItemRef::Video(_) => Clip::Video(track, index),
+                    ItemRef::Audio(_) => Clip::Audio(track, index),
+                    _ => unreachable!("only video and audio tracks carry signals"),
+                });
+                needed -= 1;
+                if needed == 0 {
+                    break;
+                }
+            }
+        }
+    }
+
+    fn source(&self, id: Uuid) -> Option<ItemRef<'_>> {
+        match self.sources.get(&id) {
+            Some(Some(Clip::Video(track, index))) => {
+                Some(ItemRef::Video(&self.video[*track].items[*index]))
+            }
+            Some(Some(Clip::Audio(track, index))) => {
+                Some(ItemRef::Audio(&self.audio[*track].items[*index]))
+            }
+            Some(None) => None,
+            // Standalone expression sampling has no preview preparation pass.
+            None => clips(&self.video, &self.audio)
+                .find(|(_, _, item)| item.id() == id)
+                .map(|(_, _, item)| item),
+        }
+    }
 }
 
 impl Context {
@@ -123,8 +184,86 @@ impl Context {
                 files: project.project_sources(),
                 video: video.into(),
                 audio: audio.into(),
+                sources: BTreeMap::new(),
             }),
         })
+    }
+}
+
+impl VisualEvaluation {
+    /// Visit producers needed before resolving even the visibility expression.
+    /// No graph walk or allocation for an unconnected item.
+    pub fn visit_signal_scenes(
+        &mut self,
+        item: &VideoItem,
+        visibility_only: bool,
+        mut visit: impl FnMut(&VideoItem, &ProjectSources),
+    ) {
+        let Some(context) = &mut self.signals else {
+            return;
+        };
+        let limit = super::expressions::limits().max_call_depth;
+        let mut pending = Vec::new();
+        let mut seen = BTreeSet::new();
+        let mut enqueue = |pending: &mut Vec<Owner>, links: &SignalLinks, depth: usize| {
+            for link in links.values() {
+                let owner = (link.item, link.expression);
+                // A property at the last level cannot reach another scene.
+                if (depth < limit || link.expression.is_none()) && seen.insert(owner) {
+                    pending.push(owner);
+                }
+            }
+        };
+        if visibility_only {
+            if let Some(expression) = item.visibility.active_expression() {
+                enqueue(&mut pending, &expression.connections, 1);
+            }
+        } else {
+            let target = ItemRef::Video(item);
+            if let Some((_, settings)) = scene(target) {
+                enqueue(&mut pending, &settings.connections, 1);
+            }
+            visit_properties(target, |p| {
+                if p.id != item.visibility.id {
+                    enqueue(&mut pending, &p.expression.connections, 1);
+                }
+            });
+        }
+        if pending.is_empty() {
+            return;
+        }
+        let seq = Arc::make_mut(&mut context.sequence);
+        // Breadth first so a shared producer is visited on its shortest path.
+        let mut start = 0;
+        for depth in 1..=limit {
+            let end = pending.len();
+            if start == end {
+                break;
+            }
+            seq.index_sources(&pending[start..end]);
+            for index in start..end {
+                let (id, expression) = pending[index];
+                let Some(source) = seq.source(id) else {
+                    continue;
+                };
+                let links = if let Some(expression) = expression {
+                    let Some(p) = property(source, expression) else {
+                        continue;
+                    };
+                    &p.expression.connections
+                } else {
+                    let Some((item, settings)) = scene(source) else {
+                        continue;
+                    };
+                    visit(item, &seq.files);
+                    &settings.connections
+                };
+                if depth < limit {
+                    enqueue(&mut pending, links, depth + 1);
+                }
+            }
+            start = end;
+        }
     }
 }
 
@@ -153,13 +292,90 @@ pub fn clips<'a>(
         })
 }
 
-pub(super) struct SceneEntry {
+/// The browser visual and signal consumer may arrive in either order. Both
+/// share one immutable preparation, while the host decides when to schedule it.
+pub struct SceneEntry {
     files: ProjectSources,
-    path: std::path::PathBuf,
-    parameters: BTreeMap<String, serde_json::Value>,
+    clip: shrimply_project_document::source_events::ClipContext,
     viewport: ebi_lang::core::Viewport,
-    extent: Time,
-    prepared: Arc<Prepared>,
+    prepared: std::sync::OnceLock<Result<Arc<Prepared>, ebi_lang::core::Diagnostic>>,
+}
+
+impl SceneEntry {
+    pub fn new(
+        item: &VideoItem,
+        files: &ProjectSources,
+        viewport: &ebi_lang::core::Viewport,
+    ) -> Result<Self, String> {
+        let canvas = CanvasSize {
+            width: viewport.width,
+            height: viewport.height,
+        };
+        Ok(Self {
+            files: files.clone(),
+            clip: shrimply_project_document::source_events::ClipContext::for_item(item, canvas)
+                .ok_or("Expected an Ebi clip")?,
+            viewport: viewport.clone(),
+            prepared: Default::default(),
+        })
+    }
+
+    pub fn matches(
+        &self,
+        item: &VideoItem,
+        files: &ProjectSources,
+        viewport: &ebi_lang::core::Viewport,
+    ) -> bool {
+        // Asset equality compares paths alone. Rebinding a browser reader can
+        // replace an asset at the same path without changing the revision.
+        #[cfg(target_arch = "wasm32")]
+        if !Arc::ptr_eq(&self.files.assets, &files.assets) {
+            return false;
+        }
+        &self.viewport == viewport
+            && &self.files == files
+            && self.clip.matches(
+                item,
+                CanvasSize {
+                    width: viewport.width,
+                    height: viewport.height,
+                },
+            )
+    }
+
+    fn prepare(
+        &self,
+        engine: &mut ebi_lang::Engine,
+        entry: &str,
+        sources: &dyn ebi_lang::Sources,
+    ) -> Result<Arc<Prepared>, ebi_lang::core::Diagnostic> {
+        self.prepared
+            .get_or_init(|| {
+                engine.configure_clip(self.viewport.clone(), Some(self.clip.time_extent().seconds));
+                engine
+                    .prepare_json(entry, sources, self.clip.parameters())
+                    .map(Arc::new)
+            })
+            .clone()
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub fn prepare_browser(
+        &self,
+        engine: &mut ebi_lang::Engine,
+        entry: &str,
+    ) -> Result<Arc<Prepared>, ebi_lang::core::Diagnostic> {
+        self.prepare(
+            engine,
+            entry,
+            &shrimply_media_import::BrowserSources(self.files.clone()),
+        )
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub fn clip(&self) -> &shrimply_project_document::source_events::ClipContext {
+        &self.clip
+    }
 }
 
 pub fn sample_time(item: &VideoItem, position: Time, prepared: &Prepared) -> Option<Fraction> {
@@ -188,8 +404,7 @@ fn with_source<T>(
         #[cfg(not(target_arch = "wasm32"))]
         {
             let path = item.source_path();
-            external =
-                ebi_lang::FileSources::new(path.parent().ok_or("Missing Ebi source directory")?)?;
+            external = ebi_lang::FileSources::new(ebi_lang::FileSources::entry_directory(path))?;
             (
                 path.file_name()
                     .and_then(|s| s.to_str())
@@ -214,20 +429,45 @@ pub fn scene_ports(
 }
 
 impl TransformExpressionCache {
+    #[cfg(target_arch = "wasm32")]
+    pub fn browser_revision(
+        &mut self,
+        item: &VideoItem,
+        files: &ProjectSources,
+        viewport: &ebi_lang::core::Viewport,
+    ) -> Result<Arc<SceneEntry>, String> {
+        if let Some(active) = self
+            .displayed
+            .get(&item.id)
+            .and_then(std::sync::Weak::upgrade)
+            && active.matches(item, files, viewport)
+        {
+            return Ok(active);
+        }
+        let revision = match self.scenes.get(&item.id) {
+            Some(entry) if entry.matches(item, files, viewport) => entry,
+            _ => Arc::new(SceneEntry::new(item, files, viewport)?),
+        };
+        self.displayed.retain(|_, entry| entry.strong_count() != 0);
+        self.displayed.insert(item.id, Arc::downgrade(&revision));
+        Ok(revision)
+    }
+
     fn scene(
         &mut self,
         sequence: &Sequence,
         item: &VideoItem,
         settings: &EbiItem,
     ) -> Result<Arc<Prepared>, String> {
+        if let Some(scene) = self.frame_scenes.get(&item.id) {
+            return scene.clone();
+        }
         if let Some(scene) = settings.prepared_export::<Prepared>()? {
             return Ok(scene);
         }
         let files = &sequence.files;
         let project = sequence.settings;
         with_source(files, item, |entry, sources| {
-            let path = item.source_path();
-            let extent = generated_time_viewport(item);
             let viewport = ebi_lang::core::Viewport {
                 width: project.canvas_size.width,
                 height: project.canvas_size.height,
@@ -235,24 +475,20 @@ impl TransformExpressionCache {
                 ..Default::default()
             };
             if let Some(cached) = self.scenes.get(&item.id)
-                && cached.files == *files
-                && cached.path == path
-                && cached.parameters == settings.parameters
-                && cached.viewport == viewport
-                && cached.extent == extent
+                && cached.matches(item, files, &viewport)
+                && let Some(Ok(prepared)) = cached.prepared.get()
                 && (item.project_text_path().is_some()
-                    || cached.prepared.validate_dependencies(sources).is_ok())
+                    || prepared.validate_dependencies(sources).is_ok())
             {
-                return Ok(cached.prepared.clone());
+                return Ok(prepared.clone());
             }
-            let mut engine = ebi_lang::Engine::new(viewport.clone());
-            engine.available_duration = Some(extent.seconds);
-            engine.preparation = ebi_lang::Preparation::Demand;
-            let prepared = Arc::new(
-                engine
-                    .prepare_json(entry, sources, &settings.parameters)
-                    .map_err(|e| e.to_string())?,
-            );
+            #[cfg(target_arch = "wasm32")]
+            let revision = self.browser_revision(item, files, &viewport)?;
+            #[cfg(not(target_arch = "wasm32"))]
+            let revision = Arc::new(SceneEntry::new(item, files, &viewport)?);
+            let prepared = revision
+                .prepare(&mut ebi_lang::Engine::default(), entry, sources)
+                .map_err(|error| error.to_string())?;
             let bytes = prepared
                 .statistics
                 .checkpoint_bytes
@@ -264,18 +500,7 @@ impl TransformExpressionCache {
                         .sum::<usize>(),
                 )
                 .saturating_add(size_of::<SceneEntry>());
-            self.scenes.insert(
-                item.id,
-                Arc::new(SceneEntry {
-                    files: files.clone(),
-                    path: path.to_owned(),
-                    parameters: settings.parameters.clone(),
-                    viewport,
-                    extent,
-                    prepared: prepared.clone(),
-                }),
-                bytes,
-            );
+            self.scenes.insert(item.id, revision, bytes);
             Ok(prepared)
         })
     }
@@ -365,8 +590,8 @@ impl Sample<'_> {
     fn outputs(&mut self, (id, expression): Owner) -> Result<Bindings, String> {
         let sequence = &self.context.sequence;
         let position = self.context.position;
-        let (_, _, source) = clips(&sequence.video, &sequence.audio)
-            .find(|(_, _, item)| item.id() == id)
+        let source = sequence
+            .source(id)
             .ok_or("Signal source is missing from this sequence")?;
         let Some(expression) = expression else {
             let (item, settings) = scene(source).ok_or("Source is no longer an Ebi clip")?;

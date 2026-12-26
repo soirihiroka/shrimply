@@ -1,4 +1,5 @@
 import math;
+import noise_bits;
 
 uint2 mirror_pixel(uint2 pixel, uint2 size, bool horizontal, bool vertical) {
   return uint2(horizontal ? size.x - 1u - pixel.x : pixel.x, vertical ? size.y - 1u - pixel.y : pixel.y);

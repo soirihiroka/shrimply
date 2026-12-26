@@ -76,10 +76,10 @@ pub(super) struct Scratch {
 
 impl Default for Scratch {
     fn default() -> Self {
-        let budget = crate::wgpu_util::gpu_cache_budget();
+        let budget = crate::memory::gpu_cache_budget();
         Self {
             cache: RefCell::new(Cache::new(budget.scratch_bytes, budget.scratch_textures)),
-            budget_gen: Cell::new(crate::wgpu_util::gpu_cache_budget_generation()),
+            budget_gen: Cell::new(crate::memory::gpu_cache_budget_generation()),
             #[cfg(target_arch = "wasm32")]
             retired: Default::default(),
         }
@@ -95,6 +95,10 @@ impl Drop for Scratch {
 }
 
 impl Scratch {
+    pub(super) fn usage(&self) -> (usize, usize) {
+        self.cache.borrow().usage()
+    }
+
     #[cfg(target_arch = "wasm32")]
     pub(super) fn release_retired(&self) {
         for texture in self.retired.borrow_mut().drain(..) {
@@ -120,9 +124,9 @@ impl Scratch {
         };
         let key = Key { kind, size, slot };
         let mut cache = self.cache.borrow_mut();
-        let generation = crate::wgpu_util::gpu_cache_budget_generation();
+        let generation = crate::memory::gpu_cache_budget_generation();
         if self.budget_gen.get() != generation {
-            let budget = crate::wgpu_util::gpu_cache_budget();
+            let budget = crate::memory::gpu_cache_budget();
             cache.configure(budget.scratch_bytes, budget.scratch_textures);
             self.budget_gen.set(generation);
         }
@@ -199,7 +203,7 @@ impl Scratch {
             _ => 1,
         };
         let texture =
-            crate::wgpu_util::texture_2d(device, label, size, levels, samples, format, usage);
+            crate::texture_2d_with_mips(device, label, size, levels, samples, format, usage);
         let view = texture.create_view(&Default::default());
         let mips = if levels > 1 {
             (0..levels)

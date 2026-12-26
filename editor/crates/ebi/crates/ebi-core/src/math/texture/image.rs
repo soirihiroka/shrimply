@@ -41,16 +41,18 @@ fn rgba(px: [u8; 4]) -> FloatColor<f32> {
 fn bytes(c: FloatColor<f32>) -> [u8; 4] {
     c.to_rgba_u32().to_le_bytes()
 }
-fn to_linear_premul(px: [u8; 4]) -> [f32; 4] {
-    rgba(px).to_linear().premultiply().to_array()
+fn load(source: &Texture, x: u32, y: u32) -> FloatColor<f32> {
+    let index = (y * source.width() + x) as usize;
+    if let Some(linear) = source.linear_pixels() {
+        let channels = linear.as_chunks::<8>().0[index];
+        FloatColor::from(std::array::from_fn::<_, 4, _>(|i| {
+            half::f16::from_le_bytes([channels[i * 2], channels[i * 2 + 1]]).to_f32()
+        }))
+    } else {
+        rgba(source.pixels().as_chunks::<4>().0[index]).to_linear()
+    }
 }
-fn from_linear_premul(px: [f32; 4]) -> [u8; 4] {
-    bytes(
-        FloatColor::from(px)
-            .unpremultiply()
-            .linear_to_srgb::<true>(),
-    )
-}
+
 fn bilerp([[a, b], [c, d]]: [[[f32; 4]; 2]; 2], tx: f32, ty: f32) -> [f32; 4] {
     std::array::from_fn(|i| {
         let top = a[i] + (b[i] - a[i]) * tx;
@@ -64,23 +66,37 @@ fn map_pixels(t: &Texture, f: impl Fn([u8; 4], u32, u32) -> [u8; 4]) -> RgbaImag
     })
 }
 fn linear(t: &Texture) -> Rgba32FImage {
-    let src = view(t);
     ImageBuffer::from_fn(t.width(), t.height(), |x, y| {
-        Rgba(to_linear_premul(src.get_pixel(x, y).0))
+        Rgba(load(t, x, y).premultiply().to_array())
     })
 }
-fn finish(img: Rgba32FImage) -> RgbaImage {
-    ImageBuffer::from_fn(img.width(), img.height(), |x, y| {
-        Rgba(from_linear_premul(img.get_pixel(x, y).0))
-    })
+
+fn finish(
+    source: &Texture,
+    [w, h]: [u32; 2],
+    f: impl Fn(u32, u32) -> [f32; 4],
+) -> Result<Texture, String> {
+    let color = |x, y| FloatColor::from(f(x, y)).unpremultiply();
+    if source.linear_pixels().is_some() {
+        Texture::from_linear_pixels(
+            w,
+            h,
+            (0..h).flat_map(|y| (0..w).map(move |x| color(x, y).to_array())),
+        )
+    } else {
+        let img = ImageBuffer::from_fn(w, h, |x, y| {
+            Rgba(bytes(color(x, y).linear_to_srgb::<true>()))
+        });
+        Texture::new(w, h, img.into_raw().into())
+    }
 }
+
 pub(super) fn sample(
     texture: &Texture,
     [u, v]: [f64; 2],
     repeat_x: bool,
     repeat_y: bool,
 ) -> [f32; 4] {
-    let pixels = view(texture);
     let axis = |uv: f64, size: u32, repeat: bool| {
         let uv = if repeat {
             uv.rem_euclid(1.)
@@ -99,23 +115,14 @@ pub(super) fn sample(
         (idx, (texel - floor) as f32)
     };
     let ((xs, tx), (ys, ty)) = (
-        axis(u, pixels.width(), repeat_x),
-        axis(v, pixels.height(), repeat_y),
+        axis(u, texture.width(), repeat_x),
+        axis(v, texture.height(), repeat_y),
     );
-    let load = |x, y| {
-        if let Some(linear) = texture.linear_pixels() {
-            let off = (y as usize * texture.width() as usize + x as usize) * 8;
-            let ch: &[[u8; 2]; 4] = linear[off..off + 8]
-                .as_chunks::<2>()
-                .0
-                .try_into()
-                .expect("linear pixel");
-            ch.map(|c| half::f16::from_le_bytes(c).to_f32())
-        } else {
-            rgba(pixels.get_pixel(x, y).0).to_linear().to_array()
-        }
-    };
-    bilerp(ys.map(|y| xs.map(|x| load(x, y))), tx, ty)
+    bilerp(
+        ys.map(|y| xs.map(|x| load(texture, x, y).to_array())),
+        tx,
+        ty,
+    )
 }
 
 pub(super) fn rotated_size(size: [u32; 2], angle: f64, expand: bool) -> Result<[u32; 2], String> {
@@ -140,97 +147,148 @@ pub(super) fn rotated_size(size: [u32; 2], angle: f64, expand: bool) -> Result<[
     }
     Ok(out.map(|v| v.max(1.0) as u32))
 }
-pub(super) fn crop(source: &Texture, min: [u32; 2], size: [u32; 2]) -> RgbaImage {
-    let input = view(source);
-    ImageBuffer::from_fn(size[0], size[1], |x, y| {
-        *input.get_pixel(x + min[0], y + min[1])
-    })
-}
-pub(super) fn resize(source: &Texture, size: [u32; 2], filter: FilterType) -> RgbaImage {
+pub(super) fn resize(
+    source: &Texture,
+    size: [u32; 2],
+    filter: FilterType,
+) -> Result<Texture, String> {
     if filter == FilterType::Nearest {
-        let input = view(source);
         let map = |c, src, dst| {
             (((u64::from(c) * 2 + 1) * u64::from(src) / (u64::from(dst) * 2)) as u32).min(src - 1)
         };
-        return ImageBuffer::from_fn(size[0], size[1], |x, y| {
-            *input.get_pixel(
+        return source.remap(size, [0; 4], |x, y| {
+            Some([
                 map(x, source.width(), size[0]),
                 map(y, source.height(), size[1]),
-            )
+            ])
         });
     }
-    finish(imageops::resize(&linear(source), size[0], size[1], filter))
+    let input = linear(source);
+    let resized = if source.linear_pixels().is_none() {
+        imageops::resize(&input, size[0], size[1], filter)
+    } else {
+        // imageops::resize clamps float RGB to [0, 1]. Keep extended values until display conversion.
+        use pic_scale::{
+            ImageStoreScaling, ResamplingFunction, RgbaF32ImageStore, RgbaF32ImageStoreMut,
+            ScalingOptions,
+        };
+        let resampling_function = match filter {
+            FilterType::Triangle => ResamplingFunction::Bilinear,
+            FilterType::CatmullRom => ResamplingFunction::CatmullRom,
+            FilterType::Gaussian => ResamplingFunction::Gaussian,
+            FilterType::Lanczos3 => ResamplingFunction::Lanczos3,
+            FilterType::Nearest => unreachable!(),
+        };
+        let mut output = Rgba32FImage::new(size[0], size[1]);
+        let input = RgbaF32ImageStore::borrow(
+            input.as_raw(),
+            input.width() as usize,
+            input.height() as usize,
+        )
+        .map_err(|e| e.to_string())?;
+        let mut destination =
+            RgbaF32ImageStoreMut::borrow(output.as_mut(), size[0] as usize, size[1] as usize)
+                .map_err(|e| e.to_string())?;
+        input
+            .scale(
+                &mut destination,
+                ScalingOptions {
+                    resampling_function,
+                    ..Default::default()
+                },
+            )
+            .map_err(|e| e.to_string())?;
+        output
+    };
+    finish(source, size, |x, y| resized.get_pixel(x, y).0)
 }
-pub(super) fn flip(source: &Texture, axes: &str) -> RgbaImage {
-    match axes {
-        "x" => imageops::flip_horizontal(&view(source)),
-        "y" => imageops::flip_vertical(&view(source)),
-        _ => imageops::rotate180(&view(source)),
-    }
-}
+
 pub(super) fn rotate(
     source: &Texture,
     size: [u32; 2],
     angle: f64,
     nearest: bool,
     fill: [u8; 4],
-) -> RgbaImage {
-    let input = view(source);
+) -> Result<Texture, String> {
     let angle = angle.rem_euclid(360.0);
     let (sw, sh) = (source.width(), source.height());
-    match (angle, size == [sh, sw], size == [sw, sh]) {
-        (90.0, true, _) => return imageops::rotate90(&input),
-        (270.0, true, _) => return imageops::rotate270(&input),
-        (180.0, _, true) => return imageops::rotate180(&input),
+    match (angle, size == [sh, sw]) {
+        (90.0, true) => return source.remap(size, fill, |x, y| Some([y, sh - 1 - x])),
+        (270.0, true) => return source.remap(size, fill, |x, y| Some([sw - 1 - y, x])),
+        (180.0, _) => return source.remap(size, fill, |x, y| Some([sw - 1 - x, sh - 1 - y])),
         _ => {}
     }
     let (sin, cos) = angle.to_radians().sin_cos();
-    let fetch = |px: i64, py: i64| {
-        if px < 0 || py < 0 || px >= i64::from(sw) || py >= i64::from(sh) {
-            fill
-        } else {
-            input.get_pixel(px as u32, py as u32).0
-        }
+    let in_bounds = |px: i64, py: i64| {
+        (px >= 0 && py >= 0 && px < i64::from(sw) && py < i64::from(sh))
+            .then_some([px as u32, py as u32])
     };
-    ImageBuffer::from_fn(size[0], size[1], |x, y| {
+    let point = |x: u32, y: u32| {
         let dx = f64::from(x) + 0.5 - f64::from(size[0]) / 2.0;
         let dy = f64::from(y) + 0.5 - f64::from(size[1]) / 2.0;
-        let at = [
+        [
             cos * dx + sin * dy + f64::from(sw) / 2.0 - 0.5,
             -sin * dx + cos * dy + f64::from(sh) / 2.0 - 0.5,
-        ];
-        if nearest {
-            return Rgba(fetch(
-                (at[0] + 0.5).floor() as i64,
-                (at[1] + 0.5).floor() as i64,
-            ));
-        }
+        ]
+    };
+    if nearest {
+        return source.remap(size, fill, |x, y| {
+            let [x, y] = point(x, y).map(|c| (c + 0.5).floor() as i64);
+            in_bounds(x, y)
+        });
+    }
+    let fill = rgba(fill).to_linear();
+    finish(source, size, |x, y| {
+        let at = point(x, y);
         let left = at.map(f64::floor);
         let corners = [0, 1].map(|oy| {
-            [0, 1].map(|ox| to_linear_premul(fetch(left[0] as i64 + ox, left[1] as i64 + oy)))
+            [0, 1].map(|ox| {
+                in_bounds(left[0] as i64 + ox, left[1] as i64 + oy)
+                    .map_or(fill, |[x, y]| load(source, x, y))
+                    .premultiply()
+                    .to_array()
+            })
         });
-        Rgba(from_linear_premul(bilerp(
-            corners,
-            (at[0] - left[0]) as f32,
-            (at[1] - left[1]) as f32,
-        )))
+        bilerp(corners, (at[0] - left[0]) as f32, (at[1] - left[1]) as f32)
     })
 }
-pub(super) fn pad(source: &Texture, size: [u32; 2], at: [i64; 2], fill: [u8; 4]) -> RgbaImage {
-    let mut output = ImageBuffer::from_pixel(size[0], size[1], Rgba(fill));
-    imageops::replace(&mut output, &view(source), at[0], at[1]);
-    output
-}
-pub(super) fn tile(source: &Texture, size: [u32; 2]) -> RgbaImage {
-    let input = view(source);
-    ImageBuffer::from_fn(size[0], size[1], |x, y| {
-        *input.get_pixel(x % source.width(), y % source.height())
-    })
-}
-pub(super) fn blur(source: &Texture, radius: f32, sharpen: Option<(f32, f32)>) -> RgbaImage {
+
+pub(super) fn blur(
+    source: &Texture,
+    radius: f32,
+    sharpen: Option<(f32, f32)>,
+) -> Result<Texture, String> {
     let mut input = linear(source);
-    let blurred = imageops::fast_blur(&input, radius);
-    if let Some((amount, threshold)) = sharpen {
+    let blurred = if source.linear_pixels().is_some() {
+        // fast_blur clamps each pass to [0, 1]. Its kernel is linear, so we can
+        // filter positive and negative light separately without biasing dark pixels.
+        let scale = half::f16::MAX.to_f32();
+        let component = |sign: f32| {
+            let plane = Rgba32FImage::from_fn(input.width(), input.height(), |x, y| {
+                Rgba(
+                    input
+                        .get_pixel(x, y)
+                        .0
+                        .map(|c| (sign * c).max(0.) * scale.recip()),
+                )
+            });
+            imageops::fast_blur(&plane, radius)
+        };
+        let mut positive = component(1.);
+        if input.as_raw().iter().any(|&c| c < 0.) {
+            let negative = component(-1.);
+            for (value, n) in positive.iter_mut().zip(negative.as_raw()) {
+                *value -= n;
+            }
+        }
+        for value in positive.iter_mut() {
+            *value *= scale;
+        }
+        positive
+    } else {
+        imageops::fast_blur(&input, radius)
+    };
+    let output = if let Some((amount, threshold)) = sharpen {
         for (px, b) in input.pixels_mut().zip(blurred.pixels()) {
             for ch in 0..3 {
                 let delta = px.0[ch] - b.0[ch];
@@ -239,10 +297,13 @@ pub(super) fn blur(source: &Texture, radius: f32, sharpen: Option<(f32, f32)>) -
                 }
             }
         }
-        finish(input)
+        input
     } else {
-        finish(blurred)
-    }
+        blurred
+    };
+    finish(source, [source.width(), source.height()], |x, y| {
+        output.get_pixel(x, y).0
+    })
 }
 pub(super) fn adjust(source: &Texture, op: Op, factor: f32) -> RgbaImage {
     let mean = if op == Op::Contrast {

@@ -154,7 +154,49 @@ pub struct Selection<'a> {
     pub exclude: bool,
 }
 
+#[derive(Clone, Copy)]
+pub enum Fit {
+    /// Honor the file's viewBox and preserveAspectRatio.
+    Authored,
+    /// The host has already fitted the image to its destination.
+    Stretch,
+}
+
+#[derive(Clone, Copy)]
+pub struct Limits {
+    pub max_depth: usize,
+    pub max_image_pixels: usize,
+    pub max_bytes: usize,
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Self {
+            max_depth: MAX_DEPTH,
+            max_image_pixels: MAX_IMAGE_PIXELS,
+            max_bytes: usize::MAX,
+        }
+    }
+}
+
+struct SvgParseBudget {
+    nodes: usize,
+    remaining: Limits,
+}
+
+impl SvgParseBudget {
+    fn charge(&mut self, bytes: usize) -> Result<(), String> {
+        self.remaining.max_bytes = self
+            .remaining
+            .max_bytes
+            .checked_sub(bytes)
+            .ok_or("prepared SVG exceeds its byte budget")?;
+        Ok(())
+    }
+}
+
 pub struct Svg {
+    retained_bytes: usize,
     tree: Arc<usvg::Tree>,
     viewport: Option<Viewport>,
     natural_size: Vec2,
@@ -166,28 +208,36 @@ pub struct Svg {
 
 impl Svg {
     pub fn parse(bytes: &[u8]) -> Result<Self, String> {
+        Self::parse_with_limits(bytes, Fit::Authored, Limits::default())
+    }
+
+    pub fn parse_with_limits(bytes: &[u8], fit: Fit, limits: Limits) -> Result<Self, String> {
+        if bytes.len() > limits.max_bytes {
+            return Err("SVG exceeds its source budget".into());
+        }
         let (tree, viewport, natural_size) = tree(bytes, 0)?;
-        Self::prepare(Arc::new(tree), viewport, natural_size, MAX_IMAGE_PIXELS)
+        let viewport = match fit {
+            Fit::Authored => viewport,
+            Fit::Stretch => None,
+        };
+        Self::prepare(Arc::new(tree), viewport, natural_size, bytes.len(), limits)
     }
 
-    /// Parse and outline text before a caller applies its own scene and image budgets.
-    pub fn parse_tree(bytes: &[u8]) -> Result<usvg::Tree, String> {
-        tree(bytes, 0).map(|(tree, ..)| tree)
-    }
-
-    /// Prepare a validated SVG tree for Ika drawing, stretching it to the supplied bounds.
-    pub fn from_tree(tree: Arc<usvg::Tree>, max_image_pixels: usize) -> Result<Self, String> {
+    /// Prepare pre-parsed artwork whose bounds are fitted by the caller.
+    pub fn from_tree(tree: Arc<usvg::Tree>, limits: Limits) -> Result<Self, String> {
         let size = Vec2::new(tree.size().width(), tree.size().height());
-        Self::prepare(tree, None, size, max_image_pixels.min(MAX_IMAGE_PIXELS))
+        Self::prepare(tree, None, size, 0, limits)
     }
 
     fn prepare(
         tree: Arc<usvg::Tree>,
         viewport: Option<Viewport>,
         natural_size: Vec2,
-        max_image_pixels: usize,
+        source_bytes: usize,
+        limits: Limits,
     ) -> Result<Self, String> {
         let mut svg = Self {
+            retained_bytes: 0,
             tree: Arc::clone(&tree),
             viewport,
             natural_size,
@@ -196,8 +246,14 @@ impl Svg {
             patterns: HashMap::new(),
             paths: HashMap::new(),
         };
-        let mut budget = (MAX_NODES, max_image_pixels);
+        let mut budget = SvgParseBudget {
+            nodes: MAX_NODES,
+            remaining: limits,
+        };
+        budget.remaining.max_image_pixels = limits.max_image_pixels.min(MAX_IMAGE_PIXELS);
+        budget.charge(source_bytes.saturating_add(size_of::<Self>()))?;
         svg.inspect(tree.root(), 0, &mut budget)?;
+        svg.retained_bytes = limits.max_bytes - budget.remaining.max_bytes;
         Ok(svg)
     }
 
@@ -210,8 +266,15 @@ impl Svg {
         self.natural_size.to_array()
     }
 
-    pub fn decoded_image_bytes(&self) -> usize {
-        self.images.values().map(|image| image.pixels().len()).sum()
+    /// Estimated tree and geometry storage plus the decoded bitmap payloads.
+    pub fn retained_bytes(&self) -> usize {
+        self.retained_bytes
+    }
+
+    pub fn natural_pixel_size(&self) -> Result<[u32; 2], String> {
+        let size = self.natural_size().map(|side| side.ceil() as u32);
+        codecs::validate_size(size, codecs::MAX_PIXELS)?;
+        Ok(size)
     }
 
     fn destination(&self, bounds: Rect) -> Result<Affine2, String> {
@@ -496,7 +559,7 @@ impl Svg {
         paint: &usvg::Paint,
         opacity: f32,
         depth: usize,
-        budget: &mut (usize, usize),
+        budget: &mut SvgParseBudget,
     ) -> Result<PaintSource, String> {
         match paint {
             usvg::Paint::Color(c) => Ok(PaintSource::Solid(svg_color(*c).with_alpha(opacity))),
@@ -523,9 +586,9 @@ impl Svg {
         &mut self,
         group: &usvg::Group,
         depth: usize,
-        budget: &mut (usize, usize),
+        budget: &mut SvgParseBudget,
     ) -> Result<(), String> {
-        if depth >= MAX_DEPTH {
+        if depth >= MAX_DEPTH || depth > budget.remaining.max_depth {
             return Err("SVG group nesting exceeds the image budget".into());
         }
         if !group.filters().is_empty() {
@@ -534,14 +597,19 @@ impl Svg {
                 filter::Plan::new(group.filters())?,
             );
         }
-        budget.0 = budget
-            .0
+        budget.charge(size_of::<usvg::Group>())?;
+        budget.nodes = budget
+            .nodes
             .checked_sub(group.children().len())
             .ok_or("SVG geometry exceeds the node budget")?;
         for node in group.children() {
             match node {
                 usvg::Node::Group(child) => self.inspect(child, depth + 1, budget)?,
                 usvg::Node::Path(path) => {
+                    budget.charge(
+                        size_of::<usvg::Path>()
+                            .saturating_add(path.data().len().saturating_mul(32)),
+                    )?;
                     let key = path.as_ref() as *const usvg::Path as usize;
                     if !self.paths.contains_key(&key) {
                         let mut baked = Vec::new();
@@ -569,24 +637,33 @@ impl Svg {
                         }
                     }
                 }
-                usvg::Node::Image(img) if img.is_visible() => match img.kind() {
+                usvg::Node::Image(img) => match img.kind() {
                     usvg::ImageKind::SVG(tree) => self.inspect(tree.root(), depth + 1, budget)?,
                     kind => {
                         let bytes = image_bytes(kind).expect("raster image");
-                        if let Entry::Vacant(entry) = self.images.entry(Arc::as_ptr(bytes) as usize)
+                        budget.charge(bytes.len())?;
+                        if img.is_visible()
+                            && let Entry::Vacant(entry) =
+                                self.images.entry(Arc::as_ptr(bytes) as usize)
                         {
-                            let decoded = codecs::decode(bytes, budget.1)?
+                            let pixels = budget
+                                .remaining
+                                .max_image_pixels
+                                .min(budget.remaining.max_bytes / size_of::<u32>());
+                            let decoded = codecs::decode(bytes, pixels)?
                                 .ok_or("SVG embedded image is not a supported bitmap")?;
                             let size = decoded.size();
-                            budget.1 -= size[0] as usize * size[1] as usize;
-                            entry.insert(Bitmap::new(size, decoded.rgba8()?)?);
+                            budget.remaining.max_image_pixels -=
+                                size[0] as usize * size[1] as usize;
+                            let rgba = decoded.rgba8()?;
+                            budget.charge(rgba.len())?;
+                            entry.insert(Bitmap::new(size, rgba)?);
                         }
                     }
                 },
                 usvg::Node::Text(_) => {
                     return Err("SVG text was not converted to Ika outlines".into());
                 }
-                usvg::Node::Image(_) => {}
             }
         }
         for prim in group.filters().iter().flat_map(|f| f.primitives()) {

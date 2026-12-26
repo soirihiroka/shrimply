@@ -1,3 +1,5 @@
+import noise_bits;
+
 static const float PI = 3.14159265358979323846;
 static const float TAU = 6.28318530717958647692;
 static const uint MAX_CENTERED_LINE_COUNT = 4096;
@@ -25,22 +27,16 @@ struct CheckerSettings { float4 color_a; float4 color_b; float2 cell_size; float
 struct VoronoiSettings { uint fill; uint metric; uint seed; float cell_size; float4 color_a; float4 color_b; float4 edge_color; float jitter; float edge_width; float2 position; float motion_amount; float motion_position; };
 struct BackgroundUniforms { CommonSettings common; GradientSettings gradient; GridSettings grid; NoiseSettings noise; PerlinSettings perlin; CenteredLinesSettings centered_lines; RainbowSettings rainbow; CheckerSettings checker; VoronoiSettings voronoi; };
 
-uint hashUint(uint value) {
-    value ^= value >> 16; value *= 0x7feb352d;
-    value ^= value >> 15; value *= 0x846ca68b;
-    return value ^ (value >> 16);
-}
-
 uint seededHash(uint2 p, uint seed) {
-    uint s = hashUint(seed ^ 0x9e3779b9u);
-    s = hashUint(s ^ hashUint(p.x ^ 0x85ebca6bu));
-    return hashUint(s ^ hashUint(p.y ^ 0xc2b2ae35u));
+    uint s = mix_bits(seed ^ GOLDEN_RATIO_32);
+    s = mix_bits(s ^ mix_bits(p.x ^ 0x85ebca6bu));
+    return mix_bits(s ^ mix_bits(p.y ^ 0xc2b2ae35u));
 }
 
 float random01(uint2 p, uint seed) { return float(seededHash(p, seed)) / 4294967295.0; }
 float2 random2(int2 p, uint seed) {
     uint2 q = uint2(p);
-    return float2(random01(q, seed), random01(q, hashUint(seed ^ 0x68bc21ebu)));
+    return float2(random01(q, seed), random01(q, mix_bits(seed ^ 0x68bc21ebu)));
 }
 float4 mixColor(float4 a, float4 b, float t) { return lerp(a, b, saturate(t)); }
 
@@ -154,7 +150,7 @@ float4 centeredLinesColor(BackgroundUniforms uniforms, float2 pixel) {
 float4 noiseColor(BackgroundUniforms uniforms, uint2 pixel) {
     NoiseSettings n = uniforms.noise;
     uint2 cell = pixel / max(n.pixel_size, 1);
-    uint seed = n.seed ^ hashUint(n.epoch);
+    uint seed = n.seed ^ mix_bits(n.epoch);
     float v = random01(cell, seed);
     if (n.distribution == 1) v = (v + random01(cell.yx, seed + 1) + random01(cell + 17, seed + 2)) / 3.0;
     if (n.distribution == 2) v = v >= 0.5 ? 1.0 : 0.0;

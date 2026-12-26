@@ -68,11 +68,11 @@ pub use comment::{ClipMarker, CommentColor, CommentItem, CommentTrack};
 pub use conversion::from_shared_document as decode_shared_document;
 pub use generated::VisualSource as VideoItemContent;
 pub use generated::{
-    AsciinemaCursorStyle, AsciinemaItem, AsciinemaTheme, BlenderItem, BlenderPreviewDownsample,
-    BlenderRenderMethod, BrowserUrl, DEFAULT_TEXT_FONT_FAMILY, DynamicControl, EbiItem, FontFamily,
-    FontVariation, KritaMode, LayerVisibility, LayeredImageItem, MANIM_ANTI_ALIASING_KEY,
-    ManimItem, ManimParameter, ManimParameterValue, PdfItem, ShapeItem, ShapeKind,
-    ShapeRoundingStrategy, TextDirection, TextFontStyle, TextHorizontalAlign, TextItem,
+    AsciinemaCursorStyle, AsciinemaItem, BlenderItem, BlenderPreviewDownsample,
+    BlenderRenderMethod, BrowserUrl, CodeTheme, DEFAULT_TEXT_FONT_FAMILY, DynamicControl, EbiItem,
+    FontFamily, FontVariation, KritaMode, LayerVisibility, LayeredImageItem,
+    MANIM_ANTI_ALIASING_KEY, ManimItem, ManimParameter, ManimParameterValue, PdfItem, ShapeItem,
+    ShapeKind, ShapeRoundingStrategy, TextDirection, TextFontStyle, TextHorizontalAlign, TextItem,
     VisualSource, WebAnimationItem,
 };
 #[cfg(feature = "editor")]

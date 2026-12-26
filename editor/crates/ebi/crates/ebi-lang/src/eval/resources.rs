@@ -117,12 +117,15 @@ impl Runtime<'_, '_> {
             let a = ebi_core::args::Args::new(args);
             let (offset, rate, repeat) = parse_playback_args(&a, "Asciinema")?;
             let theme = match a.opt_str("theme")? {
-                None => ika::asciinema::ThemePreset::Auto,
-                Some(name) => ika::asciinema::ThemePreset::from_name(name)
+                None => panko::code_theme::CodeTheme::Auto,
+                Some(name) => panko::code_theme::CodeTheme::from_name(name)
                     .ok_or_else(|| format!("unknown Asciinema theme '{name}'"))?,
             };
             let cursor_style = match a.opt_str("cursor_style")? {
                 None => ika::asciinema::CursorStyle::Block,
+                Some(name) if name.trim().eq_ignore_ascii_case("beam") => {
+                    ika::asciinema::CursorStyle::Bar
+                }
                 Some(name) => ika::asciinema::CursorStyle::from_name(name)
                     .ok_or_else(|| format!("unknown Asciinema cursor_style '{name}'"))?,
             };
@@ -147,10 +150,6 @@ impl Runtime<'_, '_> {
                 cursor_style,
                 cursor_blink: a.bool_or("cursor_blink", true)?,
             };
-            let font_digest = style.font.as_ref().map(|f| match f {
-                ika::fonts::Font::Asset(b) => format!("asset:{}", ebi_core::digest(b)),
-                ika::fonts::Font::Family(names) => format!("family:{}", names.join(",")),
-            });
             let key = digest_json(&(
                 SEMANTICS_VERSION,
                 "asciinema",
@@ -159,32 +158,15 @@ impl Runtime<'_, '_> {
                 offset,
                 rate,
                 repeat,
-                style.theme,
-                font_digest,
-                style.font_size.to_bits(),
-                style.line_height.to_bits(),
-                style.padding.to_bits(),
-                style.show_cursor,
-                style.cursor_style,
-                style.cursor_blink,
+                ebi_core::media::Asciinema::style_key(&style),
             ))?;
             self.cached_asset(key, |_| {
-                let recording = ika::asciinema::Recording::parse(&bytes)?;
-                let duration = recording.duration_fraction();
-                let dims = recording
-                    .estimated_size(&style)
-                    .map(|side| side.round().max(1.0) as u32);
                 let asset = ebi_core::media::Asset::from_asciinema(
-                    ebi_core::media::Asciinema {
-                        bytes_fingerprint: ebi_core::digest(&bytes),
-                        bytes: bytes.clone(),
-                        duration,
-                        offset,
-                        rate,
-                        repeat,
-                        style,
-                    },
-                    dims,
+                    bytes.clone(),
+                    offset,
+                    rate,
+                    repeat,
+                    style,
                 )?;
                 crate::media::resource(&path, Arc::new(asset))
             })
@@ -229,10 +211,10 @@ impl Runtime<'_, '_> {
         };
         let sidecars: std::cell::RefCell<Vec<(String, String)>> =
             std::cell::RefCell::new(Vec::new());
-        let parent = std::path::Path::new(&path)
-            .parent()
-            .map(|p| p.to_string_lossy().into_owned())
-            .unwrap_or_default();
+        let remote = source::is_remote(&path)
+            .then(|| url::Url::parse(&path))
+            .transpose()
+            .map_err(|error| self.error("S201", error.to_string(), span))?;
         let options = ika::core_3d::import::ImportOptions {
             up_axis: source_up,
             unit_scale: scale,
@@ -267,23 +249,22 @@ impl Runtime<'_, '_> {
                 return Ok(Value::Model3D(cached));
             }
         }
-        let module = self.module.clone();
         let decode_result = (|| -> Result<Value, String> {
             let snapshot = std::cell::RefCell::new(&mut *self.snapshot);
             let resolve_sidecar = |rel: &str| -> Result<Vec<u8>, String> {
-                let joined = if parent.is_empty() {
-                    rel.to_owned()
+                let resolved = if let Some(base) = &remote {
+                    let joined = base.join(rel).map_err(|error| error.to_string())?;
+                    source::canonical_url(joined.as_str())?
                 } else {
-                    format!("{parent}/{rel}")
+                    source::resolve(&path, rel)?
                 };
-                let resolved = source::resolve(&module, &joined)?;
                 let mut snap = snapshot.borrow_mut();
                 let data = snap.read(&resolved)?;
                 let ver = snap.fingerprint(&resolved);
                 sidecars.borrow_mut().push((resolved, ver));
                 Ok((*data).clone())
             };
-            let ext = std::path::Path::new(&path)
+            let ext = std::path::Path::new(remote.as_ref().map_or(path.as_str(), url::Url::path))
                 .extension()
                 .and_then(|e| e.to_str());
             let asset = ika::core_3d::import::load_bytes(

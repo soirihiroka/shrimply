@@ -55,28 +55,46 @@ fn emit(
     charge: &mut impl FnMut(Cost) -> Result<(), String>,
     build: impl FnOnce() -> Result<::image::RgbaImage, String>,
 ) -> Result<Value, String> {
-    let bytes = texture_bytes(out[0], out[1])?;
-    let total = checked_product(bytes, 2)?
+    emit_texture(out, false, work, scratch, charge, || {
+        let img = build()?;
+        Texture::new(out[0], out[1], img.into_raw().into())
+    })
+}
+
+fn emit_texture(
+    out: [u32; 2],
+    hdr: bool,
+    work: usize,
+    scratch: usize,
+    charge: &mut impl FnMut(Cost) -> Result<(), String>,
+    build: impl FnOnce() -> Result<Texture, String>,
+) -> Result<Value, String> {
+    let display = texture_bytes(out[0], out[1])?;
+    let output_bytes = if hdr {
+        checked_product(display, 3)?
+    } else {
+        display
+    };
+    // The larger of the two Vec-to-Arc copies is the linear plane.
+    let total = checked_product(display, if hdr { 5 } else { 2 })?
         .checked_add(scratch)
         .ok_or("texture scratch byte count overflow")?;
     charge(Cost {
         work,
-        output_bytes: bytes,
+        output_bytes,
         bytes: total,
     })?;
-    let img = build()?;
-    publish([img.width(), img.height()], img.into_raw())
+    Ok(Value::Texture(Arc::new(build()?)))
 }
 
 fn noop(
-    source: &Texture,
     target: &Arc<Texture>,
     charge: &mut impl FnMut(Cost) -> Result<(), String>,
 ) -> Result<Value, String> {
     charge(Cost {
         work: 0,
         bytes: 0,
-        output_bytes: source.retained_bytes(),
+        output_bytes: target.retained_bytes(),
     })?;
     Ok(Value::Texture(target.clone()))
 }
@@ -100,6 +118,7 @@ pub(super) fn evaluate(
     let a = Args::named(args, "texture");
     let source = a.texture("texture")?;
     let orig = source_size(source);
+    let hdr = source.linear_pixels().is_some();
     let count = source.pixels().len() / 4;
     let c = &mut charge;
     match op {
@@ -146,10 +165,10 @@ pub(super) fn evaluate(
                 ));
             }
             if min == [0, 0] && out == orig {
-                return noop(source, source, c);
+                return noop(source, c);
             }
-            emit(out, out[0] as usize * out[1] as usize, 0, c, || {
-                Ok(image::crop(source, min, out))
+            emit_texture(out, hdr, px_count(out)?, 0, c, || {
+                source.remap(out, [0; 4], |x, y| Some([x + min[0], y + min[1]]))
             })
         }
         Op::Resize => {
@@ -157,7 +176,7 @@ pub(super) fn evaluate(
             texture_bytes(out[0], out[1])?;
             let filter = image::ResizeFilter::parse(a.str_or("filter", "lanczos3")?)?.into_filter();
             if out == orig {
-                return noop(source, source, c);
+                return noop(source, c);
             }
             let pixels = px_count(out)?;
             let (mut work, mut scratch) = (pixels, 0);
@@ -167,27 +186,53 @@ pub(super) fn evaluate(
                     .checked_add(cross)
                     .and_then(|v| v.checked_add(pixels))
                     .ok_or("texture resampling scratch overflow")?;
-                let weights = checked_product(orig[0].max(orig[1]) as usize, 16)?;
-                scratch = checked_product(sum, 16)?
-                    .checked_add(weights)
-                    .ok_or("texture resampling weights overflow")?;
                 let sup = match filter {
                     FilterType::Triangle => 1,
                     FilterType::CatmullRom => 2,
                     _ => 3,
                 };
                 let taps = |src, dst| 2 * sup * (src as usize).div_ceil(dst as usize).max(1) + 1;
+                let weights = if hdr {
+                    // pic-scale retains coefficients and bounds for every row and column.
+                    (0..2)
+                        .map(|i| {
+                            out[i] as usize
+                                * (taps(orig[i], out[i]) * size_of::<f32>()
+                                    + size_of::<[usize; 2]>())
+                        })
+                        .sum()
+                } else {
+                    checked_product(orig[0].max(orig[1]) as usize, 16)?
+                };
+                scratch = checked_product(sum, size_of::<[f32; 4]>())?
+                    .checked_add(weights)
+                    .ok_or("texture resampling weights overflow")?;
                 work = checked_product(cross, taps(orig[1], out[1]))?
                     .checked_add(checked_product(pixels, taps(orig[0], out[0]))?)
                     .ok_or("texture resampling work overflow")?;
             }
-            emit(out, work, scratch, c, || {
-                Ok(image::resize(source, out, filter))
+            emit_texture(out, hdr, work, scratch, c, || {
+                image::resize(source, out, filter)
             })
         }
         Op::Flip => {
-            let axes = image::FlipAxes::parse(a.str_or("axes", "x")?)?.name();
-            emit(orig, count, 0, c, || Ok(image::flip(source, axes)))
+            let axes = image::FlipAxes::parse(a.str_or("axes", "x")?)?;
+            emit_texture(orig, hdr, count, 0, c, || {
+                source.remap(orig, [0; 4], |x, y| {
+                    Some([
+                        if axes == image::FlipAxes::Y {
+                            x
+                        } else {
+                            orig[0] - 1 - x
+                        },
+                        if axes == image::FlipAxes::X {
+                            y
+                        } else {
+                            orig[1] - 1 - y
+                        },
+                    ])
+                })
+            })
         }
         Op::Rotate => {
             let (angle, expand, filter) = (
@@ -203,12 +248,12 @@ pub(super) fn evaluate(
                 image::rotated_size(orig, angle, expand)?,
             );
             if angle.rem_euclid(360.0) == 0.0 {
-                return noop(source, source, c);
+                return noop(source, c);
             }
             let nearest = filter == FilterType::Nearest;
             let work = checked_product(px_count(out)?, if nearest { 1 } else { 16 })?;
-            emit(out, work, 0, c, || {
-                Ok(image::rotate(source, out, angle, nearest, fill))
+            emit_texture(out, hdr, work, 0, c, || {
+                image::rotate(source, out, angle, nearest, fill)
             })
         }
         Op::Pad => {
@@ -216,19 +261,28 @@ pub(super) fn evaluate(
             let center = [0, 1].map(|i| (i64::from(out[i]) - i64::from(orig[i])) / 2);
             let (at, fill) = (offset(&a, center)?, color(args, "fill")?);
             if out == orig && at == [0, 0] {
-                return noop(source, source, c);
+                return noop(source, c);
             }
             let work = px_count(out)?
                 .checked_add(count)
                 .ok_or("texture padding work overflow")?;
-            emit(out, work, 0, c, || Ok(image::pad(source, out, at, fill)))
+            emit_texture(out, hdr, work, 0, c, || {
+                source.remap(out, fill, |x, y| {
+                    let x = i64::from(x) - at[0];
+                    let y = i64::from(y) - at[1];
+                    (x >= 0 && y >= 0 && x < i64::from(orig[0]) && y < i64::from(orig[1]))
+                        .then_some([x as u32, y as u32])
+                })
+            })
         }
         Op::Tile => {
             let out = pair(a.req("size")?)?;
             if out == orig {
-                return noop(source, source, c);
+                return noop(source, c);
             }
-            emit(out, px_count(out)?, 0, c, || Ok(image::tile(source, out)))
+            emit_texture(out, hdr, px_count(out)?, 0, c, || {
+                source.remap(out, [0; 4], |x, y| Some([x % orig[0], y % orig[1]]))
+            })
         }
         Op::Blur | Op::Sharpen => {
             let radius = nonnegative(&a, "radius", 2.0)?;
@@ -248,15 +302,22 @@ pub(super) fn evaluate(
                 return Err("texture sharpen threshold must be within 0..=255".into());
             }
             if radius == 0.0 || amount == 0.0 {
-                return noop(source, source, c);
+                return noop(source, c);
             }
             let work = checked_product(count, if op == Op::Sharpen { 32 } else { 24 })?
                 .checked_add(edges)
                 .ok_or("texture filtering work overflow")?;
             let sharpen =
                 (op == Op::Sharpen).then_some((amount as f32, (threshold / 255.0) as f32));
-            emit(orig, work, checked_product(count, 48)?, c, || {
-                Ok(image::blur(source, radius as f32, sharpen))
+            // Signed HDR can require a second pass while retaining the positive result.
+            let (work, planes) = if hdr {
+                (checked_product(work, 2)?, 5)
+            } else {
+                (work, 3)
+            };
+            let scratch = checked_product(count, planes * size_of::<[f32; 4]>())?;
+            emit_texture(orig, hdr, work, scratch, c, || {
+                image::blur(source, radius as f32, sharpen)
             })
         }
         Op::Brightness | Op::Contrast | Op::Saturation | Op::Hue | Op::Grayscale | Op::Invert => {
@@ -272,7 +333,7 @@ pub(super) fn evaluate(
             if (op == Op::Hue && factor == 0.0)
                 || (matches!(op, Op::Brightness | Op::Contrast | Op::Saturation) && factor == 1.0)
             {
-                return noop(source, source, c);
+                return noop(source, c);
             }
             emit(orig, checked_product(count, mult)?, 0, c, || {
                 Ok(image::adjust(source, op, factor as f32))
@@ -285,10 +346,10 @@ pub(super) fn evaluate(
             );
             let space: math::color::MixSpace = a.str_or("space", "oklab")?.parse()?;
             if amount == 0.0 {
-                return noop(source, source, c);
+                return noop(source, c);
             }
             if amount == 1.0 {
-                return noop(source, other, c);
+                return noop(other, c);
             }
             let work = checked_product(count, math::color::Ramp::MAX_SAMPLE_WORK + 2)?;
             emit(orig, work, 0, c, || {
@@ -304,7 +365,7 @@ pub(super) fn evaluate(
             if opacity == 0.0
                 || (0..2).any(|i| at[i] >= i64::from(orig[i]) || at[i] + i64::from(o[i]) <= 0)
             {
-                return noop(source, source, c);
+                return noop(source, c);
             }
             emit(orig, checked_product(count, 16)?, 0, c, || {
                 Ok(image::composite(source, over, at, mode, opacity as f32))
@@ -334,7 +395,7 @@ pub(super) fn evaluate(
         Op::Cutout => {
             let threshold = a.f64_in("threshold", 0.0, 1.0, 0.5)?;
             if !source.has_partial_alpha() && threshold > 0.0 {
-                return noop(source, source, c);
+                return noop(source, c);
             }
             emit(orig, count, 0, c, || Ok(image::cutout(source, threshold)))
         }

@@ -94,6 +94,7 @@ string_enum!(PlayheadFollowMode { Edge => "edge", Page => "page", Center => "cen
 pub enum NoriAppearance {
     Style,
     ColorScheme,
+    CodeTheme,
     Primary,
 }
 
@@ -101,6 +102,7 @@ impl NoriAppearance {
     const fn key(self) -> &'static str {
         match self {
             Self::Style => "nori_style",
+            Self::CodeTheme => "nori_code_theme",
             Self::ColorScheme => "nori_color_scheme",
             Self::Primary => "nori_primary",
         }

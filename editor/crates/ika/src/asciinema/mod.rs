@@ -1,5 +1,5 @@
 //! Asciicast (v1/v2/v3) decoding, VT replay, and vector/glyph rendering.
-pub mod themes;
+mod header;
 
 #[cfg(feature = "asciinema-render")]
 mod render;
@@ -11,9 +11,9 @@ use std::{
     sync::{Arc, Mutex},
 };
 
+use panko::code_theme::{CodePalette, CodeTheme};
 #[cfg(feature = "asciinema-render")]
 pub use render::{draw, natural_size};
-pub use themes::{ThemePalette, ThemePreset};
 
 pub const DEFAULT_FONT_SIZE: f32 = 16.0;
 pub const DEFAULT_LINE_HEIGHT: f32 = 1.33;
@@ -27,39 +27,11 @@ const MIN_ROWS: usize = 1;
 const MAX_ROWS: usize = 512;
 const MAX_DURATION_SECONDS: f64 = 1_000_000.0;
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum CursorStyle {
-    #[default]
-    Block,
-    Bar,
-    Underline,
-}
-
-impl CursorStyle {
-    pub const ALL: &'static [Self] = &[Self::Block, Self::Bar, Self::Underline];
-
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Block => "block",
-            Self::Bar => "bar",
-            Self::Underline => "underline",
-        }
-    }
-
-    pub fn from_name(name: &str) -> Option<Self> {
-        match name.trim().to_ascii_lowercase().as_str() {
-            "block" => Some(Self::Block),
-            "bar" | "beam" => Some(Self::Bar),
-            "underline" => Some(Self::Underline),
-            _ => None,
-        }
-    }
-}
+pub use panko::terminal::CursorStyle;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Style {
-    pub theme: ThemePreset,
+    pub theme: CodeTheme,
     pub font: Option<ika_fonts::Font>,
     pub font_size: f32,
     pub line_height: f32,
@@ -72,7 +44,7 @@ pub struct Style {
 impl Default for Style {
     fn default() -> Self {
         Self {
-            theme: ThemePreset::Auto,
+            theme: CodeTheme::Auto,
             font: None,
             font_size: DEFAULT_FONT_SIZE,
             line_height: DEFAULT_LINE_HEIGHT,
@@ -189,7 +161,7 @@ struct ParsedRecording {
     max_cols: usize,
     max_rows: usize,
     duration: f64,
-    embedded_theme: Option<ThemePalette>,
+    embedded_theme: Option<CodePalette>,
     events: Vec<Event>,
 }
 
@@ -199,7 +171,7 @@ pub struct Recording {
     max_cols: usize,
     max_rows: usize,
     duration: f64,
-    embedded_theme: Option<ThemePalette>,
+    embedded_theme: Option<CodePalette>,
     events: Box<[Event]>,
     fingerprint: u64,
     retained_bytes: usize,
@@ -452,7 +424,7 @@ impl Recording {
         }
     }
 
-    pub fn embedded_theme(&self) -> Option<&ThemePalette> {
+    pub fn embedded_theme(&self) -> Option<&CodePalette> {
         self.embedded_theme.as_ref()
     }
 
@@ -529,8 +501,8 @@ fn clamp_rows(v: u64) -> usize {
         .clamp(MIN_ROWS, MAX_ROWS)
 }
 
-fn parse_header_theme(val: &serde_json::Value) -> Option<ThemePalette> {
-    ThemePalette::from_header(
+fn parse_header_theme(val: &serde_json::Value) -> Option<CodePalette> {
+    header::parse_theme(
         val.get("fg").and_then(|v| v.as_str()),
         val.get("bg").and_then(|v| v.as_str()),
         val.get("palette").and_then(|v| v.as_str()),

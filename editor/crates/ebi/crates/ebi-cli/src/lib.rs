@@ -383,12 +383,15 @@ async fn execute(args: Args, video_export: Option<NativeExport>) -> Result<u8, S
             "{}",
             report(json!({"ok": true, "profile": profile::run(&prepared, &args)?}))
         ),
-        "render" => println!(
-            "{}",
-            report(
-                json!({"ok": true, "output": args.output, "render_micros": render(&prepared, &args, &mut Renderer::default())?})
-            )
-        ),
+        "render" => {
+            let mut renderer = Renderer::default();
+            let elapsed = render(&prepared, &args, &mut renderer)?;
+            let mut body = json!({"ok": true, "output": args.output, "render_micros": elapsed});
+            if args.json {
+                body["memory"] = json!(renderer.memory_usage(None));
+            }
+            println!("{}", report(body));
+        }
         "pages" => println!("{}", report(render_pages(&prepared, &args)?)),
         _ if args.json => {
             let mut body = json!({"ok": true, "checks": prepared.checks});

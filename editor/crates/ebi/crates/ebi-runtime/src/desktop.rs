@@ -281,10 +281,7 @@ impl Runtime {
         limits: Limits,
     ) -> Result<Self, String> {
         let path = path.as_ref();
-        let parent = path
-            .parent()
-            .filter(|p| !p.as_os_str().is_empty())
-            .unwrap_or(Path::new("."));
+        let parent = ebi_lang::FileSources::entry_directory(path);
         let root = match parent.canonicalize() {
             Ok(root) => root,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
@@ -376,6 +373,9 @@ impl Runtime {
     }
     pub fn snapshot(&self) -> Snapshot {
         self.hub.lock().clone()
+    }
+    pub fn generation(&self) -> u64 {
+        self.hub.lock().generation
     }
     pub fn observe(&self) -> Observation {
         Observation {
@@ -469,9 +469,10 @@ fn run_worker(
         }
     });
     let mut session = Session::new(&entry);
-    session.engine.preparation = ebi_lang::Preparation::Demand;
     session.engine.limits = limits;
-    session.engine.viewport = raw.viewport.clone();
+    session
+        .engine
+        .configure_clip(raw.viewport.clone(), raw.available_duration);
     let (mut applied, mut input_serial) = (raw.clone(), 0);
     loop {
         let mut batch = hub
@@ -583,8 +584,9 @@ fn run_worker(
         let layout_only =
             input_dirty && !source_dirty && session.current().is_some() && !inputs_changed;
         if input_dirty {
-            session.engine.available_duration = raw.available_duration;
-            session.engine.viewport = raw.viewport.clone();
+            session
+                .engine
+                .configure_clip(raw.viewport.clone(), raw.available_duration);
             if inputs_changed {
                 session.set_json_inputs(raw.inputs.as_ref().clone());
             }

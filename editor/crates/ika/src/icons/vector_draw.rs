@@ -156,14 +156,22 @@ fn cached_icon(
                 #[cfg(feature = "svg")]
                 {
                     let _ = reason;
-                    CachedIcon::Full(Arc::new(crate::svg::Svg::from_tree(tree, usize::MAX)?), art)
+                    CachedIcon::Full(
+                        Arc::new(crate::svg::Svg::from_tree(tree, Default::default())?),
+                        art,
+                    )
                 }
                 #[cfg(not(feature = "svg"))]
                 return Err(reason.into());
             }
         };
+        let bytes = match &icon {
+            CachedIcon::Simple(_) => source.len() * 4,
+            #[cfg(feature = "svg")]
+            CachedIcon::Full(svg, _) => svg.retained_bytes(),
+        };
         let icon = Arc::new(icon);
-        cache.insert(key, icon.clone(), source.len() * 4);
+        cache.insert(key, icon.clone(), bytes);
         Ok(icon)
     })
 }

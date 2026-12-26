@@ -2,12 +2,6 @@ static const float F32_EPSILON = 1.1920929e-7f;
 static const float PI = 3.14159265358979323846f;
 static const float SQRT_2 = 1.4142135623730950488f;
 
-uint mix_bits(uint bits) {
-  bits = (bits ^ (bits >> 16u)) * 0x7feb352du;
-  bits = (bits ^ (bits >> 15u)) * 0x846ca68bu;
-  return bits ^ (bits >> 16u);
-}
-
 // Decode IEEE binary16 storage with uint32/float32 operations. Slang's f16tof32
 // introduces optional Float16/Int16 capabilities even when its input is uint32.
 float unpack_f16(uint bits) {

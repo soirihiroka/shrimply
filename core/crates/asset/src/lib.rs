@@ -444,22 +444,27 @@ impl Asset {
     }
 
     pub fn snapshot(&self) -> Result<AssetSnapshot, String> {
+        let snapshot = self.watch_snapshot()?;
+        if snapshot.version.fingerprint == Fingerprint::Missing {
+            return Err(format!("asset does not exist: {}", self.path.display()));
+        }
+        Ok(snapshot)
+    }
+
+    /// Record the current version of an optional input, including an absent file.
+    /// A later creation in a watched directory invalidates the returned snapshot.
+    pub fn watch_snapshot(&self) -> Result<AssetSnapshot, String> {
         let version = if let Some(len) = self.bound_length() {
             Version {
                 revision: 0,
                 fingerprint: Fingerprint::Immutable { len },
             }
         } else {
-            let version = self
-                .entry()?
+            self.entry()?
                 .version
                 .read()
                 .map_err(|_| format!("asset version lock poisoned for {}", self.path.display()))?
-                .clone();
-            if version.fingerprint == Fingerprint::Missing {
-                return Err(format!("asset does not exist: {}", self.path.display()));
-            }
-            version
+                .clone()
         };
         Ok(AssetSnapshot {
             asset: self.clone(),

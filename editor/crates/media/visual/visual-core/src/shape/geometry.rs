@@ -25,6 +25,43 @@ pub struct ShapeDraw {
     pub shadow_blur: f32,
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum Primitive {
+    Box(Corners),
+    Ellipse,
+}
+
+impl ShapeDraw {
+    fn rect_corners(&self) -> Option<Corners> {
+        let radius = self.corner_radius.min(self.size.min_element() * 0.5);
+        if radius <= f32::EPSILON {
+            return Some(Corners::SQUARE);
+        }
+        match self.rounding_strategy {
+            ShapeRoundingStrategy::Circular => Some(Corners::Round(radius)),
+            ShapeRoundingStrategy::Continuous => Some(Corners::Continuous(radius)),
+            ShapeRoundingStrategy::Chamfer => None,
+        }
+    }
+
+    pub(super) fn primitive(&self) -> Option<Primitive> {
+        match self.shape {
+            ShapeKind::Rect => self.rect_corners().map(Primitive::Box),
+            ShapeKind::Ellipse
+                if self.ellipse_inner_radius <= f32::EPSILON
+                    && self.ellipse_completion_degrees >= 360. =>
+            {
+                if self.size.x == self.size.y {
+                    Some(Primitive::Box(Corners::Round(self.size.x * 0.5)))
+                } else {
+                    Some(Primitive::Ellipse)
+                }
+            }
+            _ => None,
+        }
+    }
+}
+
 fn pt(p: Vec2) -> Point {
     Point::from(p.to_array())
 }
@@ -43,26 +80,19 @@ pub(super) fn path(shape: &ShapeDraw) -> Path {
     };
     let vertices = match shape.shape {
         ShapeKind::Rect => {
-            let radius = radius.min(size.min_element() * 0.5);
-            if radius <= f32::EPSILON {
-                return draw::box_path(bounds, Corners::Round(0.));
+            if let Some(corners) = shape.rect_corners() {
+                return draw::box_path(bounds, corners);
             }
-            return match style {
-                ShapeRoundingStrategy::Circular => draw::box_path(bounds, Corners::Round(radius)),
-                ShapeRoundingStrategy::Continuous => {
-                    draw::box_path(bounds, Corners::Continuous(radius))
-                }
-                ShapeRoundingStrategy::Chamfer => polygon(
-                    &[
-                        Vec2::ZERO,
-                        Vec2::new(size.x, 0.),
-                        size,
-                        Vec2::new(0., size.y),
-                    ],
-                    radius,
-                    style,
-                ),
-            };
+            return polygon(
+                &[
+                    Vec2::ZERO,
+                    Vec2::new(size.x, 0.),
+                    size,
+                    Vec2::new(0., size.y),
+                ],
+                radius.min(size.min_element() * 0.5),
+                style,
+            );
         }
         ShapeKind::Ellipse => return ellipse(shape),
         ShapeKind::Triangle => vec![Vec2::new(size.x * 0.5, 0.), size, Vec2::new(0., size.y)],

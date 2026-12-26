@@ -2,12 +2,12 @@
 //! Replaces the legacy duplicated OBJ and GLB loaders; all 3D formats (OBJ+MTL, glTF/GLB/VRM,
 //! Mixamo FBX via `ufbx`, OpenUSD `.usd`/`.usda`/`.usdc`/`.usdz`) flow through `ika-3d-core`.
 
-use ika_3d_core::asset::{AlphaMode, Material3d, SceneAsset, Texture3d, TextureRef, WrapMode};
-use ika_3d_core::import::{ImportOptions, load_bytes, load_path};
+use ika_3d_core::asset::{AlphaMode, Material3d, SceneAsset, Texture3d, TextureRef};
+use ika_3d_core::import::{ImportOptions, load_bytes, load_path_with};
 use ika_3d_core::math::zup_to_yup_mat4;
 use ika_3d_core::pose::{Pose, evaluate_scene_primitives};
 use panko::{Color, Mat3, Mat4, Vec3};
-use shrimply_asset::AssetSnapshot;
+use shrimply_asset::{Asset, AssetSnapshot};
 
 const TEXTURE_GUTTER: u32 = 1;
 
@@ -80,6 +80,13 @@ impl Default for MeshMaterial {
 /// Load any supported 3D model (`obj`, `glb`, `gltf`, `vrm`, `fbx`, `usd`, `usda`, `usdc`, `usdz`)
 /// as a canonical Z-up meters `ika_3d_core::SceneAsset`.
 pub fn load_scene_asset(asset: &AssetSnapshot) -> Result<SceneAsset, String> {
+    load_scene_asset_tracked(asset, &mut Vec::new())
+}
+
+pub(crate) fn load_scene_asset_tracked(
+    asset: &AssetSnapshot,
+    dependencies: &mut Vec<AssetSnapshot>,
+) -> Result<SceneAsset, String> {
     let path = asset.path();
     let name = path.file_stem().and_then(|s| s.to_str()).unwrap_or("model");
     let ext = path.extension().and_then(|s| s.to_str());
@@ -87,7 +94,30 @@ pub fn load_scene_asset(asset: &AssetSnapshot) -> Result<SceneAsset, String> {
         let bytes = asset.read()?;
         load_bytes(&bytes, name, ext, ImportOptions::default(), None)
     } else {
-        load_path(path, ImportOptions::default())
+        let parent = path.parent().unwrap_or_else(|| std::path::Path::new("."));
+        let mut layers = Vec::new();
+        let dependencies = std::cell::RefCell::new(dependencies);
+        let scene = load_path_with(
+            path,
+            ImportOptions::default(),
+            &|relative| {
+                let sidecar = Asset::new(parent.join(relative)).watch_snapshot()?;
+                let bytes = sidecar.read();
+                dependencies.borrow_mut().push(sidecar);
+                bytes
+            },
+            Some(&mut layers),
+        );
+        for id in layers {
+            // Anonymous and package-internal layers have no independent file to watch.
+            let layer = std::path::Path::new(&id);
+            if layer != path && layer.is_file() {
+                dependencies
+                    .borrow_mut()
+                    .push(Asset::new(layer).snapshot()?);
+            }
+        }
+        scene
     }
     .map_err(|e| format!("could not load {}: {e}", path.display()))?;
     asset.verify_current()?;
@@ -234,20 +264,11 @@ fn convert_material(mat: &Material3d, atlas_regions: &[[f32; 4]]) -> MeshMateria
     let map_ref = |r: Option<TextureRef>| {
         r.and_then(|tr| {
             let atlas = *atlas_regions.get(tr.texture)?;
-            let wrap = |w: WrapMode| match w {
-                WrapMode::ClampToEdge => 0u32,
-                WrapMode::MirroredRepeat => 1,
-                WrapMode::Repeat => 2,
-            };
+            let [u, v] = tr.wrap();
             Some(TextureMapping {
                 atlas,
-                transform: [tr.offset.x, tr.offset.y, tr.scale.x, tr.scale.y],
-                settings: [
-                    1,
-                    u32::from(tr.uv_set.min(1)),
-                    wrap(tr.wrap_u),
-                    wrap(tr.wrap_v),
-                ],
+                transform: tr.transform(),
+                settings: [1, u32::from(tr.uv_set.min(1)), u, v],
                 rotation_filter: [tr.rotation, u32::from(tr.nearest) as f32, 0.0, 0.0],
             })
         })
@@ -286,42 +307,17 @@ fn pack_textures(textures: &[Texture3d]) -> Result<(TextureAtlas, Vec<[f32; 4]>)
     if textures.is_empty() {
         return Ok((TextureAtlas::default(), Vec::new()));
     }
-    let area = textures
-        .iter()
-        .try_fold(0u64, |acc, t| {
-            acc.checked_add(
-                u64::from(t.width + 2 * TEXTURE_GUTTER) * u64::from(t.height + 2 * TEXTURE_GUTTER),
-            )
-        })
-        .ok_or("texture atlas dimensions overflow")?;
-    let widest = textures
-        .iter()
-        .map(|t| t.width + 2 * TEXTURE_GUTTER)
-        .max()
-        .unwrap_or(1);
-    let target_w = widest.max((area as f64).sqrt().ceil() as u32);
-    let mut placements = Vec::with_capacity(textures.len());
-    let (mut x, mut y, mut row_h, mut used_w) = (0u32, 0u32, 0u32, 0u32);
-    for t in textures {
-        let pw = t.width + 2 * TEXTURE_GUTTER;
-        let ph = t.height + 2 * TEXTURE_GUTTER;
-        if x > 0 && x + pw > target_w {
-            y += row_h;
-            x = 0;
-            row_h = 0;
-        }
-        placements.push((x + TEXTURE_GUTTER, y + TEXTURE_GUTTER));
-        x += pw;
-        used_w = used_w.max(x);
-        row_h = row_h.max(ph);
-    }
-    let width = used_w.max(1);
-    let height = (y + row_h).max(1);
-    let total = usize::try_from(u64::from(width) * u64::from(height))
-        .map_err(|_| "texture atlas is too large")?;
+    let layout = panko::math::atlas::Atlas::pack(
+        textures.iter().map(|t| [t.width, t.height]),
+        TEXTURE_GUTTER,
+        u32::MAX,
+    )?;
+    let [width, height] = layout.size;
+    let total = layout.pixels()?;
     let mut pixels = vec![Color::TRANSPARENT; total];
     let mut regions = Vec::with_capacity(textures.len());
-    for (tex, (left, top)) in textures.iter().zip(placements) {
+    for (index, tex) in textures.iter().enumerate() {
+        let [left, top, ..] = layout.tiles[index];
         if tex.width == 0 || tex.height == 0 {
             regions.push([0.0; 4]);
             continue;
@@ -344,12 +340,7 @@ fn pack_textures(textures: &[Texture3d]) -> Result<(TextureAtlas, Vec<[f32; 4]>)
                 pixels[(ty * width + tx) as usize] = px;
             }
         }
-        regions.push([
-            left as f32 / width as f32,
-            top as f32 / height as f32,
-            tex.width as f32 / width as f32,
-            tex.height as f32 / height as f32,
-        ]);
+        regions.push(layout.region(index, [0., 0., 1., 1.]));
     }
     Ok((
         TextureAtlas {

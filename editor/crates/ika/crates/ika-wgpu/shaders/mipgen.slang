@@ -67,3 +67,14 @@ float4 downsample_straight(Varyings input) : SV_Target {
         : (q[0].rgb + q[1].rgb + q[2].rgb + q[3].rgb) * 0.25;
     return float4(rgb, a_sum * 0.25);
 }
+
+[shader("fragment")]
+float4 atlas_straight(Varyings input) : SV_Target {
+    let c = source.Sample(source_sampler, input.uv);
+    return float4(c.rgb * c.a, c.a);
+}
+
+[shader("fragment")]
+float4 atlas_premul(Varyings input) : SV_Target {
+    return source.Sample(source_sampler, input.uv);
+}

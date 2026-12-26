@@ -1,12 +1,12 @@
 //! WebGPU helpers built on `ika_compositing::wgpu_util`, plus `ika-wgpu`-specific utilities.
 
+pub(crate) use crate::texture_view_2d;
 use bytemuck::Pod;
 pub(crate) use ika_compositing::wgpu_util::{
     Stage, bg_buf, bg_entry, bg_sampler, bg_tex, bgl_buffer, bgl_entry, bgl_sampler, bgl_texture,
     bind_group, bind_group_layout, blend_component, buffer, buffer_init_bytes, color_attachment,
     color_target, compute_pipeline, depth_attachment, dispatch_compute, pipeline_layout,
-    render_pass, render_pipeline, sampler, texture_2d, texture_binding, texture_view_2d,
-    uniform_blend, wgsl_module,
+    render_pass, render_pipeline, sampler, texture_binding, uniform_blend, wgsl_module,
 };
 use shrimply_resource_pipeline::cache::Cache;
 use std::{hash::Hash, sync::Arc};
@@ -102,15 +102,7 @@ pub(crate) fn u32_vec2(v: [u32; 2]) -> panko::Vec2 {
     panko::Vec2::new(v[0] as f32, v[1] as f32)
 }
 
-pub(crate) fn rect_corners(bounds: ika_2d::Rect) -> [[f32; 2]; 4] {
-    let ika_2d::Rect { min, max } = bounds;
-    [
-        [min.x, min.y],
-        [max.x, min.y],
-        [max.x, max.y],
-        [min.x, max.y],
-    ]
-}
+pub(crate) use ika_2d::rect_corners;
 
 pub(crate) fn transformed_corners(
     bounds: ika_2d::Rect,

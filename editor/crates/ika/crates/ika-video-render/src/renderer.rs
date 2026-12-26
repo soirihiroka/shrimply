@@ -24,10 +24,10 @@ pub use optical_flow::OpticalFlow;
 
 use crate::device::{Device, checked_rgba_bytes, pod_bytes, write_buffer_padded};
 use ika_compositing::{
-    Region,
+    Region, VideoSampleMethod,
+    native::{LayerKind, Nv12LayerParams, TextureAddressMode},
     wgpu_util::{self, Stage},
 };
-use shrimply_render_core::{LayerKind, Nv12LayerParams, TextureAddressMode, VideoSampleMethod};
 use std::{
     collections::HashMap,
     num::NonZeroU64,
@@ -343,7 +343,7 @@ impl UnpackSlot {
         size: [u32; 2],
         mip_level_count: u32,
     ) -> Self {
-        let texture = wgpu_util::texture_2d(
+        let texture = ika::gpu::texture_2d_with_mips(
             device,
             "Ika preview texture",
             size,
@@ -973,7 +973,7 @@ impl Renderer {
     ) -> wgpu::TextureView {
         let [w, h] = [size[0].max(1), size[1].max(1)];
         let levels = w.max(h).ilog2() + 1;
-        let texture = wgpu_util::texture_2d(
+        let texture = ika::gpu::texture_2d_with_mips(
             &self.device.device,
             label,
             [w, h],

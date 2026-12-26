@@ -1,7 +1,7 @@
 //! Adapt the same instance ranges and material atlas used by ray traversal.
 use crate::{
     PreparedFrame,
-    math::{point3, raster_light, raster_uv},
+    math::{point3, raster_light},
 };
 use ika::{
     gpu::canvas::Bitmap,
@@ -79,28 +79,34 @@ impl PreparedFrame {
                     } else {
                         Vec::new()
                     };
-                    for i in first + 3 * start..first + 3 * end {
-                        let material = &materials[(i - first) / 3];
-                        let position = point3(source.positions[i]);
-                        let direction = (normal * point3(source.normals[i]).extend(0.))
-                            .truncate()
-                            .normalize_or_zero();
-                        let light = raster_light(
-                            &self.uniforms,
-                            world.transform_point3(position),
-                            direction,
-                        );
-                        let color = Color::from(material.base_color) * source.colors[i] * light;
-                        colors.push(color.to_rgba_u32());
-                        vertices.push(position.to_array());
-                        normals.push(direction.to_array());
-                        if textured {
-                            let uv = if mapping.settings[1] == 0 {
-                                source.tex_coords_0[i]
-                            } else {
-                                source.tex_coords_1[i]
-                            };
-                            uvs.push(raster_uv(&material.base_color_texture, uv));
+                    for (j, material) in materials[start..end].iter().enumerate() {
+                        let map = &material.base_color_texture;
+                        let uv = textured.then(|| {
+                            shrimply_scene_3d::ika_3d_core::math::mapped_uv(
+                                map.settings[1],
+                                map.transform,
+                                map.rotation_filter[0],
+                            )
+                        });
+                        let base = first + 3 * (start + j);
+                        for i in base..base + 3 {
+                            let position = point3(source.positions[i]);
+                            let direction = (normal * point3(source.normals[i]).extend(0.))
+                                .truncate()
+                                .normalize_or_zero();
+                            let light = raster_light(
+                                &self.uniforms,
+                                world.transform_point3(position),
+                                direction,
+                            );
+                            let color = Color::from(material.base_color) * source.colors[i] * light;
+                            colors.push(color.to_rgba_u32());
+                            vertices.push(position.to_array());
+                            normals.push(direction.to_array());
+                            if let Some(uv) = &uv {
+                                uvs.push(uv([source.tex_coords_0[i], source.tex_coords_1[i]]
+                                    .map(|[u, v, _, _]| [u, v])));
+                            }
                         }
                     }
                     scene.push(Mesh {

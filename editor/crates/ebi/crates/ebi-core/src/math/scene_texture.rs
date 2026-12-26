@@ -68,37 +68,27 @@ impl SceneTexture {
 
     /// Resolve the GPU render target dimensions from either the explicit override or
     /// the projected 3D screen-space footprint, snapped to cache buckets to avoid thrashing.
-    pub fn resolve_size(&self, screen_extent: [f32; 2], aspect: f32) -> [u32; 2] {
+    pub fn resolve_size(&self, screen_extent: impl FnOnce() -> [f32; 2], aspect: f32) -> [u32; 2] {
         if let Some(explicit) = self.size {
             return explicit;
         }
-        let aspect = if aspect.is_finite() && aspect > 0.0 {
-            aspect.clamp(1.0 / 64.0, 64.0)
+        // The input measures pixels per unit of U and V, respectively. The
+        // shorter source edge may need more detail than the longer one.
+        let aspect = if aspect.is_finite() && aspect > 0. {
+            aspect
         } else {
-            1.0
+            1.
         };
-        let demand = (screen_extent[0]
-            .max(screen_extent[1])
-            .max(MIN_DYNAMIC_SIZE as f32)
-            * self.scale)
-            .min(self.max_size as f32);
+        let relative = [aspect.min(1.), aspect.recip().min(1.)];
+        let screen_extent = screen_extent();
+        let demand =
+            (screen_extent[0] / relative[0]).max(screen_extent[1] / relative[1]) * self.scale;
         let major = DYNAMIC_BUCKETS
             .into_iter()
-            .find(|&b| (b as f32) >= demand)
+            .find(|&b| b as f32 >= demand)
             .unwrap_or(self.max_size)
             .min(self.max_size);
-        let (w, h) = if aspect >= 1.0 {
-            (
-                major,
-                ((major as f32 / aspect).round() as u32).clamp(1, major),
-            )
-        } else {
-            (
-                ((major as f32 * aspect).round() as u32).clamp(1, major),
-                major,
-            )
-        };
-        [w.max(1), h.max(1)]
+        relative.map(|r| ((major as f32 * r).round() as u32).clamp(1, major))
     }
 }
 

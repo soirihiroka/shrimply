@@ -8,7 +8,7 @@ const MAX_DIFF_BYTES: usize = 2 * 1024 * 1024;
 const ALIGNMENT: usize = wgpu::COPY_BUFFER_ALIGNMENT as usize;
 // Triple-buffered upload slots prevent Frame N+1 queue.write_buffer copies from
 // stalling on Frame N still reading the previous vertex/storage buffer on GPU.
-const RING_SLOTS: usize = 3;
+pub const MAX_BATCH_ENCODINGS: usize = 3;
 
 #[derive(Default)]
 struct UploadSlot {
@@ -18,7 +18,7 @@ struct UploadSlot {
 
 #[derive(Default)]
 pub(super) struct Upload {
-    slots: [UploadSlot; RING_SLOTS],
+    slots: [UploadSlot; MAX_BATCH_ENCODINGS],
     active: usize,
     initialized: bool,
 }
@@ -71,7 +71,7 @@ impl Upload {
             return Ok(buffer.clone());
         }
         if self.initialized {
-            self.active = (self.active + 1) % RING_SLOTS;
+            self.active = (self.active + 1) % MAX_BATCH_ENCODINGS;
         } else {
             self.initialized = true;
         }

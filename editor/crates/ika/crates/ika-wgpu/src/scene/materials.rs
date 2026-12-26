@@ -583,7 +583,7 @@ pub(super) struct Renderer {
     sampler: wgpu::Sampler,
     fallback: wgpu::TextureView,
     empty_values: std::cell::OnceCell<wgpu::Buffer>,
-    values: Cache<Arc<str>, wgpu::Buffer>,
+    pub(super) values: Cache<Arc<str>, wgpu::Buffer>,
     pub(super) builtins: Arc<BuiltinTable>,
     source_digests: HashMap<(usize, usize), (Arc<str>, [u8; 32])>,
     pub(super) pipelines: Cache<([u8; 32], Output), wgpu::RenderPipeline>,

@@ -1,3 +1,5 @@
+import noise_bits;
+import mesh_material;
 // Unified Z-up/camera-space GPU path tracer for `ika::scene_3d::Scene` (Ebi & Shrimply).
 // Supports per-pixel barycentric UV interpolation, packed GPU texture atlases (including
 // live 2D SceneTexture SVGs, raster Textures, and Model3D textures), per-vertex colors,
@@ -12,7 +14,7 @@ struct RaytraceParams
     float zoom;
     float weight_z;
     float weight_w;
-    float _pad0;
+    uint row_stride;
     float4 light_dir; // xyz = normalized key light direction in camera space, w = intensity
     float4 sky_top;   // linear RGB + alpha
     float4 sky_horizon;
@@ -23,14 +25,14 @@ struct RtTriangle
     float4 v0;        // xyz = camera-space pos, w = roughness
     float4 v1;        // xyz = camera-space pos, w = metallic
     float4 v2;        // xyz = camera-space pos, w = alpha_cutoff (< 0 means no cutout)
-    float4 n0;        // xyz = camera-space normal, w = has_texture (1.0 or 0.0)
+    float4 n0;        // xyz = camera-space normal, w = texture (0 absent, 1 straight, 2 premultiplied)
     float4 n1;        // xyz = camera-space normal, w = wrap_x (0=clamp, 1=mirror, 2=repeat)
     float4 n2;        // xyz = camera-space normal, w = wrap_y (0=clamp, 1=mirror, 2=repeat)
     float4 c0;        // linear RGBA vertex 0 color
     float4 c1;        // linear RGBA vertex 1 color
     float4 c2;        // linear RGBA vertex 2 color
     float4 uv0_uv1;   // xy = uv0, zw = uv1
-    float4 uv2_pad;   // xy = uv2
+    float4 uv2_pad;   // xy = uv2, z = texture slot, w = flags (1 nearest, 2 unlit)
     float4 atlas;     // xy = uv offset in atlas, zw = uv scale in atlas
 };
 
@@ -57,7 +59,7 @@ uint pcg_hash(inout uint state)
 
 float rand01(inout uint state)
 {
-    return float(pcg_hash(state) & 0x00FFFFFFu) / 16777216.0;
+    return unit_float24(pcg_hash(state));
 }
 
 float3 safe_normalize(float3 v, float3 fallback)
@@ -66,18 +68,74 @@ float3 safe_normalize(float3 v, float3 fallback)
     return len2 > 1e-12 ? v * rsqrt(len2) : fallback;
 }
 
-float wrap_coord(float c, uint mode)
+// Compute shaders have no screen derivatives. Differentiate the camera
+// projection at the hit, then invert that basis to get UVs per output pixel.
+float4 sample_surface(RtTriangle tri, float2 bary, float2 uv)
 {
-    if (mode == 2u)
-    {
-        return frac(c);
+    uint width, height;
+    atlas_texture.GetDimensions(width, height);
+    float2 size = float2(width, height);
+    float2 start = tri.atlas.xy;
+    float2 span = tri.atlas.zw;
+    float2 coord = start + uv * span;
+    if ((uint(tri.uv2_pad.w) & 1u) != 0u) {
+        float2 texel = clamp(floor(coord * size), round(start * size), round((start + span) * size) - 1.0);
+        return atlas_texture.Load(int3(int2(texel), 0));
     }
-    if (mode == 1u)
-    {
-        float p = c - 2.0 * floor(c * 0.5);
-        return p > 1.0 ? 2.0 - p : p;
+    float3 e = tri.v1.xyz - tri.v0.xyz;
+    float3 f = tri.v2.xyz - tri.v0.xyz;
+    float3 p = tri.v0.xyz + e * bary.x + f * bary.y;
+    float w = max(params.weight_z * p.z + params.weight_w, 1e-6);
+    float2 offset = p.xy * (params.weight_z / w);
+    float2 a = e.xy - offset * e.z;
+    float2 b = f.xy - offset * f.z;
+    float det = a.x * b.y - a.y * b.x;
+    float k = det != 0.0 ? w / (params.zoom * det) : 0.0;
+    float2 du = (tri.uv0_uv1.zw - tri.uv0_uv1.xy) * span;
+    float2 dv = (tri.uv2_pad.xy - tri.uv0_uv1.xy) * span;
+    float2 dx = (du * b.y - dv * a.y) * k;
+    float2 dy = (dv * a.x - du * b.x) * k;
+    if (all(span == float2(1.0))) {
+        return atlas_texture.SampleGrad(atlas_sampler, coord, dx, dy);
     }
-    return saturate(c);
+    // Snap to the same integer tile boundaries as the mip render passes.
+    uint2 dims = uint2(width, height);
+    uint2 first = uint2(round(start * size));
+    uint2 last = uint2(round((start + span) * size));
+    float2 tile = float2(last - first);
+    float footprint = max(length(dx * size), length(dy * size));
+    float lod = floor(log2(max(1.0, min(footprint, min(tile.x, tile.y) * 0.5))));
+    uint2 level_size = max(dims >> uint(lod), uint2(1u));
+    float2 lo = float2((first * level_size + dims / 2u) / dims);
+    float2 hi = float2((last * level_size + dims / 2u) / dims);
+    float2 texel = clamp(lerp(lo, hi, uv), lo + 0.5, hi - 0.5);
+    return atlas_texture.SampleLevel(atlas_sampler, texel / float2(level_size), lod);
+}
+
+float4 surface_color(RtTriangle tri, float2 bary)
+{
+    float w = 1.0 - bary.x - bary.y;
+    float4 base = tri.c0 * w + tri.c1 * bary.x + tri.c2 * bary.y;
+    if (tri.n0.w > 0.5)
+    {
+        float2 uv = tri.uv0_uv1.xy * w + tri.uv0_uv1.zw * bary.x + tri.uv2_pad.xy * bary.y;
+        float2 wrapped = float2(
+            wrap_texture_coordinate(uv.x, uint(tri.n1.w + 0.5)),
+            wrap_texture_coordinate(uv.y, uint(tri.n2.w + 0.5))
+        );
+        float4 texel = sample_surface(tri, bary, wrapped);
+        base *= tri.n0.w > 1.5 ? unpremultiply_rgba(texel) : texel;
+    }
+    return base;
+}
+
+[noinline]
+bool scene_hit_accepted(uint index, float2 bary)
+{
+    RtTriangle tri = triangles[index];
+    if (tri.v2.w == 0.0) return true;
+    return material_hit_accepted(index, bary, tri.v2.w < 0.0 ? 2u : 1u,
+        surface_color(tri, bary).a, tri.v2.w);
 }
 
 bool hit_aabb(float3 bmin, float3 bmax, float3 ro, float3 inv_rd, float t_min, float t_max)
@@ -142,7 +200,7 @@ bool trace_scene_hit(
             float v = dot(rd, q) * inv_det;
             if (v < 0.0 || u + v > 1.0) continue;
             float t = dot(e2, q) * inv_det;
-            if (t >= t_min && t < hit_t)
+            if (t >= t_min && t < hit_t && scene_hit_accepted(tid, float2(u, v)))
             {
                 hit_t = t;
                 hit_tri = tid;
@@ -175,13 +233,6 @@ float3 eval_sky(float3 rd)
     return lerp(params.sky_horizon.rgb, params.sky_top.rgb, t);
 }
 
-float3 linear_to_srgb(float3 c)
-{
-    float3 lo = c * 12.92;
-    float3 hi = 1.055 * pow(max(c, float3(0.0)), float3(1.0 / 2.4)) - 0.055;
-    return select(c <= float3(0.0031308), lo, hi);
-}
-
 float3 aces_filmic(float3 x)
 {
     float a = 2.51;
@@ -205,6 +256,7 @@ void raytrace_main(uint3 tid : SV_DispatchThreadID)
     uint rng = (tid.x * 1973u) ^ (tid.y * 9277u) ^ 26699u;
     float3 accum = float3(0.0);
     float alpha_accum = 0.0;
+    float4 unlit = float4(0.0);
     float3 key_dir = safe_normalize(params.light_dir.xyz, float3(0.0, 0.0, 1.0));
     float key_intensity = params.light_dir.w;
 
@@ -259,21 +311,15 @@ void raytrace_main(uint3 tid : SV_DispatchThreadID)
                 n = -n;
             }
             float3 hit_pos = ro + rd * hit_t + n * 1e-3;
-            float4 base = tri.c0 * w + tri.c1 * hit_uv.x + tri.c2 * hit_uv.y;
-            if (tri.n0.w > 0.5)
+            float4 base = surface_color(tri, hit_uv);
+            if (bounce == 0u) sample_alpha = 1.0;
+            if ((uint(tri.uv2_pad.w) & 2u) != 0u)
             {
-                float2 uv = tri.uv0_uv1.xy * w + tri.uv0_uv1.zw * hit_uv.x + tri.uv2_pad.xy * hit_uv.y;
-                float2 wrapped = float2(
-                    wrap_coord(uv.x, uint(tri.n1.w + 0.5)),
-                    wrap_coord(uv.y, uint(tri.n2.w + 0.5))
-                );
-                float2 atlas_uv = tri.atlas.xy + wrapped * tri.atlas.zw;
-                float4 texel = atlas_texture.SampleLevel(atlas_sampler, atlas_uv, 0.0);
-                base *= texel;
-            }
-            if (bounce == 0u)
-            {
-                sample_alpha = max(sample_alpha, saturate(base.a));
+                if (bounce == 0u)
+                    unlit += float4(base.rgb, 1.0);
+                else
+                    radiance += throughput * base.rgb;
+                break;
             }
             float3 albedo = base.rgb;
             float roughness = clamp(tri.v0.w, 0.05, 1.0);
@@ -319,9 +365,12 @@ void raytrace_main(uint3 tid : SV_DispatchThreadID)
 
     float inv_spp = 1.0 / float(spp);
     float alpha = saturate(alpha_accum * inv_spp);
-    float3 linear_rgb = aces_filmic(accum * inv_spp);
-    float3 srgb = linear_to_srgb(saturate(linear_rgb));
+    // The host composites straight RGBA. Average color over covered samples only.
+    float lit_count = alpha_accum - unlit.w;
+    float3 lit_rgb = aces_filmic(accum / max(1.0, lit_count));
+    float3 linear_rgb = (lit_rgb * lit_count + unlit.rgb) / max(1.0, alpha_accum);
+    float3 srgb = linear_to_srgb_rgb(saturate(linear_rgb));
     uint4 q = uint4(round(float4(srgb, alpha) * 255.0));
-    output_pixels[tid.y * params.width + tid.x] =
+    output_pixels[tid.y * params.row_stride + tid.x] =
         q.r | (q.g << 8u) | (q.b << 16u) | (q.a << 24u);
 }

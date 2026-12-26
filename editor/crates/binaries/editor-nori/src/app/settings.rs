@@ -82,6 +82,7 @@ impl Choice {
     ) -> (Cow<'_, str>, Option<Color<u8>>) {
         match self.action {
             Command::Settings(Page::Theme) => (appearance.style.label().into(), None),
+            Command::Settings(Page::CodeTheme) => (appearance.code_theme.label().into(), None),
             Command::Settings(Page::ColorScheme) => (
                 COLOR_SCHEMES
                     .iter()
@@ -118,12 +119,13 @@ pub enum Page {
     Properties(&'static str),
     Theme,
     ColorScheme,
+    CodeTheme,
     Search,
 }
 
 impl Page {
     pub fn is_dropdown(self) -> bool {
-        matches!(self, Self::Theme | Self::ColorScheme)
+        matches!(self, Self::Theme | Self::ColorScheme | Self::CodeTheme)
     }
 
     pub const fn id(self) -> &'static str {
@@ -136,6 +138,7 @@ impl Page {
             Self::Category(PreferencePage::Servers) => "servers",
             Self::Properties(key) | Self::Shortcuts(key) => key,
             Self::Theme => "window-style",
+            Self::CodeTheme => "code-theme",
             Self::ColorScheme => "color-scheme",
             Self::Search => "search-settings",
             Self::CreateProject => "create-project",
@@ -515,6 +518,22 @@ impl App {
                 self.open_settings_dropdown(page, choices);
                 return;
             }
+            Page::CodeTheme => {
+                let current = self.appearance().code_theme;
+                let choices = CodeTheme::ALL
+                    .iter()
+                    .map(|&theme| {
+                        Choice::new(
+                            theme.label(),
+                            Command::Appearance(AppearanceSelection::CodeTheme(theme)),
+                        )
+                        .selector(theme.as_str())
+                        .selected(theme == current)
+                    })
+                    .collect();
+                self.open_settings_dropdown(page, choices);
+                return;
+            }
             Page::ColorScheme => {
                 let current = self.appearance().dark_override;
                 let choices = COLOR_SCHEMES
@@ -749,6 +768,7 @@ impl App {
         selection: AppearanceSelection,
     ) -> Result<(), String> {
         let (key, value) = match selection {
+            AppearanceSelection::CodeTheme(theme) => (NoriAppearance::CodeTheme, theme.as_str()),
             AppearanceSelection::Style(style) => (NoriAppearance::Style, style.id()),
             AppearanceSelection::ColorScheme(mode) => (
                 NoriAppearance::ColorScheme,
@@ -760,6 +780,10 @@ impl App {
         };
         preferences::set_nori_appearance(&self.preferences, key, value)?;
         self.set_appearance.update(|current| match selection {
+            AppearanceSelection::CodeTheme(code_theme) => Appearance {
+                code_theme,
+                ..*current
+            },
             AppearanceSelection::Style(style) => Appearance { style, ..*current },
             AppearanceSelection::ColorScheme(mode) => Appearance {
                 dark_override: mode,

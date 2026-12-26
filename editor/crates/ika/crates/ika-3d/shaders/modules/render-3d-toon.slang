@@ -3,12 +3,9 @@
 module render_3d_toon;
 
 import render_3d_abi;
+import noise_bits;
 import render_3d_sampling;
 
-static const uint TOON_SHADOW_HASH_MULTIPLIER = 0x9e3779b9u;
-static const uint TOON_SHADOW_HASH_CHANNEL = 0x85ebca6bu;
-static const uint TOON_SHADOW_HASH_MIX = 0x7feb352du;
-static const float TOON_SHADOW_HASH_SCALE = 1.0 / 16777216.0;
 static const float TOON_GOLDEN_ANGLE = 2.39996322972865332;
 static const float TOON_EPSILON = 0.00001;
 static const int TOON_MAX_HATCH_DIRECTIONS = 6;
@@ -69,18 +66,16 @@ public float3 toon_screen_space_kuwahara<T : IToonTextureTracer>(
 }
 
 float toon_hash_finish(uint state) {
-    state ^= state >> 16;
-    state *= TOON_SHADOW_HASH_MIX;
-    state ^= state >> 15;
-    return float(state & 0x00ffffffu) * TOON_SHADOW_HASH_SCALE;
+    state = mix_bits_first_round(state);
+    return unit_float24(state);
 }
 
 float toon_shadow_hash(int index, uint channel) {
-    return toon_hash_finish(asuint(index) * TOON_SHADOW_HASH_MULTIPLIER ^ channel);
+    return toon_hash_finish(asuint(index) * GOLDEN_RATIO_32 ^ channel);
 }
 
 float toon_shadow_hash(int2 index, uint channel) {
-    return toon_hash_finish(asuint(index.x) * TOON_SHADOW_HASH_MULTIPLIER ^ asuint(index.y) * TOON_SHADOW_HASH_CHANNEL ^ channel);
+    return toon_hash_finish(asuint(index.x) * GOLDEN_RATIO_32 ^ asuint(index.y) * HASH_Y_STRIDE ^ channel);
 }
 
 float toon_jittered_size(float base_size, float randomness, float hash) {
@@ -101,10 +96,10 @@ float toon_shadow_dots(float2 position, ToonSettings settings) {
             int2 cell = base_cell + int2(x, y);
             float diameter = toon_jittered_size(
                 settings.shadow_dot_size, settings.shadow_dot_size_randomness,
-                toon_shadow_hash(cell, TOON_SHADOW_HASH_CHANNEL));
+                toon_shadow_hash(cell, HASH_Y_STRIDE));
             float2 jitter = float2(
                 toon_shadow_hash(cell, 0u),
-                toon_shadow_hash(cell, TOON_SHADOW_HASH_MULTIPLIER)) - 0.5;
+                toon_shadow_hash(cell, GOLDEN_RATIO_32)) - 0.5;
             float2 center = (float2(cell) + 0.5) * period
                 + jitter * max(period - diameter, 0.0) * settings.shadow_dot_distribution_randomness;
             coverage = max(coverage, toon_soft_coverage(diameter * 0.5, softness, length(position - center)));
@@ -125,8 +120,8 @@ float toon_shadow_lines(float2 position, ToonSettings settings, float direction,
         int line = base_line + offset;
         float line_width = toon_jittered_size(
             settings.shadow_line_width, settings.shadow_line_width_randomness,
-            toon_shadow_hash(line, TOON_SHADOW_HASH_CHANNEL ^ family * TOON_SHADOW_HASH_MULTIPLIER));
-        float jitter = (toon_shadow_hash(line, family * TOON_SHADOW_HASH_CHANNEL) - 0.5)
+            toon_shadow_hash(line, HASH_Y_STRIDE ^ family * GOLDEN_RATIO_32));
+        float jitter = (toon_shadow_hash(line, family * HASH_Y_STRIDE) - 0.5)
             * max(period - line_width, 0.0) * settings.shadow_line_distribution_randomness;
         float center = (float(line) + 0.5) * period + jitter;
         coverage = max(coverage, toon_soft_coverage(line_width * 0.5, softness, abs(coordinate - center)));

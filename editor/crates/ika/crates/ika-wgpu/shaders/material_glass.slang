@@ -4,25 +4,6 @@ import material_support;
 
 static const float3 REC709_LUMA = float3(0.2126, 0.7152, 0.0722);
 
-// Exact analytic outward 2D unit normal of a rounded / continuous (L4) rectangle
-// in local coordinates, avoiding 2x2 quad quantization from ddx(edge)/ddy(edge).
-float2 analytic_box_normal(float2 p, float2 half_size, float radius, bool continuous) {
-    let r = min(radius, min(half_size.x, half_size.y));
-    let inner = max(half_size - r, float2(0.0));
-    let q = abs(p) - inner;
-    float2 dir;
-    if (q.x > 0.0 || q.y > 0.0) {
-        let out_v = max(q, float2(0.0));
-        let grad = continuous ? (out_v * out_v * out_v) : out_v;
-        dir = grad / max(length(grad), 1e-6);
-    } else if (q.x > q.y) {
-        dir = float2(1.0, 0.0);
-    } else {
-        dir = float2(0.0, 1.0);
-    }
-    return dir * float2(p.x < 0.0 ? -1.0 : 1.0, p.y < 0.0 ? -1.0 : 1.0);
-}
-
 // 2D Snell refraction helper along the radial/height cross-section plane:
 // incoming ray (vx, vz) hitting interface normal (nx, nz) with ratio eta = n1 / n2.
 float2 refract_plane(float2 v, float2 n, float eta) {
@@ -318,7 +299,7 @@ float handle_shadow(HandleLens lens, float2 p) {
 }
 
 float2 handle_normal(HandleLens lens, float2 p) {
-    let n = analytic_box_normal(p, lens.extent, lens.radius + lens.rim, false);
+    let n = box_profile(p, lens.extent, lens.radius + lens.rim, false).xy;
     return float2(dot(n, lens.dx), dot(n, lens.dy));
 }
 
@@ -419,7 +400,7 @@ float4 lifted_handle(SurfaceInput input, float2 p, float2 extent, float4 tint, f
     let aa = max(fwidth(inside), 1e-4);
     let inner = saturate(0.5 + inside / aa);
     let outer = saturate(0.5 + (inside + rim) / aa);
-    let n = analytic_box_normal(p, extent, radius + rim, false);
+    let n = box_profile(p, extent, radius + rim, false).xy;
     let dx = ddx(input.local);
     let dy = ddy(input.local);
     let derivative = float2(dot(n, dx), dot(n, dy));
@@ -533,12 +514,15 @@ float4 material(SurfaceInput input) {
     bounds.w -= max(pointer.y, 0.0);
     let extent = 0.5 * (bounds.zw - bounds.xy);
     let half_extent = min(extent.x, extent.y);
-    let shape = menu || alert || pointer.y != 0.0
+    let popover = menu || alert || pointer.y != 0.0;
+    let shape = popover
         ? popover_edge(input.local, bounds, options.z, pointer)
-        : float3(0.0, 0.0, box_edge(input.local, bounds, options.z, continuous));
+        : box_field(input.local, bounds, options.z, continuous);
     let edge = shape.z;
-    let local_n = any(shape.xy != 0.0) ? shape.xy : analytic_box_normal(
-        input.local - (bounds.xy + extent), extent, options.z, continuous);
+    float2 local_n = shape.xy;
+    if (popover && all(local_n == 0.0)) {
+        local_n = box_field(input.local, bounds, options.z, continuous).xy;
+    }
     let derivative = float2(dot(local_n, ddx(input.local)), dot(local_n, ddy(input.local)));
     let magnitude = max(length(derivative), 1e-5);
     let normal = derivative / magnitude;

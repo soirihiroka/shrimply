@@ -97,7 +97,7 @@ impl PropertyExpression {
         let builtins = source
             .rsplit(|ch: char| !ch.is_alphanumeric() && !matches!(ch, '_' | '.'))
             .filter_map(|name| prelude::builtin(name.trim_matches('.')))
-            .filter(|builtin| builtin.capabilities().is_pure())
+            .filter(|builtin| ebi_lang::expression::allows_builtin(builtin))
             .filter(|builtin| {
                 if names.contains(&builtin.name) {
                     return false;
@@ -125,6 +125,12 @@ impl PropertyExpression {
 }
 
 pub struct TransformExpressionCache {
+    /// Revisions supplied by the host for this frame, including offscreen producers.
+    pub frame_scenes:
+        std::collections::HashMap<Uuid, Result<std::sync::Arc<ebi_lang::Prepared>, String>>,
+    #[cfg(target_arch = "wasm32")]
+    pub(super) displayed:
+        std::collections::HashMap<Uuid, std::sync::Weak<super::signals::SceneEntry>>,
     pub(super) scenes: Cache<Uuid, super::signals::SceneEntry>,
     entries: Cache<Uuid, CachedExpression, Rc<CachedExpression>>,
 }
@@ -147,6 +153,9 @@ impl Default for TransformExpressionCache {
     fn default() -> Self {
         let limits = Limits::default();
         Self {
+            frame_scenes: Default::default(),
+            #[cfg(target_arch = "wasm32")]
+            displayed: Default::default(),
             scenes: Cache::new(limits.max_cache_bytes, limits.max_cache_entries),
             entries: Cache::new(limits.max_cache_bytes, limits.max_cache_entries),
         }

@@ -6,11 +6,8 @@ use ebi_runtime::{
     ebi_render::{Options, Recording, Renderer, Scene, VideoMode, wgpu},
 };
 use ika::gpu::scene::GpuRenderer;
-use shrimply_media_import::BrowserSources;
-use shrimply_project_document::{
-    project::{CanvasSize, Project, ProjectSources, Time, VideoItem},
-    source_events::ClipContext,
-};
+use shrimply_project_document::project::{CanvasSize, Project, ProjectSources, Time, VideoItem};
+use shrimply_project_evaluation::{TransformExpressionCache, signals::SceneEntry};
 use std::{
     cell::{OnceCell, RefCell},
     rc::Rc,
@@ -30,9 +27,7 @@ pub struct Snapshot {
 }
 
 struct Revision {
-    clip: ClipContext,
-    files: BrowserSources,
-    viewport: Viewport,
+    source: Arc<SceneEntry>,
     snapshot: OnceCell<Snapshot>,
     scene: OnceCell<Result<Scene, String>>,
 }
@@ -40,16 +35,13 @@ struct Revision {
 impl Revision {
     fn prepare(&self, entry: &str, engine: &mut Engine) -> &Snapshot {
         self.snapshot.get_or_init(|| {
-            engine.viewport = self.viewport.clone();
-            engine.available_duration = Some(self.clip.time_extent().seconds);
-            let (prepared, diagnostic) =
-                match engine.prepare_json(entry, &self.files, self.clip.parameters()) {
-                    Ok(prepared) => {
-                        frame::publish(&self.clip, &prepared);
-                        (Some(Arc::new(prepared)), None)
-                    }
-                    Err(error) => (None, Some(error)),
-                };
+            let (prepared, diagnostic) = match self.source.prepare_browser(engine, entry) {
+                Ok(prepared) => {
+                    frame::publish(self.source.clip(), &prepared);
+                    (Some(prepared), None)
+                }
+                Err(error) => (None, Some(error)),
+            };
             Snapshot {
                 prepared,
                 diagnostic,
@@ -72,18 +64,14 @@ impl Preparation {
         item: &VideoItem,
         viewport: &Viewport,
         files: &ProjectSources,
-        prepare_scene: bool,
+        expressions: Option<&mut TransformExpressionCache>,
     ) -> Result<bool, String> {
         let canvas = CanvasSize {
             width: viewport.width,
             height: viewport.height,
         };
         if let Some(current) = &self.revision
-            && current.clip.matches(item, canvas)
-            && current.viewport == *viewport
-            && Arc::ptr_eq(&current.files.0.text, &files.text)
-            && current.files.0.asset_revision == files.asset_revision
-            && Arc::ptr_eq(&current.files.0.assets, &files.assets)
+            && current.source.matches(item, files, viewport)
         {
             return Ok(false);
         }
@@ -91,10 +79,13 @@ impl Preparation {
             .project_text_path()
             .ok_or("Ebi source is not embedded in this project")?
             .to_owned();
+        let prepare_scene = expressions.is_some();
+        let source = match expressions {
+            Some(cache) => cache.browser_revision(item, files, viewport)?,
+            None => Arc::new(SceneEntry::new(item, files, viewport)?),
+        };
         let revision = Rc::new(Revision {
-            clip: ClipContext::for_item(item, canvas).ok_or("Expected an Ebi clip")?,
-            files: BrowserSources(files.clone()),
-            viewport: viewport.clone(),
+            source,
             snapshot: OnceCell::new(),
             scene: OnceCell::new(),
         });
@@ -134,7 +125,7 @@ impl Preparation {
         viewport: Viewport,
         files: &ProjectSources,
     ) -> Result<Snapshot, String> {
-        self.update(item, &viewport, files, false)?;
+        self.update(item, &viewport, files, None)?;
         let revision = self.revision.as_ref().expect("Ebi revision");
         let state = revision.snapshot.get();
         self.awaiting_snapshot = state.is_none();
@@ -200,14 +191,17 @@ impl Source {
         item: &VideoItem,
         SceneSample { position, inputs }: SceneSample,
         mode: VideoMode,
+        expressions: &mut TransformExpressionCache,
     ) -> Result<(), String> {
         self.pending = false;
         let size = project.canvas_size;
         let viewport = reflection::viewport(size.width, size.height, project.fps);
-        if self
-            .preparation
-            .update(item, &viewport, &project.project_sources(), true)?
-        {
+        if self.preparation.update(
+            item,
+            &viewport,
+            &project.project_sources(),
+            Some(expressions),
+        )? {
             self.renderer.clear_cache();
             *self.decoder_mut() = ika::video::BrowserDecoder::for_scene();
             self.renderer

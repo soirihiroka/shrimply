@@ -46,13 +46,3 @@ public float3 material_shadow_transmittance(float4 base_color, float coverage, f
     float transmission = saturate(settings.transmission * (1.0 - metallic) * (1.0 - fresnel));
     return lerp(float3(1.0), saturate(base_color.rgb) * transmission, coverage);
 }
-
-public bool material_hit_accepted(uint material_index, float2 bary, uint alpha_mode, float alpha, float alpha_cutoff) {
-    if (alpha_mode == 0)
-        return true;
-    if (alpha_mode == 1)
-        return alpha >= alpha_cutoff;
-    uint hash = material_index * 0x9e3779b9u ^ asuint(bary.x) ^ (asuint(bary.y) << 1);
-    hash ^= hash >> 16;
-    return float(hash & 0x00ffffffu) / float(0x01000000u) < saturate(alpha);
-}

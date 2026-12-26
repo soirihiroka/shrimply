@@ -96,7 +96,12 @@ pub fn load_usd_bytes(
     extract_stage(&stage, name, options, resolve_sidecar)
 }
 
-pub fn load_usd_path(path: &Path, options: ImportOptions) -> Result<SceneAsset, Ika3dError> {
+pub(super) fn load_usd_path(
+    path: &Path,
+    options: ImportOptions,
+    resolver: ResourceResolver<'_>,
+    layers: Option<&mut Vec<String>>,
+) -> Result<SceneAsset, Ika3dError> {
     let path_str = path
         .to_str()
         .ok_or_else(|| Ika3dError::new("USD path is not valid UTF-8"))?;
@@ -104,13 +109,12 @@ pub fn load_usd_path(path: &Path, options: ImportOptions) -> Result<SceneAsset, 
         .schema_registry(openusd_schemas::schema_registry())
         .open(path_str)
         .map_err(|e| Ika3dError::new(format!("USD stage open `{path_str}`: {e}")))?;
-    let base_dir = path.parent().unwrap_or_else(|| Path::new("."));
-    let resolver = |relative: &str| {
-        let joined = base_dir.join(relative);
-        std::fs::read(&joined).map_err(|e| format!("failed to read {}: {e}", joined.display()))
-    };
     let name = path.file_stem().and_then(|s| s.to_str()).unwrap_or("scene");
-    extract_stage(&stage, name, options, Some(&resolver))
+    let asset = extract_stage(&stage, name, options, Some(resolver))?;
+    if let Some(layers) = layers {
+        layers.extend(stage.layer_identifiers());
+    }
+    Ok(asset)
 }
 
 fn collect_prims(stage: &Stage) -> Result<Vec<Prim>, Ika3dError> {
@@ -656,11 +660,7 @@ fn load_usd_texture(
     if let Some(&existing) = tex_path_to_idx.get(key) {
         return Some(existing);
     }
-    #[cfg(not(target_arch = "wasm32"))]
-    let fs_bytes = std::fs::read(key).ok();
-    #[cfg(target_arch = "wasm32")]
-    let fs_bytes: Option<Vec<u8>> = None;
-    let bytes = fs_bytes.or_else(|| resolve_sidecar.and_then(|r| r(key).ok()))?;
+    let bytes = resolve_sidecar?(key).ok()?;
     let rgba = image::load_from_memory(&bytes).ok()?.to_rgba8();
     let (width, height) = rgba.dimensions();
     let idx = textures.len();

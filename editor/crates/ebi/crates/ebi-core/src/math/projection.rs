@@ -945,40 +945,34 @@ impl Scene {
         })
     }
 
-    /// Build triangle meshes for ALL `SeriesKind::Mesh` and `SeriesKind::Surface` entries
-    /// (both textured and untextured) when rendering with `SceneRendererMode::RayTracing`.
-    /// Fails explicitly if a series attaches custom WGSL vertex/fragment/generator shaders.
-    pub fn raytrace_meshes(
+    /// Pack procedural meshes using the same view and depth range as imported models.
+    pub fn shader_meshes(
         &self,
-    ) -> Result<Option<ika::scene_3d::Scene<mesh_shader::Material>>, String> {
-        let has_any = self
-            .series
-            .iter()
-            .any(|s| matches!(s.kind, SeriesKind::Mesh | SeriesKind::Surface));
-        if !has_any {
-            return Ok(None);
-        }
-        let view = self.camera.view();
-        let Some((far, near)) = self.depth_range(&view) else {
-            return Ok(None);
-        };
-        let mut scene = ika::scene_3d::Scene::new(view.projection(far, near))?;
-        for series in self
-            .series
-            .iter()
-            .filter(|s| matches!(s.kind, SeriesKind::Mesh | SeriesKind::Surface))
-        {
-            if series.vertex_shader.is_some()
-                || series.fragment_shader.is_some()
-                || series.generator.is_some()
+        view: &View,
+        projection: ika::scene_3d::Projection,
+    ) -> Result<ika::scene_3d::Scene<mesh_shader::Material>, String> {
+        let raytrace = self.renderer == ika::core_3d::asset::SceneRendererMode::RayTracing;
+        let mut scene = ika::scene_3d::Scene::new(projection)?;
+        for series in self.series.iter().filter(|s| {
+            if raytrace {
+                matches!(s.kind, SeriesKind::Mesh | SeriesKind::Surface)
+            } else {
+                s.programmable() && s.model_instance.is_none()
+            }
+        }) {
+            if raytrace
+                && (series.vertex_shader.is_some()
+                    || series.fragment_shader.is_some()
+                    || series.generator.is_some())
             {
                 return Err(
                     "Scene3D renderer=\"ray_tracing\" does not support custom WGSL mesh shaders; use renderer=\"raster\"".into(),
                 );
             }
             let camera = view.camera_matrix(series.model, self.depth);
-            let triangles: Vec<[usize; 3]> = if series.kind == SeriesKind::Mesh {
-                series.triangles.clone()
+            let generated;
+            let triangles = if series.kind != SeriesKind::Surface {
+                &series.triangles
             } else {
                 let mut tris = Vec::with_capacity(series.primitive_count() * 2);
                 for (idx, count, _) in series.primitives() {
@@ -987,12 +981,13 @@ impl Scene {
                         tris.push([idx[0], idx[2], idx[3]]);
                     }
                 }
-                tris
+                generated = tris;
+                &generated
             };
-            if triangles.is_empty() {
+            if raytrace && triangles.is_empty() {
                 continue;
             }
-            let (vertices, normals, uvs, indices) = pack_series_geometry(series, &triangles);
+            let (vertices, normals, uvs, indices) = pack_series_geometry(series, triangles);
             let uvs = if series.texture.is_some() && uvs.is_empty() {
                 planar_uvs(&vertices)
             } else {
@@ -1008,19 +1003,19 @@ impl Scene {
                 indices,
                 camera,
                 material: mesh_shader::Material {
-                    vertex: None,
-                    fragment: None,
+                    vertex: series.vertex_shader.clone(),
+                    fragment: series.fragment_shader.clone(),
                     fill: series.paint.clone(),
                     lit: series.lit,
                     opaque: series.opaque,
-                    generator: None,
+                    generator: series.generator.clone(),
                     surface_texture: series.texture.clone(),
                     uvs,
                     wrap,
                 },
             })?;
         }
-        Ok(Some(scene))
+        Ok(scene)
     }
 
     fn depth_range(&self, view: &View) -> Option<(f64, f64)> {
@@ -1081,58 +1076,6 @@ impl Scene {
 
     pub fn has_scene_textures(&self) -> bool {
         self.scene_textures().next().is_some()
-    }
-
-    pub fn shader_meshes(
-        &self,
-    ) -> Result<Option<ika::scene_3d::Scene<mesh_shader::Material>>, String> {
-        if !self
-            .series
-            .iter()
-            .any(|s| s.programmable() && s.model_instance.is_none())
-        {
-            return Ok(None);
-        }
-        let view = self.camera.view();
-        let Some((far, near)) = self.depth_range(&view) else {
-            return Ok(None);
-        };
-        let mut scene = ika::scene_3d::Scene::new(view.projection(far, near))?;
-        for series in self
-            .series
-            .iter()
-            .filter(|s| s.programmable() && s.model_instance.is_none())
-        {
-            let camera = view.camera_matrix(series.model, self.depth);
-            let (vertices, normals, uvs, indices) = pack_series_geometry(series, &series.triangles);
-            let uvs = if series.texture.is_some() && uvs.is_empty() {
-                planar_uvs(&vertices)
-            } else {
-                uvs
-            };
-            let wrap = [
-                if series.repeat_x { 2 } else { 0 },
-                if series.repeat_y { 2 } else { 0 },
-            ];
-            scene.push(ika::scene_3d::Mesh {
-                vertices,
-                normals,
-                indices,
-                camera,
-                material: mesh_shader::Material {
-                    vertex: series.vertex_shader.clone(),
-                    fragment: series.fragment_shader.clone(),
-                    fill: series.paint.clone(),
-                    lit: series.lit,
-                    opaque: series.opaque,
-                    generator: series.generator.clone(),
-                    surface_texture: series.texture.clone(),
-                    uvs,
-                    wrap,
-                },
-            })?;
-        }
-        Ok(Some(scene))
     }
 
     pub fn children(&self, root: &Element) -> Result<Vector<Element>, String> {

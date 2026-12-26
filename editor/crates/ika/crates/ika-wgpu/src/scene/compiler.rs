@@ -205,7 +205,7 @@ fn compile_checked<T>(
     let int_err = pollster::block_on(internal.pop());
     let oom_err = pollster::block_on(oom.pop());
     if oom_err.is_some() {
-        crate::wgpu_util::report_vram_pressure_critical();
+        crate::memory::report_vram_pressure_critical();
         return Err(CompileError::Transient);
     }
     if int_err.is_some() {

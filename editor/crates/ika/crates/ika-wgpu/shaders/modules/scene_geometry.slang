@@ -153,23 +153,31 @@ Vertex project_vertex(GeometryVertexInput input, Paint paint) {
     return result;
 }
 
-float box_edge(float2 local, float4 bounds, float radius, bool continuous) {
-    let half_size = (bounds.zw - bounds.xy) * 0.5;
-    let corner = clamp(radius, 0.0, max(0.0, min(half_size.x, half_size.y)));
-    let inset = float2(corner);
-    let offset = max(bounds.xy + inset - local, local - (bounds.zw - inset));
-    if (min(offset.x, offset.y) <= 0.0) {
-        return max(offset.x, offset.y) - corner;
+// Local gradient in xy, signed implicit edge in z. The gradient of the
+// L4 norm is (q / norm)^3. It is generally shorter than a unit normal.
+float3 box_profile(float2 p, float2 extent, float radius, bool continuous) {
+    let corner = clamp(radius, 0.0, max(0.0, min(extent.x, extent.y)));
+    let q = abs(p) - (extent - corner);
+    let direction = float2(p.x < 0.0 ? -1.0 : 1.0, p.y < 0.0 ? -1.0 : 1.0);
+    if (min(q.x, q.y) <= 0.0) {
+        let axis = q.x > q.y ? float2(1.0, 0.0) : float2(0.0, 1.0);
+        return float3(direction * axis, max(q.x, q.y) - corner);
     }
-    float corner_length = 0.0;
     if (continuous) {
-        let scale = max(offset.x, offset.y);
-        let unit = offset / scale;
-        corner_length = scale * sqrt(length(unit * unit));
-    } else {
-        corner_length = length(offset);
+        // Scale before raising to the fourth power to avoid overflow.
+        let scale = max(q.x, q.y);
+        let unit = q / scale;
+        let norm = sqrt(length(unit * unit));
+        let v = unit / norm;
+        return float3(direction * v * v * v, scale * norm - corner);
     }
-    return corner_length - corner;
+    let norm = length(q);
+    return float3(direction * (q / norm), norm - corner);
+}
+
+float3 box_field(float2 local, float4 bounds, float radius, bool continuous) {
+    let extent = (bounds.zw - bounds.xy) * 0.5;
+    return box_profile(local - (bounds.xy + extent), extent, radius, continuous);
 }
 
 float shadow_coverage(float z) {
@@ -281,19 +289,17 @@ float3 popover_edge(float2 local, float4 bounds, float radius, float2 pointer) {
 }
 
 float box_distance_pixels(float2 local, float4 bounds, float radius, bool continuous, float2 dx, float2 dy, float pixels_per_local) {
-    let edge = box_edge(local, bounds, radius, continuous);
+    let field = box_field(local, bounds, radius, continuous);
     let x2 = dot(dx, dx);
     let y2 = dot(dy, dy);
     let isotropic = abs(x2 - y2) + abs(dot(dx, dy)) < max(x2, y2) * 1e-3;
     float coverage_scale = abs(pixels_per_local);
-    if (!isotropic && abs(edge) * coverage_scale < 1.0) {
-        // Finite differences measure the edge in device pixels without
-        // derivatives across fragments from different clip chains.
-        let ex = box_edge(local + dx * 0.25, bounds, radius, continuous) - edge;
-        let ey = box_edge(local + dy * 0.25, bounds, radius, continuous) - edge;
-        coverage_scale = 0.25 / max(length(float2(ex, ey)), 1e-5);
+    if ((continuous || !isotropic) && abs(field.z) * coverage_scale < 1.0) {
+        // Transform the analytic gradient to device space at the clip edge.
+        let slope = float2(dot(field.xy, dx), dot(field.xy, dy));
+        coverage_scale = 1.0 / max(length(slope), 1e-5);
     }
-    return edge * coverage_scale;
+    return field.z * coverage_scale;
 }
 
 float clip_opacity(float2 position, uint2 range, float opacity) {

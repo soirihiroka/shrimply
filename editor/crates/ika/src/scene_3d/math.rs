@@ -1,8 +1,88 @@
-use super::Projection;
-use panko::{DMat4, DVec3, DVec4, Mat4, Vec2, Vec3, Vec4};
+use super::{Mesh, Projection};
+use panko::{Affine2, DMat4, DVec3, DVec4, Mat4, Vec2, Vec3, Vec4};
 use std::sync::Arc;
 
 impl Projection {
+    /// Physical pixels per unit of U and V. Invert each triangle's UV
+    /// basis so rotation, tiling and partial UV islands affect demand.
+    pub fn texture_extent<M>(
+        &self,
+        mesh: &Mesh<M>,
+        uvs: &[[f32; 2]],
+        transform: Affine2,
+        viewport: [f32; 2],
+    ) -> [f32; 2] {
+        if uvs.len() != mesh.vertices.len() || mesh.indices.is_empty() {
+            return viewport;
+        }
+        let camera = Mat4::from_affine_rows(mesh.camera);
+        let projected = |i: usize| {
+            let v = camera.transform_point3(Vec3::from_array(mesh.vertices[i]));
+            let w = self.weight[0] * v.z + self.weight[1];
+            let xy = transform.matrix2 * Vec2::new(v.x, -v.y);
+            (xy * self.zoom, w)
+        };
+        let mut demand = Vec2::ZERO;
+        for &tri in mesh.indices.as_chunks::<3>().0 {
+            let [a, b, c] = tri.map(|i| i as usize);
+            let uv = Vec2::from_array(uvs[a]);
+            let du = Vec2::from_array(uvs[b]) - uv;
+            let dv = Vec2::from_array(uvs[c]) - uv;
+            let det = du.perp_dot(dv);
+            if det == 0. {
+                continue;
+            }
+            let [(p, w), (q, x), (r, y)] = [a, b, c].map(projected);
+            if w.min(x).min(y) <= 0. {
+                if w.max(x).max(y) <= 0. {
+                    continue;
+                }
+                return viewport;
+            }
+            // Evaluate the perspective derivative at the nearest vertex.
+            let origin = if w <= x.min(y) {
+                p / w
+            } else if x <= y {
+                q / x
+            } else {
+                r / y
+            };
+            let e = (q - p) - origin * (x - w);
+            let f = (r - p) - origin * (y - w);
+            let denominator = det * w.min(x).min(y);
+            let u = e * dv.y - f * du.y;
+            let v = f * du.x - e * dv.x;
+            demand = demand.max(
+                Vec2::new(u.length_squared(), v.length_squared()) / (denominator * denominator),
+            );
+        }
+        if demand == Vec2::ZERO {
+            viewport
+        } else {
+            demand.to_array().map(f32::sqrt)
+        }
+    }
+
+    /// Preserve framing when drawing through a rotated or stretched layer.
+    pub fn render_target(&self, logical: Vec2, transform: Affine2, limit: u32) -> ([u32; 2], Self) {
+        let axes = transform.matrix2;
+        let density = axes
+            .x_axis
+            .length()
+            .max(axes.y_axis.length())
+            .min(limit as f32 / logical.max_element());
+        let size = (logical * density)
+            .to_array()
+            .map(|n| (n.round() as u32).clamp(1, limit));
+        (
+            size,
+            Self {
+                zoom: self.zoom * density,
+                ..*self
+            },
+        )
+    }
+
     /// Centered perspective or orthographic projection with WebGPU depth.
     pub fn from_matrix(matrix: Mat4, height: u32) -> Self {
         Self {

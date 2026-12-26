@@ -3,12 +3,15 @@ use super::RecordedVisual;
 use crate::generated::{self, VectorOperation};
 use ebi_runtime::ebi_render::GpuRenderer;
 pub use ika::gpu::wgpu;
-use ika::gpu::{scene, texture_2d};
+use ika::gpu::{
+    canvas::Operation,
+    scene::{self, MAX_BATCH_ENCODINGS},
+    texture_2d,
+};
 use shrimply_project_document::project::CanvasSize;
 use shrimply_resource_pipeline::cache::Cache;
 
 const RGBA: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
-const TARGET_RING_SLOTS: usize = 3;
 
 pub struct Renderer {
     pub device: wgpu::Device,
@@ -18,7 +21,6 @@ pub struct Renderer {
     compositor: shrimply_render_core::webgpu::Compositor,
     main: Target,
     effected: Target,
-    straight: Target,
 }
 
 struct Target {
@@ -39,17 +41,17 @@ impl Target {
         let divisor = share_divisor.max(1);
         let bytes = Self::budget_bytes_for(divisor, min_bytes);
         Self {
-            views: Cache::new(bytes, TARGET_RING_SLOTS * 4),
-            last_slot: TARGET_RING_SLOTS - 1,
+            views: Cache::new(bytes, MAX_BATCH_ENCODINGS * 4),
+            last_slot: MAX_BATCH_ENCODINGS - 1,
             share_divisor: divisor,
             min_bytes,
             configured_bytes: bytes,
-            budget_gen: ika::gpu::wgpu_util::gpu_cache_budget_generation(),
+            budget_gen: ika::gpu::memory::gpu_cache_budget_generation(),
         }
     }
 
     fn budget_bytes_for(share_divisor: usize, min_bytes: usize) -> usize {
-        (ika::gpu::wgpu_util::gpu_cache_budget().ebi_target_bytes / share_divisor).max(min_bytes)
+        (ika::gpu::memory::gpu_cache_budget().ebi_target_bytes / share_divisor).max(min_bytes)
     }
 
     fn budget_bytes(&self) -> usize {
@@ -57,7 +59,7 @@ impl Target {
     }
 
     fn ring_slots(&self, size: [u32; 2]) -> usize {
-        (self.budget_bytes() / Self::tex_bytes(size)).clamp(1, TARGET_RING_SLOTS)
+        (self.budget_bytes() / Self::tex_bytes(size)).clamp(1, MAX_BATCH_ENCODINGS)
     }
 
     fn clear(&mut self) {
@@ -66,10 +68,10 @@ impl Target {
 
     fn view(&mut self, device: &wgpu::Device, size: [u32; 2]) -> wgpu::TextureView {
         let tex_bytes = Self::tex_bytes(size);
-        let generation = ika::gpu::wgpu_util::gpu_cache_budget_generation();
+        let generation = ika::gpu::memory::gpu_cache_budget_generation();
         let target_bytes = self.budget_bytes().max(tex_bytes);
         if self.budget_gen != generation || self.configured_bytes != target_bytes {
-            self.views.configure(target_bytes, TARGET_RING_SLOTS * 4);
+            self.views.configure(target_bytes, MAX_BATCH_ENCODINGS * 4);
             self.configured_bytes = target_bytes;
             self.budget_gen = generation;
         }
@@ -95,7 +97,64 @@ impl Target {
     }
 }
 
+enum Path {
+    Direct,
+    Affine,
+    Raster,
+}
+
+pub struct Frame<'a> {
+    visual: &'a RecordedVisual,
+    pub out_size: [u32; 2],
+    canvas_size: CanvasSize,
+    operations: Vec<Operation>,
+    path: Path,
+}
+
+impl<'a> Frame<'a> {
+    pub fn new(
+        visual: &'a RecordedVisual,
+        render_size: CanvasSize,
+        canvas_size: CanvasSize,
+        operations: &[VectorOperation],
+    ) -> Result<Self, String> {
+        let recording = &visual.recording;
+        let size = [recording.width, recording.height];
+        let out_size = generated::size(render_size);
+        let operations = generated::canvas_operations(operations)?;
+        let path = if operations.is_empty() && size == out_size && render_size == canvas_size {
+            Path::Direct
+        } else if recording.supports_operations(&operations) {
+            Path::Affine
+        } else {
+            Path::Raster
+        };
+        Ok(Self {
+            visual,
+            out_size,
+            canvas_size,
+            path,
+            operations,
+        })
+    }
+
+    pub fn encodings(&self) -> usize {
+        // A rasterized recording is sampled by a second canvas pass.
+        1 + usize::from(matches!(self.path, Path::Raster))
+    }
+}
+
 impl Renderer {
+    pub fn memory_usage(&self) -> ika::gpu::memory::MemoryUsage {
+        let mut usage = self.renderer.memory_usage();
+        let vram = usage.vram.as_mut().expect("device supplied");
+        vram.caches.extend([
+            ("ebi_main", self.main.views.usage().into()),
+            ("ebi_effected", self.effected.views.usage().into()),
+        ]);
+        usage
+    }
+
     pub fn enqueue_animation_pipelines(
         &mut self,
         animation: &ebi_core::Animation,
@@ -117,8 +176,11 @@ impl Renderer {
             queue,
             main: Target::with_share(2, 24 * 1024 * 1024),
             effected: Target::with_share(4, 16 * 1024 * 1024),
-            straight: Target::with_share(4, 16 * 1024 * 1024),
         }
+    }
+
+    pub fn begin_batch(&mut self) {
+        self.renderer.begin_batch();
     }
 
     pub fn main_ring_slots(&self, size: [u32; 2]) -> usize {
@@ -128,7 +190,6 @@ impl Renderer {
     pub fn trim_critical(&mut self) {
         self.main.clear();
         self.effected.clear();
-        self.straight.clear();
         self.renderer.trim_critical();
     }
 
@@ -154,14 +215,9 @@ impl Renderer {
         inputs: Vec<(u64, wgpu::TextureView)>,
     ) -> Result<wgpu::TextureView, String> {
         let mut encoder = self.device.create_command_encoder(&Default::default());
-        let (view, _) = self.encode_premultiplied(
-            &mut encoder,
-            visual,
-            render_size,
-            canvas_size,
-            operations,
-            inputs,
-        )?;
+        let frame = Frame::new(visual, render_size, canvas_size, operations)?;
+        self.begin_batch();
+        let (view, _) = self.encode_premultiplied(&mut encoder, frame, inputs)?;
         self.queue
             .submit([encoder.finish()])
             .ok_or("submit Ebi frame")?;
@@ -171,63 +227,54 @@ impl Renderer {
     pub fn encode_premultiplied(
         &mut self,
         encoder: &mut wgpu::CommandEncoder,
-        visual: &RecordedVisual,
-        render_size: CanvasSize,
-        canvas_size: CanvasSize,
-        operations: &[VectorOperation],
+        frame: Frame<'_>,
         inputs: Vec<(u64, wgpu::TextureView)>,
     ) -> Result<(wgpu::TextureView, bool), String> {
+        let Frame {
+            visual,
+            out_size,
+            canvas_size,
+            operations,
+            path,
+        } = frame;
         let recording = &visual.recording;
         let size = [recording.width, recording.height];
-        let out_size = generated::size(render_size);
-        let canvas_px = generated::size(canvas_size);
-        if !operations.is_empty() || size != out_size || render_size != canvas_size {
-            let canvas_ops = generated::canvas_operations(operations)?;
-            let premultiplied = self.main.view(&self.device, out_size);
-            if self.renderer.encode_with_operations_into(
+        let output = self.main.view(&self.device, out_size);
+        if matches!(path, Path::Affine) {
+            self.renderer.encode_affine_into(
                 encoder,
                 recording,
                 out_size,
-                canvas_px,
-                &canvas_ops,
-                &premultiplied,
-                inputs.iter().map(|(id, view)| (*id, view.clone())),
-            )? {
-                return Ok((premultiplied, false));
-            }
-            // Fallback for non-affine (perspective) transforms.
-            let raw = self.effected.view(&self.device, size);
-            if inputs.is_empty() {
-                self.renderer.encode_into(encoder, recording, &raw)?;
-            } else {
-                self.renderer
-                    .encode_with_inputs_into(encoder, recording, &raw, inputs)?;
-            }
-            let straight = self.straight.view(&self.device, size);
-            self.compositor
-                .straight_alpha(&self.device, encoder, &raw, &straight);
+                generated::size(canvas_size),
+                &operations,
+                &output,
+                inputs,
+            )?;
+            return Ok((output, false));
+        }
+        let raw = matches!(path, Path::Raster).then(|| self.effected.view(&self.device, size));
+        self.renderer.encode_with_inputs_into(
+            encoder,
+            recording,
+            raw.as_ref().unwrap_or(&output),
+            inputs,
+        )?;
+        if let Some(raw) = raw {
             self.canvas.reset(out_size);
             let canvas = &self.canvas;
             generated::scale_canvas(canvas, canvas_size);
             let [width, height] = size.map(|side| side as f32);
             let bounds = ika::draw::rect([0., 0., width, height]);
-            generated::draw_ika_operations(canvas, operations, &mut || {
-                canvas.image_view(bounds, &straight, 1., scene::ImageSampling::Linear);
+            canvas.draw_operations(&operations, || {
+                canvas.image_view_premultiplied(bounds, &raw, 1., scene::ImageSampling::Linear);
                 Ok(())
             })?;
-            self.renderer
-                .encode_canvas_into(encoder, canvas, &premultiplied)?;
-            return Ok((premultiplied, false));
+            self.renderer.encode_canvas_into(encoder, canvas, &output)?;
         }
-        let premultiplied = self.main.view(&self.device, size);
-        if inputs.is_empty() {
-            self.renderer
-                .encode_into(encoder, recording, &premultiplied)?;
-        } else {
-            self.renderer
-                .encode_with_inputs_into(encoder, recording, &premultiplied, inputs)?;
-        }
-        Ok((premultiplied, recording.is_opaque()))
+        Ok((
+            output,
+            matches!(path, Path::Direct) && recording.is_opaque(),
+        ))
     }
 
     pub fn encode_canvas_region(

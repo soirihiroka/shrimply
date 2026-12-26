@@ -186,6 +186,28 @@ impl State {
     }
 }
 
+fn software_buffers(
+    device: &wgpu::Device,
+    plan: &PreparedFrame,
+) -> Result<(Option<wgpu::Buffer>, Option<wgpu::Buffer>), String> {
+    let storage = wgpu::BufferUsages::STORAGE;
+    let bvh = ika_3d::software_bvh(&plan.session)?;
+    Ok((
+        Some(wgpu_util::buffer_init_bytes(
+            device,
+            "3D BVH nodes",
+            pod_bytes(&bvh.nodes),
+            storage,
+        )),
+        Some(wgpu_util::buffer_init_bytes(
+            device,
+            "3D BVH triangles",
+            pod_bytes(&bvh.triangles),
+            storage,
+        )),
+    ))
+}
+
 impl Renderer {
     pub fn object(
         &mut self,
@@ -235,7 +257,37 @@ impl Renderer {
             self.obj = Some(State::new(&self.device.device, &self.device.queue));
         }
 
-        // Upload geometry + material atlas if identity changed
+        // Preserve immutable GPU data across material edits and rigid motion.
+        let identity = plan.session.identity();
+        let device = &self.device.device;
+        if let Some(uploaded) = self.obj.as_mut().unwrap().uploaded.as_mut()
+            && uploaded.identity != *identity
+            && uploaded.identity.same_geometry(identity)
+        {
+            if !uploaded.identity.same_instances(identity) {
+                if let Some(rt) = &mut uploaded.hw_rt {
+                    rt.update_instances(device, &self.device.queue, &plan.session);
+                } else {
+                    (uploaded.bvh_nodes, uploaded.bvh_triangles) = software_buffers(device, plan)?;
+                }
+                uploaded.instances = wgpu_util::buffer_init_bytes(
+                    device,
+                    "3D instances",
+                    pod_bytes(plan.session.mesh_instances()),
+                    wgpu::BufferUsages::STORAGE,
+                );
+            }
+            if !uploaded.identity.same_materials(identity) {
+                uploaded.materials = wgpu_util::buffer_init_bytes(
+                    device,
+                    "3D materials",
+                    pod_bytes(plan.session.materials()),
+                    wgpu::BufferUsages::STORAGE,
+                );
+            }
+            uploaded.identity = identity.clone();
+        }
+
         let need_geo = self
             .obj
             .as_ref()
@@ -246,6 +298,9 @@ impl Renderer {
         if need_geo {
             let vertices = plan.session.compute_vertices();
             let atlas = plan.session.texture_atlas();
+            if atlas.width.max(atlas.height) > device.limits().max_texture_dimension_2d {
+                return Err("3D texture atlas exceeds device dimensions".into());
+            }
             let mut atlas_bytes = Vec::with_capacity(atlas.pixels.len() * 4);
             for c in &atlas.pixels {
                 atlas_bytes.extend_from_slice(&[c.r, c.g, c.b, c.a]);
@@ -283,21 +338,7 @@ impl Renderer {
                 None
             };
             let (bvh_nodes, bvh_triangles) = if hw_rt.is_none() {
-                let bvh = ika_3d::software_bvh(&plan.session)?;
-                (
-                    Some(wgpu_util::buffer_init_bytes(
-                        device,
-                        "3D BVH nodes",
-                        pod_bytes(&bvh.nodes),
-                        storage,
-                    )),
-                    Some(wgpu_util::buffer_init_bytes(
-                        device,
-                        "3D BVH triangles",
-                        pod_bytes(&bvh.triangles),
-                        storage,
-                    )),
-                )
+                software_buffers(device, plan)?
             } else {
                 (None, None)
             };

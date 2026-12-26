@@ -72,31 +72,23 @@ pub fn polyline(canvas: &Canvas, points: &[Vec2], closed: bool, paint: Paint) {
 }
 
 pub fn rect(canvas: &Canvas, bounds: Rect, corner_radius: f32, paint: Paint) {
-    let r = path_rect(bounds);
+    let bounds = path_rect(bounds);
+    let corners = Corners::Round(corner_radius).antialiased();
     if let Some(fill) = paint.fill {
-        canvas.rect(r, Corners::Round(corner_radius), fill);
+        canvas.rect(bounds, corners, fill);
     }
     if let Some(s) = paint.stroke {
-        canvas.stroke(
-            &draw::rounded_rect(r, corner_radius),
-            s.color,
-            StrokeOptions::default().with_line_width(s.width),
-        );
+        canvas.outline(bounds, corners, s.width, s.color);
     }
 }
 
 pub fn circle(canvas: &Canvas, center: Vec2, radius: f32, paint: Paint) {
-    if radius <= 0.0 {
-        return;
-    }
-    if let Some(fill) = paint.fill {
-        canvas.circle(center, radius, fill);
-    }
-    if let Some(s) = paint.stroke {
-        canvas.stroke(
-            &draw::ellipse(center, Vec2::splat(radius)),
-            s.color,
-            StrokeOptions::default().with_line_width(s.width),
+    if radius > 0. {
+        rect(
+            canvas,
+            Rect::from_center_size(center, Vec2::splat(radius * 2.)),
+            radius,
+            paint,
         );
     }
 }

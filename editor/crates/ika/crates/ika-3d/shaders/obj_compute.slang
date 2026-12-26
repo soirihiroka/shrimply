@@ -1,3 +1,4 @@
+import mesh_material;
 #include "modules/scene-parameter.slang"
 import render_3d_abi;
 import render_3d_composite;

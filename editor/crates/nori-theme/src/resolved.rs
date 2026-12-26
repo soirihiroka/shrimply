@@ -1,11 +1,12 @@
 //! Immutable theme snapshots. Each tree can use its own style and scheme.
 use crate::{ButtonAppearance, ButtonSurface, ButtonVisual, Colors, Style, Tokens};
-use panko::Color;
+use panko::{Color, code_theme::CodeTheme};
 
 #[derive(Clone, Copy, PartialEq)]
 pub struct ResolvedTheme {
     pub style: Style,
     pub colors: Colors,
+    pub code_theme: CodeTheme,
     pub radius: f32,
     pub window_radius: f32,
     accent: Option<Color<u8>>,
@@ -123,6 +124,7 @@ impl ResolvedTheme {
         Self {
             style,
             colors,
+            code_theme: CodeTheme::Auto,
             radius: shell.corner_radius,
             window_radius: shell.window_radius,
             accent: tokens.accent,

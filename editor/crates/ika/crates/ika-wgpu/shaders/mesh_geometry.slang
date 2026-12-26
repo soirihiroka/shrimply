@@ -11,11 +11,6 @@ import scene_geometry;
 [[vk::binding(8, 1)]] Texture2D<float4> mesh_texture2;
 [[vk::binding(9, 1)]] Texture2D<float4> mesh_texture3;
 
-float4 unpremultiply_rgba(float4 c) {
-    let a = saturate(c.a);
-    return a > 1e-5 ? float4(c.rgb / a, a) : float4(0.0);
-}
-
 float4 mesh_sample_tex(Texture2D<float4> texture, float2 uv, float2 duv_dx, float2 duv_dy, uint wrap) {
     switch (wrap & 3u) {
         case 1u: return texture.SampleGrad(mesh_repeat_x, uv, duv_dx, duv_dy);

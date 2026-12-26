@@ -89,15 +89,15 @@ pub fn prepare(bytes: &[u8]) -> Result<Arc<Prepared>, String> {
         let font_epoch = Some(ika_fonts::system_font_epoch());
         let svg = Svg::parse(bytes)
             .map_err(|error| format!("image source could not be prepared: {error}"))?;
-        let size = svg.natural_size().map(|side| side.ceil() as u32);
-        codecs::validate_size(size, MAX_PIXELS)?;
+        let size = svg.natural_pixel_size()?;
+        let retained = svg.retained_bytes();
         (
             Content::Svg {
                 svg: Arc::new(svg),
                 font_epoch,
             },
             size,
-            bytes.len().saturating_mul(8),
+            retained,
         )
     };
 

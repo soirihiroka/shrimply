@@ -37,6 +37,7 @@ mod portable {
     #[cfg(target_arch = "wasm32")]
     use ebi_core::cache::Cache;
     use ebi_core::media::{Kind, Source};
+    use ika::svg::{Fit, Svg};
     pub use usvg as svg;
 
     pub enum Prepared {
@@ -76,7 +77,10 @@ mod portable {
         match asset.source() {
             Source::Encoded(bytes) => encoded(bytes, Some(asset.fingerprint()), limits),
             Source::Icon(icon) => cached(asset.fingerprint().to_owned(), limits, || {
-                prepare_svg(icon.tree().clone(), 0, limits)
+                Ok(prepared_svg(Svg::from_tree(
+                    icon.tree().clone(),
+                    svg_limits(limits),
+                )?))
             }),
             Source::Texture(image) => Ok(Arc::new(Prepared::Bitmap(image.clone()))),
             Source::Shader(image) => Ok(Arc::new(Prepared::Shader(image.clone()))),
@@ -100,8 +104,11 @@ mod portable {
                 let retained = texture.retained_bytes();
                 return Ok((Prepared::Bitmap(texture), retained));
             }
-            let tree = ika::svg::Svg::parse_tree(bytes)?;
-            prepare_svg(Arc::new(tree), bytes.len(), limits)
+            Ok(prepared_svg(Svg::parse_with_limits(
+                bytes,
+                Fit::Stretch,
+                svg_limits(limits),
+            )?))
         })
     }
 
@@ -152,52 +159,16 @@ mod portable {
 
     type MediaKey = (String, ika_fonts::FontEpoch, usize, usize, usize);
 
-    fn prepare_svg(
-        tree: Arc<svg::Tree>,
-        source_bytes: usize,
-        limits: Limits,
-    ) -> Result<(Prepared, usize), String> {
-        let retained = source_bytes.saturating_add(svg_bytes(tree.root(), 0, limits)?);
-        let available_bytes = limits
-            .max_bytes
-            .checked_sub(retained)
-            .ok_or("prepared SVG exceeds its byte budget")?;
-        let max_pixels = limits.max_values.min(available_bytes / size_of::<u32>());
-        let svg = ika::svg::Svg::from_tree(tree, max_pixels)?;
-        let decoded = svg.decoded_image_bytes();
-        Ok((
-            Prepared::Svg(Arc::new(svg)),
-            retained.saturating_add(decoded),
-        ))
+    fn svg_limits(limits: Limits) -> ika::svg::Limits {
+        ika::svg::Limits {
+            max_bytes: limits.max_bytes,
+            max_image_pixels: limits.max_values,
+            max_depth: limits.max_depth,
+        }
     }
 
-    fn svg_bytes(group: &svg::Group, depth: usize, limits: Limits) -> Result<usize, String> {
-        if depth > limits.max_depth {
-            return Err("SVG exceeds its depth limit".into());
-        }
-        let mut retained = std::mem::size_of::<svg::Group>();
-        for node in group.children() {
-            let size = match node {
-                svg::Node::Group(group) => svg_bytes(group, depth + 1, limits)?,
-                svg::Node::Path(path) => std::mem::size_of::<svg::Path>() + path.data().len() * 32,
-                svg::Node::Image(image) => match image.kind() {
-                    svg::ImageKind::SVG(tree) => svg_bytes(tree.root(), depth + 1, limits)?,
-                    svg::ImageKind::PNG(bytes)
-                    | svg::ImageKind::JPEG(bytes)
-                    | svg::ImageKind::GIF(bytes)
-                    | svg::ImageKind::WEBP(bytes) => bytes.len(),
-                },
-                svg::Node::Text(_) => {
-                    return Err("SVG text must be converted to paths before loading".into());
-                }
-            };
-            retained = retained
-                .checked_add(size)
-                .ok_or("SVG byte count overflow")?;
-            if retained > limits.max_bytes {
-                return Err("prepared SVG exceeds its byte budget".into());
-            }
-        }
-        Ok(retained)
+    fn prepared_svg(svg: Svg) -> (Prepared, usize) {
+        let retained = svg.retained_bytes();
+        (Prepared::Svg(Arc::new(svg)), retained)
     }
 }

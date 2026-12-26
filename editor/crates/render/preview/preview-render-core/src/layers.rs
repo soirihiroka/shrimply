@@ -174,18 +174,34 @@ impl Scene {
                     .projected_item_times(address)
                     .unwrap_or((item.start, item.end));
                 let (status, error, token) = {
+                    let revision = self
+                        .expressions
+                        .frame_scenes
+                        .get(&item.id)
+                        .and_then(|s| s.as_ref().ok())
+                        .cloned();
                     let source = self.ebi_source_mut(project, item, span, files.as_ref())?;
                     source.set_video_mode(mode);
                     let status = {
                         let _m = shrimply_profiling::measure("Prepare scene / Ebi poll");
-                        source.poll_in_project(
-                            item,
-                            sample,
-                            project.canvas_size,
-                            project.fps,
-                            strict,
-                            files.as_ref(),
-                        )?
+                        if let Some(prepared) = revision {
+                            source.record_revision(
+                                item,
+                                sample,
+                                project.canvas_size,
+                                strict,
+                                prepared,
+                            )?
+                        } else {
+                            source.poll_in_project(
+                                item,
+                                sample,
+                                project.canvas_size,
+                                project.fps,
+                                strict,
+                                files.as_ref(),
+                            )?
+                        }
                     };
                     (status, source.take_error(), source.inspection())
                 };
@@ -385,6 +401,7 @@ impl Scene {
                         sequence_path: address.sequence_path(),
                         track_id: address.track_id(),
                     },
+                    &mut self.expressions,
                 )?;
                 let (w, h) = (plan.width, plan.height);
                 out(Source::Obj(Box::new(plan)), w, h)

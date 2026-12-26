@@ -30,7 +30,7 @@ mod surface;
 #[cfg(ika_webgl)]
 mod webgl;
 #[cfg(not(target_arch = "wasm32"))]
-pub use headless::{bake_shader, copy_headless_frame, set_shared_device};
+pub use headless::{bake_shader, copy_headless_frame, headless_memory_usage, set_shared_device};
 pub use surface::SurfacePresenter;
 
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -240,6 +240,7 @@ struct FrameData {
     #[cfg(target_arch = "wasm32")]
     video_images: HashMap<u32, std::rc::Rc<CachedImage>>,
     used_images: HashSet<ImageKey>,
+    batch_shader_slots: Option<usize>,
     shader_images: HashMap<usize, Arc<wgpu::BindGroup>>,
     texture_bindings: TextureBindings,
     tiles: HashMap<TileKey, Arc<wgpu::BindGroup>>,
@@ -256,6 +257,8 @@ struct FrameData {
     last_clips: Option<(usize, [u32; 2], [u32; 2])>,
     clip_ranges: HashMap<(usize, [u32; 2]), [u32; 2]>,
     skip_clip_cache: bool,
+    #[cfg(not(target_arch = "wasm32"))]
+    raytraces: Vec<RaytraceJob>,
     passes: Vec<Pass>,
 }
 
@@ -265,7 +268,11 @@ impl FrameData {
     fn clear(&mut self) {
         #[cfg(target_arch = "wasm32")]
         self.video_images.clear();
-        self.used_images.clear();
+        if let Some(slots) = &mut self.batch_shader_slots {
+            *slots += self.shader_images.len();
+        } else {
+            self.used_images.clear();
+        }
         self.shader_images.clear();
         self.texture_bindings.clear();
         self.tiles.clear();
@@ -281,6 +288,8 @@ impl FrameData {
         self.last_clips = None;
         self.clip_ranges.clear();
         self.skip_clip_cache = false;
+        #[cfg(not(target_arch = "wasm32"))]
+        self.raytraces.clear();
         self.passes.clear();
     }
 }
@@ -290,11 +299,23 @@ enum ImageKind {
     Bitmap,
     Glyph,
     MeshBitmap,
+    MeshTexture,
     MeshScene,
+    #[cfg(not(target_arch = "wasm32"))]
+    Raytrace,
 }
 
 // Glyph, 2D bitmap, and mipmapped 3D mesh texture revisions are independent.
 type ImageKey = (u64, wgpu::TextureFormat, ImageKind);
+
+#[cfg(not(target_arch = "wasm32"))]
+struct RaytraceJob {
+    before_pass: usize,
+    plan: Arc<crate::raytrace::Plan>,
+    images: Vec<(Arc<CachedImage>, bool)>,
+    layout: panko::math::atlas::Atlas,
+    target: wgpu::Texture,
+}
 
 struct CachedImage {
     view: wgpu::TextureView,
@@ -356,6 +377,8 @@ pub struct GpuRenderer {
     stroke_pipeline: Option<wgpu::RenderPipeline>,
     transparency: std::cell::OnceCell<(wgpu::RenderPipeline, transparency::Composite)>,
     materials: materials::Renderer,
+    #[cfg(not(target_arch = "wasm32"))]
+    raytrace: std::cell::OnceCell<crate::raytrace::RaytracePipelines>,
     meshes: mesh::Renderer,
     compute_pipeline: std::cell::OnceCell<ika_compositing::compute::Pipeline>,
     pixel_pipeline: std::cell::OnceCell<ika_compositing::PixelPipeline>,
@@ -391,6 +414,25 @@ pub struct GpuRenderer {
 }
 
 impl GpuRenderer {
+    /// Snapshot cache charges alongside the device allocator without forcing a submission.
+    pub fn memory_usage(&self) -> crate::memory::MemoryUsage {
+        let mut usage = crate::memory::MemoryUsage::capture(Some(&self.device));
+        let vram = usage.vram.as_mut().expect("device supplied");
+        vram.caches.extend([
+            ("images", self.images.usage().into()),
+            ("sampled_tiles", self.sampled_tiles.usage().into()),
+            ("retained_layers", self.retained_layers.usage().into()),
+            ("strokes", self.strokes.usage().into()),
+            ("shader_targets", self.shader_targets.usage().into()),
+            ("scratch", self.scratch.usage().into()),
+            ("material_values", self.materials.values.usage().into()),
+            ("generated_meshes", self.meshes.generated.usage().into()),
+            #[cfg(target_arch = "wasm32")]
+            ("video_uploads", self.video_uploads.usage().into()),
+        ]);
+        usage
+    }
+
     /// The caller supplies the device and the format of its render attachment.
     pub fn new(device: wgpu::Device, queue: wgpu::Queue, format: wgpu::TextureFormat) -> Self {
         let scene_entries = SCENE_BINDINGS.map(|binding| {
@@ -500,7 +542,7 @@ impl GpuRenderer {
             repeat_sampler,
             white,
             images: {
-                let b = crate::wgpu_util::gpu_cache_budget();
+                let b = crate::memory::gpu_cache_budget();
                 Cache::new(
                     b.image_cache_bytes,
                     b.image_cache_entries.max(IMAGE_CACHE_ENTRIES),
@@ -510,7 +552,7 @@ impl GpuRenderer {
             // Independent of glyph/icon eviction. Bounded even when a scrolling
             // view generates a new display list on every frame.
             retained_layers: Cache::new(
-                crate::wgpu_util::gpu_cache_budget().retained_layers_bytes,
+                crate::memory::gpu_cache_budget().retained_layers_bytes,
                 512,
             ),
             input_textures: HashMap::new(),
@@ -521,12 +563,11 @@ impl GpuRenderer {
             video_uploads: Cache::new(128 * 1024 * 1024, 16),
             strokes: Cache::new(32 * 1024 * 1024, 128),
             shaders: Cache::new(4 * 1024 * 1024, 32),
-            shader_targets: Cache::new(
-                crate::wgpu_util::gpu_cache_budget().shader_targets_bytes,
-                256,
-            ),
+            shader_targets: Cache::new(crate::memory::gpu_cache_budget().shader_targets_bytes, 256),
             scratch: scratch::Scratch::default(),
-            budget_gen: crate::wgpu_util::gpu_cache_budget_generation(),
+            budget_gen: crate::memory::gpu_cache_budget_generation(),
+            #[cfg(not(target_arch = "wasm32"))]
+            raytrace: Default::default(),
             meshes,
             #[cfg(not(target_arch = "wasm32"))]
             compiler: None,
@@ -617,9 +658,9 @@ impl GpuRenderer {
     }
 
     fn sync_cache_budget(&mut self) {
-        let generation = crate::wgpu_util::gpu_cache_budget_generation();
+        let generation = crate::memory::gpu_cache_budget_generation();
         if self.budget_gen != generation {
-            let b = crate::wgpu_util::gpu_cache_budget();
+            let b = crate::memory::gpu_cache_budget();
             self.images.configure(
                 b.image_cache_bytes,
                 b.image_cache_entries.max(IMAGE_CACHE_ENTRIES),
@@ -756,6 +797,8 @@ impl GpuRenderer {
         #[cfg(target_arch = "wasm32")]
         self.scratch.release_retired();
         self.shader_targets.clear();
+        // A failed encoder may contain unsubmitted scene textures or ray traces.
+        self.images.clear();
         self.sampled_tiles.clear();
         self.retained_layers.clear();
         self.cache.textures.clear();
@@ -777,6 +820,14 @@ impl GpuRenderer {
             });
         self.encode_region_into(&mut encoder, region, commands, target, clear)?;
         Ok(encoder)
+    }
+
+    /// Call before each batch of up to MAX_BATCH_ENCODINGS frames on one encoder.
+    /// Queue writes run before all encoded work, so keep earlier images and
+    /// shader input slots reserved until the batch is submitted.
+    pub fn begin_batch(&mut self) {
+        self.frame.used_images.clear();
+        self.frame.batch_shader_slots = Some(0);
     }
 
     pub fn encode_region_into(
@@ -936,7 +987,24 @@ impl GpuRenderer {
         }
         let pass_count = frame.passes.len();
         let mut flat = materials::FlatFrame::new(self, &buffers, &frame.passes);
+        #[cfg(not(target_arch = "wasm32"))]
+        let mut raytraces = frame.raytraces.iter().peekable();
         for (index_pass, pass) in frame.passes.iter().enumerate() {
+            #[cfg(not(target_arch = "wasm32"))]
+            while let Some(job) = raytraces.next_if(|job| job.before_pass == index_pass) {
+                let atlas = self.meshes.atlas(&self.device, encoder, job);
+                let pipelines = self
+                    .raytrace
+                    .get_or_init(|| crate::raytrace::RaytracePipelines::new(&self.device));
+                pipelines.encode(
+                    &self.device,
+                    encoder,
+                    &job.plan,
+                    &atlas,
+                    &job.layout,
+                    &job.target,
+                )?;
+            }
             if pass.inherited {
                 continue;
             }
@@ -1174,6 +1242,69 @@ impl GpuRenderer {
         let result = (|| -> Result<(), String> {
             for command in commands {
                 let mut command = command.draw_command();
+                #[cfg(not(target_arch = "wasm32"))]
+                let target_view;
+                #[cfg(not(target_arch = "wasm32"))]
+                if let Command::Raytrace {
+                    geometry,
+                    plan,
+                    textures,
+                } = command
+                {
+                    let key = (plan.output_revision(&textures), RGBA, ImageKind::Raytrace);
+                    frame.used_images.insert(key);
+                    if let Some(cached) = self.images.get(&key) {
+                        target_view = cached.view.clone();
+                    } else {
+                        let size = [plan.params.width, plan.params.height];
+                        crate::check_dimensions(&self.device, size)?;
+                        let layout = panko::math::atlas::Atlas::pack(
+                            textures.iter().map(|t| t.size),
+                            0,
+                            self.device.limits().max_texture_dimension_2d,
+                        )?;
+                        let mut images = Vec::with_capacity(textures.len());
+                        for texture in textures {
+                            let premul = matches!(texture.pixels, MeshPixels::Scene { .. });
+                            images.push((self.mesh_texture(texture, frame, encoder)?, premul));
+                        }
+                        let target = crate::texture_2d_with_mips(
+                            &self.device,
+                            "Ika RT result",
+                            size,
+                            1,
+                            1,
+                            RGBA,
+                            wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                        );
+                        target_view = target.create_view(&Default::default());
+                        let bytes = (size[0] as usize) * (size[1] as usize) * 4;
+                        self.images.insert(
+                            key,
+                            Arc::new(CachedImage {
+                                view: target_view.clone(),
+                                bindings: Default::default(),
+                            }),
+                            bytes,
+                        );
+                        frame.raytraces.push(RaytraceJob {
+                            before_pass: frame.passes.len(),
+                            plan: plan.clone(),
+                            images,
+                            layout,
+                            target,
+                        });
+                    }
+                    command = Command::Draw {
+                        geometry,
+                        projection: None,
+                        image: Some(Image::Texture {
+                            view: &target_view,
+                            sampling: ImageSampling::Linear,
+                            premultiplied: false,
+                        }),
+                    };
+                }
                 let mut mixer = None;
                 if world == Affine2::IDENTITY
                     && extra_clips.is_empty()
@@ -1224,6 +1355,8 @@ impl GpuRenderer {
                     }
                 }
                 match command {
+                    #[cfg(not(target_arch = "wasm32"))]
+                    Command::Raytrace { .. } => unreachable!("resolved to a texture above"),
                     Command::Replay(commands) => self.collect(
                         commands,
                         region,
@@ -1462,7 +1595,8 @@ impl GpuRenderer {
                                 Some(uv),
                             ),
                             Some(Image::Shader { identity, shader }) => {
-                                let slot = frame.shader_images.len();
+                                let slot = frame.batch_shader_slots.unwrap_or(0)
+                                    + frame.shader_images.len();
                                 let group = match frame.shader_images.entry(identity) {
                                     std::collections::hash_map::Entry::Occupied(entry) => {
                                         entry.get().clone()
@@ -1588,41 +1722,7 @@ impl GpuRenderer {
                         let mut textures: [Option<Arc<CachedImage>>; mesh::TEXTURE_BINDINGS.len()] =
                             Default::default();
                         for (slot, texture) in textures.iter_mut().zip(mesh.textures) {
-                            *slot = Some(match texture.pixels {
-                                MeshPixels::Srgb8(pixels) => self.cached_mesh_image(
-                                    (
-                                        texture.revision,
-                                        wgpu::TextureFormat::Rgba8UnormSrgb,
-                                        ImageKind::MeshBitmap,
-                                    ),
-                                    texture.size,
-                                    pixels,
-                                    &mut frame.used_images,
-                                    encoder,
-                                )?,
-                                MeshPixels::Linear16(pixels) => self.cached_mesh_image(
-                                    (
-                                        texture.revision,
-                                        wgpu::TextureFormat::Rgba16Float,
-                                        ImageKind::MeshBitmap,
-                                    ),
-                                    texture.size,
-                                    pixels,
-                                    &mut frame.used_images,
-                                    encoder,
-                                )?,
-                                MeshPixels::Scene {
-                                    commands,
-                                    background,
-                                } => self.cached_mesh_scene(
-                                    texture.revision,
-                                    texture.size,
-                                    commands,
-                                    background,
-                                    frame,
-                                    encoder,
-                                )?,
-                            });
+                            *slot = Some(self.mesh_texture(texture, frame, encoder)?);
                         }
                         let mut program = self.meshes.prepare(
                             (&self.device, &self.queue),
@@ -2263,7 +2363,7 @@ impl GpuRenderer {
         used: &HashSet<ImageKey>,
     ) -> Option<Arc<CachedImage>> {
         let (used_bytes, used_entries) = self.images.usage();
-        let image_budget = crate::wgpu_util::gpu_cache_budget().image_cache_bytes;
+        let image_budget = crate::memory::gpu_cache_budget().image_cache_bytes;
         (used_bytes.saturating_add(incoming_bytes) > image_budget
             || used_entries >= IMAGE_CACHE_ENTRIES)
             .then(|| {
@@ -2341,7 +2441,7 @@ impl GpuRenderer {
             write_image_pixels(&self.queue, image.view.texture(), size, pixels, format);
             image
         } else {
-            let texture = gpu::texture_2d(
+            let texture = crate::texture_2d_with_mips(
                 &self.device,
                 "Ika mesh bitmap",
                 size,
@@ -2362,6 +2462,51 @@ impl GpuRenderer {
             .generate_mips(&self.device, encoder, image.view.texture(), false);
         self.images.insert(key, image.clone(), mip_bytes);
         Ok(image)
+    }
+
+    fn mesh_texture(
+        &mut self,
+        texture: MeshTexture<'_, impl DrawCommand>,
+        frame: &mut FrameData,
+        encoder: &mut wgpu::CommandEncoder,
+    ) -> Result<Arc<CachedImage>, String> {
+        let (format, kind, pixels) = match texture.pixels {
+            MeshPixels::Srgb8(pixels) => (
+                wgpu::TextureFormat::Rgba8UnormSrgb,
+                ImageKind::MeshTexture,
+                pixels,
+            ),
+            MeshPixels::Bitmap(bitmap) => (
+                wgpu::TextureFormat::Rgba8UnormSrgb,
+                ImageKind::MeshBitmap,
+                bitmap.pixels(),
+            ),
+            MeshPixels::Linear16(pixels) => (
+                wgpu::TextureFormat::Rgba16Float,
+                ImageKind::MeshTexture,
+                pixels,
+            ),
+            MeshPixels::Scene {
+                commands,
+                background,
+            } => {
+                return self.cached_mesh_scene(
+                    texture.revision,
+                    texture.size,
+                    commands,
+                    background,
+                    frame,
+                    encoder,
+                );
+            }
+        };
+        self.cached_mesh_image(
+            (texture.revision, format, kind),
+            texture.size,
+            pixels,
+            &mut frame.used_images,
+            encoder,
+        )
     }
 
     fn cached_mesh_scene(
@@ -2397,7 +2542,7 @@ impl GpuRenderer {
         ) {
             image
         } else {
-            let texture = gpu::texture_2d(
+            let texture = crate::texture_2d_with_mips(
                 &self.device,
                 "Ika mesh scene texture",
                 size,
@@ -3509,3 +3654,4 @@ mod shader;
 mod transparency;
 
 mod upload;
+pub use upload::MAX_BATCH_ENCODINGS;

@@ -87,7 +87,7 @@ impl Gpu {
                 ..Default::default()
             },
         ))?;
-        ika::gpu::wgpu_util::register_adapter_memory_budget(&adapter);
+        ika::gpu::memory::register_adapter_memory_budget(&adapter);
         if let Ok(cache_dir) = shrimply_preferences_core::cache_directory() {
             ika::gpu::wgpu_util::init_pipeline_cache(
                 &adapter,
@@ -126,7 +126,7 @@ impl Gpu {
             })
             .await
             .map_err(|e| e.to_string())?;
-        ika::gpu::wgpu_util::register_adapter_memory_budget(&adapter);
+        ika::gpu::memory::register_adapter_memory_budget(&adapter);
         if let Some(device) = device.as_webgpu()
             && let info = device.adapter_info()
             && !info.is_undefined()
@@ -219,7 +219,7 @@ impl Gpu {
             video_renderer: None,
             #[cfg(not(target_arch = "wasm32"))]
             video: None,
-            vram_budget_gen: ika::gpu::wgpu_util::gpu_cache_budget_generation(),
+            vram_budget_gen: ika::gpu::memory::gpu_cache_budget_generation(),
         })
     }
 
@@ -424,11 +424,10 @@ impl Gpu {
         before_present: impl FnOnce(),
         after_present: impl FnOnce(),
     ) -> Result<bool, String> {
-        let vram_gen = ika::gpu::wgpu_util::gpu_cache_budget_generation();
+        let vram_gen = ika::gpu::memory::gpu_cache_budget_generation();
         if self.vram_budget_gen != vram_gen {
             self.vram_budget_gen = vram_gen;
-            if ika::gpu::wgpu_util::vram_pressure() == ika::gpu::wgpu_util::MemoryPressure::Critical
-            {
+            if ika::gpu::memory::vram_pressure() == ika::gpu::memory::MemoryPressure::Critical {
                 self.renderer.trim_critical();
             }
         }

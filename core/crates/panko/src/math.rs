@@ -24,6 +24,7 @@ macro_rules! impl_identity_array {
 
 pub(crate) mod aabb;
 pub(crate) mod affine;
+pub mod atlas;
 pub mod camera;
 pub mod color_matrix;
 pub mod gradient;

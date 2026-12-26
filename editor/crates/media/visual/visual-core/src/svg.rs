@@ -28,6 +28,10 @@ impl PreparedSvg {
         })
     }
 
+    pub fn retained_bytes(&self) -> usize {
+        size_of::<Self>() + self.source.retained_bytes()
+    }
+
     pub fn cache_key(&self, root_size: CanvasSize) -> generated::CanvasContentKey {
         generated::CanvasContentKey::Svg(self.revision, generated::size(root_size))
     }

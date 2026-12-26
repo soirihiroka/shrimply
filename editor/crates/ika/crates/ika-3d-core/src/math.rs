@@ -305,3 +305,18 @@ pub fn compute_vertex_tangents(
         })
         .collect()
 }
+
+/// Select a glTF coordinate stream and apply KHR_texture_transform before wrapping.
+pub fn mapped_uv(
+    uv_set: u32,
+    [x, y, sx, sy]: [f32; 4],
+    rotation: f32,
+) -> impl Fn([[f32; 2]; 2]) -> [f32; 2] {
+    let (s, c) = rotation.sin_cos();
+    let index = uv_set.min(1) as usize;
+    move |coords| {
+        let [u, v] = coords[index];
+        let (u, v) = (u * sx, v * sy);
+        [x + c * u - s * v, y + s * u + c * v]
+    }
+}

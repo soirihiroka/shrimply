@@ -70,7 +70,7 @@ pub(super) struct Renderer {
     fallback: wgpu::TextureView,
     pub(super) pipelines: Cache<([[u8; 32]; 2], bool), Pipelines>,
     pub(super) generators: Cache<[u8; 32], wgpu::ComputePipeline>,
-    generated: Cache<u32, Generated>,
+    pub(super) generated: Cache<u32, Generated>,
     generation_layout: Option<wgpu::PipelineLayout>,
     draw_slot: usize,
     slots: Vec<DrawSlot>,
@@ -87,6 +87,8 @@ pub(super) struct Layout {
 struct Mipgen {
     layout: wgpu::BindGroupLayout,
     linear_sampler: wgpu::Sampler,
+    #[cfg(not(target_arch = "wasm32"))]
+    atlas: std::cell::OnceCell<[wgpu::RenderPipeline; 2]>,
     resolve_scene: wgpu::RenderPipeline,
     downsample_premul_f16: wgpu::RenderPipeline,
     downsample_straight_f16: wgpu::RenderPipeline,
@@ -146,6 +148,8 @@ impl Mipgen {
         Self {
             layout,
             linear_sampler,
+            #[cfg(not(target_arch = "wasm32"))]
+            atlas: Default::default(),
             resolve_scene: build(
                 "Ika mipgen resolve scene",
                 bindings::RESOLVE_SCENE_ENTRY,
@@ -297,6 +301,106 @@ impl Renderer {
             .as_ref()
             .expect("mipgen initialized")
             .resolve_and_mipgen(device, encoder, src_view, dst_texture);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn atlas(
+        &self,
+        device: &wgpu::Device,
+        encoder: &mut wgpu::CommandEncoder,
+        job: &RaytraceJob,
+    ) -> (wgpu::TextureView, bool) {
+        use crate::shaders::mipgen as bindings;
+        // A single texture already has filtered mip levels.
+        match job.images.as_slice() {
+            [] => return (self.fallback.clone(), false),
+            [(image, premul)] => return (image.view.clone(), *premul),
+            _ => {}
+        }
+        let m = self.mipgen.as_ref().expect("initialized mipgen");
+        let size = job.layout.size;
+        // sample_surface stops at two texels on the shorter tile axis.
+        let levels = job
+            .layout
+            .tiles
+            .iter()
+            .map(|&[_, _, w, h]| mip_count([w.min(h) / 2, 1]))
+            .max()
+            .unwrap_or(1);
+        let target = crate::texture_2d_with_mips(
+            device,
+            "Ika RT atlas",
+            size,
+            levels,
+            1,
+            wgpu::TextureFormat::Rgba16Float,
+            wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+        );
+        let pipelines = m.atlas.get_or_init(|| {
+            let layout = gpu::pipeline_layout(device, "Ika RT atlas layout", &[Some(&m.layout)]);
+            let shader = gpu::wgsl_module(device, "Ika mipgen", bindings::WGSL);
+            [bindings::ATLAS_STRAIGHT_ENTRY, bindings::ATLAS_PREMUL_ENTRY].map(|entry| {
+                gpu::render_pipeline(
+                    device,
+                    "Ika RT atlas",
+                    Some(&layout),
+                    &shader,
+                    (bindings::VERTEX_ENTRY, entry),
+                    None,
+                    None,
+                    &[Some(gpu::color_target(
+                        wgpu::TextureFormat::Rgba16Float,
+                        None,
+                    ))],
+                    1,
+                )
+            })
+        });
+        let groups = job
+            .images
+            .iter()
+            .map(|(texture, premul)| {
+                let group = gpu::bind_group(
+                    device,
+                    "Ika RT tile",
+                    &m.layout,
+                    &[
+                        gpu::bg_tex(bindings::SOURCE_BINDING, &texture.view),
+                        gpu::bg_sampler(bindings::SOURCE_SAMPLER_BINDING, &m.linear_sampler),
+                    ],
+                );
+                (group, &pipelines[usize::from(*premul)])
+            })
+            .collect::<Vec<_>>();
+        // Read each tile's own mip chain so downsampling never mixes neighbors.
+        for level in 0..levels {
+            let view = target.create_view(&wgpu::TextureViewDescriptor {
+                base_mip_level: level,
+                mip_level_count: Some(1),
+                ..Default::default()
+            });
+            let color = [Some(gpu::color_attachment(
+                &view,
+                None,
+                wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                wgpu::StoreOp::Store,
+            ))];
+            let mut pass = gpu::render_pass(encoder, "Ika RT atlas", &color, None);
+            // Match the integer rounding in sample_surface, even at half texels.
+            let edge = |v: u32, n: u32| ((v * (n >> level).max(1) + n / 2) / n) as f32;
+            for ((group, pipeline), &[x, y, w, h]) in groups.iter().zip(&job.layout.tiles) {
+                let [left, right] = [x, x + w].map(|v| edge(v, size[0]));
+                let [top, bottom] = [y, y + h].map(|v| edge(v, size[1]));
+                if right <= left || bottom <= top {
+                    continue;
+                }
+                pass.set_viewport(left, top, right - left, bottom - top, 0., 1.);
+                pass.set_pipeline(pipeline);
+                pass.set_bind_group(0, group, &[]);
+                pass.draw(0..3, 0..1);
+            }
+        }
+        (target.create_view(&Default::default()), true)
     }
 
     pub(super) fn begin_frame(&mut self) {

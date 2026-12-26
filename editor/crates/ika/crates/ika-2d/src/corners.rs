@@ -44,6 +44,33 @@ impl Corners {
         }
     }
 
+    /// Zero radius selects hard scissoring in the GPU clip format.
+    pub fn antialiased(self) -> Self {
+        self.with_radius(self.radius().max(f32::EPSILON))
+    }
+
+    /// Expand curved corners with the edge while retaining square joins.
+    pub fn outset(self, delta: f32) -> Self {
+        if self.radius() > f32::EPSILON {
+            self.with_radius((self.radius() + delta).max(0.))
+        } else {
+            self
+        }
+    }
+
+    /// The shader encodes subtraction with a negative radius, so a square
+    /// hole still needs a nonzero radius.
+    pub fn inset(self, bounds: Rect, width: f32) -> Option<(Rect, Self)> {
+        let inner = bounds.inflate(-width, -width);
+        (!inner.is_empty()).then(|| {
+            (
+                inner,
+                self.with_radius(self.fitted_radius(bounds) - width)
+                    .antialiased(),
+            )
+        })
+    }
+
     pub const fn radius(self) -> f32 {
         match self {
             Self::Round(radius) | Self::Continuous(radius) => radius,

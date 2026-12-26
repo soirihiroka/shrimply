@@ -2,6 +2,7 @@
 mod accessibility;
 pub(crate) use shrimply_preview_interaction_nori::surface::paint_toolbar::Action as PaintAction;
 mod code;
+use panko::code_theme::CodeTheme;
 pub(crate) mod drag;
 mod dropdown;
 pub(crate) use dropdown::Anchor as MenuAnchor;
@@ -437,6 +438,7 @@ pub struct Choice {
 enum AppearanceSelection {
     Style(Style),
     ColorScheme(Option<bool>),
+    CodeTheme(CodeTheme),
 }
 
 impl Choice {
@@ -730,6 +732,7 @@ pub type TextField = nori_ui::text_entry::TextEntry;
 
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) struct Appearance {
+    code_theme: CodeTheme,
     style: Style,
     accent_override: Option<Color<u8>>,
     dark_override: Option<bool>,
@@ -780,7 +783,10 @@ impl Appearance {
                 .flatten(),
             glass: self.glass,
         };
-        shrimply_components_nori::theme::activate_with(self.style, self.dark(), colors)
+        let mut theme =
+            shrimply_components_nori::theme::activate_with(self.style, self.dark(), colors);
+        theme.code_theme = self.code_theme;
+        theme
     }
 }
 
@@ -1199,12 +1205,10 @@ pub fn run(
             })
     };
     if let Some(host_bytes) = gib_to_bytes(preferences::physical_system_memory_gib()) {
-        ika::gpu::wgpu_util::register_host_memory_bytes(host_bytes);
+        ika::gpu::memory::register_host_memory_bytes(host_bytes);
     }
     let apply_gpu_budget = move |snap: &preferences::PreferencesSnapshot| {
-        ika::gpu::wgpu_util::set_user_gpu_memory_budget_bytes(gib_to_bytes(
-            snap.gpu_host_memory_gib,
-        ));
+        ika::gpu::memory::set_user_gpu_memory_budget_bytes(gib_to_bytes(snap.gpu_host_memory_gib));
         #[cfg(target_arch = "wasm32")]
         ika::video::set_decoder_limit(snap.temporal_decoder_pool_size as usize);
     };
@@ -1232,6 +1236,10 @@ pub fn run(
     let (appearance, set_appearance) = reactive.create_signal(Appearance {
         style,
         accent_override,
+        code_theme: preferences::nori_appearance(&preferences, NoriAppearance::CodeTheme)
+            .as_deref()
+            .and_then(CodeTheme::from_name)
+            .unwrap_or_default(),
         dark_override: match color_scheme.as_deref() {
             Some("light") => Some(false),
             Some("dark") => Some(true),

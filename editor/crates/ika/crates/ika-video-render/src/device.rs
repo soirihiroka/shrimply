@@ -17,7 +17,7 @@ static NEXT_RAW_BUFFER_ID: AtomicU64 = AtomicU64::new(1);
 
 #[cfg(feature = "renderer")]
 fn buffer_pool_limits() -> (u64, usize) {
-    let budget = wgpu_util::gpu_cache_budget();
+    let budget = gpu_cache_budget();
     (budget.buffer_pool_bytes, budget.buffer_pool_count)
 }
 #[cfg(feature = "renderer")]
@@ -205,13 +205,13 @@ pub fn set_shared_device(device: wgpu::Device, queue: wgpu::Queue) {
     let _ = SHARED.set((device, queue));
 }
 
-pub use ika_compositing::wgpu_util::{
-    GpuCacheBudget, HostCacheBudget, MemoryPressure, defer_drop, defer_slow_drop, gpu_cache_budget,
-    gpu_cache_budget_generation, host_cache_budget, host_cache_budget_generation,
-    host_ram_pressure, poll_host_ram_pressure, poll_vram_pressure, register_host_memory_bytes,
-    report_vram_pressure_critical, set_user_gpu_memory_budget_bytes, vram_headroom_bytes,
-    vram_pressure,
+pub use ika_compositing::memory::{
+    GpuCacheBudget, HostCacheBudget, MemoryPressure, gpu_cache_budget, gpu_cache_budget_generation,
+    host_cache_budget, host_cache_budget_generation, host_ram_pressure, poll_host_ram_pressure,
+    poll_vram_pressure, register_host_memory_bytes, report_vram_pressure_critical,
+    set_user_gpu_memory_budget_bytes, vram_headroom_bytes, vram_pressure,
 };
+pub use ika_compositing::wgpu_util::{defer_drop, defer_slow_drop};
 
 pub type CompiledPipeline = Stage<wgpu::ComputePipeline>;
 
@@ -270,7 +270,7 @@ impl Device {
                 },
             ))
             .map_err(|error| format!("Could not create wgpu device: {error}"))?;
-            wgpu_util::register_adapter_memory_budget(&adapter);
+            ika_compositing::memory::register_adapter_memory_budget(&adapter);
             wgpu_util::init_default_named_pipeline_cache(&adapter, &device, "video");
             (device, queue)
         };
@@ -417,7 +417,7 @@ impl Device {
             self.pool_eviction_gen.fetch_add(1, Ordering::Release);
             wgpu_util::defer_drop(evicted);
         }
-        if wgpu_util::vram_pressure() == wgpu_util::MemoryPressure::Critical {
+        if vram_pressure() == MemoryPressure::Critical {
             let staging = self
                 .readback_staging
                 .lock()

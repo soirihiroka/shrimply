@@ -1644,7 +1644,7 @@ impl Composition<'_> {
                                     *visited = true;
                                     source.placement = raster::affine_matrix(canvas.local_to_device()) * matrix;
                                     let result = self.expressions.scene_sample(&evaluation, sample_time, &settings.connections)
-                                        .and_then(|sample| source.render(self.gpu, project, item, sample, self.mode));
+                                        .and_then(|sample| source.render(self.gpu, project, item, sample, self.mode, self.expressions));
                                     if let Err(error) = result {
                                         if exporting {
                                             return Err(error);

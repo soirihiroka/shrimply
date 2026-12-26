@@ -25,7 +25,6 @@ shrimply-project-document = { workspace = true, features = ["editor", "preview"]
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 wasm-bindgen-futures = "0.4"
-shrimply-media-import.workspace = true
 ebi-data = { workspace = true, features = ["media"] }
 serde_json.workspace = true
 shrimply-visual-modifiers.workspace = true

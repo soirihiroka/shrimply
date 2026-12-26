@@ -22,8 +22,7 @@ pub(super) fn get(key: &String) -> Option<Arc<Texture>> {
 pub(super) fn publish(key: String, texture: Arc<Texture>) -> Arc<Texture> {
     RASTERIZATIONS.fetch_add(1, Ordering::Relaxed);
     let bytes = texture
-        .pixels()
-        .len()
+        .retained_bytes()
         .saturating_add(std::mem::size_of_val(texture.as_ref()))
         .saturating_add(512);
     CACHE.insert(key, texture, bytes)

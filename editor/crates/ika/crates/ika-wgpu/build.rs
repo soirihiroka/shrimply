@@ -53,6 +53,8 @@ fn compile() {
             &[
                 "vertex",
                 "resolve_scene",
+                "atlas_straight",
+                "atlas_premul",
                 "downsample_premul",
                 "downsample_straight",
             ][..],
@@ -106,7 +108,7 @@ fn compile() {
             if module == "scene_raytrace" && !wasm {
                 let sw = std::fs::read_to_string(output.join(&artifacts.filename))
                     .expect("read scene_raytrace.wgsl");
-                let hw = lower_scene_raytrace_hw_wgsl(&sw);
+                let hw = shrimply_slang_build::ray_query::lower_hw_ray_query_wgsl(&sw, true);
                 std::fs::write(output.join("scene_raytrace_hw_rt.wgsl"), hw)
                     .expect("write scene_raytrace_hw_rt.wgsl");
                 shrimply_slang_build::ray_query::inject_hw_rt_module_consts(
@@ -171,47 +173,4 @@ fn compile() {
         }
     }
     std::fs::write(output.join("shaders.rs"), modules).expect("write Ika shader bindings");
-}
-
-#[cfg(feature = "scene")]
-fn lower_scene_raytrace_hw_wgsl(wgsl: &str) -> String {
-    use shrimply_slang_build::ray_query::{
-        extract_param_names, replace_storage_with_tlas, skip_braced_item,
-    };
-    let mut out = String::with_capacity(wgsl.len() + 1024);
-    out.push_str("enable wgpu_ray_query;\n");
-    let lines: Vec<&str> = wgsl.lines().collect();
-    let mut i = 0;
-    let mut replaced_bvh = false;
-    while i < lines.len() {
-        let line = lines[i];
-        let trimmed = line.trim();
-        if trimmed.contains("var<storage, read> bvh_nodes_0") {
-            out.push_str(&replace_storage_with_tlas(line, "scene_tlas_hw"));
-            replaced_bvh = true;
-            i += 1;
-            continue;
-        }
-        if trimmed.starts_with("fn trace_scene_hit_") {
-            let end = skip_braced_item(&lines, i);
-            let params = extract_param_names(line);
-            assert_eq!(params.len(), 7, "trace_scene_hit expects 7 parameters");
-            let (ro, rd, t_min, t_max, hit_tri, hit_uv, hit_t) = (
-                &params[0], &params[1], &params[2], &params[3], &params[4], &params[5], &params[6],
-            );
-            out.push_str(&format!(
-                "{line}\n{{\n    (*{hit_tri}) = 0xFFFFFFFFu;\n    (*{hit_uv}) = vec2<f32>(0.0f);\n    (*{hit_t}) = {t_max};\n    var rq : ray_query;\n    rayQueryInitialize(&rq, scene_tlas_hw, RayDesc(RAY_FLAG_FORCE_OPAQUE | RAY_FLAG_SKIP_AABBS, 0xFFu, {t_min}, {t_max}, {ro}, {rd}));\n    while (rayQueryProceed(&rq)) {{}}\n    let committed = rayQueryGetCommittedIntersection(&rq);\n    if (committed.kind != RAY_QUERY_INTERSECTION_TRIANGLE)\n    {{\n        return false;\n    }}\n    (*{hit_tri}) = committed.primitive_index;\n    (*{hit_uv}) = committed.barycentrics;\n    (*{hit_t}) = committed.t;\n    return true;\n}}\n"
-            ));
-            i = end;
-            continue;
-        }
-        out.push_str(line);
-        out.push('\n');
-        i += 1;
-    }
-    assert!(
-        replaced_bvh,
-        "failed to locate bvh_nodes_0 in scene_raytrace.wgsl"
-    );
-    out
 }

@@ -356,11 +356,14 @@ mod native {
         pub(crate) audio_sampler: shrimply_audio_engine::streaming::FrameAudioSampler,
         pub(crate) audio_revision: u64,
         audio_pending: bool,
+        pub(crate) signal_pending: bool,
         pub(crate) sampled_audio: Vec<FrameAudioAnalysis>,
         pub(crate) morphs:
             HashMap<MorphCacheKey, Rc<shrimply_visual_core::vector_morph::PreparedVectorMorph>>,
         pub(crate) manim: HashMap<uuid::Uuid, shrimply_manim_wgpu::Source>,
         pub(crate) ebi: HashMap<uuid::Uuid, shrimply_visual_core::ebi::Source>,
+        // An export can revisit an idle producer after its GPU resources were evicted.
+        ebi_pins: HashMap<uuid::Uuid, Arc<shrimply_visual_core::ebi::Prepared>>,
         ebi_last_used: HashMap<uuid::Uuid, u64>,
         ebi_spans: HashMap<uuid::Uuid, (Time, Time)>,
         ebi_use_seq: u64,
@@ -577,6 +580,9 @@ mod native {
                         source.set_video_backend(backend.clone());
                     }
                     source.set_waker(self.source_waker.clone());
+                    if self.strict_sources {
+                        let _ = source.exchange_export(self.ebi_pins.remove(&item.id));
+                    }
                     entry.insert(source)
                 }
             })
@@ -601,7 +607,11 @@ mod native {
                 .ebi
                 .keys()
                 .copied()
-                .filter(|id| !self.ebi_active.contains(id) && !self.ebi_upcoming.contains(id))
+                .filter(|id| {
+                    !self.ebi_active.contains(id)
+                        && !self.ebi_upcoming.contains(id)
+                        && !self.expressions.frame_scenes.contains_key(id)
+                })
                 .map(|id| {
                     let seq = self.ebi_last_used.get(&id).copied().unwrap_or(0);
                     let span = self.ebi_spans.get(&id).copied();
@@ -611,7 +621,12 @@ mod native {
             idle.sort_unstable_by_key(|a| std::cmp::Reverse(a.0));
             let excess = self.ebi.len().saturating_sub(MAX_WARM_EBI_SOURCES);
             for (_, id) in idle.into_iter().take(excess) {
-                self.ebi.remove(&id);
+                if let Some(mut source) = self.ebi.remove(&id)
+                    && self.strict_sources
+                    && let Some(prepared) = source.exchange_export(None)
+                {
+                    self.ebi_pins.insert(id, prepared);
+                }
                 self.ebi_last_used.remove(&id);
                 self.ebi_spans.remove(&id);
             }
@@ -935,10 +950,11 @@ mod native {
             self.web
                 .values()
                 .any(shrimply_visual_core::web::Source::needs_update)
-                || self
-                    .ebi
-                    .iter()
-                    .any(|(id, source)| self.ebi_active.contains(id) && source.needs_update())
+                || self.ebi.iter().any(|(id, source)| {
+                    (self.ebi_active.contains(id) && source.needs_update())
+                        || (self.expressions.frame_scenes.contains_key(id)
+                            && source.revision_changed())
+                })
         }
 
         pub fn needs_update(&self) -> bool {
@@ -957,6 +973,7 @@ mod native {
         }
 
         pub fn request_project_frame(&mut self, audio_changed: bool) {
+            self.ebi_pins.clear();
             if audio_changed {
                 self.audio_revision = self.audio_revision.wrapping_add(1);
                 self.audio_pending = false;
@@ -1021,6 +1038,11 @@ mod native {
             time: Time,
             accuracy: CompositeAccuracy,
         ) -> Result<Option<FramePlan>, String> {
+            self.signal_pending = false;
+            self.expressions.frame_scenes.clear();
+            if !self.strict_sources {
+                self.ebi_pins.clear();
+            }
             let native_fps = shrimply_project_document::project::native_playback_fps();
             retain_items(&mut self.live_frames, project, |i, _| {
                 i.is_live() && i.frame_rate_limit() != native_fps
@@ -1099,6 +1121,10 @@ mod native {
                     &mut requests,
                     &mut traversal,
                 )?;
+            }
+            if self.signal_pending {
+                self.loading = true;
+                return Ok(None);
             }
             let dependency_records = traversal.records;
             let upcoming = if accuracy.continuous_playback()

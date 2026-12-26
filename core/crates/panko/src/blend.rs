@@ -56,7 +56,8 @@ impl LayerBlendMode {
         if self != Self::Dissolve || alpha <= 0. {
             return alpha;
         }
-        let noise = crate::math::noise::mix_bits(seed ^ index.wrapping_mul(0x9e3779b9));
+        use crate::math::noise::{GOLDEN_RATIO_32, mix_bits};
+        let noise = mix_bits(seed ^ index.wrapping_mul(GOLDEN_RATIO_32));
         (noise as f32 <= alpha * u32::MAX as f32) as u8 as f32
     }
 }

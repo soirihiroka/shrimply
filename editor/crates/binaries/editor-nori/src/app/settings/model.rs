@@ -422,6 +422,7 @@ pub(in crate::app) fn panel_dialog(category: Page, document: &SettingsDocument) 
                 ("Window Style", Command::Settings(Page::Theme)),
                 ("Color Scheme", Command::Settings(Page::ColorScheme)),
                 ("Theme Color", Command::ThemeColor),
+                ("Code Theme", Command::Settings(Page::CodeTheme)),
             ]
             .into_iter()
             .map(|(title, command)| {

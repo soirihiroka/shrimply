@@ -24,7 +24,6 @@ pub struct State {
     sessions: HashMap<Asset, ObjRenderSession>,
     generated: HashMap<Uuid, (u64, ObjRenderSession)>,
     composed: Option<Arc<ObjRenderSession>>,
-    expressions: TransformExpressionCache,
 }
 
 enum ObjectSource {
@@ -46,7 +45,11 @@ pub struct Request<'a> {
 pub use ika_3d::PreparedFrame as Prepared;
 
 impl State {
-    pub fn prepare(&mut self, request: Request<'_>) -> Result<Prepared, String> {
+    pub fn prepare(
+        &mut self,
+        request: Request<'_>,
+        expressions: &mut TransformExpressionCache,
+    ) -> Result<Prepared, String> {
         let VideoItemContent::Obj(scene) = &request.item.content else {
             return Err("OBJ renderer received a non-OBJ visual".into());
         };
@@ -56,7 +59,7 @@ impl State {
             request.position,
             request.audio_analysis,
         );
-        let resolved_scene = resolve_obj_scene(scene, &eval, &mut self.expressions);
+        let resolved_scene = resolve_obj_scene(scene, &eval, expressions);
         let mut params = SceneRenderParams::from(&resolved_scene);
         params.grounds.clear();
         crate::camera_reconstruction::apply_for_visual(
@@ -83,7 +86,7 @@ impl State {
                 }
                 continue;
             };
-            let mut e = Eval::new(&eval, &mut self.expressions);
+            let mut e = Eval::new(&eval, expressions);
             let push_object =
                 |e: &mut Eval<'_, '_>,
                  objects: &mut Vec<_>,
@@ -260,7 +263,12 @@ impl State {
             .is_none_or(|s| s.identity() != &scene_identity)
         {
             self.composed = Some(Arc::new(
-                ObjRenderSession::compose(&scene_objects).map_err(|e| e.to_string())?,
+                ObjRenderSession::compose_with(
+                    &scene_objects,
+                    scene_identity,
+                    self.composed.as_deref(),
+                )
+                .map_err(|e| e.to_string())?,
             ));
         }
         let session = self
@@ -268,11 +276,11 @@ impl State {
             .as_ref()
             .expect("composed 3D scene is available");
         params.scene.model = shrimply_scene_3d::ResolvedTransform3d {
-            position: session.mesh().source_center,
+            position: session.center,
             anchor: panko::Vec3::ZERO,
             rotation_degrees: panko::Vec3::ZERO,
             rotation_order: shrimply_scene_3d::RotationOrder::Xyz,
-            scale: panko::Vec3::splat(session.mesh().source_radius),
+            scale: panko::Vec3::splat(session.radius),
         };
         params.render_quality = if request.content_accurate {
             RenderQuality::Final

@@ -303,7 +303,7 @@ impl Renderer {
             .is_none_or(|t| t.size != [width, height])
         {
             let usage = wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST;
-            let y_texture = wgpu_util::texture_2d(
+            let y_texture = ika::gpu::texture_2d_with_mips(
                 &self.device.device,
                 "Ika NV12 Y upload",
                 [width, height],
@@ -312,7 +312,7 @@ impl Renderer {
                 wgpu::TextureFormat::R8Unorm,
                 usage,
             );
-            let uv_texture = wgpu_util::texture_2d(
+            let uv_texture = ika::gpu::texture_2d_with_mips(
                 &self.device.device,
                 "Ika NV12 UV upload",
                 [uv_w, uv_h],
@@ -571,7 +571,7 @@ impl Renderer {
             .ok_or("Video readback submission failed")?;
         self.reset_uniform_cursor();
         if let Err(error) =
-            wgpu_util::map_buffer_sync(&self.device.device, &staging, Some(submission))
+            ika::gpu::map_buffer_sync(&self.device.device, &staging, Some(submission))
         {
             self.export_staging = None;
             return Err(error);

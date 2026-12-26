@@ -63,6 +63,16 @@ pub struct TextureRef {
 }
 
 impl TextureRef {
+    pub fn transform(self) -> [f32; 4] {
+        [self.offset.x, self.offset.y, self.scale.x, self.scale.y]
+    }
+    pub fn wrap(self) -> [u32; 2] {
+        [self.wrap_u, self.wrap_v].map(|mode| match mode {
+            WrapMode::ClampToEdge => 0,
+            WrapMode::MirroredRepeat => 1,
+            WrapMode::Repeat => 2,
+        })
+    }
     pub fn simple(texture: usize) -> Self {
         Self {
             texture,

@@ -2,7 +2,7 @@
 #![recursion_limit = "256"]
 
 #[cfg(feature = "scene")]
-pub use ika_compositing::wgpu_util;
+pub use ika_compositing::{memory, wgpu_util};
 pub use wgpu;
 #[cfg(feature = "scene")]
 pub mod audio_scope;
@@ -57,6 +57,39 @@ pub fn texture_2d(
     sample_count: u32,
     usage: wgpu::TextureUsages,
 ) -> wgpu::Texture {
+    texture_2d_with_mips(
+        device,
+        label,
+        [width, height],
+        1,
+        sample_count,
+        format,
+        usage,
+    )
+}
+
+pub fn texture_view_2d(
+    device: &wgpu::Device,
+    label: &str,
+    size: [u32; 2],
+    format: wgpu::TextureFormat,
+    sample_count: u32,
+    usage: wgpu::TextureUsages,
+) -> (wgpu::Texture, wgpu::TextureView) {
+    let texture = texture_2d(device, label, size, format, sample_count, usage);
+    let view = texture.create_view(&Default::default());
+    (texture, view)
+}
+
+pub fn texture_2d_with_mips(
+    device: &wgpu::Device,
+    label: &str,
+    [width, height]: [u32; 2],
+    mip_level_count: u32,
+    sample_count: u32,
+    format: wgpu::TextureFormat,
+    usage: wgpu::TextureUsages,
+) -> wgpu::Texture {
     device.create_texture(&wgpu::TextureDescriptor {
         label: Some(label),
         size: wgpu::Extent3d {
@@ -64,7 +97,7 @@ pub fn texture_2d(
             height,
             depth_or_array_layers: 1,
         },
-        mip_level_count: 1,
+        mip_level_count,
         sample_count,
         dimension: wgpu::TextureDimension::D2,
         format,
@@ -72,6 +105,30 @@ pub fn texture_2d(
         texture_binding_view_dimension: None,
         view_formats: &[],
     })
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub fn map_buffer_sync(
+    device: &wgpu::Device,
+    buffer: &wgpu::Buffer,
+    submission: Option<wgpu::SubmissionIndex>,
+) -> Result<(), String> {
+    let (sender, receiver) = std::sync::mpsc::sync_channel(1);
+    buffer
+        .slice(..)
+        .map_async(wgpu::MapMode::Read, move |result| {
+            let _ = sender.send(result);
+        });
+    device
+        .poll(wgpu::PollType::Wait {
+            submission_index: submission,
+            timeout: None,
+        })
+        .map_err(|error| format!("wait for WebGPU readback: {error}"))?;
+    receiver
+        .recv()
+        .map_err(|error| format!("receive WebGPU pixels: {error}"))?
+        .map_err(|error| format!("map WebGPU pixels: {error}"))
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -210,22 +267,7 @@ impl RgbaReadback {
         submission: Option<wgpu::SubmissionIndex>,
     ) -> Result<(), String> {
         let submission = submission.ok_or("WebGPU readback submission failed")?;
-        let (sender, receiver) = std::sync::mpsc::sync_channel(1);
-        self.buffer
-            .slice(..)
-            .map_async(wgpu::MapMode::Read, move |result| {
-                let _ = sender.send(result);
-            });
-        device
-            .poll(wgpu::PollType::Wait {
-                submission_index: Some(submission),
-                timeout: None,
-            })
-            .map_err(|error| format!("wait for WebGPU readback: {error}"))?;
-        receiver
-            .recv()
-            .map_err(|error| format!("receive WebGPU pixels: {error}"))?
-            .map_err(|error| format!("map WebGPU pixels: {error}"))
+        map_buffer_sync(device, &self.buffer, Some(submission))
     }
 
     #[cfg(target_arch = "wasm32")]

@@ -1,5 +1,5 @@
 mod operations;
-pub use operations::{Operation, repeat_offsets};
+pub use operations::{Operation, repeat_offsets, replay_operations};
 
 use crate::gpu::{transformed_corners, u32_vec2};
 use crate::scene::{
@@ -1093,7 +1093,7 @@ impl Canvas {
         let [w, h] = self.size;
         let area = (w as usize).saturating_mul(h as usize);
         // Leave the other half of the retained frame budget for the modal.
-        let bytes = crate::wgpu_util::gpu_cache_budget().retained_layers_bytes;
+        let bytes = crate::memory::gpu_cache_budget().retained_layers_bytes;
         let limit = TileSampling::FRAME_PIXEL_LIMIT
             .min(bytes / format.block_copy_size(None).unwrap_or(4) as usize);
         if area == 0
@@ -1625,34 +1625,28 @@ impl Canvas {
         }
         let corners = corners.into();
         let radius = corners.fitted_radius(bounds);
-        let inner = bounds.inflate(-width, -width);
-        if inner.is_empty() {
-            self.rect(bounds, corners.with_radius(radius), color);
-            return;
-        }
-        let mut recording = self.recording.borrow_mut();
-        let inner_radius = (radius - width).max(f32::EPSILON);
-        let Some((inverse, mesh)) =
-            charge_hollow_frame(&mut recording, bounds, inner, inner_radius, radius > 0.0)
-        else {
+        let corners = corners.with_radius(radius);
+        let Some((inner, inner_corners)) = corners.inset(bounds, width) else {
+            self.rect(bounds, corners, color);
             return;
         };
-        let mut clips = Arc::clone(&recording.state.clips);
-        let clip_list = Arc::make_mut(&mut clips);
-        clip_list.push(Clip {
-            exclude: true,
+        let mut recording = self.recording.borrow_mut();
+        let Some((inverse, mesh)) = charge_hollow_frame(
+            &mut recording,
+            bounds,
+            inner,
+            inner_corners.radius(),
+            radius > 0.,
+        ) else {
+            return;
+        };
+        let clips = Clip::box_clips(
+            &recording.state.clips,
             inverse,
-            bounds: inner,
-            corners: corners.with_radius(inner_radius),
-        });
-        if radius > 0.0 {
-            clip_list.push(Clip {
-                exclude: false,
-                inverse,
-                bounds,
-                corners: corners.with_radius(radius),
-            });
-        }
+            bounds,
+            corners,
+            Some((inner, inner_corners)),
+        );
         let geometry = recording
             .state
             .geometry(mesh, bounds, Brush::solid(color), Some(clips));
@@ -1665,7 +1659,9 @@ impl Canvas {
             let half = width * 0.5;
             self.border(
                 bounds.inflate(half, half),
-                corners.with_radius(corners.radius() + half),
+                corners
+                    .with_radius(corners.fitted_radius(bounds))
+                    .outset(half),
                 width,
                 color,
             );
@@ -2066,14 +2062,14 @@ fn content_bounds(size: [u32; 2], items: &[Item], backdrop: bool) -> Option<Regi
     }
 }
 
-fn quad_mesh(vertices: [[f32; 2]; 4]) -> Arc<Mesh> {
+pub fn quad_mesh(vertices: [[f32; 2]; 4]) -> Arc<Mesh> {
     Arc::new(Mesh {
         vertices: vertices.into(),
         indices: crate::gpu::QUAD_INDICES.into(),
     })
 }
 
-fn inverse_pixel(transform: Affine2) -> Option<(Affine2, Vec2)> {
+pub fn inverse_pixel(transform: Affine2) -> Option<(Affine2, Vec2)> {
     let det = transform.matrix2.determinant();
     if !det.is_finite() || det == 0. {
         return None;
@@ -2097,16 +2093,16 @@ fn charge_hollow_frame(
     } else {
         outer
     };
-    let hole = inner.inflate(
-        -(inner_radius + 2.0 * local_pixel.x),
-        -(inner_radius + 2.0 * local_pixel.y),
-    );
-    let (mesh, cost) = if !hole.is_empty() {
-        (hollow_frame_mesh(outer, hole), 24)
-    } else {
-        (quad_mesh(crate::gpu::rect_corners(outer)), 6)
-    };
-    recording.charge(cost).then_some((inverse, mesh))
+    let mesh = box_mesh(outer, frame_hole(inner, inner_radius, local_pixel));
+    recording
+        .charge(mesh.indices.len())
+        .then_some((inverse, mesh))
+}
+
+/// Omit the fully transparent interior, leaving two pixels for edge coverage.
+pub fn frame_hole(inner: Rect, radius: f32, pixel: Vec2) -> Option<Rect> {
+    let hole = inner.inflate(-(radius + 2. * pixel.x), -(radius + 2. * pixel.y));
+    (!hole.is_empty()).then_some(hole)
 }
 
 // Continuous capsules use four corner quads and the strips between them.
@@ -2180,17 +2176,15 @@ fn capsule_mesh(
     }))
 }
 
-fn hollow_frame_mesh(outer: Rect, hole: Rect) -> Arc<Mesh> {
-    let vertices = vec![
-        [outer.min.x, outer.min.y], // 0: outer TL
-        [outer.max.x, outer.min.y], // 1: outer TR
-        [outer.max.x, outer.max.y], // 2: outer BR
-        [outer.min.x, outer.max.y], // 3: outer BL
-        [hole.min.x, hole.min.y],   // 4: inner TL
-        [hole.max.x, hole.min.y],   // 5: inner TR
-        [hole.max.x, hole.max.y],   // 6: inner BR
-        [hole.min.x, hole.max.y],   // 7: inner BL
-    ];
+pub fn box_mesh(outer: Rect, hole: Option<Rect>) -> Arc<Mesh> {
+    let corners = crate::gpu::rect_corners(outer);
+    let Some(hole) = hole else {
+        return quad_mesh(corners);
+    };
+    let vertices = corners
+        .into_iter()
+        .chain(crate::gpu::rect_corners(hole))
+        .collect();
     let indices = vec![
         0, 1, 5, 0, 5, 4, // top strip
         1, 2, 6, 1, 6, 5, // right strip

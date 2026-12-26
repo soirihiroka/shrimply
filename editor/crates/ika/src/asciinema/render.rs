@@ -1,7 +1,5 @@
 //! Vector/glyph rendering of asciinema frames onto an Ika GPU canvas.
-use super::{
-    Cell, CellColor, CursorStyle, DEFAULT_CELL_ASPECT, Recording, Style, ThemePalette, themes::rgb,
-};
+use super::{Cell, CellColor, CursorStyle, DEFAULT_CELL_ASPECT, Recording, Style};
 use crate::{
     draw::{Corners, Rect},
     fonts::{
@@ -12,6 +10,7 @@ use crate::{
     gpu::canvas::Canvas,
     portable_text::{PreparedParagraph, TextPaint},
 };
+use panko::code_theme::{CodePalette, CodeTheme, rgb};
 use panko::{Color, Mat3, Vec2};
 use shrimply_resource_pipeline::cache::Cache;
 use std::{
@@ -142,7 +141,7 @@ pub fn natural_size(recording: &Recording, style: &Style) -> [f32; 2] {
     grid_natural_size(recording, measure_cell(style), style.clamped_padding())
 }
 
-fn resolve_cell_colors(cell: &Cell, palette: &ThemePalette) -> (Color, Option<Color>) {
+fn resolve_cell_colors(cell: &Cell, palette: &CodePalette) -> (Color, Option<Color>) {
     let fg_rgb = match cell.fg {
         CellColor::Default => palette.fg,
         CellColor::Indexed(mut idx) => {
@@ -255,7 +254,10 @@ pub fn draw(
         return Ok(());
     }
     let frame = recording.frame_at(time_seconds);
-    let palette = style.theme.resolve(recording.embedded_theme());
+    let palette = match (style.theme, recording.embedded_theme()) {
+        (CodeTheme::Auto, Some(palette)) => *palette,
+        (theme, _) => CodePalette::for_theme(theme),
+    };
     let cell = measure_cell(style);
     let pad = style.clamped_padding();
     let font_size = style.clamped_font_size();

@@ -662,6 +662,7 @@ fn native_ebi_element_inspection_uses_published_state_and_invalidates_on_reload(
         source.runtime.snapshot().prepared.unwrap(),
         ebi_core::Fraction::new(1u64, 2u64),
         source.viewport.clone(),
+        presented.recording.clone(),
         &source.observation,
     );
     let mut instances = inspection::FrameSources::default();

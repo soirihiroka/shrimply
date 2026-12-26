@@ -10,11 +10,11 @@ use ebi_core::{
 use ebi_data::media::Prepared;
 use ika::draw::{self, Corners, FillRule, Path, StrokeOptions};
 use panko::{Affine2, Vec2 as Point};
-use std::sync::Arc;
+use std::{rc::Rc, sync::Arc};
 
 pub(crate) use ika::gpu::scene::Brush;
 use ika::gpu::{
-    canvas::{Canvas, DisplayList},
+    canvas::{Canvas, DisplayList, inverse_pixel},
     scene::{self as render, Clip, Region},
 };
 
@@ -86,7 +86,7 @@ pub(crate) enum Image {
     Shader(Arc<ebi_core::math::texture::shader::Image>),
     #[cfg(target_arch = "wasm32")]
     WebVideo {
-        frame: std::rc::Rc<ika::video::BrowserFrame>,
+        frame: Rc<ika::video::BrowserFrame>,
         depth: bool,
     },
     #[cfg(not(target_arch = "wasm32"))]
@@ -108,28 +108,6 @@ enum MediaImage {
     Raster(Image),
     Svg(Arc<ika::svg::Svg>),
     Asciinema(AsciinemaFrame),
-}
-
-fn cached_asciinema(
-    fingerprint: &str,
-    bytes: &[u8],
-) -> Result<Arc<ika::asciinema::Recording>, String> {
-    use std::cell::RefCell;
-    use std::collections::HashMap;
-    thread_local! {
-        static CACHE: RefCell<HashMap<String, Arc<ika::asciinema::Recording>>> = RefCell::new(HashMap::new());
-    }
-    CACHE.with_borrow_mut(|cache| {
-        if let Some(hit) = cache.get(fingerprint) {
-            return Ok(hit.clone());
-        }
-        if cache.len() >= 64 {
-            cache.clear();
-        }
-        let rec = Arc::new(ika::asciinema::Recording::parse(bytes)?);
-        cache.insert(fingerprint.to_owned(), rec.clone());
-        Ok(rec)
-    })
 }
 
 pub(crate) enum Surface {
@@ -349,6 +327,8 @@ impl Image {
 }
 
 pub(crate) enum Payload {
+    #[cfg(not(target_arch = "wasm32"))]
+    Raytrace(Arc<ika::gpu::raytrace::Plan>, Vec<PreparedMeshTexture>),
     Discs(Arc<[draw::Disc]>),
     Plain,
     Face(Arc<math::spatial::Face>),
@@ -378,6 +358,58 @@ pub(crate) enum PreparedMeshTexture {
         background: [f32; 4],
         commands: Arc<Vec<Command>>,
     },
+}
+
+impl PreparedMeshTexture {
+    fn is_opaque(&self) -> bool {
+        match self {
+            PreparedMeshTexture::Raster(t) => t.is_opaque(),
+            PreparedMeshTexture::Bitmap(bm) => {
+                bm.pixels().as_chunks::<4>().0.iter().all(|p| p[3] == 255)
+            }
+            PreparedMeshTexture::Scene {
+                background,
+                commands,
+                ..
+            } => {
+                background[3] >= 1.0
+                    && commands.iter().all(|c| {
+                        c.preserves_opaque_alpha() && !render::DrawCommand::reads_backdrop(c)
+                    })
+            }
+        }
+    }
+
+    fn as_texture(&self) -> render::MeshTexture<'_, Command> {
+        match self {
+            PreparedMeshTexture::Raster(t) => render::MeshTexture {
+                revision: t.revision(),
+                size: [t.width(), t.height()],
+                pixels: t.linear_pixels().map_or(
+                    render::MeshPixels::Srgb8(t.pixels()),
+                    render::MeshPixels::Linear16,
+                ),
+            },
+            PreparedMeshTexture::Bitmap(bm) => render::MeshTexture {
+                revision: bm.revision(),
+                size: bm.size(),
+                pixels: render::MeshPixels::Bitmap(bm),
+            },
+            PreparedMeshTexture::Scene {
+                revision,
+                size,
+                background,
+                commands,
+            } => render::MeshTexture {
+                revision: *revision,
+                size: *size,
+                pixels: render::MeshPixels::Scene {
+                    commands,
+                    background: *background,
+                },
+            },
+        }
+    }
 }
 
 pub(crate) struct PreparedMesh {
@@ -413,6 +445,14 @@ pub(crate) enum Command {
 }
 
 impl Command {
+    fn mesh_textures(&self) -> &[PreparedMeshTexture] {
+        match self {
+            Self::Mesh(prepared, ..) => &prepared.textures,
+            #[cfg(not(target_arch = "wasm32"))]
+            Self::Draw(draw) if let Payload::Raytrace(_, textures) = &draw.payload => textures,
+            _ => &[],
+        }
+    }
     pub(crate) fn preserves_opaque_alpha(&self) -> bool {
         match self {
             Self::Draw(draw) => !matches!(&draw.payload, Payload::Surface(_)),
@@ -460,6 +500,15 @@ impl render::DrawCommand for Command {
                     }),
                     image: None,
                 },
+                #[cfg(not(target_arch = "wasm32"))]
+                Payload::Raytrace(plan, textures) => render::Command::Raytrace {
+                    geometry: &draw.geometry,
+                    plan,
+                    textures: textures
+                        .iter()
+                        .map(PreparedMeshTexture::as_texture)
+                        .collect(),
+                },
                 Payload::Image(image) => render::Command::Draw {
                     geometry: &draw.geometry,
                     projection: None,
@@ -497,34 +546,7 @@ impl render::DrawCommand for Command {
                         textures: prepared
                             .textures
                             .iter()
-                            .map(|t| match t {
-                                PreparedMeshTexture::Raster(t) => render::MeshTexture {
-                                    revision: t.revision(),
-                                    size: [t.width(), t.height()],
-                                    pixels: t.linear_pixels().map_or(
-                                        render::MeshPixels::Srgb8(t.pixels()),
-                                        render::MeshPixels::Linear16,
-                                    ),
-                                },
-                                PreparedMeshTexture::Bitmap(bm) => render::MeshTexture {
-                                    revision: bm.revision(),
-                                    size: bm.size(),
-                                    pixels: render::MeshPixels::Srgb8(bm.pixels()),
-                                },
-                                PreparedMeshTexture::Scene {
-                                    revision,
-                                    size,
-                                    background,
-                                    commands,
-                                } => render::MeshTexture {
-                                    revision: *revision,
-                                    size: *size,
-                                    pixels: render::MeshPixels::Scene {
-                                        commands,
-                                        background: *background,
-                                    },
-                                },
-                            })
+                            .map(PreparedMeshTexture::as_texture)
                             .collect(),
                         generator: material
                             .generator
@@ -607,6 +629,7 @@ impl Command {
         Self::visit_inner(commands, recurse_replay, false, emit);
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn visit_with_scene_textures<'a>(
         commands: &'a [Self],
         recurse_replay: &impl Fn(&Recording) -> bool,
@@ -630,8 +653,8 @@ impl Command {
                 Self::Replay(rec) if recurse_replay(rec) => {
                     Self::visit_inner(&rec.commands, recurse_replay, include_scene_textures, emit)
                 }
-                Self::Mesh(prepared, ..) if include_scene_textures => {
-                    for texture in &prepared.textures {
+                _ if include_scene_textures => {
+                    for texture in command.mesh_textures() {
                         if let PreparedMeshTexture::Scene { commands, .. } = texture {
                             Self::visit_inner(
                                 commands,
@@ -696,12 +719,37 @@ impl Command {
                 0
             }
         }
+        let texture_bytes: usize = self
+            .mesh_textures()
+            .iter()
+            .map(|t| match t {
+                PreparedMeshTexture::Raster(r) => charge_texture(seen_textures, r),
+                PreparedMeshTexture::Bitmap(bm) => {
+                    let pixels = bm.pixels();
+                    if first_seen(seen_textures, pixels.as_ptr() as usize) {
+                        pixels.len()
+                    } else {
+                        0
+                    }
+                }
+                PreparedMeshTexture::Scene { commands, .. } => {
+                    if first_seen(seen_textures, Arc::as_ptr(commands) as usize) {
+                        commands.iter().map(|c| c.bytes_dedup(seen_textures)).sum()
+                    } else {
+                        0
+                    }
+                }
+            })
+            .sum();
         size_of::<Self>()
+            + texture_bytes
             + match self {
                 Self::Draw(draw) => {
                     size_of::<Primitive>()
                         + draw.geometry.retained_bytes()
                         + match &draw.payload {
+                            #[cfg(not(target_arch = "wasm32"))]
+                            Payload::Raytrace(plan, _) => plan.bytes(),
                             Payload::Plain => 0,
                             Payload::Discs(discs) => size_of_val(discs.as_ref()),
                             Payload::Face(f) => {
@@ -724,28 +772,12 @@ impl Command {
                     let surface_bytes = prepared.surface.as_ref().map_or(0, |s| {
                         size_of_val(s.colors.as_slice()) + size_of_val(s.uvs.as_slice())
                     });
-                    let texture_bytes: usize = prepared
-                        .textures
-                        .iter()
-                        .map(|t| match t {
-                            PreparedMeshTexture::Raster(r) => charge_texture(seen_textures, r),
-                            PreparedMeshTexture::Bitmap(bm) => bm.pixels().len(),
-                            PreparedMeshTexture::Scene { commands, .. } => {
-                                if first_seen(seen_textures, Arc::as_ptr(commands) as usize) {
-                                    commands.iter().map(|c| c.bytes_dedup(seen_textures)).sum()
-                                } else {
-                                    0
-                                }
-                            }
-                        })
-                        .sum();
                     hit.bytes()
                         + prepared.geometry.retained_bytes()
                         + size_of_val(mesh.vertices.as_slice())
                         + size_of_val(mesh.normals.as_slice())
                         + size_of_val(mesh.indices.as_slice())
                         + surface_bytes
-                        + texture_bytes
                         + [
                             mesh.material.vertex.as_deref(),
                             mesh.material.fragment.as_deref(),
@@ -776,7 +808,7 @@ pub(crate) struct Context {
     in_depth_group: bool,
     normal: Option<[f32; 3]>,
     clips: Arc<Vec<Clip>>,
-    ancestors: Vec<String>,
+    ancestors: Rc<Vec<String>>,
     viewport: Rect,
 }
 
@@ -799,7 +831,7 @@ impl Context {
             in_depth_group: false,
             normal: None,
             clips: Arc::default(),
-            ancestors: Vec::new(),
+            ancestors: Default::default(),
             viewport: rect_size([options.width as f32, options.height as f32]),
         })
     }
@@ -874,7 +906,7 @@ impl Context {
             kind,
             text,
             opacity: to_f64(element.opacity).expect("validated element opacity") as f32,
-            ancestors: self.ancestors.clone(),
+            ancestors: self.ancestors.as_ref().clone(),
             quad: corners(bounds).map(|p| {
                 self.transform
                     .transform_point2(Point::from_array(p))
@@ -901,8 +933,9 @@ enum PathSource<'a> {
     Transient(&'a Path),
 }
 
-pub(crate) struct MarkerMesh {
-    quad: [u32; 4],
+pub(crate) struct BoxMesh {
+    outer: Rect,
+    hole: Option<Rect>,
     mesh: Arc<Mesh>,
 }
 
@@ -942,7 +975,7 @@ impl<'a> Drawing<'a> {
     }
 
     fn primitive(
-        &self,
+        mesh: Arc<Mesh>,
         context: &Context,
         bounds: Rect,
         brush: Brush,
@@ -951,7 +984,7 @@ impl<'a> Drawing<'a> {
     ) -> Primitive {
         Primitive {
             geometry: render::Geometry {
-                mesh: Arc::default(),
+                mesh,
                 outline: None,
                 depth: context.depth,
                 normal: context.normal,
@@ -979,7 +1012,8 @@ impl<'a> Drawing<'a> {
         if brush_transparent(&brush) {
             return Ok(());
         }
-        let mut draw = self.primitive(
+        let mut draw = Self::primitive(
+            Arc::default(),
             context,
             bounds,
             brush,
@@ -992,24 +1026,20 @@ impl<'a> Drawing<'a> {
         Ok(())
     }
 
-    fn quad_mesh(&mut self, quad: Rect) -> Arc<Mesh> {
-        let key = [
-            quad.min.x.to_bits(),
-            quad.min.y.to_bits(),
-            quad.max.x.to_bits(),
-            quad.max.y.to_bits(),
-        ];
-        if let Some(cached) = &self.renderer.marker_mesh
-            && cached.quad == key
+    fn box_mesh(&mut self, outer: Rect, hole: Option<Rect>) -> Arc<Mesh> {
+        let meshes = &mut self.renderer.box_meshes;
+        if let Some(cached) = meshes
+            .iter()
+            .flatten()
+            .find(|m| m.outer == outer && m.hole == hole)
         {
             return Arc::clone(&cached.mesh);
         }
-        let mesh = Arc::new(Mesh {
-            vertices: corners(quad).to_vec(),
-            indices: vec![0, 1, 2, 2, 3, 0],
-        });
-        self.renderer.marker_mesh = Some(MarkerMesh {
-            quad: key,
+        let mesh = ika::gpu::canvas::box_mesh(outer, hole);
+        meshes.swap(0, 1);
+        meshes[0] = Some(BoxMesh {
+            outer,
+            hole,
             mesh: Arc::clone(&mesh),
         });
         mesh
@@ -1062,29 +1092,35 @@ impl<'a> Drawing<'a> {
         if opacity <= 0. || brush_transparent(&brush) {
             return Ok(());
         }
-        let mut draw = self.primitive(context, bounds, brush, opacity, hit);
-        draw.payload = payload;
         let radius = corners.fitted_radius(bounds);
-        let quad = if aa || radius > 0. {
-            let inverse = context.transform.inverse();
-            let local_pixel = inverse.matrix2.x_axis.abs() + inverse.matrix2.y_axis.abs();
-            let clip_corners = if radius > 0. {
-                corners.with_radius(radius)
-            } else {
-                Corners::Round(f32::EPSILON)
+        let (quad, clips) = if aa || radius > 0. {
+            let Some((inverse, local_pixel)) = inverse_pixel(context.transform) else {
+                return Ok(());
             };
-            Arc::make_mut(&mut draw.geometry.clips).push(Clip {
-                exclude: false,
+            let clips = Clip::box_clips(
+                &context.clips,
                 inverse,
                 bounds,
-                corners: clip_corners,
-            });
-            bounds.inflate(local_pixel.x, local_pixel.y)
+                corners.with_radius(radius).antialiased(),
+                None,
+            );
+            (bounds.inflate(local_pixel.x, local_pixel.y), Some(clips))
         } else {
-            bounds
+            (bounds, None)
         };
         self.charge(6)?;
-        draw.geometry.mesh = self.quad_mesh(quad);
+        let mut draw = Self::primitive(
+            self.box_mesh(quad, None),
+            context,
+            bounds,
+            brush,
+            opacity,
+            hit,
+        );
+        draw.payload = payload;
+        if let Some(clips) = clips {
+            draw.geometry.clips = clips;
+        }
         self.finish_draw(context, draw)
     }
 
@@ -1105,10 +1141,10 @@ impl<'a> Drawing<'a> {
         }
         let radius = corners.fitted_radius(bounds);
         let half = width * 0.5;
-        let outer_corners = match (corners, radius > 0., style.join) {
-            (Corners::Round(_), true, _) => Corners::Round(radius + half),
-            (_, false, LineJoin::Round) => Corners::Round(half),
-            (_, false, LineJoin::Miter) => Corners::Round(f32::EPSILON),
+        let outer_corners = match (radius > 0., style.join) {
+            (true, _) => corners.with_radius(radius).outset(half),
+            (false, LineJoin::Round) => Corners::Round(half),
+            (false, LineJoin::Miter) => Corners::SQUARE.antialiased(),
             _ => return Ok(false),
         };
         let brush = brush_for_paint(paint, bounds)?;
@@ -1119,28 +1155,19 @@ impl<'a> Drawing<'a> {
         if outer.is_empty() {
             return Ok(true);
         }
-        let inner = bounds.inflate(-half, -half);
-        let inverse = context.transform.inverse();
-        let local_pixel = inverse.matrix2.x_axis.abs() + inverse.matrix2.y_axis.abs();
-        let mut draw = self.primitive(context, bounds, brush, opacity, hit);
-        draw.stroke_hit = true;
-        let clips = Arc::make_mut(&mut draw.geometry.clips);
-        clips.push(Clip {
-            exclude: false,
-            inverse,
-            bounds: outer,
-            corners: outer_corners,
+        let Some((inverse, local_pixel)) = inverse_pixel(context.transform) else {
+            return Ok(true);
+        };
+        let inner = outer_corners.inset(outer, width);
+        let quad = outer.inflate(local_pixel.x, local_pixel.y);
+        let hole = inner.and_then(|(bounds, corners)| {
+            ika::gpu::canvas::frame_hole(bounds, corners.radius(), local_pixel)
         });
-        if !inner.is_empty() {
-            clips.push(Clip {
-                exclude: true,
-                inverse,
-                bounds: inner,
-                corners: Corners::Round((radius - half).max(f32::EPSILON)),
-            });
-        }
-        self.charge(6)?;
-        draw.geometry.mesh = self.quad_mesh(outer.inflate(local_pixel.x, local_pixel.y));
+        let mesh = self.box_mesh(quad, hole);
+        self.charge(mesh.indices.len())?;
+        let mut draw = Self::primitive(mesh, context, bounds, brush, opacity, hit);
+        draw.stroke_hit = true;
+        draw.geometry.clips = Clip::box_clips(&context.clips, inverse, outer, outer_corners, inner);
         self.finish_draw(context, draw)?;
         Ok(true)
     }
@@ -1165,7 +1192,7 @@ impl<'a> Drawing<'a> {
                 Payload::Surface(surface),
             ),
         };
-        let mut draw = self.primitive(context, bounds, brush, opacity, hit);
+        let mut draw = Self::primitive(Arc::default(), context, bounds, brush, opacity, hit);
         draw.payload = payload;
         if draw.geometry.opacity <= 0. || brush_transparent(&draw.geometry.brush) {
             return Ok(());
@@ -1297,7 +1324,7 @@ impl<'a> Drawing<'a> {
         };
         let [x, y, width, height] = ebi_core::scrolling::viewport(element)?;
         let mut context = context.clone();
-        context.ancestors.pop();
+        Rc::make_mut(&mut context.ancestors).pop();
         let box_rect = rect([x, y, width, height].map(|v| v as f32));
         let hit = context.hit(element, box_rect);
         #[cfg(not(target_arch = "wasm32"))]
@@ -1322,8 +1349,21 @@ impl<'a> Drawing<'a> {
                 let mut ika_scene =
                     ika::scene_3d::Scene::<ika::scene_3d::Surface>::new(projection)?;
                 let model_mat = ms.model.as_mat4();
-                ika_scene.push_scene_asset(
-                    &ms.instance.model.asset,
+                let model = &ms.instance.model;
+                let textures = if ms.texture.is_some() {
+                    None
+                } else if let Some(textures) = self.renderer.model_textures.get(&model.revision()) {
+                    Some(textures)
+                } else {
+                    let textures = Arc::new(ika::scene_3d::Scene::model_textures(&model.asset)?);
+                    let bytes = textures.iter().map(|t| t.pixels().len()).sum();
+                    self.renderer
+                        .model_textures
+                        .insert(model.revision(), textures.clone(), bytes);
+                    Some(textures)
+                };
+                ika_scene.push_scene_asset_with_textures(
+                    (&model.asset, textures.as_deref().map(Vec::as_slice)),
                     ms.instance.pose.as_deref().map(|p| &p.pose),
                     &view,
                     model_mat,
@@ -1343,24 +1383,19 @@ impl<'a> Drawing<'a> {
                         mesh.material.colors.fill(pack_linear_rgba8(srgba));
                     }
                     let override_texture = if let Some(tex_ref) = ms.texture {
-                        let extent = if matches!(
-                            tex_ref,
-                            math::scene_texture::MeshTextureRef::Scene(st) if st.size.is_none()
-                        ) {
-                            let temp = ika::scene_3d::Mesh {
-                                vertices: mesh.vertices.clone(),
-                                normals: mesh.normals.clone(),
-                                indices: mesh.indices.clone(),
-                                camera: mesh.camera,
-                                material: (),
-                            };
-                            mesh_screen_extent(&temp, projection, context.transform, viewport)
-                        } else {
-                            [0.0, 0.0]
-                        };
+                        let texture = self.prepare_mesh_texture(tex_ref, || {
+                            projection.texture_extent(
+                                &mesh,
+                                &mesh.material.uvs,
+                                context.transform,
+                                [viewport.width(), viewport.height()],
+                            )
+                        })?;
                         mesh.material.wrap = ms.wrap;
-                        mesh.material.texture = None;
-                        Some(self.prepare_mesh_texture(tex_ref, extent)?)
+                        if mesh.material.alpha_cutoff == Some(0.) && !texture.is_opaque() {
+                            mesh.material.alpha_cutoff = None;
+                        }
+                        Some(texture)
                     } else {
                         None
                     };
@@ -1379,66 +1414,43 @@ impl<'a> Drawing<'a> {
             );
             #[cfg(not(target_arch = "wasm32"))]
             {
-                let Some(mut proj) = model_projection else {
+                let Some(projection) = model_projection else {
                     return Ok(());
                 };
-                // Scale ray-tracing resolution & camera zoom to match box_rect's physical pixels (HiDPI).
-                let phys_box = transformed_rect(box_context.transform, box_rect);
-                let out_w = (phys_box.width().round() as u32).clamp(1, 4096);
-                let out_h = (phys_box.height().round() as u32).clamp(1, 4096);
-                let scale = if width > 1e-3 && height > 1e-3 {
-                    ((out_w as f32 / width as f32) + (out_h as f32 / height as f32)) * 0.5
-                } else {
-                    1.0
-                };
-                proj.zoom *= scale;
-
+                let (target_size, proj) = projection.render_target(
+                    Point::new(width as f32, height as f32),
+                    box_context.transform,
+                    math::texture::MAX_TEXTURE_DIMENSION,
+                );
                 let mut rt_scene = ika::scene_3d::Scene::<ika::scene_3d::Surface>::new(proj)?;
-                let bake_prepared =
-                    |tex: PreparedMeshTexture| -> Result<ika::gpu::canvas::Bitmap, String> {
-                        match tex {
-                            PreparedMeshTexture::Bitmap(bm) => Ok(bm),
-                            PreparedMeshTexture::Raster(t) => ika::gpu::canvas::Bitmap::new(
-                                [t.width(), t.height()],
-                                t.pixels().to_vec(),
-                            ),
-                            PreparedMeshTexture::Scene {
-                                size,
-                                background,
-                                commands,
-                                ..
-                            } => {
-                                let clear = ika::gpu::wgpu::Color {
-                                    r: f64::from(background[0] * background[3]),
-                                    g: f64::from(background[1] * background[3]),
-                                    b: f64::from(background[2] * background[3]),
-                                    a: f64::from(background[3]),
-                                };
-                                let readback = ika::gpu::scene::copy_headless_frame(
-                                    size,
-                                    commands.as_slice(),
-                                    clear,
-                                )?;
-                                ika::gpu::canvas::Bitmap::new(
-                                    size,
-                                    readback.into_straight_pixels()?,
-                                )
-                            }
-                        }
-                    };
-
-                // 1. Add all Model3D meshes (with embedded textures OR baked 2D SceneTexture/SVG overrides).
+                let mut textures = Vec::new();
+                let mut slots = Vec::new();
+                let mut indices = std::collections::HashMap::new();
+                let mut push_texture = |texture: Option<PreparedMeshTexture>| {
+                    slots.push(texture.map(|tex| {
+                        let key = (std::mem::discriminant(&tex), tex.as_texture().revision);
+                        *indices.entry(key).or_insert_with(|| {
+                            let index = textures.len();
+                            textures.push(tex);
+                            index
+                        })
+                    }));
+                };
                 for entry in model_entries {
                     let mut mesh = entry.mesh;
-                    if let Some(ov) = entry.override_texture {
-                        mesh.material.texture = Some(bake_prepared(ov)?);
-                    }
+                    push_texture(entry.override_texture.or_else(|| {
+                        mesh.material
+                            .texture
+                            .take()
+                            .map(PreparedMeshTexture::Bitmap)
+                    }));
                     rt_scene.push(mesh)?;
                 }
 
                 // 2. Add all procedural Mesh / Surface solids (Cube, Sphere, Prism, SurfaceGrid, Mesh3D,
                 //    including any live 2D SceneTexture / SVG or raster Texture mapped onto them).
-                if let Some(proc_scene) = scene.raytrace_meshes()? {
+                {
+                    let proc_scene = scene.shader_meshes(&view, projection)?;
                     for mesh in proc_scene.meshes {
                         let material = &mesh.material;
                         let srgba = match &material.fill {
@@ -1451,27 +1463,16 @@ impl<'a> Drawing<'a> {
                         };
                         let packed = pack_linear_rgba8(srgba);
                         let tex_bm = if let Some(tex_ref) = &material.surface_texture {
-                            let extent = if matches!(
-                                tex_ref,
-                                math::scene_texture::MeshTextureRef::Scene(st) if st.size.is_none()
-                            ) {
-                                mesh_screen_extent(
+                            Some(self.prepare_mesh_texture(tex_ref, || {
+                                proc_scene.projection.texture_extent(
                                     &mesh,
-                                    proc_scene.projection,
+                                    &material.uvs,
                                     context.transform,
-                                    viewport,
+                                    [viewport.width(), viewport.height()],
                                 )
-                            } else {
-                                [0.0, 0.0]
-                            };
-                            Some(bake_prepared(self.prepare_mesh_texture(tex_ref, extent)?)?)
+                            })?)
                         } else {
                             None
-                        };
-                        let uvs = if material.uvs.len() == mesh.vertices.len() {
-                            material.uvs.clone()
-                        } else {
-                            vec![[0.0, 0.0]; mesh.vertices.len()]
                         };
                         let colors = vec![packed; mesh.vertices.len()];
                         rt_scene.push(ika::scene_3d::Mesh {
@@ -1481,38 +1482,37 @@ impl<'a> Drawing<'a> {
                             camera: mesh.camera,
                             material: ika::scene_3d::Surface {
                                 colors,
-                                uvs,
                                 atlas: [0.0, 0.0, 1.0, 1.0],
                                 wrap: material.wrap,
-                                alpha_cutoff: (srgba[3] >= 1.0).then_some(0.0),
+                                alpha_cutoff: (srgba[3] >= 1.0
+                                    && tex_bm.as_ref().is_none_or(PreparedMeshTexture::is_opaque))
+                                .then_some(0.0),
                                 nearest: false,
                                 lit: material.lit,
-                                texture: tex_bm,
+                                uvs: mesh.material.uvs,
+                                texture: None,
                             },
                         })?;
+                        push_texture(tex_bm);
                     }
                 }
 
                 if !rt_scene.meshes.is_empty() {
-                    let work = raster_area(viewport).saturating_mul(4);
-                    self.charge(work)?;
-                    let bitmap = rt_scene.render_raytraced([out_w, out_h], 16)?;
-                    let tex = Arc::new(math::texture::Texture::new(
-                        bitmap.size()[0],
-                        bitmap.size()[1],
-                        Arc::from(bitmap.pixels()),
-                    )?);
-                    let mut prim = self.primitive(
+                    let [w, h] = target_size.map(|n| n as usize);
+                    self.charge(w.saturating_mul(h).saturating_mul(4))?;
+                    let plan = rt_scene.raytrace_plan(target_size, 16, &slots)?;
+                    let mut prim = Self::primitive(
+                        self.box_mesh(box_rect, None),
                         &box_context,
                         box_rect,
                         render::Brush::solid(panko::Color::WHITE),
                         1.,
                         Some(hit.clone()),
                     );
-                    prim.geometry.mesh = self.quad_mesh(box_rect);
+
                     prim.geometry.depth = None;
                     prim.geometry.normal = None;
-                    prim.payload = Payload::Image(Image::Bitmap(tex));
+                    prim.payload = Payload::Raytrace(Arc::new(plan), textures);
                     self.commands.push(Command::Draw(Box::new(prim)));
                 }
                 return Ok(());
@@ -1524,7 +1524,8 @@ impl<'a> Drawing<'a> {
         {
             let bounds = rect_size([1., 1.]);
             let brush = render::Brush::solid(panko::Color::WHITE);
-            let mut geometry = self.primitive(&context, bounds, brush, 1., None).geometry;
+            let mut geometry =
+                Self::primitive(Arc::default(), &context, bounds, brush, 1., None).geometry;
             geometry.normal = Some([0.; 3]);
             for entry in model_entries {
                 let mut mesh = entry.mesh;
@@ -1571,10 +1572,11 @@ impl<'a> Drawing<'a> {
                 ));
             }
         }
-        let Some(scene) = scene.shader_meshes()? else {
+        let Some(projection) = model_projection else {
             return Ok(());
         };
-        for mesh in scene.meshes {
+        let scene = scene.shader_meshes(&view, projection)?;
+        for mut mesh in scene.meshes {
             let material = &mesh.material;
             let vertex_work = material.vertex.as_ref().map_or(1, |s| s.work(0));
             let varying_text = material.vertex.as_ref().map_or(0, |s| s.text[1]);
@@ -1605,26 +1607,17 @@ impl<'a> Drawing<'a> {
             }
             let bounds = rect_size([1., 1.]);
             let brush = brush_for_paint(&material.fill, bounds)?;
-            let mut geometry = self.primitive(&context, bounds, brush, 1., None).geometry;
+            let mut geometry =
+                Self::primitive(Arc::default(), &context, bounds, brush, 1., None).geometry;
             geometry.normal = material.lit.then_some([0.; 3]);
-            let mut screen_extent = None;
-            let mut extent_for = |tex_ref: &math::scene_texture::MeshTextureRef| {
-                if matches!(tex_ref, math::scene_texture::MeshTextureRef::Scene(st) if st.size.is_none())
-                {
-                    *screen_extent.get_or_insert_with(|| {
-                        mesh_screen_extent(&mesh, scene.projection, context.transform, viewport)
-                    })
-                } else {
-                    [0.0, 0.0]
-                }
-            };
+            // GPU programs can deform the mesh or generate arbitrary UVs.
+            let fallback = [viewport.width(), viewport.height()];
             let mut surface = None;
             let mut textures = Vec::new();
             let mut opaque = material.opaque;
             if let Some(fragment) = &material.fragment {
                 for tex_ref in fragment.textures.iter() {
-                    let extent = extent_for(tex_ref);
-                    textures.push(self.prepare_mesh_texture(tex_ref, extent)?);
+                    textures.push(self.prepare_mesh_texture(tex_ref, || fallback)?);
                 }
             } else if let Some(tex_ref) = &material.surface_texture {
                 let Paint::Solid(color) = &material.fill else {
@@ -1632,35 +1625,28 @@ impl<'a> Drawing<'a> {
                 };
                 let srgba = color.srgba()?;
                 let tint = pack_linear_rgba8(srgba);
-                let extent = extent_for(tex_ref);
-                let prepared_tex = self.prepare_mesh_texture(tex_ref, extent)?;
-                let tex_opaque = match &prepared_tex {
-                    PreparedMeshTexture::Raster(t) => t.is_opaque(),
-                    PreparedMeshTexture::Bitmap(bm) => {
-                        bm.pixels().as_chunks::<4>().0.iter().all(|p| p[3] == 255)
+                let prepared_tex = self.prepare_mesh_texture(tex_ref, || {
+                    if material.vertex.is_some() || material.generator.is_some() {
+                        fallback
+                    } else {
+                        scene.projection.texture_extent(
+                            &mesh,
+                            &material.uvs,
+                            context.transform,
+                            fallback,
+                        )
                     }
-                    PreparedMeshTexture::Scene {
-                        background,
-                        commands,
-                        ..
-                    } => {
-                        background[3] >= 1.0
-                            && commands.iter().all(|c| {
-                                c.preserves_opaque_alpha()
-                                    && !render::DrawCommand::reads_backdrop(c)
-                            })
-                    }
-                };
-                opaque |= srgba[3] >= 1.0 && tex_opaque;
+                })?;
+                opaque |= srgba[3] >= 1.0 && prepared_tex.is_opaque();
                 textures.push(prepared_tex);
                 surface = Some(render::MeshSurface {
                     colors: vec![tint; mesh.vertices.len()],
-                    uvs: material.uvs.clone(),
                     atlas: [0.0, 0.0, 1.0, 1.0],
                     wrap: material.wrap,
                     alpha_cutoff: None,
                     nearest: false,
                     lit: material.lit,
+                    uvs: std::mem::take(&mut mesh.material.uvs),
                     texture: None,
                 });
             }
@@ -1683,7 +1669,7 @@ impl<'a> Drawing<'a> {
     fn prepare_mesh_texture(
         &mut self,
         tex_ref: &math::scene_texture::MeshTextureRef,
-        screen_extent: [f32; 2],
+        screen_extent: impl FnOnce() -> [f32; 2],
     ) -> Result<PreparedMeshTexture, String> {
         match tex_ref {
             math::scene_texture::MeshTextureRef::Raster(texture) => {
@@ -1786,7 +1772,7 @@ impl<'a> Drawing<'a> {
                     in_depth_group: false,
                     normal: None,
                     clips: Arc::default(),
-                    ancestors: Vec::new(),
+                    ancestors: Default::default(),
                     viewport: rect_size(pixel_size.map(|s| s as f32)),
                 };
                 let work_before = self.work;
@@ -1943,26 +1929,23 @@ impl<'a> Drawing<'a> {
                     let u = delta / length;
                     let v = u.perp();
                     let seg_xform = Affine2::from_cols_array(&[u.x, u.y, v.x, v.y, a.x, a.y]);
-                    let clip_inverse = (context.transform * seg_xform).inverse();
-                    if clip_inverse.is_finite() {
+                    if let Some((clip_inverse, local_pixel)) =
+                        inverse_pixel(context.transform * seg_xform)
+                    {
                         let half = width * 0.5;
                         let seg_rect = rect([0., -half, length, half]);
-                        let local_pixel =
-                            clip_inverse.matrix2.x_axis.abs() + clip_inverse.matrix2.y_axis.abs();
                         let vertices = corners(seg_rect.inflate(local_pixel.x, local_pixel.y))
                             .map(|p| seg_xform.transform_point2(Point::from_array(p)).to_array());
                         self.emit_fill(context, element, bounds, opacity, |drawing, draw| {
                             drawing.charge(6)?;
-                            Arc::make_mut(&mut draw.geometry.clips).push(Clip {
-                                exclude: false,
-                                inverse: clip_inverse,
-                                bounds: seg_rect,
-                                corners: Corners::Round(f32::EPSILON),
-                            });
-                            draw.geometry.mesh = Arc::new(Mesh {
-                                vertices: vertices.to_vec(),
-                                indices: vec![0, 1, 2, 2, 3, 0],
-                            });
+                            draw.geometry.clips = Clip::box_clips(
+                                &context.clips,
+                                clip_inverse,
+                                seg_rect,
+                                Corners::SQUARE.antialiased(),
+                                None,
+                            );
+                            draw.geometry.mesh = ika::gpu::canvas::quad_mesh(vertices);
                             draw.stroke_hit = true;
                             Ok(true)
                         })?;
@@ -1986,26 +1969,11 @@ impl<'a> Drawing<'a> {
         }
         let prepared = geometry::prepared_path(element, self.renderer)?;
         let bounds = prepared.bounds;
+        if bounds.is_empty() && prepared.corners().is_some() {
+            return Ok(());
+        }
         let hit = context.hit(element, bounds);
         let progress = to_f64(reveal.progress)? as f32;
-        let sdf_box = if progress >= 1. {
-            match element.geometry.as_ref() {
-                Geometry::Box { .. } => Some((
-                    rect(ebi_core::scrolling::viewport(element)?.map(|v| v as f32)),
-                    geometry::box_corners(element)?,
-                )),
-                Geometry::Circle { radius } => {
-                    let r = to_f64(*radius)? as f32;
-                    if r <= 0. {
-                        return Ok(());
-                    }
-                    Some((rect([-r, -r, r, r]), Corners::Round(r)))
-                }
-                _ => None,
-            }
-        } else {
-            None
-        };
         let start = match element.reveal.span {
             Some(span) => (progress - geometry::f32_frac(span)?).max(0.),
             None => 0.,
@@ -2013,8 +1981,13 @@ impl<'a> Drawing<'a> {
         if start >= progress {
             return Ok(());
         }
-        let contours = (progress < 1. || start > 0.)
-            .then(|| geometry::Contours::new(&prepared.path, context.tolerance(), &mut self.work))
+        let partial_reveal = progress < 1. || start > 0.;
+        let sdf_box = prepared
+            .corners()
+            .filter(|_| !partial_reveal)
+            .map(|corners| (bounds, corners));
+        let contours = partial_reveal
+            .then(|| geometry::Contours::new(prepared.path(), context.tolerance(), &mut self.work))
             .transpose()?;
         let partial = contours.as_ref().and_then(|c| c.partial(start, progress));
         let source = partial
@@ -2163,11 +2136,11 @@ impl<'a> Drawing<'a> {
     ) -> Result<(), String> {
         let scroll = element.layout.scroll.map_or([0.; 2], |o| o.values);
         let overflow = [element.layout.overflow_x, element.layout.overflow_y];
-        let hit = context.hit(element, rect(viewport.map(|v| v as f32)));
         let bars = math::scroll::bars(viewport, element.layout.scroll_range, scroll, overflow);
         if bars.is_empty() {
             return Ok(());
         }
+        let hit = context.hit(element, rect(viewport.map(|v| v as f32)));
         let outline = Paint::from(Color::parse("black")?);
         let thumb = Paint::from(Color::parse("light1")?);
         let thumb_corners = Corners::Round(math::scroll::THICKNESS as f32 / 2.);
@@ -2247,7 +2220,7 @@ impl<'a> Drawing<'a> {
                 .map_or(Fraction::from(0), |sample| sample.elapsed);
             let time = math::media::asciinema_time(elapsed, ac)?;
             let time_seconds = to_f64(time)?.max(0.0);
-            let recording = cached_asciinema(&ac.content_fingerprint(), &ac.bytes)?;
+            let recording = ac.recording()?;
             MediaImage::Asciinema(AsciinemaFrame {
                 recording,
                 time_seconds,
@@ -2452,14 +2425,15 @@ impl<'a> Drawing<'a> {
             quad
         };
         self.charge(6)?;
-        let mut draw = self.primitive(
+        let mut draw = Self::primitive(
+            self.box_mesh(quad, None),
             context,
             bounds,
             Brush::solid(panko::Color::WHITE),
             opacity,
             Some(hit),
         );
-        draw.geometry.mesh = self.quad_mesh(quad);
+
         draw.geometry.depth = None;
         draw.geometry.normal = None;
         draw.geometry.transform = transform;
@@ -2522,8 +2496,9 @@ impl<'a> Drawing<'a> {
         }
         // Match the work charged by element() and the six indices of paint_box.
         self.charge(batch.points.len() * 7)?;
-        local.ancestors.pop();
-        let mut primitive = self.primitive(
+        Rc::make_mut(&mut local.ancestors).pop();
+        let mut primitive = Self::primitive(
+            Arc::default(),
             &local,
             bounds,
             Brush::solid(panko::Color::WHITE),
@@ -2571,7 +2546,7 @@ impl<'a> Drawing<'a> {
                 let cursors = &element.layout.text.cursor_elements;
                 let draw = |drawing: &mut Self, text_opacity| -> Result<(), String> {
                     let mut content = local.clone();
-                    content.ancestors.push(element.id.clone());
+                    Rc::make_mut(&mut content.ancestors).push(element.id.clone());
                     if let Some(edit) = edit {
                         for fragment in &edit.fragments {
                             drawing.element(&content, fragment, reveal)?;
@@ -2618,6 +2593,12 @@ impl<'a> Drawing<'a> {
                     if box_surface {
                         drawing.shape(&local, element, reveal, 1.)?;
                     }
+                    if children.is_empty()
+                        && element.layout.plot.is_none()
+                        && !element.layout.clips()
+                    {
+                        return Ok(());
+                    }
                     let mut content = local.clone();
                     let round_code = matches!(element.geometry.as_ref(), Geometry::Code { .. })
                         && !element.corner_radius().is_zero();
@@ -2631,14 +2612,14 @@ impl<'a> Drawing<'a> {
                     } else {
                         None
                     };
-                    let chrome = content.clone();
+                    let chrome = viewport.map(|bounds| (content.clone(), bounds));
                     if let Some(offset) = element.layout.scroll {
                         content.transform *= Affine2::from_translation(Point::new(
                             -offset.values[0] as f32,
                             -offset.values[1] as f32,
                         ));
                     }
-                    content.ancestors.push(element.id.clone());
+                    Rc::make_mut(&mut content.ancestors).push(element.id.clone());
                     let scene = element.layout.plot.as_deref().and_then(|plot| match plot {
                         math::projection::Plot::Scene(scene) => Some(scene),
                         _ => None,
@@ -2660,7 +2641,7 @@ impl<'a> Drawing<'a> {
                         }
                         Ok(())
                     })?;
-                    if let Some(viewport) = viewport {
+                    if let Some((chrome, viewport)) = chrome {
                         drawing.scrollbars(&chrome, element, viewport)?;
                     }
                     Ok(())
@@ -2674,43 +2655,6 @@ impl<'a> Drawing<'a> {
 
 fn pack_linear_rgba8(srgba: [f32; 4]) -> u32 {
     panko::Color::from(srgba).to_linear().to_rgba_u32()
-}
-
-fn mesh_screen_extent<M>(
-    mesh: &ika::scene_3d::Mesh<M>,
-    projection: ika::scene_3d::Projection,
-    transform: Affine2,
-    viewport: Rect,
-) -> [f32; 2] {
-    if mesh.vertices.is_empty() {
-        return [viewport.width(), viewport.height()];
-    }
-    let (mut min_x, mut min_y) = (f32::INFINITY, f32::INFINITY);
-    let (mut max_x, mut max_y) = (f32::NEG_INFINITY, f32::NEG_INFINITY);
-    let [r0, r1, r2] = mesh.camera;
-    for &[x, y, z] in &mesh.vertices {
-        let vx = r0[0] * x + r0[1] * y + r0[2] * z + r0[3];
-        let vy = r1[0] * x + r1[1] * y + r1[2] * z + r1[3];
-        let vz = r2[0] * x + r2[1] * y + r2[2] * z + r2[3];
-        let w = projection.weight[0] * vz + projection.weight[1];
-        if w <= 1e-4 {
-            continue;
-        }
-        let scale = projection.zoom / w;
-        let p = transform.transform_point2(Point::new(vx * scale, -vy * scale));
-        min_x = min_x.min(p.x);
-        min_y = min_y.min(p.y);
-        max_x = max_x.max(p.x);
-        max_y = max_y.max(p.y);
-    }
-    if !min_x.is_finite() || !min_y.is_finite() || !max_x.is_finite() || !max_y.is_finite() {
-        return [viewport.width(), viewport.height()];
-    }
-    let cap = viewport.width().max(viewport.height()).max(64.0) * 4.0;
-    [
-        (max_x - min_x).clamp(0.0, cap),
-        (max_y - min_y).clamp(0.0, cap),
-    ]
 }
 
 fn scene_texture_logical_size(
@@ -2809,8 +2753,8 @@ fn scene_texture_dynamic_revision(base_key: u64, commands: &[Command]) -> u64 {
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     base_key.hash(&mut hasher);
     Command::visit(commands, &|_| false, &mut |cmd| match cmd {
-        Command::Mesh(prepared, ..) => {
-            for texture in &prepared.textures {
+        cmd if !cmd.mesh_textures().is_empty() => {
+            for texture in cmd.mesh_textures() {
                 if let PreparedMeshTexture::Scene { revision, .. } = texture {
                     1u8.hash(&mut hasher);
                     revision.hash(&mut hasher);

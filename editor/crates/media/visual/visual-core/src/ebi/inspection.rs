@@ -1,4 +1,4 @@
-//! Event-driven rendered-item inspection. The UI submits clicks; this worker owns the inspection cache.
+//! Rendered-item inspection shares the exact commands used for presentation.
 use ebi_core::Fraction;
 use ebi_runtime::ebi_lang::Prepared;
 pub use ebi_runtime::ebi_render::RenderedElement;
@@ -19,6 +19,8 @@ pub struct FrameSource {
     observation: std::sync::Weak<ebi_runtime::Observation>,
     #[cfg(not(target_arch = "wasm32"))]
     revision: u64,
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) recording: Arc<ebi_runtime::ebi_render::Recording>,
     item_id: uuid::Uuid,
     path: PathBuf,
 }
@@ -121,12 +123,15 @@ impl FrameSource {
         prepared: Arc<Prepared>,
         time: Fraction,
         viewport: ebi_core::Viewport,
+        #[cfg(not(target_arch = "wasm32"))] recording: Arc<ebi_runtime::ebi_render::Recording>,
         #[cfg(not(target_arch = "wasm32"))] observation: &Arc<ebi_runtime::Observation>,
     ) -> Arc<Self> {
         Arc::new(Self {
             prepared,
             time,
             viewport,
+            #[cfg(not(target_arch = "wasm32"))]
+            recording,
             #[cfg(not(target_arch = "wasm32"))]
             observation: Arc::downgrade(observation),
             #[cfg(not(target_arch = "wasm32"))]
@@ -194,13 +199,10 @@ pub use native::*;
 #[cfg(not(target_arch = "wasm32"))]
 mod native {
     use super::*;
-    use ebi_runtime::{
-        ebi_lang::SourceLocation,
-        ebi_render::{Options, Renderer, Scene},
-    };
+    use ebi_runtime::ebi_lang::SourceLocation;
     use std::{
         path::Path,
-        sync::{OnceLock, Weak, mpsc},
+        sync::{OnceLock, mpsc},
     };
 
     /// Source edits never leave a result pointing into a different prepared revision.
@@ -247,12 +249,8 @@ mod native {
                 std::thread::Builder::new()
                     .name("ebi-element-inspection".into())
                     .spawn(move || {
-                        let mut renderer = Renderer::default();
-                        let mut scene: Option<(Weak<Prepared>, ebi_core::Viewport, Scene)> = None;
                         while let Ok(job) = receiver.recv() {
-                            let _ =
-                                job.result
-                                    .send(inspect(&mut renderer, &mut scene, &job.request));
+                            let _ = job.result.send(inspect(&job.request));
                         }
                     })
                     .map_err(|error| format!("could not start Ebi element inspection: {error}"))?;
@@ -274,11 +272,7 @@ mod native {
         Ok(receiver)
     }
 
-    fn inspect(
-        renderer: &mut Renderer,
-        scene: &mut Option<(Weak<Prepared>, ebi_core::Viewport, Scene)>,
-        request: &Request,
-    ) -> Result<Option<Inspection>, String> {
+    fn inspect(request: &Request) -> Result<Option<Inspection>, String> {
         let token = &request.source;
         let prepared = &token.prepared;
         if token.viewport.width != request.canvas.width
@@ -294,29 +288,7 @@ mod native {
         if time != token.time {
             return Err("Ebi preview time changed; inspect the refreshed preview".into());
         }
-        if scene.as_ref().is_none_or(|(previous, viewport, _)| {
-            viewport != &token.viewport || !std::ptr::eq(previous.as_ptr(), Arc::as_ptr(prepared))
-        }) {
-            *scene = Some((
-                Arc::downgrade(prepared),
-                token.viewport.clone(),
-                renderer.prepare(
-                    prepared
-                        .animation_for_viewport(token.viewport.width, token.viewport.height)
-                        .map_err(|error| error.to_string())?,
-                )?,
-            ));
-        }
-        let scene = &scene.as_ref().expect("prepared inspection scene").2;
-        let options = Options::for_animation(scene.animation());
-        let Some(hit) = renderer.pick(
-            scene,
-            token.time,
-            &options,
-            request.point,
-            request.tolerance_px,
-        )?
-        else {
+        let Some(hit) = token.recording.pick(request.point, request.tolerance_px)? else {
             return Ok(None);
         };
         let origin = std::iter::once(&hit.id)

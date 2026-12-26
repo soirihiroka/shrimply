@@ -18,7 +18,10 @@ mod adw {
     include!(concat!(env!("OUT_DIR"), "/adw.rs"));
 }
 mod blend;
+mod choices;
+pub mod code_theme;
 mod css;
+pub mod terminal;
 pub use css::{css_color_names, parse_css_color};
 #[cfg(feature = "gif")]
 mod gif;

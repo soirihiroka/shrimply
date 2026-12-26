@@ -243,7 +243,7 @@ impl Frame {
             Self::LayeredImage(frame) => frame
                 .archive_bytes
                 .saturating_add(frame.document.layers.len().saturating_mul(64 * 1024)),
-            Self::Svg(_) => 64 * 1024,
+            Self::Svg(frame) => frame.prepared.retained_bytes(),
             Self::Asciinema(rec) => rec.retained_bytes(),
             Self::Offline(error) => error.len(),
             Self::Loading(_) => 0,

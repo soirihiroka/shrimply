@@ -41,7 +41,7 @@ pub(crate) fn headless_device() -> Result<(wgpu::Device, wgpu::Queue), String> {
                     .map_err(|error| format!("create Ika WebGPU device: {error}"))?,
                 Err(error) => return Err(format!("create Ika WebGPU device: {error}")),
             };
-            ika_compositing::wgpu_util::register_adapter_memory_budget(&adapter);
+            ika_compositing::memory::register_adapter_memory_budget(&adapter);
             ika_compositing::wgpu_util::init_default_named_pipeline_cache(
                 &adapter, &device, "headless",
             );
@@ -73,8 +73,21 @@ fn shader_baker() -> Result<MutexGuard<'static, ShaderBaker>, String> {
         .expect("Ika shader baker lock"))
 }
 
+static GPU: OnceLock<Result<Mutex<GpuRenderer>, String>> = OnceLock::new();
+
+/// Query an existing renderer only. Profiling CPU-only work must not open a device.
+pub fn headless_memory_usage() -> Option<crate::memory::MemoryUsage> {
+    Some(
+        GPU.get()?
+            .as_ref()
+            .ok()?
+            .lock()
+            .expect("Ika GPU renderer lock")
+            .memory_usage(),
+    )
+}
+
 fn headless_renderer() -> Result<MutexGuard<'static, GpuRenderer>, String> {
-    static GPU: OnceLock<Result<Mutex<GpuRenderer>, String>> = OnceLock::new();
     Ok(GPU
         .get_or_init(|| create_renderer().map(Mutex::new))
         .as_ref()

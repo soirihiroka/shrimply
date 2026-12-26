@@ -167,6 +167,23 @@ pub fn load_bytes(
 
 /// Load a 3D asset from a filesystem path, automatically resolving sidecar `.mtl`/textures/`.bin`.
 pub fn load_path(path: &Path, options: ImportOptions) -> Result<SceneAsset, Ika3dError> {
+    let base_dir = path.parent().unwrap_or_else(|| Path::new("."));
+    let resolver = |relative: &str| {
+        let joined = base_dir.join(relative);
+        std::fs::read(&joined).map_err(|e| format!("failed to read {}: {e}", joined.display()))
+    };
+    load_path_with(path, options, &resolver, None)
+}
+
+/// Resolve sidecars through the caller and report any layers opened by OpenUSD itself.
+pub fn load_path_with(
+    path: &Path,
+    options: ImportOptions,
+    resolver: ResourceResolver<'_>,
+    layers: Option<&mut Vec<String>>,
+) -> Result<SceneAsset, Ika3dError> {
+    #[cfg(not(feature = "usd"))]
+    let _ = layers;
     #[cfg(feature = "usd")]
     if path
         .extension()
@@ -174,16 +191,11 @@ pub fn load_path(path: &Path, options: ImportOptions) -> Result<SceneAsset, Ika3
         .and_then(ModelFormat::from_extension)
         == Some(ModelFormat::Usd)
     {
-        return usd::load_usd_path(path, options);
+        return usd::load_usd_path(path, options, resolver, layers);
     }
     let bytes = std::fs::read(path)
         .map_err(|e| Ika3dError::new(format!("failed to read {}: {e}", path.display())))?;
-    let base_dir = path.parent().unwrap_or_else(|| Path::new("."));
-    let resolver = |relative: &str| {
-        let joined = base_dir.join(relative);
-        std::fs::read(&joined).map_err(|e| format!("failed to read {}: {e}", joined.display()))
-    };
     let name = path.file_stem().and_then(|s| s.to_str()).unwrap_or("model");
     let ext = path.extension().and_then(|e| e.to_str());
-    load_bytes(&bytes, name, ext, options, Some(&resolver))
+    load_bytes(&bytes, name, ext, options, Some(resolver))
 }

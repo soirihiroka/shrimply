@@ -7,7 +7,7 @@ use panko::Mat4;
 
 /// GPU Bottom-Level and Top-Level Acceleration Structures backing `obj::WGSL_HW_RT`.
 pub struct HardwareAcceleration {
-    _blases: Vec<wgpu::Blas>,
+    blases: Vec<wgpu::Blas>,
     pub tlas: wgpu::Tlas,
 }
 
@@ -82,28 +82,7 @@ pub fn build_hardware_acceleration(
         size_lists.push(sizes);
     }
 
-    let mut tlas = device.create_tlas(&wgpu::CreateTlasDescriptor {
-        label: Some("ika-3d scene TLAS"),
-        max_instances: instances.len() as u32,
-        flags: wgpu::AccelerationStructureFlags::PREFER_FAST_TRACE,
-        update_mode: wgpu::AccelerationStructureUpdateMode::Build,
-    });
-
-    for (idx, inst) in instances.iter().enumerate() {
-        let blas = blases.get(inst.geometry_index as usize)?;
-        let [r0, r1, r2] = Mat4::from_cols_array(&inst.transform).to_affine_rows();
-        let transform = [
-            r0[0], r0[1], r0[2], r0[3], r1[0], r1[1], r1[2], r1[3], r2[0], r2[1], r2[2], r2[3],
-        ];
-        tlas[idx] = Some(wgpu::TlasInstance::new(
-            blas,
-            transform,
-            idx as u32,
-            0xFF,
-            0,
-            wgpu::AccelerationStructureInstanceFlags::empty(),
-        ));
-    }
+    let tlas = instance_tlas(device, session, &blases)?;
 
     let mut geom_vecs: Vec<Vec<wgpu::BlasTriangleGeometry<'_>>> =
         Vec::with_capacity(geometries.len());
@@ -145,10 +124,57 @@ pub fn build_hardware_acceleration(
     encoder.build_acceleration_structures(blas_entries.iter(), std::iter::once(&tlas));
     queue.submit(std::iter::once(encoder.finish()));
 
-    Some(HardwareAcceleration {
-        _blases: blases,
-        tlas,
-    })
+    Some(HardwareAcceleration { blases, tlas })
+}
+
+fn instance_tlas(
+    device: &wgpu::Device,
+    session: &ObjRenderSession,
+    blases: &[wgpu::Blas],
+) -> Option<wgpu::Tlas> {
+    let instances = session.acceleration_instances();
+    let mut tlas = device.create_tlas(&wgpu::CreateTlasDescriptor {
+        label: Some("ika-3d scene TLAS"),
+        max_instances: instances.len() as u32,
+        flags: wgpu::AccelerationStructureFlags::PREFER_FAST_TRACE,
+        update_mode: wgpu::AccelerationStructureUpdateMode::Build,
+    });
+
+    for (idx, inst) in instances.iter().enumerate() {
+        let blas = blases.get(inst.geometry_index as usize)?;
+        let [r0, r1, r2] = Mat4::from_cols_array(&inst.transform).to_affine_rows();
+        let transform = [
+            r0[0], r0[1], r0[2], r0[3], r1[0], r1[1], r1[2], r1[3], r2[0], r2[1], r2[2], r2[3],
+        ];
+        tlas[idx] = Some(wgpu::TlasInstance::new(
+            blas,
+            transform,
+            idx as u32,
+            0xFF,
+            0,
+            wgpu::AccelerationStructureInstanceFlags::empty(),
+        ));
+    }
+
+    Some(tlas)
+}
+
+impl HardwareAcceleration {
+    pub fn update_instances(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        session: &ObjRenderSession,
+    ) {
+        self.tlas =
+            instance_tlas(device, session, &self.blases).expect("geometry matches cached BLASes");
+        let mut encoder = device.create_command_encoder(&Default::default());
+        encoder.build_acceleration_structures(
+            std::iter::empty::<&wgpu::BlasBuildEntry<'_>>(),
+            std::iter::once(&self.tlas),
+        );
+        queue.submit(std::iter::once(encoder.finish()));
+    }
 }
 
 #[cfg(test)]

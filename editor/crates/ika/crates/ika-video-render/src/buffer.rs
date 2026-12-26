@@ -109,7 +109,7 @@ impl Buffer {
                 });
         encoder.copy_buffer_to_buffer(self.raw(), 0, staging, 0, size);
         let submission = self.0.device.queue.submit(Some(encoder.finish()));
-        if let Err(error) = wgpu_util::map_buffer_sync(&self.0.device.device, staging, submission) {
+        if let Err(error) = ika::gpu::map_buffer_sync(&self.0.device.device, staging, submission) {
             *staging_guard = None;
             return Err(error);
         }

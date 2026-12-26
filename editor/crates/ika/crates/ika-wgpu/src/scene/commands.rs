@@ -12,6 +12,37 @@ pub struct Clip {
 }
 
 impl Clip {
+    /// Cut out the inset first, then clip the exterior if the mesh needs rounding.
+    pub fn box_clips(
+        parent: &[Self],
+        inverse: Affine2,
+        bounds: Rect,
+        corners: Corners,
+        hole: Option<(Rect, Corners)>,
+    ) -> Arc<Vec<Self>> {
+        let mut clips = Vec::with_capacity(
+            parent.len() + usize::from(hole.is_some()) + usize::from(corners.radius() > 0.),
+        );
+        clips.extend_from_slice(parent);
+        if let Some((bounds, corners)) = hole {
+            clips.push(Self {
+                inverse,
+                bounds,
+                corners,
+                exclude: true,
+            });
+        }
+        if corners.radius() > 0. {
+            clips.push(Self {
+                inverse,
+                bounds,
+                corners,
+                exclude: false,
+            });
+        }
+        Arc::new(clips)
+    }
+
     pub fn contains(&self, point: Vec2) -> bool {
         let local = self.inverse.transform_point2(point);
         box_contains(self.bounds, self.corners, local.to_array()) != self.exclude
@@ -330,6 +361,7 @@ pub struct MeshTexture<'a, C = crate::canvas::Operation> {
 
 pub enum MeshPixels<'a, C = crate::canvas::Operation> {
     Srgb8(&'a [u8]),
+    Bitmap(&'a crate::canvas::Bitmap),
     Linear16(&'a [u8]),
     /// GPU-direct 2D scene commands rendered to a mipmapped linear texture.
     Scene {
@@ -698,6 +730,8 @@ pub trait DrawCommand: Sized {
                 commands.iter().any(Self::reads_backdrop)
             }
             Command::Canvas(list) => list.reads_backdrop(),
+            #[cfg(not(target_arch = "wasm32"))]
+            Command::Raytrace { .. } => false,
             Command::Draw { .. }
             | Command::Discs { .. }
             | Command::Mesh { .. }
@@ -709,6 +743,12 @@ pub trait DrawCommand: Sized {
 
 pub enum Command<'a, C> {
     Canvas(&'a crate::canvas::DisplayList),
+    #[cfg(not(target_arch = "wasm32"))]
+    Raytrace {
+        geometry: &'a Geometry,
+        plan: &'a std::sync::Arc<crate::raytrace::Plan>,
+        textures: Vec<MeshTexture<'a, C>>,
+    },
     Draw {
         geometry: &'a Geometry,
         projection: Option<Projection<'a>>,

@@ -180,12 +180,7 @@ pub(crate) fn draw_shadow(
     width: f32,
     blur: f32,
 ) {
-    if color.a <= 0. || !has_shadow(offset, width, blur) {
-        return;
-    }
-    canvas.save();
-    canvas.translate(offset);
-    canvas.blur(blur, || {
+    with_shadow(canvas, color, offset, width, blur, || {
         crate::vector_effects::silhouette(
             canvas,
             path,
@@ -194,6 +189,22 @@ pub(crate) fn draw_shadow(
             width,
         )
     });
+}
+
+pub(crate) fn with_shadow(
+    canvas: &Canvas,
+    color: panko::Color,
+    offset: panko::Vec2,
+    width: f32,
+    blur: f32,
+    draw: impl FnOnce(),
+) {
+    if color.a <= 0. || !has_shadow(offset, width, blur) {
+        return;
+    }
+    canvas.save();
+    canvas.translate(offset);
+    canvas.blur(blur, draw);
     canvas.restore();
 }
 

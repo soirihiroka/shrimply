@@ -28,7 +28,7 @@ impl DrawCommand for Draw<'_> {
                     draw.textures.push(MeshTexture {
                         revision: texture.revision(),
                         size: texture.size(),
-                        pixels: MeshPixels::Srgb8(texture.pixels()),
+                        pixels: MeshPixels::Bitmap(texture),
                     });
                 }
                 draw.surface = Some(m);
@@ -90,21 +90,43 @@ impl Scene<Surface> {
         depth_scale: f64,
         use_dual_quat: bool,
     ) -> Result<(), String> {
-        use crate::gpu::canvas::Bitmap;
-        use ika_3d_core::asset::{AlphaMode, WrapMode};
+        let textures = Self::model_textures(asset)?;
+        self.push_scene_asset_with_textures(
+            (asset, Some(&textures)),
+            pose,
+            view,
+            model_to_world,
+            depth_scale,
+            use_dual_quat,
+        )
+    }
+
+    pub fn model_textures(
+        asset: &ika_3d_core::SceneAsset,
+    ) -> Result<Vec<crate::gpu::canvas::Bitmap>, String> {
+        asset
+            .textures
+            .iter()
+            .map(|tex| crate::gpu::canvas::Bitmap::new([tex.width, tex.height], tex.rgba8.clone()))
+            .collect()
+    }
+
+    /// Pass None for an explicit replacement texture using the raw primary UV stream.
+    pub fn push_scene_asset_with_textures(
+        &mut self,
+        (asset, bitmaps): (
+            &ika_3d_core::SceneAsset,
+            Option<&[crate::gpu::canvas::Bitmap]>,
+        ),
+        pose: Option<&ika_3d_core::Pose>,
+        view: &super::View,
+        model_to_world: panko::Mat4,
+        depth_scale: f64,
+        use_dual_quat: bool,
+    ) -> Result<(), String> {
+        use ika_3d_core::asset::AlphaMode;
         use ika_3d_core::pose::evaluate_scene_primitives;
         use panko::{Color, Vec3};
-
-        let mut bitmaps: Vec<Option<Bitmap>> = vec![None; asset.textures.len()];
-        for (i, tex) in asset.textures.iter().enumerate() {
-            if tex.width > 0
-                && tex.height > 0
-                && !tex.rgba8.is_empty()
-                && let Ok(bm) = Bitmap::new([tex.width, tex.height], tex.rgba8.to_vec())
-            {
-                bitmaps[i] = Some(bm);
-            }
-        }
 
         for eval in evaluate_scene_primitives(asset, pose, use_dual_quat) {
             let world = model_to_world * eval.node_world;
@@ -127,26 +149,30 @@ impl Scene<Surface> {
                     (base_color * vc).to_rgba_u32()
                 })
                 .collect();
-            let uvs: Vec<[f32; 2]> = if prim.uv0.len() == positions.len() {
-                prim.uv0.iter().map(|uv| uv.to_array()).collect()
+            let mapping = mat.and_then(|m| m.base_color_texture);
+            let (uvs, texture, wrap, nearest) = if let (Some(textures), Some(tr)) =
+                (bitmaps, mapping)
+            {
+                let map =
+                    ika_3d_core::math::mapped_uv(tr.uv_set.into(), tr.transform(), tr.rotation);
+                let uvs = (0..positions.len())
+                    .map(|i| {
+                        map([&prim.uv0, &prim.uv1]
+                            .map(|coords| coords.get(i).copied().unwrap_or_default().to_array()))
+                    })
+                    .collect();
+                let bitmap = textures
+                    .get(tr.texture)
+                    .ok_or("invalid model texture index")?;
+                (uvs, Some(bitmap.clone()), tr.wrap(), tr.nearest)
             } else {
-                vec![[0.0, 0.0]; positions.len()]
+                let uvs = if prim.uv0.len() == positions.len() {
+                    prim.uv0.iter().map(|uv| uv.to_array()).collect()
+                } else {
+                    vec![[0.0, 0.0]; positions.len()]
+                };
+                (uvs, None, [0, 0], false)
             };
-            let (texture, wrap, nearest) = mat
-                .and_then(|m| m.base_color_texture)
-                .map(|tr| {
-                    let map_w = |w: WrapMode| match w {
-                        WrapMode::ClampToEdge => 0u32,
-                        WrapMode::MirroredRepeat => 1,
-                        WrapMode::Repeat => 2,
-                    };
-                    (
-                        bitmaps.get(tr.texture).and_then(|b| b.clone()),
-                        [map_w(tr.wrap_u), map_w(tr.wrap_v)],
-                        tr.nearest,
-                    )
-                })
-                .unwrap_or((None, [0, 0], false));
             // Match `Scene::render` and `ika-3d`: Opaque => Some(0.0), Mask => Some(cutoff), Blend => None.
             let alpha_cutoff = match mat.map_or(AlphaMode::Opaque, |m| m.alpha_mode) {
                 AlphaMode::Opaque => Some(0.0),
