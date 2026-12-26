@@ -22,6 +22,10 @@ When QA uncovers a reproducible defect, trace and fix it, then repeat the failin
 
 ## Verify export and acceleration
 
+Test hardware acceleration first on the controlled and mixed projects. Verify the GPU adapter, hardware decoding of supported sources in editor playback and export, and the hardware encoder independently. Match runtime logs and output metadata to the candidate and project. Check for software fallback even when the command succeeds. Mark missing evidence or unavailable hardware as unverified.
+
+If GPU memory runs out, **notify the user immediately**, before retrying or changing paths. Report the workload, failing stage, error and available GPU memory if measurable. Leave other applications running. Retry the same project and settings on the GPU when memory is available, then verify the hardware path, full frame count and output again. Preserve both attempts. Only run a CPU export if the user requests it. A CPU result cannot satisfy the hardware check.
+
 Use a fresh output path. Exercise the Export dialog for UI changes and record which export path completed. For the 300-frame NVIDIA example, capture the following evidence in a fresh QA directory using the candidate binary.
 
 ```sh
@@ -32,7 +36,7 @@ ffmpeg -v error -xerror -i output.mp4 -map 0:v:0 -map 0:a:0 -f null -
 ```
 
 - Inspect frames inside and outside the title, both sides of the cut and the final fade. Check expected frame count, size, frame rate, timestamp continuity, duration, audio channels, audible content and sync against the source. Compare wall time with `output.mp4.benchmark.json` for renderer time, backend and encoder.
-- On a supported NVIDIA system run `scripts/verify-nvdec.py` from this skill with `passes.json preview.log editor.log export.log output.mp4.benchmark.json` as arguments. Capture separate logs for this project only. The checker requires hardware frames and shared CUDA to Vulkan transfers in each path, Vulkan to CUDA on export, and an H.264 NVENC output report. It rejects CUDA driver errors, software decoding and logged host fallback on the controlled sources. NVENC proves encoding only. GPU presence, FFmpeg capabilities and Vulkan rendering alone cannot prove NVDEC.
+- On a supported NVIDIA system run `scripts/verify-nvdec.py` from this skill with `passes.json preview.log editor.log export.log output.mp4.benchmark.json` as arguments. Benchmark the entire timeline and capture separate logs for this project only. The checker requires matching preview and export frame counts, Vulkan in both the export log and benchmark, hardware frames and shared CUDA to Vulkan transfers in each path, Vulkan to CUDA on export, and an H.264 NVENC output report. It rejects CUDA driver errors, software decoding and logged host fallback on the controlled sources. NVENC proves encoding only. GPU presence, FFmpeg capabilities and Vulkan rendering alone cannot prove NVDEC.
 - On AMD and Intel verify VAAPI on Linux or D3D11 on Windows. Check for VideoToolbox on macOS. Export with the matching VAAPI, AMF, Quick Sync or VideoToolbox encoder and confirm the active hardware engine on the device. Check the selected encoder against the output report. Test unsupported hardware and hybrid GPUs separately.
 - On Android play and export on a physical device. Match the app process and timestamps to the actual decoder and encoder component names in logcat or media diagnostics. Check for a vendor hardware codec and confirm hardware surface output (`hardware_surface=true`, `frame_format=MEDIACODEC`); MediaCodec software fallback or byte-buffer mode (`Using surface 0x0`, `hardware_surface=false`) is a hardware-decode failure.
 - For decoder changes also exercise supported 10-bit footage and a separate software-only input. Check color and fallback output independently. Keep intentional fallback cases out of the NVDEC evidence.
