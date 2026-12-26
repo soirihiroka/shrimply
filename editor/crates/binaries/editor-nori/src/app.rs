@@ -1816,12 +1816,13 @@ impl App {
         // Winit gates Wayland redraws on the previous frame callback. That
         // callback can stall even as the transport and preview keep advancing.
         // Pace the editor locally, including the transition out of loading.
+        #[cfg(target_os = "linux")]
+        let notify_compositor = self.ui.presenter.is_some()
+            || !matches!(self.screen, Screen::Loading(_) | Screen::Editor(_));
+        #[cfg(not(target_os = "linux"))]
+        let notify_compositor = true;
         let notify = || {
-            #[cfg(target_os = "linux")]
-            if matches!(self.screen, Screen::Loading(_) | Screen::Editor(_)) {
-                return;
-            }
-            if !first_or_retry {
+            if notify_compositor && !first_or_retry {
                 native.pre_present_notify();
             }
         };
@@ -2442,7 +2443,7 @@ impl App {
         if redraw
             && let Screen::Editor(editor) = &self.screen
             && player_state::snapshot(&editor.session.player_state).playing
-            && !editor.media.presentation_pending()
+            && !(editor.layers.preview_drawn && editor.media.presentation_pending())
         {
             paced = true;
             redraw = false;
