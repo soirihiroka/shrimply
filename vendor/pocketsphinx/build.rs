@@ -7,7 +7,7 @@ use std::{
 };
 
 const REVISION: &str = "9b9573cd21b253c9ba58739bbd1aa0b50b991bff";
-const BASE_URL: &str = "https://raw.githubusercontent.com/DanielSWolf/rhubarb-lip-sync";
+const REPOSITORY: &str = "DanielSWolf/rhubarb-lip-sync";
 const MAGIC: &[u8; 8] = b"SPHCI004";
 const CHECKSUM_LENGTH: usize = 32;
 const PHONE_COUNT: usize = 46;
@@ -107,12 +107,16 @@ fn fetch(source: &Source, destination: &Path) {
     if verified(destination, source) {
         return;
     }
-    let url = format!("{BASE_URL}/{REVISION}/{}", source.path);
+    let url = format!(
+        "https://raw.githubusercontent.com/{REPOSITORY}/{REVISION}/{}",
+        source.path
+    );
     println!(
         "cargo:warning=downloading pinned PocketSphinx resource {}",
         source.name
     );
     let client = reqwest::blocking::Client::builder()
+        .user_agent("shrimply-pocketsphinx")
         .connect_timeout(DOWNLOAD_CONNECT_TIMEOUT)
         .timeout(DOWNLOAD_TIMEOUT)
         .build()
@@ -120,8 +124,18 @@ fn fetch(source: &Source, destination: &Path) {
     let mut attempt = 0;
     let bytes = loop {
         attempt += 1;
-        match client
-            .get(&url)
+        // GitHub's raw CDN occasionally returns 503 for large model files.
+        let request = if attempt == 2 {
+            client
+                .get(format!(
+                    "https://api.github.com/repos/{REPOSITORY}/contents/{}?ref={REVISION}",
+                    source.path
+                ))
+                .header(reqwest::header::ACCEPT, "application/vnd.github.raw+json")
+        } else {
+            client.get(&url)
+        };
+        match request
             .send()
             .and_then(reqwest::blocking::Response::error_for_status)
             .and_then(reqwest::blocking::Response::bytes)
