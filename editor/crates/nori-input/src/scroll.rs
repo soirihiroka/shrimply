@@ -65,7 +65,8 @@ struct Contact {
 impl Contact {
     fn can_tap(&self, point: Vec2) -> bool {
         !self.dragging
-            && if self.pan {
+            // Background taps have no row bounds to constrain horizontal travel.
+            && if self.pan || self.tap_bounds.is_none() {
                 !crate::touch_dragged(self.motion.origin, point)
             } else {
                 (point.y - self.motion.origin.y).abs() <= touch_slop()

@@ -1720,14 +1720,13 @@ impl App {
                 && layout
                     .as_ref()
                     .is_some_and(|l| l.handle_at(point, false, true).is_some());
+            let target =
+                nori::input::Dispatcher::target_at(self.ui.controls.targets().iter(), point)
+                    .filter(|t| !t.disabled)
+                    .map(|t| (t.action, t.bounds));
+            let hit = target.map(|(action, _)| action);
             let canvas = layout.filter(|_| !divider).and_then(|layout| {
-                if owner.is_none()
-                    && self
-                        .ui
-                        .controls
-                        .hit(point)
-                        .is_some_and(|a| a != Action::PreviewText)
-                {
+                if owner.is_none() && hit.is_some_and(|a| a != Action::PreviewText) {
                     None
                 } else if layout.tracks.is_some_and(|bounds| bounds.contains(point)) {
                     Some(Pane::Timeline)
@@ -1751,9 +1750,12 @@ impl App {
                 && (self.projects_at(point)
                 || self.scroll_axes(point).is_some()
                 // A short sheet has no scrollbar. Its surface still owns a downward drag.
-                || self.touch_sheet().is_some_and(|(_, bounds)| bounds.contains(point)))
+                || self.touch_sheet().is_some_and(|(_, bounds)| bounds.contains(point))
+                // Delay background taps until UP. Android can still cancel DOWN
+                // for predictive Back, including a gesture owned by the IME.
+                || (hit.is_none() && (self.ui.dialog.is_some() || self.popup_active())))
                 && !matches!(
-                    self.ui.controls.hit(point),
+                    hit,
                     Some(
                         Action::Code(_)
                             | Action::Seek(_)
@@ -1768,11 +1770,9 @@ impl App {
                 if let Some((swipe, bounds)) = self.touch_sheet() {
                     swipe.begin(at_top && bounds.contains(point));
                 }
-                let target =
-                    nori::input::Dispatcher::target_at(self.ui.controls.targets().iter(), point)
-                        .filter(|t| !t.disabled)
-                        .map(|t| t.bounds);
-                self.ui.touch_scroll.begin(id, point, now, target);
+                self.ui
+                    .touch_scroll
+                    .begin(id, point, now, target.map(|(_, bounds)| bounds));
                 return false;
             } else {
                 self.ui.touch_pointer = Some(id);
