@@ -2206,7 +2206,7 @@ impl App {
 
     // Coalesce meter and playhead redraws from both ticks and direct signal
     // invalidations. A completed video frame is already paced by the transport.
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     fn pace_playback_redraw(&self) -> bool {
         self.ui.presenter.is_none()
             && matches!(&self.screen, Screen::Editor(editor)
@@ -2330,6 +2330,8 @@ impl App {
             ) {
                 Ok(false) => {}
                 result => {
+                    // Pending wake events can still tick before the event loop exits.
+                    self.benchmark = None;
                     self.error = result.err();
                     event_loop.exit();
                     return;
@@ -2452,7 +2454,7 @@ impl App {
             self.ui.refresh_interval
         };
         let frame_due = self.ui.last_frame.map_or(now, |last| last + frame_interval);
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
         if redraw && now < frame_due && self.pace_playback_redraw() {
             paced = true;
             redraw = false;
@@ -3078,7 +3080,7 @@ impl App {
                 self.activate(Action::Window(window::Command::Close), event_loop)
             }
             WindowEvent::RedrawRequested => {
-                #[cfg(target_os = "linux")]
+                #[cfg(any(target_os = "linux", target_os = "macos"))]
                 if self
                     .ui
                     .last_frame
