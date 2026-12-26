@@ -1,7 +1,7 @@
 # טקסטורות
 
 `Texture` הוא מאגר פיקסלים דו-ממדי בלתי ניתן לשינוי שניתן ליצור מקוד, לטעון
-מנתיב מקומי או מכתובת URL, ליצור ב-GPU באמצעות
+מנתיב מקומי או מכתובת URL, להפיק מקוד QR, לסנתז ב-GPU באמצעות
 [שיידר GPU](shaders.md#2d-pixel-shaders), לעבד באופן ריאקטיבי עם סיגנלים,
 ולהציג בתוך אלמנט [`Image`](../elements/media.md).
 
@@ -22,6 +22,7 @@ animate(hue, to=0deg, duration=1.6s, ease="smootherstep")
 ```ebi-signature
 read<Texture>(path: String): Texture
 Texture(size: List<Number, 2>, pixels?: List<Color>, fill?: Color): Texture
+Texture.qr_code(data: String, ec: "L" | "M" | "Q" | "H" = "M", quiet_zone: Number = 4, dark: Color = Color("#000000"), light: Color = Color("#ffffff"), module_size: Number = 1, version?: Number, mask?: Number, boost_ec: Bool = false): Texture
 ```
 
 `read<Texture>` מקבל נתיב יחסי לקובץ ה-`.ebi` (כגון `"images/earth.jpg"`) או
@@ -36,6 +37,28 @@ Farbfeld ו-TGA. תמונות מונפשות טוענות את הפריים הר
 ```ebi
 let photo = read<Texture>("images/earth.jpg")
 <Image src={photo.grayscale()} width={170pt} height={170pt} fit="cover" rounded-lg/>
+```
+
+`Texture.qr_code` מקודד טקסט UTF-8 אל `Texture` של קוד QR תקני לפי ISO/IEC 18004.
+בחרו את `ec` (`"L"`, `"M"`, `"Q"` או `"H"`), את מודולי השוליים `quiet_zone`
+(ברירת מחדל `4`), את הצבעים `dark`/`light`, ערכים קבועים אופציונליים עבור
+`version` (`1..40`) ו-`mask` (`0..7`), ואת `boost_ec`. בברירת המחדל
+`module_size=1`, כל פיקסל הוא מודול QR אחד — כך ש-`.size()` ו-`.pixel([x, y])`
+קוראים מודולים ישירות, ו-`<Image>` / [`<QrCode>`](../elements/media.md#qr-code)
+מגדילים אותו בחדות. הגדילו את `module_size` בעת הרכבת תג מרכזי או החלת מסנני
+פיקסלים:
+
+```ebi
+let qr = Texture.qr_code(
+    "https://shrimply.dev",
+    ec="H",
+    dark=Color("#111111"),
+    light=Color("#ffffff"),
+    module_size=8,
+)
+let [w, h] = qr.size()
+let badge = Texture(size=[40, 40], fill=Color("blue3"))
+<Image src={qr.composite(over=badge, at=[(w - 40) / 2, (h - 40) / 2])} width={160pt} rounded-lg/>
 ```
 
 ## גאומטריה ומסננים
@@ -112,5 +135,5 @@ let layered = pattern.mask(mask=mask).composite(over=accent, at=[56,56])
 ```
 
 כל המתודות של `Texture` מחזירות ערכים בלתי ניתנים לשינוי ומקבלות סיגנלים.
-להצגת תמונות, קובצי SVG, סרטונים ואפקטי `Effect` לכל שכבה על GPU, ראו
-[תמונה ווידאו](../elements/media.md).
+להצגת תמונות, קובצי SVG, סרטונים, אלמנטי `<QrCode>` ואפקטי `Effect` לכל שכבה
+על GPU, ראו [תמונה ווידאו](../elements/media.md).

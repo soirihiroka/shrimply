@@ -22,6 +22,7 @@ pub(crate) enum ShaderTarget {
 
 pub(crate) fn register(out: &mut Vec<Builtin>) {
     out.push(configuration_builtin(Native::Texture(Op::Texture)));
+    out.push(configuration_builtin(Native::Texture(Op::QrCode)));
     out.push(configuration_builtin(Native::SceneTexture(
         SceneTextureOp::SceneTexture,
     )));
@@ -292,7 +293,7 @@ pub(crate) fn methods() -> &'static [Builtin] {
     METHODS.get_or_init(|| {
         Op::ALL
             .into_iter()
-            .filter(|operation| !matches!(operation, Op::Texture | Op::Shader))
+            .filter(|operation| !matches!(operation, Op::Texture | Op::Shader | Op::QrCode))
             .map(|op| configuration_builtin(Native::Texture(op)))
             .chain(
                 SceneTextureOp::ALL

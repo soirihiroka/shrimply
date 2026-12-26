@@ -1,6 +1,6 @@
 # 纹理
 
-`Texture` 是一种不可变的二维像素缓冲区，你可以通过代码创建、从本地路径或 URL 加载、使用 [GPU 着色器](shaders.md#2d-pixel-shaders)在 GPU 上生成、借助信号进行响应式处理，并在 [`Image`](../elements/media.md) 元素中显示。
+`Texture` 是一种不可变的二维像素缓冲区，你可以通过代码创建、从本地路径或 URL 加载、由二维码生成、使用 [GPU 着色器](shaders.md#2d-pixel-shaders)在 GPU 上合成、借助信号进行响应式处理，并在 [`Image`](../elements/media.md) 元素中显示。
 
 ```ebi-demo-open
 let tile = Texture(size=[2,2], pixels=[Color("blue5"), Color("orange3"), Color("orange3"), Color("blue5")])
@@ -19,6 +19,7 @@ animate(hue, to=0deg, duration=1.6s, ease="smootherstep")
 ```ebi-signature
 read<Texture>(path: String): Texture
 Texture(size: List<Number, 2>, pixels?: List<Color>, fill?: Color): Texture
+Texture.qr_code(data: String, ec: "L" | "M" | "Q" | "H" = "M", quiet_zone: Number = 4, dark: Color = Color("#000000"), light: Color = Color("#ffffff"), module_size: Number = 1, version?: Number, mask?: Number, boost_ec: Bool = false): Texture
 ```
 
 `read<Texture>` 既支持相对于 `.ebi` 文件的路径（例如 `"images/earth.jpg"`），也支持 HTTPS URL（在浏览器中，服务器必须允许 CORS）。支持的位图格式包括：PNG、JPEG、AVIF、WebP、HEIF/HEIC、JPEG XL、GIF、BMP、TIFF、ICO、Radiance HDR、OpenEXR、DDS、Netpbm（PBM、PGM、PPM、PAM）、Farbfeld 和 TGA。动态图像会加载其默认帧或第一帧。
@@ -28,6 +29,21 @@ Texture(size: List<Number, 2>, pixels?: List<Color>, fill?: Color): Texture
 ```ebi
 let photo = read<Texture>("images/earth.jpg")
 <Image src={photo.grayscale()} width={170pt} height={170pt} fit="cover" rounded-lg/>
+```
+
+`Texture.qr_code` 将 UTF-8 文本编码为标准的 ISO/IEC 18004 二维码 `Texture`。可指定 `ec`（`"L"`、`"M"`、`"Q"` 或 `"H"`）、`quiet_zone` 边框模块数（默认 `4`）、`dark`/`light` 颜色、可选的固定 `version`（`1..40`）与 `mask`（`0..7`），以及 `boost_ec`。在默认的 `module_size=1` 下，每个像素对应一个二维码模块——因此 `.size()` 和 `.pixel([x, y])` 可直接读取模块，`<Image>` 和 [`<QrCode>`](../elements/media.md#qr-code) 也能清晰缩放。需要在中央叠加徽章或应用像素滤镜时，请增大 `module_size`：
+
+```ebi
+let qr = Texture.qr_code(
+    "https://shrimply.dev",
+    ec="H",
+    dark=Color("#111111"),
+    light=Color("#ffffff"),
+    module_size=8,
+)
+let [w, h] = qr.size()
+let badge = Texture(size=[40, 40], fill=Color("blue3"))
+<Image src={qr.composite(over=badge, at=[(w - 40) / 2, (h - 40) / 2])} width={160pt} rounded-lg/>
 ```
 
 ## 几何变换与滤镜
@@ -91,4 +107,4 @@ let accent = Texture(size=[24,24], fill=Color("orange3")).with_alpha(alpha=0.8)
 let layered = pattern.mask(mask=mask).composite(over=accent, at=[56,56])
 ```
 
-所有 `Texture` 方法均返回不可变值并支持信号参数。关于显示图像、SVG、视频以及逐图层 GPU `Effect` 的说明，请参阅[图像与视频](../elements/media.md)。
+所有 `Texture` 方法均返回不可变值并支持信号参数。关于显示图像、SVG、视频、`<QrCode>` 元素以及逐图层 GPU `Effect` 的说明，请参阅[图像与视频](../elements/media.md)。

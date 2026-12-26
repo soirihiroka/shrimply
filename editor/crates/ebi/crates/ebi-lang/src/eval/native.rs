@@ -64,8 +64,10 @@ impl Runtime<'_, '_> {
         self.inject_native_resources(builtin, &mut args, span)?;
         // Retain the same resolved resources (including the default font)
         // before sampling adds temporary coordinates to the argument map.
-        let chart = (builtin.chart && builtin.result == Type::Element && self.host.is_none())
-            .then(|| args.clone());
+        let chart = ((builtin.chart || name == "QrCode")
+            && builtin.result == Type::Element
+            && self.host.is_none())
+        .then(|| args.clone());
         let mut value = self.native_inner(builtin, args, span)?;
         if let Value::Animation(plan) = &mut value {
             let binding = self

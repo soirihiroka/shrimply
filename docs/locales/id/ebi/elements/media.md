@@ -1,6 +1,6 @@
 # Gambar dan Video
 
-Gunakan `<Image>` untuk menampilkan bitmap, SVG, [Tekstur](../graphics/textures.md) prosedural, atau [shader piksel 2D](../graphics/shaders.md#2d-pixel-shaders), dan `<Video>` untuk melapiskan klip video di dalam adegan. Keduanya mendukung pemotongan sudut membulat, mode `fit`, serta [`Effect` piksel GPU](../graphics/materials-and-effects.md#gpu-pixel-effects) per lapisan.
+Gunakan `<Image>` untuk menampilkan bitmap, SVG, [Tekstur](../graphics/textures.md) prosedural, atau [shader piksel 2D](../graphics/shaders.md#2d-pixel-shaders), `<Video>` untuk melapiskan klip video di dalam adegan, dan `<QrCode>` untuk merender kode QR ISO/IEC 18004 yang dapat dipindai. Ketiganya mendukung pemotongan sudut membulat, mode `fit`, serta [`Effect` piksel GPU](../graphics/materials-and-effects.md#gpu-pixel-effects) per lapisan.
 
 ```ebi-demo-open
 let flowers = "https://cdn.jsdelivr.net/gh/mdn/shared-assets@bce59dcddb61940e27bb690b1298b1b311a4a7cf/videos/flower.mp4"
@@ -82,3 +82,47 @@ Lapisan `<Video>` mulai diputar saat dipasang pada lini masa:
     effects={[Effect.color_correction(exposure=0.3, saturation=0.8)]}/>
 wait(4s)
 ```
+
+## Kode QR
+
+Gunakan `<QrCode>` untuk menempatkan kode QR ISO/IEC 18004 yang tajam dan dapat dipindai langsung di dalam adegan, atau [`Texture.qr_code`](../graphics/textures.md#creating-and-loading-textures) untuk menghasilkannya sebagai `Texture` guna keperluan komposisi, filter, atau material 3D.
+
+```ebi-demo-open
+mut hue = 220deg
+sig accent = Oklch(0.32, 0.14, hue)
+let qr = <QrCode data="https://shrimply.dev" ec="H" dark={accent} light="light1"
+    width={148pt} rounded-lg x_align={Align.Center} y_align={Align.Center}/>
+
+qr
+animate(hue, to=340deg, duration=1.8s, ease="smootherstep")
+animate(hue, to=220deg, duration=1.8s, ease="smootherstep")
+```
+
+```ebi-signature
+QrCode(
+    data: String,
+    ec: "L" | "M" | "Q" | "H" = "M",
+    quiet_zone: Number = 4,
+    dark: Color = Color("#000000"),
+    light: Color = Color("#ffffff"),
+    module_size: Number = 1,
+    version?: Number,
+    mask?: Number,
+    boost_ec: Bool = false,
+    fit: "contain" | "fill" | "cover" = "contain"
+): Element
+```
+
+| `ec` | Kapasitas pemulihan | Penggunaan umum |
+| --- | --- | --- |
+| `"L"` | ~7% | Simbol terkecil saat kontras cetak/layar bersih. |
+| `"M"` | ~15% (bawaan) | Keseimbangan umum antara kepadatan dan ketahanan. |
+| `"Q"` | ~25% | Toleransi lebih tinggi terhadap derau atau ukuran layar kecil. |
+| `"H"` | ~30% | Redundansi maksimum, berguna saat menumpuk lencana atau logo di tengah. |
+
+- `quiet_zone` mengatur lebar tepi terang dalam satuan modul (bawaan `4`, `0` untuk tanpa tepi).
+- `dark` dan `light` menerima `Color` apa pun (atau singkatan string warna seperti `dark="blue5"` dan `light="transparent"` pada tag XML).
+- `module_size` mengatur ukuran piksel setiap modul persegi (bawaan `1`, yang diskalakan dengan tajam menggunakan sampling nearest-neighbor).
+- Kosongkan `version` (`1..40`) dan `mask` (`0..7`) untuk ukuran minimal otomatis dan pemilihan mask optimal; berikan `boost_ec=true` (atau cukup `boost_ec` pada tag) untuk meningkatkan koreksi galat secara otomatis selama masih muat dalam versi yang dipilih.
+- `fit` secara bawaan bernilai `"contain"` agar modul tetap berbentuk persegi di dalam batas non-persegi.
+- Semua opsi QR menerima sinyal reaktif dan berbagi cache `Texture.qr_code`.

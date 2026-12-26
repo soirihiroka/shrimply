@@ -1,7 +1,7 @@
 //! Native image elements share layout and source watching with other elements.
 use crate::{
     native,
-    prelude::{Builtin, corner_radius_parameter, element_parameters, register_builtins},
+    prelude::{Builtin, corner_radius_parameter, element_parameters, parameter, register_builtins},
 };
 use ebi_core::{args::Args, *};
 use std::sync::Arc;
@@ -27,6 +27,20 @@ pub(crate) fn register(output: &mut Vec<Builtin>) {
                 "@param name Icon name within the selected set.\n",
                 "@param set Choose \"adw\" (default), \"fluent\", or \"material\".\n",
                 "@param variant Artwork style within the selected set. Fluent defaults to regular and Material defaults to outlined."
+            );
+        pure "QrCode"("data": Type::String, ..base(), ..qr_optional_parameters(), ?"fit": Type::string_choices(["contain", "fill", "cover"]))
+            -> Type::Element, qrcode, concat!(
+                "Render a QR code from UTF-8 text as a crisp image element. ",
+                "Defaults to fit=\"contain\" to keep modules square and scannable.\n",
+                "@param data UTF-8 text to encode.\n",
+                "@param ec Error correction level: \"L\" (7%), \"M\" (15%, default), \"Q\" (25%), or \"H\" (30%).\n",
+                "@param quiet_zone Quiet-zone border width in modules (default 4).\n",
+                "@param dark Color for dark modules (default black).\n",
+                "@param light Color for light modules and quiet zone (default white).\n",
+                "@param module_size Pixel width and height of each module (default 1).\n",
+                "@param version Optional fixed QR code version from 1 to 40.\n",
+                "@param mask Optional fixed mask pattern from 0 to 7.\n",
+                "@param boost_ec Automatically raise error correction when it fits in the selected version (default false)."
             );
     }
 }
@@ -73,12 +87,33 @@ fn image(
         },
         _ => return Err(format!("{name} requires a supported media source")),
     };
-    let fit = match a.opt_str("fit")? {
-        None | Some("fill") => media::Fit::Fill,
-        Some("cover") => media::Fit::Cover,
-        Some(fit) => return Err(format!("unknown {name} fit '{fit}'")),
-    };
+    let fit = parse_fit(&a, name, media::Fit::Fill, false)?;
     sized_element(name, args, context, asset, fit)
+}
+
+fn parse_fit(
+    a: &Args<'_>,
+    name: &str,
+    default: media::Fit,
+    allow_contain: bool,
+) -> Result<media::Fit, String> {
+    match a.opt_str("fit")? {
+        None => Ok(default),
+        Some("fill") => Ok(media::Fit::Fill),
+        Some("cover") => Ok(media::Fit::Cover),
+        Some("contain") if allow_contain => Ok(media::Fit::Contain),
+        Some(fit) => Err(format!("unknown {name} fit '{fit}'")),
+    }
+}
+
+fn qr_optional_parameters() -> Vec<crate::prelude::Parameter> {
+    math::texture::Op::QrCode
+        .signature()
+        .0
+        .into_iter()
+        .filter(|(name, _, _)| *name != "data")
+        .map(|(name, ty, required)| parameter(name, ty, required))
+        .collect()
 }
 
 fn icon(
@@ -93,6 +128,32 @@ fn icon(
         a.str("name")?,
     )?);
     sized_element(name, args, context, asset, media::Fit::Contain)
+}
+
+fn qrcode(
+    name: &str,
+    args: &crate::prelude::ArgMap,
+    mut context: native::Context<'_>,
+) -> Result<Value, String> {
+    let mut qr_args = crate::prelude::ArgMap::new();
+    for &param in math::texture::QR_PARAMETERS {
+        if let Some(value) = args.get(param) {
+            qr_args.insert(param.into(), value.clone());
+        }
+    }
+    let Value::Texture(texture) =
+        native::evaluate_configuration(math::texture::Op::QrCode.name(), &qr_args, &mut context)?
+    else {
+        return Err("QrCode requires a Texture".into());
+    };
+    let fit = parse_fit(&Args::new(args), name, media::Fit::Contain, true)?;
+    sized_element(
+        name,
+        args,
+        context,
+        Arc::new(media::Asset::from_texture(texture)),
+        fit,
+    )
 }
 
 fn sized_element(

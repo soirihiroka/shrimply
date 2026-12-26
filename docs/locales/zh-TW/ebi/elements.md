@@ -4,7 +4,7 @@
 繫結至[訊號](variables.md)，並使用[動畫](animation.md)排程。
 
 - [形狀與圖示](elements/shapes.md)：`Path` 直線與圓弧、部分筆畫軌跡、`TracedPath` 運動軌跡以及內建 `Icon` 目錄。
-- [圖片與影片](elements/media.md)：`<Image>` 點陣圖、SVG 與紋理、選擇性 SVG `part`/`exclude` 圖層，以及 `<Video>` 影片片段。
+- [圖片與影片](elements/media.md)：`<Image>` 點陣圖、SVG 與紋理、選擇性 SVG `part`/`exclude` 圖層、`<Video>` 影片片段，以及 `<QrCode>` QR Code。
 - [2D 與 3D 場景](elements/scenes.md)：`Scene2D` / `Camera2D` 與 `Scene3D` / `Camera3D`、3D 立體圖形與網格，以及螢幕空間標籤投影。
 
 相關指南：

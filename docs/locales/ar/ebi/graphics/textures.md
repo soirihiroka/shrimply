@@ -1,6 +1,6 @@
 # الخامات
 
-`Texture` هو مخزن مؤقت ثنائي الأبعاد غير قابل للتغيير للبكسلات، يمكنك إنشاؤه برمجيًا، أو تحميله من مسار محلي أو عنوان URL، أو توليده على وحدة معالجة الرسوميات (GPU) باستخدام [مظلّل GPU](shaders.md#2d-pixel-shaders)، أو معالجته تفاعليًا باستخدام الإشارات، وعرضه في عنصر [`Image`](../elements/media.md).
+`Texture` هو مخزن مؤقت ثنائي الأبعاد غير قابل للتغيير للبكسلات، يمكنك إنشاؤه برمجيًا، أو تحميله من مسار محلي أو عنوان URL، أو توليده من رمز QR، أو توليفه على وحدة معالجة الرسوميات (GPU) باستخدام [مظلّل GPU](shaders.md#2d-pixel-shaders)، أو معالجته تفاعليًا باستخدام الإشارات، وعرضه في عنصر [`Image`](../elements/media.md).
 
 ```ebi-demo-open
 let tile = Texture(size=[2,2], pixels=[Color("blue5"), Color("orange3"), Color("orange3"), Color("blue5")])
@@ -19,6 +19,7 @@ animate(hue, to=0deg, duration=1.6s, ease="smootherstep")
 ```ebi-signature
 read<Texture>(path: String): Texture
 Texture(size: List<Number, 2>, pixels?: List<Color>, fill?: Color): Texture
+Texture.qr_code(data: String, ec: "L" | "M" | "Q" | "H" = "M", quiet_zone: Number = 4, dark: Color = Color("#000000"), light: Color = Color("#ffffff"), module_size: Number = 1, version?: Number, mask?: Number, boost_ec: Bool = false): Texture
 ```
 
 يقبل `read<Texture>` إما مسارًا نسبيًا بالنسبة إلى ملف `.ebi` (مثل `"images/earth.jpg"`) أو عنوان HTTPS URL (في المتصفح، يجب أن يسمح الخادم بـ CORS). تنسيقات الصور النقطية المدعومة: PNG، وJPEG، وAVIF، وWebP، وHEIF/HEIC، وJPEG XL، وGIF، وBMP، وTIFF، وICO، وRadiance HDR، وOpenEXR، وDDS، وNetpbm (PBM، وPGM، وPPM، وPAM)، وFarbfeld، وTGA. تحمّل الصور المتحركة إطارها الافتراضي أو الأول.
@@ -28,6 +29,21 @@ Texture(size: List<Number, 2>, pixels?: List<Color>, fill?: Color): Texture
 ```ebi
 let photo = read<Texture>("images/earth.jpg")
 <Image src={photo.grayscale()} width={170pt} height={170pt} fit="cover" rounded-lg/>
+```
+
+يرمّز `Texture.qr_code` نص UTF-8 في `Texture` لرمز QR قياسي وفق معيار ISO/IEC 18004. اختر `ec` (`"L"` أو `"M"` أو `"Q"` أو `"H"`)، وعدد وحدات إطار `quiet_zone` (الافتراضي `4`)، ولوني `dark`/`light`، واختياريًا قيمًا ثابتة لكل من `version` (`1..40`) و`mask` (`0..7`)، وخيار `boost_ec`. عند القيمة الافتراضية `module_size=1` يمثّل كل بكسل وحدة QR واحدة—بحيث تقرأ `.size()` و`.pixel([x, y])` الوحدات مباشرةً، ويحجّمه `<Image>` / [`<QrCode>`](../elements/media.md#qr-code) بوضوح حاد. زد `module_size` عند تركيب شارة في المنتصف أو تطبيق مرشحات البكسل:
+
+```ebi
+let qr = Texture.qr_code(
+    "https://shrimply.dev",
+    ec="H",
+    dark=Color("#111111"),
+    light=Color("#ffffff"),
+    module_size=8,
+)
+let [w, h] = qr.size()
+let badge = Texture(size=[40, 40], fill=Color("blue3"))
+<Image src={qr.composite(over=badge, at=[(w - 40) / 2, (h - 40) / 2])} width={160pt} rounded-lg/>
 ```
 
 ## الهندسة والمرشحات
@@ -91,4 +107,4 @@ let accent = Texture(size=[24,24], fill=Color("orange3")).with_alpha(alpha=0.8)
 let layered = pattern.mask(mask=mask).composite(over=accent, at=[56,56])
 ```
 
-جميع دوال `Texture` تُرجع قيمًا غير قابلة للتغيير وتقبل الإشارات. لعرض الصور وملفات SVG ومقاطع الفيديو وتأثيرات `Effect` لكل طبقة على GPU، راجع [الصورة والفيديو](../elements/media.md).
+جميع دوال `Texture` تُرجع قيمًا غير قابلة للتغيير وتقبل الإشارات. لعرض الصور وملفات SVG ومقاطع الفيديو وعناصر `<QrCode>` وتأثيرات `Effect` لكل طبقة على GPU، راجع [الصورة والفيديو](../elements/media.md).

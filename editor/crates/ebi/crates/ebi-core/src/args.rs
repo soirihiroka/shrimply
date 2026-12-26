@@ -131,6 +131,21 @@ impl<'a> Args<'a> {
         Ok(value)
     }
 
+    pub fn opt_usize_in(
+        &self,
+        name: &str,
+        min: usize,
+        max: usize,
+    ) -> Result<Option<usize>, String> {
+        let Some(value) = self.opt_usize(name)? else {
+            return Ok(None);
+        };
+        if !(min..=max).contains(&value) {
+            return Err(self.err(name, &format!("must be an integer between {min} and {max}")));
+        }
+        Ok(Some(value))
+    }
+
     pub fn usize_in(
         &self,
         name: &str,
@@ -138,11 +153,7 @@ impl<'a> Args<'a> {
         max: usize,
         default: usize,
     ) -> Result<usize, String> {
-        let value = self.usize_or(name, default)?;
-        if !(min..=max).contains(&value) {
-            return Err(self.err(name, &format!("must be an integer between {min} and {max}")));
-        }
-        Ok(value)
+        Ok(self.opt_usize_in(name, min, max)?.unwrap_or(default))
     }
 
     pub fn color(&self, name: &str) -> Result<Color, String> {

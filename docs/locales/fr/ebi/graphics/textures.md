@@ -1,6 +1,6 @@
 # Textures
 
-`Texture` est un tampon de pixels 2D immuable que vous pouvez créer par code, charger depuis un chemin local ou une URL, générer sur le GPU avec un [shader GPU](shaders.md#2d-pixel-shaders), traiter de manière réactive avec des signaux et afficher dans un élément [`Image`](../elements/media.md).
+`Texture` est un tampon de pixels 2D immuable que vous pouvez créer par code, charger depuis un chemin local ou une URL, générer à partir d’un code QR, synthétiser sur le GPU avec un [shader GPU](shaders.md#2d-pixel-shaders), traiter de manière réactive avec des signaux et afficher dans un élément [`Image`](../elements/media.md).
 
 ```ebi-demo-open
 let tile = Texture(size=[2,2], pixels=[Color("blue5"), Color("orange3"), Color("orange3"), Color("blue5")])
@@ -19,6 +19,7 @@ animate(hue, to=0deg, duration=1.6s, ease="smootherstep")
 ```ebi-signature
 read<Texture>(path: String): Texture
 Texture(size: List<Number, 2>, pixels?: List<Color>, fill?: Color): Texture
+Texture.qr_code(data: String, ec: "L" | "M" | "Q" | "H" = "M", quiet_zone: Number = 4, dark: Color = Color("#000000"), light: Color = Color("#ffffff"), module_size: Number = 1, version?: Number, mask?: Number, boost_ec: Bool = false): Texture
 ```
 
 `read<Texture>` accepte soit un chemin relatif au fichier `.ebi` (tel que `"images/earth.jpg"`), soit une URL HTTPS (dans le navigateur, le serveur doit autoriser CORS). Formats matriciels pris en charge : PNG, JPEG, AVIF, WebP, HEIF/HEIC, JPEG XL, GIF, BMP, TIFF, ICO, Radiance HDR, OpenEXR, DDS, Netpbm (PBM, PGM, PPM, PAM), Farbfeld et TGA. Les images animées chargent leur image par défaut ou leur première image.
@@ -28,6 +29,21 @@ Passez `pixels` par ordre de ligne (*row-major*) ou `fill` pour une couleur unie
 ```ebi
 let photo = read<Texture>("images/earth.jpg")
 <Image src={photo.grayscale()} width={170pt} height={170pt} fit="cover" rounded-lg/>
+```
+
+`Texture.qr_code` encode du texte UTF-8 dans une `Texture` de code QR standard ISO/IEC 18004. Choisissez `ec` (`"L"`, `"M"`, `"Q"` ou `"H"`), le nombre de modules de bordure `quiet_zone` (`4` par défaut), les couleurs `dark`/`light`, éventuellement une `version` (`1..40`) et un `mask` (`0..7`) fixes, ainsi que `boost_ec`. Avec la valeur par défaut `module_size=1`, chaque pixel correspond à un module QR : `.size()` et `.pixel([x, y])` lisent donc directement les modules et `<Image>` / [`<QrCode>`](../elements/media.md#qr-code) le mettent à l’échelle avec netteté. Augmentez `module_size` lors de la composition d’un badge central ou de l’application de filtres sur les pixels :
+
+```ebi
+let qr = Texture.qr_code(
+    "https://shrimply.dev",
+    ec="H",
+    dark=Color("#111111"),
+    light=Color("#ffffff"),
+    module_size=8,
+)
+let [w, h] = qr.size()
+let badge = Texture(size=[40, 40], fill=Color("blue3"))
+<Image src={qr.composite(over=badge, at=[(w - 40) / 2, (h - 40) / 2])} width={160pt} rounded-lg/>
 ```
 
 ## Géométrie et filtres
@@ -91,4 +107,4 @@ let accent = Texture(size=[24,24], fill=Color("orange3")).with_alpha(alpha=0.8)
 let layered = pattern.mask(mask=mask).composite(over=accent, at=[56,56])
 ```
 
-Toutes les méthodes de `Texture` renvoient des valeurs immuables et acceptent des signaux. Pour afficher des images, des SVG, des vidéos et des `Effect` GPU par calque, voir [Image et Vidéo](../elements/media.md).
+Toutes les méthodes de `Texture` renvoient des valeurs immuables et acceptent des signaux. Pour afficher des images, des SVG, des vidéos, des éléments `<QrCode>` et des `Effect` GPU par calque, voir [Image et Vidéo](../elements/media.md).

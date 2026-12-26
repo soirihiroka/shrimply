@@ -4,7 +4,7 @@ Các phần tử trực quan có thể được gọi như hàm hoặc [thẻ XM
 ràng buộc với [tín hiệu](variables.md) và lập lịch bằng [Hoạt ảnh](animation.md).
 
 - [Hình khối và Biểu tượng](elements/shapes.md): đường thẳng và cung tròn `Path`, vệt nét vẽ từng phần, vệt chuyển động `TracedPath` và các danh mục `Icon` tích hợp sẵn.
-- [Hình ảnh và Video](elements/media.md): ảnh bitmap, SVG và texture `<Image>`, các lớp SVG chọn lọc `part`/`exclude` và đoạn `<Video>`.
+- [Hình ảnh và Video](elements/media.md): ảnh bitmap, SVG và texture `<Image>`, các lớp SVG chọn lọc `part`/`exclude`, đoạn `<Video>` và mã QR `<QrCode>`.
 - [Cảnh 2D và 3D](elements/scenes.md): `Scene2D` / `Camera2D` và `Scene3D` / `Camera3D`, khối đặc và lưới 3D, cùng phép chiếu nhãn sang không gian màn hình.
 
 Hướng dẫn liên quan:

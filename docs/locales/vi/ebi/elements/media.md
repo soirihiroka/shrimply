@@ -1,6 +1,6 @@
 # Hình ảnh và Video
 
-Dùng `<Image>` để hiển thị ảnh bitmap, SVG, [Texture](../graphics/textures.md) thủ tục hoặc [shader pixel 2D](../graphics/shaders.md#2d-pixel-shaders), và `<Video>` để xếp lớp các đoạn video trong cảnh. Cả hai đều hỗ trợ cắt bo góc, các chế độ `fit` và [hiệu ứng pixel GPU `Effect`](../graphics/materials-and-effects.md#gpu-pixel-effects) theo từng lớp.
+Dùng `<Image>` để hiển thị ảnh bitmap, SVG, [Texture](../graphics/textures.md) thủ tục hoặc [shader pixel 2D](../graphics/shaders.md#2d-pixel-shaders), `<Video>` để xếp lớp các đoạn video trong cảnh và `<QrCode>` để kết xuất mã QR ISO/IEC 18004 có thể quét. Cả ba đều hỗ trợ cắt bo góc, các chế độ `fit` và [hiệu ứng pixel GPU `Effect`](../graphics/materials-and-effects.md#gpu-pixel-effects) theo từng lớp.
 
 ```ebi-demo-open
 let flowers = "https://cdn.jsdelivr.net/gh/mdn/shared-assets@bce59dcddb61940e27bb690b1298b1b311a4a7cf/videos/flower.mp4"
@@ -82,3 +82,47 @@ Một lớp `<Video>` bắt đầu phát khi được gắn lên dòng thời gi
     effects={[Effect.color_correction(exposure=0.3, saturation=0.8)]}/>
 wait(4s)
 ```
+
+## Mã QR
+
+Dùng `<QrCode>` để đặt trực tiếp một mã QR ISO/IEC 18004 sắc nét, có thể quét vào cảnh, hoặc [`Texture.qr_code`](../graphics/textures.md#creating-and-loading-textures) để tạo mã QR dưới dạng `Texture` dùng cho ghép lớp, bộ lọc hoặc vật liệu 3D.
+
+```ebi-demo-open
+mut hue = 220deg
+sig accent = Oklch(0.32, 0.14, hue)
+let qr = <QrCode data="https://shrimply.dev" ec="H" dark={accent} light="light1"
+    width={148pt} rounded-lg x_align={Align.Center} y_align={Align.Center}/>
+
+qr
+animate(hue, to=340deg, duration=1.8s, ease="smootherstep")
+animate(hue, to=220deg, duration=1.8s, ease="smootherstep")
+```
+
+```ebi-signature
+QrCode(
+    data: String,
+    ec: "L" | "M" | "Q" | "H" = "M",
+    quiet_zone: Number = 4,
+    dark: Color = Color("#000000"),
+    light: Color = Color("#ffffff"),
+    module_size: Number = 1,
+    version?: Number,
+    mask?: Number,
+    boost_ec: Bool = false,
+    fit: "contain" | "fill" | "cover" = "contain"
+): Element
+```
+
+| `ec` | Khả năng khôi phục | Ứng dụng điển hình |
+| --- | --- | --- |
+| `"L"` | ~7% | Biểu tượng nhỏ nhất khi độ tương phản in ấn hoặc hiển thị rõ ràng. |
+| `"M"` | ~15% (mặc định) | Cân bằng đa dụng giữa mật độ và khả năng chịu lỗi. |
+| `"Q"` | ~25% | Chịu nhiễu hoặc kích thước màn hình nhỏ tốt hơn. |
+| `"H"` | ~30% | Độ dư thừa tối đa, hữu ích khi chèn huy hiệu hoặc logo ở giữa. |
+
+- `quiet_zone` đặt độ rộng viền sáng theo số mô-đun (mặc định `4`, `0` để bỏ viền).
+- `dark` và `light` chấp nhận mọi `Color` (hoặc chuỗi màu rút gọn như `dark="blue5"` và `light="transparent"` trong thẻ XML).
+- `module_size` đặt kích thước theo pixel của mỗi mô-đun vuông (mặc định `1`, phóng to sắc nét nhờ lấy mẫu láng giềng gần nhất).
+- Bỏ qua `version` (`1..40`) và `mask` (`0..7`) để tự động chọn kích thước tối thiểu và mặt nạ tối ưu; truyền `boost_ec=true` (hoặc viết gọn `boost_ec` trong thẻ) để tự động nâng mức sửa lỗi khi vẫn vừa trong phiên bản đã chọn.
+- `fit` mặc định là `"contain"` để các mô-đun giữ đúng hình vuông trong khung không vuông.
+- Mọi tùy chọn QR đều chấp nhận tín hiệu phản ứng và dùng chung bộ nhớ đệm `Texture.qr_code`.

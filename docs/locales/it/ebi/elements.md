@@ -4,7 +4,7 @@ Gli elementi visivi possono essere invocati come funzioni o [tag XML](syntax.md#
 associati a [segnali](variables.md) e programmati con [Animazione](animation.md).
 
 - [Forme e icone](elements/shapes.md): linee e archi `Path`, scie di tratto parziali, scie di movimento `TracedPath` e cataloghi `Icon` inclusi.
-- [Immagini e video](elements/media.md): bitmap, SVG e texture `<Image>`, livelli SVG selettivi `part`/`exclude` e clip `<Video>`.
+- [Immagini e video](elements/media.md): bitmap, SVG e texture `<Image>`, livelli SVG selettivi `part`/`exclude`, clip `<Video>` e codici QR `<QrCode>`.
 - [Scene 2D e 3D](elements/scenes.md): `Scene2D` / `Camera2D` e `Scene3D` / `Camera3D`, solidi e mesh 3D e proiezione delle etichette nello spazio schermo.
 
 Guide correlate:

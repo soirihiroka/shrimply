@@ -4,6 +4,7 @@ pub mod draw;
 mod edit;
 mod image;
 pub(crate) mod pixels;
+mod qrcode;
 mod raster;
 pub mod shader;
 use crate::args::Args;
@@ -11,6 +12,7 @@ use crate::code::values::NativeCost as Cost;
 use crate::{Type, Unit, Value, math};
 pub use cache::{CacheStats, cache_stats};
 pub use pixels::{MAX_TEXTURE_DIMENSION, Texture, texture_bytes};
+pub use qrcode::PARAMETERS as QR_PARAMETERS;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 pub const MAX_BYTES: usize = crate::reactive::MAX_REACTIVE_BYTES;
@@ -46,12 +48,25 @@ define_native_ops! {
         Cutout => ("Texture.cutout", "Turn alpha into a hard mask using a threshold."),
         Draw => ("Texture.draw", "Render scene element content over the texture."),
         Shader => ("ShaderTexture", "Run an Ebi shader from ShaderContext to Color on the GPU. Omit size to use the displaying Image’s pixel dimensions."),
+        QrCode => (
+            "Texture.qr_code",
+            "Generate a QR code texture from UTF-8 text.\n\
+             @param data UTF-8 text to encode.\n\
+             @param ec Error correction level: \"L\" (7%), \"M\" (15%, default), \"Q\" (25%), or \"H\" (30%).\n\
+             @param quiet_zone Quiet-zone border width in modules (default 4).\n\
+             @param dark Color for dark modules (default black).\n\
+             @param light Color for light modules and quiet zone (default white).\n\
+             @param module_size Pixel width and height of each module (default 1).\n\
+             @param version Optional fixed QR code version from 1 to 40.\n\
+             @param mask Optional fixed mask pattern from 0 to 7.\n\
+             @param boost_ec Automatically raise error correction when it fits in the selected version (default false)."
+        ),
     }
 }
 
 impl Op {
     pub fn signature(self) -> (Signature, Type) {
-        let mut args = if matches!(self, Self::Texture | Self::Shader) {
+        let mut args = if matches!(self, Self::Texture | Self::Shader | Self::QrCode) {
             vec![]
         } else {
             vec![("texture", Type::Texture, true)]
@@ -145,6 +160,7 @@ impl Op {
             ],
             Self::Cutout => vec![("threshold", n.clone(), false)],
             Self::Draw => vec![("content", Type::Element, true)],
+            Self::QrCode => qrcode::signature(),
         });
         let ret = match self {
             Self::Size => p,
@@ -209,7 +225,12 @@ impl Op {
             })?;
             return Ok(Value::Shader(Arc::new(kernel)));
         }
-        let key = if self == Self::Draw {
+        let qr_spec = (self == Self::QrCode)
+            .then(|| qrcode::Spec::parse(args))
+            .transpose()?;
+        let key = if let Some(spec) = &qr_spec {
+            Some(spec.key()?)
+        } else if self == Self::Draw {
             draw::key(args)?
         } else {
             (!matches!(self, Self::Size | Self::Pixel | Self::Sample))
@@ -239,6 +260,10 @@ impl Op {
                 self.charge(shader::cost(args)?, &mut reserve)?;
                 shader::execute(args, key.as_deref().expect("cached shader"))?
             }
+            Self::QrCode => qr_spec
+                .as_ref()
+                .expect("parsed QR spec")
+                .generate(|c| self.charge(c, &mut reserve).map(|_| ()))?,
             _ => edit::evaluate(self, args, |c| self.charge(c, &mut reserve).map(|_| ()))?,
         };
         if let (Some(key), Value::Texture(texture)) = (key, &value)

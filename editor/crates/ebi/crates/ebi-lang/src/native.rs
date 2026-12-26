@@ -121,6 +121,14 @@ pub(crate) fn configuration(
     args: &crate::prelude::ArgMap,
     mut context: Context<'_>,
 ) -> Result<Value, String> {
+    evaluate_configuration(name, args, &mut context)
+}
+
+pub(crate) fn evaluate_configuration(
+    name: &str,
+    args: &crate::prelude::ArgMap,
+    context: &mut Context<'_>,
+) -> Result<Value, String> {
     let native = ebi_core::code::values::Native::from_name(name)
         .expect("registered native value constructor");
     #[cfg(feature = "media")]

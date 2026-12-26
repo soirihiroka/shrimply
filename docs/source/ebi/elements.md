@@ -4,7 +4,7 @@ Visual elements can be called as functions or [XML tags](syntax.md#xml-tag-synta
 bound to [signals](variables.md), and scheduled with [Animation](animation.md).
 
 - [Shapes and Icons](elements/shapes.md): `Path` lines and arcs, partial stroke trails, `TracedPath` motion trails, and bundled `Icon` catalogs.
-- [Image and Video](elements/media.md): `<Image>` bitmaps, SVGs, and textures, selective SVG `part`/`exclude` layers, and `<Video>` clips.
+- [Image and Video](elements/media.md): `<Image>` bitmaps, SVGs, and textures, selective SVG `part`/`exclude` layers, `<Video>` clips, and `<QrCode>` QR codes.
 - [2D and 3D Scenes](elements/scenes.md): `Scene2D` / `Camera2D` and `Scene3D` / `Camera3D`, 3D solids and meshes, and screen-space label projection.
 
 Related guides:

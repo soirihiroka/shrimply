@@ -1,7 +1,7 @@
 # Texture
 
 `Texture` là một bộ đệm pixel 2D bất biến mà bạn có thể tạo từ mã nguồn, nạp từ
-đường dẫn cục bộ hoặc URL, sinh ra trên GPU bằng một
+đường dẫn cục bộ hoặc URL, tạo từ mã QR, tổng hợp trên GPU bằng một
 [shader GPU](shaders.md#2d-pixel-shaders), xử lý phản ứng theo tín hiệu
 và hiển thị trong một phần tử [`Image`](../elements/media.md).
 
@@ -22,6 +22,7 @@ animate(hue, to=0deg, duration=1.6s, ease="smootherstep")
 ```ebi-signature
 read<Texture>(path: String): Texture
 Texture(size: List<Number, 2>, pixels?: List<Color>, fill?: Color): Texture
+Texture.qr_code(data: String, ec: "L" | "M" | "Q" | "H" = "M", quiet_zone: Number = 4, dark: Color = Color("#000000"), light: Color = Color("#ffffff"), module_size: Number = 1, version?: Number, mask?: Number, boost_ec: Bool = false): Texture
 ```
 
 `read<Texture>` chấp nhận đường dẫn tương đối so với tệp `.ebi` (chẳng hạn như
@@ -36,6 +37,28 @@ Truyền `pixels` theo thứ tự ưu tiên hàng hoặc `fill` để tô màu �
 ```ebi
 let photo = read<Texture>("images/earth.jpg")
 <Image src={photo.grayscale()} width={170pt} height={170pt} fit="cover" rounded-lg/>
+```
+
+`Texture.qr_code` mã hóa văn bản UTF-8 thành một `Texture` mã QR chuẩn
+ISO/IEC 18004. Chọn `ec` (`"L"`, `"M"`, `"Q"` hoặc `"H"`), số mô-đun viền
+`quiet_zone` (mặc định `4`), màu `dark`/`light`, tùy chọn `version` (`1..40`)
+và `mask` (`0..7`) cố định cùng `boost_ec`. Ở giá trị mặc định
+`module_size=1`, mỗi pixel là một mô-đun QR — nhờ đó `.size()` và
+`.pixel([x, y])` đọc trực tiếp từng mô-đun, còn `<Image>` /
+[`<QrCode>`](../elements/media.md#qr-code) phóng to sắc nét. Tăng
+`module_size` khi ghép thêm huy hiệu ở giữa hoặc áp dụng bộ lọc pixel:
+
+```ebi
+let qr = Texture.qr_code(
+    "https://shrimply.dev",
+    ec="H",
+    dark=Color("#111111"),
+    light=Color("#ffffff"),
+    module_size=8,
+)
+let [w, h] = qr.size()
+let badge = Texture(size=[40, 40], fill=Color("blue3"))
+<Image src={qr.composite(over=badge, at=[(w - 40) / 2, (h - 40) / 2])} width={160pt} rounded-lg/>
 ```
 
 ## Hình học và bộ lọc
@@ -111,5 +134,5 @@ let layered = pattern.mask(mask=mask).composite(over=accent, at=[56,56])
 ```
 
 Tất cả các phương thức của `Texture` đều trả về giá trị bất biến và chấp nhận tín hiệu. Để
-hiển thị hình ảnh, SVG, video và các `Effect` GPU theo từng lớp, xem
+hiển thị hình ảnh, SVG, video, phần tử `<QrCode>` và các `Effect` GPU theo từng lớp, xem
 [Hình ảnh và Video](../elements/media.md).

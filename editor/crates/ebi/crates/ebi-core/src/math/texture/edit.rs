@@ -338,6 +338,8 @@ pub(super) fn evaluate(
             }
             emit(orig, count, 0, c, || Ok(image::cutout(source, threshold)))
         }
-        Op::Texture | Op::Draw | Op::Shader => unreachable!("texture specialized cost"),
+        Op::Texture | Op::Draw | Op::Shader | Op::QrCode => {
+            unreachable!("texture specialized cost")
+        }
     }
 }

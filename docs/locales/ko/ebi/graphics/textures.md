@@ -1,7 +1,7 @@
 # 텍스처
 
-`Texture`는 코드로 생성하거나, 로컬 경로 또는 URL에서 로드하거나,
-[GPU 셰이더](shaders.md#2d-pixel-shaders)로 GPU에서 생성하거나, 시그널을 통해 반응형으로 처리하고,
+`Texture`는 코드로 생성하거나, 로컬 경로 또는 URL에서 로드하거나, QR 코드에서 생성하거나,
+[GPU 셰이더](shaders.md#2d-pixel-shaders)로 GPU에서 합성하거나, 시그널을 통해 반응형으로 처리하고,
 [`Image`](../elements/media.md) 요소에 표시할 수 있는 불변 2D 픽셀 버퍼입니다.
 
 ```ebi-demo-open
@@ -21,6 +21,7 @@ animate(hue, to=0deg, duration=1.6s, ease="smootherstep")
 ```ebi-signature
 read<Texture>(path: String): Texture
 Texture(size: List<Number, 2>, pixels?: List<Color>, fill?: Color): Texture
+Texture.qr_code(data: String, ec: "L" | "M" | "Q" | "H" = "M", quiet_zone: Number = 4, dark: Color = Color("#000000"), light: Color = Color("#ffffff"), module_size: Number = 1, version?: Number, mask?: Number, boost_ec: Bool = false): Texture
 ```
 
 `read<Texture>`는 `.ebi` 파일 기준 상대 경로(예: `"images/earth.jpg"`) 또는
@@ -33,6 +34,26 @@ TGA입니다. 애니메이션 이미지는 기본 프레임 또는 첫 번째 �
 ```ebi
 let photo = read<Texture>("images/earth.jpg")
 <Image src={photo.grayscale()} width={170pt} height={170pt} fit="cover" rounded-lg/>
+```
+
+`Texture.qr_code`는 UTF-8 텍스트를 표준 ISO/IEC 18004 QR 코드 `Texture`로 인코딩합니다.
+`ec`(`"L"`, `"M"`, `"Q"`, `"H"`), 테두리 모듈 수 `quiet_zone`(기본값 `4`), `dark`/`light` 색상,
+선택적 고정 `version`(`1..40`) 및 `mask`(`0..7`), `boost_ec`를 지정할 수 있습니다.
+기본값 `module_size=1`에서는 각 픽셀이 하나의 QR 모듈에 해당하므로 `.size()`와 `.pixel([x, y])`로
+모듈을 직접 읽을 수 있고, `<Image>`와 [`<QrCode>`](../elements/media.md#qr-code)가 이를 선명하게
+스케일링합니다. 중앙 배지를 합성하거나 픽셀 필터를 적용할 때는 `module_size`를 늘리세요:
+
+```ebi
+let qr = Texture.qr_code(
+    "https://shrimply.dev",
+    ec="H",
+    dark=Color("#111111"),
+    light=Color("#ffffff"),
+    module_size=8,
+)
+let [w, h] = qr.size()
+let badge = Texture(size=[40, 40], fill=Color("blue3"))
+<Image src={qr.composite(over=badge, at=[(w - 40) / 2, (h - 40) / 2])} width={160pt} rounded-lg/>
 ```
 
 ## 지오메트리 및 필터
@@ -104,5 +125,5 @@ let layered = pattern.mask(mask=mask).composite(over=accent, at=[56,56])
 ```
 
 모든 `Texture` 메서드는 불변 값을 반환하며 시그널을 받을 수 있습니다.
-이미지, SVG, 비디오 및 레이어별 GPU `Effect`를 표시하는 방법은
+이미지, SVG, 비디오, `<QrCode>` 요소 및 레이어별 GPU `Effect`를 표시하는 방법은
 [이미지 및 비디오](../elements/media.md)를 참조하세요.

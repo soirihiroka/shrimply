@@ -1,6 +1,6 @@
 # Текстуры
 
-`Texture` — это неизменяемый двумерный буфер пикселей, который можно создать из кода, загрузить по локальному пути или URL, сгенерировать на GPU с помощью [GPU-шейдера](shaders.md#2d-pixel-shaders), реактивно обработать с использованием сигналов и отобразить в элементе [`Image`](../elements/media.md).
+`Texture` — это неизменяемый двумерный буфер пикселей, который можно создать из кода, загрузить по локальному пути или URL, сгенерировать из QR-кода, синтезировать на GPU с помощью [GPU-шейдера](shaders.md#2d-pixel-shaders), реактивно обработать с использованием сигналов и отобразить в элементе [`Image`](../elements/media.md).
 
 ```ebi-demo-open
 let tile = Texture(size=[2,2], pixels=[Color("blue5"), Color("orange3"), Color("orange3"), Color("blue5")])
@@ -19,6 +19,7 @@ animate(hue, to=0deg, duration=1.6s, ease="smootherstep")
 ```ebi-signature
 read<Texture>(path: String): Texture
 Texture(size: List<Number, 2>, pixels?: List<Color>, fill?: Color): Texture
+Texture.qr_code(data: String, ec: "L" | "M" | "Q" | "H" = "M", quiet_zone: Number = 4, dark: Color = Color("#000000"), light: Color = Color("#ffffff"), module_size: Number = 1, version?: Number, mask?: Number, boost_ec: Bool = false): Texture
 ```
 
 `read<Texture>` принимает либо путь относительно файла `.ebi` (например, `"images/earth.jpg"`), либо HTTPS-URL (в браузере сервер должен разрешать CORS). Поддерживаемые растровые форматы: PNG, JPEG, AVIF, WebP, HEIF/HEIC, JPEG XL, GIF, BMP, TIFF, ICO, Radiance HDR, OpenEXR, DDS, Netpbm (PBM, PGM, PPM, PAM), Farbfeld и TGA. Для анимированных изображений загружается кадр по умолчанию или первый кадр.
@@ -28,6 +29,21 @@ Texture(size: List<Number, 2>, pixels?: List<Color>, fill?: Color): Texture
 ```ebi
 let photo = read<Texture>("images/earth.jpg")
 <Image src={photo.grayscale()} width={170pt} height={170pt} fit="cover" rounded-lg/>
+```
+
+`Texture.qr_code` кодирует текст UTF-8 в стандартную текстуру `Texture` QR-кода ISO/IEC 18004. Доступны параметры `ec` (`"L"`, `"M"`, `"Q"` или `"H"`), рамка `quiet_zone` в модулях (по умолчанию `4`), цвета `dark`/`light`, необязательные фиксированные `version` (`1..40`) и `mask` (`0..7`), а также `boost_ec`. При значении по умолчанию `module_size=1` каждый пиксель соответствует одному модулю QR-кода, поэтому `.size()` и `.pixel([x, y])` обращаются к модулям напрямую, а `<Image>` и [`<QrCode>`](../elements/media.md#qr-code) масштабируют его чётко. Увеличивайте `module_size`, когда накладываете центральный значок или применяете пиксельные фильтры:
+
+```ebi
+let qr = Texture.qr_code(
+    "https://shrimply.dev",
+    ec="H",
+    dark=Color("#111111"),
+    light=Color("#ffffff"),
+    module_size=8,
+)
+let [w, h] = qr.size()
+let badge = Texture(size=[40, 40], fill=Color("blue3"))
+<Image src={qr.composite(over=badge, at=[(w - 40) / 2, (h - 40) / 2])} width={160pt} rounded-lg/>
 ```
 
 ## Геометрия и фильтры
@@ -91,4 +107,4 @@ let accent = Texture(size=[24,24], fill=Color("orange3")).with_alpha(alpha=0.8)
 let layered = pattern.mask(mask=mask).composite(over=accent, at=[56,56])
 ```
 
-Все методы `Texture` возвращают неизменяемые значения и принимают сигналы. Отображение изображений, SVG, видео и послойных GPU-эффектов `Effect` описано в разделе [«Изображения и видео»](../elements/media.md).
+Все методы `Texture` возвращают неизменяемые значения и принимают сигналы. Отображение изображений, SVG, видео, элементов `<QrCode>` и послойных GPU-эффектов `Effect` описано в разделе [«Изображения и видео»](../elements/media.md).

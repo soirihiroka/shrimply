@@ -1,6 +1,6 @@
 # Tekstur
 
-`Texture` adalah buffer piksel 2D imutabel yang dapat Anda buat dari kode, muat dari jalur lokal atau URL, hasilkan di GPU dengan [shader GPU](shaders.md#2d-pixel-shaders), proses secara reaktif menggunakan sinyal, dan tampilkan di dalam elemen [`Image`](../elements/media.md).
+`Texture` adalah buffer piksel 2D imutabel yang dapat Anda buat dari kode, muat dari jalur lokal atau URL, hasilkan dari kode QR, sintesis di GPU dengan [shader GPU](shaders.md#2d-pixel-shaders), proses secara reaktif menggunakan sinyal, dan tampilkan di dalam elemen [`Image`](../elements/media.md).
 
 ```ebi-demo-open
 let tile = Texture(size=[2,2], pixels=[Color("blue5"), Color("orange3"), Color("orange3"), Color("blue5")])
@@ -19,6 +19,7 @@ animate(hue, to=0deg, duration=1.6s, ease="smootherstep")
 ```ebi-signature
 read<Texture>(path: String): Texture
 Texture(size: List<Number, 2>, pixels?: List<Color>, fill?: Color): Texture
+Texture.qr_code(data: String, ec: "L" | "M" | "Q" | "H" = "M", quiet_zone: Number = 4, dark: Color = Color("#000000"), light: Color = Color("#ffffff"), module_size: Number = 1, version?: Number, mask?: Number, boost_ec: Bool = false): Texture
 ```
 
 `read<Texture>` menerima jalur relatif terhadap berkas `.ebi` (seperti `"images/earth.jpg"`) atau URL HTTPS (di peramban, server harus mengizinkan CORS). Format bitmap yang didukung: PNG, JPEG, AVIF, WebP, HEIF/HEIC, JPEG XL, GIF, BMP, TIFF, ICO, Radiance HDR, OpenEXR, DDS, Netpbm (PBM, PGM, PPM, PAM), Farbfeld, dan TGA. Gambar animasi memuat frame bawaan atau frame pertamanya.
@@ -28,6 +29,21 @@ Berikan `pixels` dalam urutan row-major atau `fill` untuk warna solid (transpara
 ```ebi
 let photo = read<Texture>("images/earth.jpg")
 <Image src={photo.grayscale()} width={170pt} height={170pt} fit="cover" rounded-lg/>
+```
+
+`Texture.qr_code` mengenkode teks UTF-8 menjadi `Texture` kode QR standar ISO/IEC 18004. Pilih `ec` (`"L"`, `"M"`, `"Q"`, atau `"H"`), modul tepi `quiet_zone` (bawaan `4`), warna `dark`/`light`, `version` (`1..40`) dan `mask` (`0..7`) tetap opsional, serta `boost_ec`. Pada `module_size=1` bawaan, setiap piksel adalah satu modul QR—sehingga `.size()` dan `.pixel([x, y])` membaca modul secara langsung dan `<Image>` / [`<QrCode>`](../elements/media.md#qr-code) menskalakannya dengan tajam. Naikkan `module_size` saat menumpuk lencana di tengah atau menerapkan filter piksel:
+
+```ebi
+let qr = Texture.qr_code(
+    "https://shrimply.dev",
+    ec="H",
+    dark=Color("#111111"),
+    light=Color("#ffffff"),
+    module_size=8,
+)
+let [w, h] = qr.size()
+let badge = Texture(size=[40, 40], fill=Color("blue3"))
+<Image src={qr.composite(over=badge, at=[(w - 40) / 2, (h - 40) / 2])} width={160pt} rounded-lg/>
 ```
 
 ## Geometri dan filter
@@ -91,4 +107,4 @@ let accent = Texture(size=[24,24], fill=Color("orange3")).with_alpha(alpha=0.8)
 let layered = pattern.mask(mask=mask).composite(over=accent, at=[56,56])
 ```
 
-Semua metode `Texture` mengembalikan nilai imutabel dan menerima sinyal. Untuk menampilkan gambar, SVG, video, dan `Effect` GPU per lapisan, lihat [Gambar dan Video](../elements/media.md).
+Semua metode `Texture` mengembalikan nilai imutabel dan menerima sinyal. Untuk menampilkan gambar, SVG, video, elemen `<QrCode>`, dan `Effect` GPU per lapisan, lihat [Gambar dan Video](../elements/media.md).

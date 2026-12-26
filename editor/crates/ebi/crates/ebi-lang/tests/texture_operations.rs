@@ -442,3 +442,134 @@ wait(10s)
         final_stats.entries
     );
 }
+
+#[test]
+fn qr_code_texture_and_element_encode_standard_finder_patterns_and_share_cache() {
+    let prepared = prepare(
+        r##"
+let qr = Texture.qr_code("https://shrimply.dev", ec="H", quiet_zone=2, dark=Color("#102030"), light=Color("#f0e0d0"))
+let scaled = Texture.qr_code("https://shrimply.dev", ec="H", quiet_zone=2, module_size=3, version=4, mask=2, boost_ec=false)
+let empty = Texture.qr_code("", quiet_zone=0)
+let element = <QrCode data="https://shrimply.dev" ec="H" quiet_zone={2} dark={Color("#102030")} light={Color("#f0e0d0")} width={160pt}/>
+"##,
+    );
+    let qr = texture(&prepared, "qr");
+    assert_eq!(qr.width(), qr.height());
+    // Quiet zone pixel at (0, 0) uses light color; top-left finder outer corner at (2, 2) uses dark color.
+    let px = |t: &ebi_core::math::texture::Texture, x: u32, y: u32| -> [u8; 4] {
+        let i = (y as usize * t.width() as usize + x as usize) * 4;
+        t.pixels()[i..i + 4].try_into().unwrap()
+    };
+    assert_eq!(px(&qr, 0, 0), [0xf0, 0xe0, 0xd0, 0xff]);
+    assert_eq!(px(&qr, 2, 2), [0x10, 0x20, 0x30, 0xff]);
+    // Center of 7x7 top-left finder pattern at (2+3, 2+3) is dark, ring at (2+1, 2+1) is light.
+    assert_eq!(px(&qr, 3, 3), [0xf0, 0xe0, 0xd0, 0xff]);
+    assert_eq!(px(&qr, 5, 5), [0x10, 0x20, 0x30, 0xff]);
+
+    // Version 4 is 33x33 modules; + 2*2 quiet zone = 37; * 3 module_size = 111.
+    let scaled = texture(&prepared, "scaled");
+    assert_eq!((scaled.width(), scaled.height()), (111, 111));
+    // Empty payload with quiet_zone=0 is version 1 (21x21).
+    let empty = texture(&prepared, "empty");
+    assert_eq!((empty.width(), empty.height()), (21, 21));
+
+    // <QrCode> reuses the exact cached Texture from Texture.qr_code and defaults to Fit::Contain.
+    let Value::Element(el) = &prepared.bindings["element"] else {
+        panic!("element")
+    };
+    let Geometry::Media {
+        asset,
+        width,
+        height,
+        fit,
+        ..
+    } = el.geometry.as_ref()
+    else {
+        panic!("media")
+    };
+    let ebi_core::media::Source::Texture(el_tex) = asset.source() else {
+        panic!("texture")
+    };
+    assert!(Arc::ptr_eq(&qr, el_tex));
+    assert_eq!((*width, *height), (160.into(), 160.into()));
+    assert_eq!(*fit, ebi_core::media::Fit::Contain);
+}
+
+#[test]
+fn qr_code_element_and_texture_update_reactively_with_signals() {
+    let mut sources = MemorySources::default();
+    sources.insert(
+        "main.ebi",
+        r##"
+mut step = 0
+sig dark = step < 0.5 ? Color("#000000") : Color("#ff0000")
+sig payload = step < 0.5 ? "A" : "https://shrimply.dev/reactive-qr-code-payload"
+sig qr_tex = Texture.qr_code(payload, dark=dark, quiet_zone=0)
+let code = <QrCode data={payload} dark={dark} quiet_zone={0} width={120pt}/>
+let img = <Image src={qr_tex} width={120pt}/>
+Animation(children=[code, img])
+animate(step, to=1, duration=1s, ease="linear")
+wait(1s)
+"##,
+    );
+    let prepared = Engine::default()
+        .prepare("main.ebi", &sources, &Default::default())
+        .unwrap();
+    let frame0 = prepared.animation.sample(0.into()).unwrap();
+    let frame1 = prepared.animation.sample(1.into()).unwrap();
+    let extract = |el: &ebi_core::Element| {
+        let Geometry::Media {
+            asset,
+            width,
+            height,
+            ..
+        } = el.geometry.as_ref()
+        else {
+            panic!("media")
+        };
+        let ebi_core::media::Source::Texture(t) = asset.source() else {
+            panic!("texture")
+        };
+        (t.clone(), *width, *height)
+    };
+    let (t0, w0, h0) = extract(&frame0[0]);
+    let (img0, _, _) = extract(&frame0[1]);
+    let (t1, w1, h1) = extract(&frame1[0]);
+    let (img1, _, _) = extract(&frame1[1]);
+    assert!(Arc::ptr_eq(&t0, &img0));
+    assert!(Arc::ptr_eq(&t1, &img1));
+    assert_eq!((w0, h0), (120.into(), 120.into()));
+    assert_eq!((w1, h1), (120.into(), 120.into()));
+    assert_eq!(t0.width(), 21);
+    assert!(t1.width() > t0.width());
+    assert_eq!(&t0.pixels()[..4], [0, 0, 0, 255]);
+    assert_eq!(&t1.pixels()[..4], [255, 0, 0, 255]);
+}
+
+#[test]
+fn qr_code_rejects_invalid_options_and_capacity_overflow() {
+    let cases = [
+        r#"let x = Texture.qr_code("hi", ec="X")"#,
+        r#"let x = Texture.qr_code("hi", version=0)"#,
+        r#"let x = Texture.qr_code("hi", version=41)"#,
+        r#"let x = Texture.qr_code("hi", mask=8)"#,
+        r#"let x = Texture.qr_code("hi", module_size=0)"#,
+        r#"let x = Texture.qr_code("this payload is much too long to fit into qr version 1", version=1, ec="H")"#,
+    ];
+    for source in cases {
+        let mut sources = MemorySources::default();
+        sources.insert(
+            "main.ebi",
+            format!(
+                "{source}
+Animation()"
+            ),
+        );
+        assert!(
+            Engine::default()
+                .prepare("main.ebi", &sources, &Default::default())
+                .is_err(),
+            "expected error for: {source}"
+        );
+    }
+}

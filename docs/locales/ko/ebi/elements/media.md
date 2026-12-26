@@ -1,6 +1,6 @@
 # 이미지와 비디오
 
-`<Image>`를 사용하여 비트맵, SVG, 절차적 [텍스처](../graphics/textures.md) 또는 [2D 픽셀 셰이더](../graphics/shaders.md#2d-pixel-shaders)를 표시하고, `<Video>`를 사용하여 씬 안에 비디오 클립을 레이어로 배치할 수 있습니다. 두 요소 모두 둥근 모서리 클리핑, `fit` 모드, 레이어별 [GPU 픽셀 `Effect`](../graphics/materials-and-effects.md#gpu-pixel-effects)를 지원합니다.
+`<Image>`를 사용하여 비트맵, SVG, 절차적 [텍스처](../graphics/textures.md) 또는 [2D 픽셀 셰이더](../graphics/shaders.md#2d-pixel-shaders)를 표시하고, `<Video>`로 씬 안에 비디오 클립을 레이어로 배치하며, `<QrCode>`로 스캔 가능한 ISO/IEC 18004 QR 코드를 렌더링할 수 있습니다. 세 요소 모두 둥근 모서리 클리핑, `fit` 모드, 레이어별 [GPU 픽셀 `Effect`](../graphics/materials-and-effects.md#gpu-pixel-effects)를 지원합니다.
 
 ```ebi-demo-open
 let flowers = "https://cdn.jsdelivr.net/gh/mdn/shared-assets@bce59dcddb61940e27bb690b1298b1b311a4a7cf/videos/flower.mp4"
@@ -82,3 +82,47 @@ hand.rotate_to(-125deg, duration=900ms, ease="smootherstep")
     effects={[Effect.color_correction(exposure=0.3, saturation=0.8)]}/>
 wait(4s)
 ```
+
+## QR 코드
+
+`<QrCode>`를 사용하여 선명하고 스캔 가능한 ISO/IEC 18004 QR 코드를 씬에 직접 배치하거나, [`Texture.qr_code`](../graphics/textures.md#creating-and-loading-textures)를 사용하여 합성, 필터 또는 3D 재질에 쓸 `Texture`로 생성할 수 있습니다.
+
+```ebi-demo-open
+mut hue = 220deg
+sig accent = Oklch(0.32, 0.14, hue)
+let qr = <QrCode data="https://shrimply.dev" ec="H" dark={accent} light="light1"
+    width={148pt} rounded-lg x_align={Align.Center} y_align={Align.Center}/>
+
+qr
+animate(hue, to=340deg, duration=1.8s, ease="smootherstep")
+animate(hue, to=220deg, duration=1.8s, ease="smootherstep")
+```
+
+```ebi-signature
+QrCode(
+    data: String,
+    ec: "L" | "M" | "Q" | "H" = "M",
+    quiet_zone: Number = 4,
+    dark: Color = Color("#000000"),
+    light: Color = Color("#ffffff"),
+    module_size: Number = 1,
+    version?: Number,
+    mask?: Number,
+    boost_ec: Bool = false,
+    fit: "contain" | "fill" | "cover" = "contain"
+): Element
+```
+
+| `ec` | 복원 능력 | 일반적인 용도 |
+| --- | --- | --- |
+| `"L"` | ~7% | 인쇄나 화면 대비가 선명할 때 가장 작은 심볼. |
+| `"M"` | ~15%(기본값) | 밀도와 복원력의 균형을 맞춘 범용 설정. |
+| `"Q"` | ~25% | 노이즈나 작은 화면 크기에 대한 높은 내성. |
+| `"H"` | ~30% | 최대 중복성으로, 중앙에 배지나 로고를 겹칠 때 유용. |
+
+- `quiet_zone`은 밝은 테두리 여백 너비를 모듈 단위로 설정합니다(기본값 `4`, `0`이면 테두리 없음).
+- `dark`와 `light`는 모든 `Color`를 받습니다(XML 태그에서는 `dark="blue5"`, `light="transparent"` 같은 색상 문자열 단축 표기도 가능).
+- `module_size`는 각 정사각형 모듈의 픽셀 크기를 설정합니다(기본값 `1`, 최근접 이웃 샘플링으로 선명하게 스케일링됨).
+- `version`(`1..40`)과 `mask`(`0..7`)를 생략하면 최소 크기와 최적 마스크가 자동으로 선택됩니다. `boost_ec=true`(또는 태그에서 `boost_ec`만 단독으로)를 전달하면 선택된 버전에 여전히 들어맞는 경우 오류 정정 수준이 자동으로 상향됩니다.
+- `fit`의 기본값은 `"contain"`이므로 정사각형이 아닌 영역 안에서도 모듈이 정사각형으로 유지됩니다.
+- 모든 QR 옵션은 반응형 시그널을 받을 수 있으며 `Texture.qr_code` 캐시를 공유합니다.

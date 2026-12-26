@@ -1,6 +1,6 @@
 # Image et vidéo
 
-Utilisez `<Image>` pour afficher des images matricielles, des SVG, des [textures](../graphics/textures.md) procédurales ou des [shaders de pixels 2D](../graphics/shaders.md#2d-pixel-shaders), et `<Video>` pour superposer des clips vidéo dans une scène. Les deux prennent en charge le découpage arrondi, les modes `fit` et les [effets `Effect` de pixels GPU](../graphics/materials-and-effects.md#gpu-pixel-effects) par calque.
+Utilisez `<Image>` pour afficher des images matricielles, des SVG, des [textures](../graphics/textures.md) procédurales ou des [shaders de pixels 2D](../graphics/shaders.md#2d-pixel-shaders), `<Video>` pour superposer des clips vidéo dans une scène et `<QrCode>` pour afficher des codes QR scannables conformes à ISO/IEC 18004. Les trois prennent en charge le découpage arrondi, les modes `fit` et les [effets `Effect` de pixels GPU](../graphics/materials-and-effects.md#gpu-pixel-effects) par calque.
 
 ```ebi-demo-open
 let flowers = "https://cdn.jsdelivr.net/gh/mdn/shared-assets@bce59dcddb61940e27bb690b1298b1b311a4a7cf/videos/flower.mp4"
@@ -82,3 +82,47 @@ Un calque `<Video>` commence sa lecture dès qu’il est monté sur la timeline 
     effects={[Effect.color_correction(exposure=0.3, saturation=0.8)]}/>
 wait(4s)
 ```
+
+## Code QR
+
+Utilisez `<QrCode>` pour placer un code QR net et scannable conforme à ISO/IEC 18004 directement dans une scène, ou [`Texture.qr_code`](../graphics/textures.md#creating-and-loading-textures) pour en générer un sous forme de `Texture` destinée à la composition, aux filtres ou aux matériaux 3D.
+
+```ebi-demo-open
+mut hue = 220deg
+sig accent = Oklch(0.32, 0.14, hue)
+let qr = <QrCode data="https://shrimply.dev" ec="H" dark={accent} light="light1"
+    width={148pt} rounded-lg x_align={Align.Center} y_align={Align.Center}/>
+
+qr
+animate(hue, to=340deg, duration=1.8s, ease="smootherstep")
+animate(hue, to=220deg, duration=1.8s, ease="smootherstep")
+```
+
+```ebi-signature
+QrCode(
+    data: String,
+    ec: "L" | "M" | "Q" | "H" = "M",
+    quiet_zone: Number = 4,
+    dark: Color = Color("#000000"),
+    light: Color = Color("#ffffff"),
+    module_size: Number = 1,
+    version?: Number,
+    mask?: Number,
+    boost_ec: Bool = false,
+    fit: "contain" | "fill" | "cover" = "contain"
+): Element
+```
+
+| `ec` | Capacité de récupération | Usage courant |
+| --- | --- | --- |
+| `"L"` | ~7 % | Symbole le plus compact lorsque le contraste d’impression ou d’affichage est net. |
+| `"M"` | ~15 % (par défaut) | Compromis polyvalent entre densité et robustesse. |
+| `"Q"` | ~25 % | Meilleure tolérance au bruit ou aux petits écrans. |
+| `"H"` | ~30 % | Redondance maximale, utile lors de la superposition d’un badge ou d’un logo au centre. |
+
+- `quiet_zone` définit la largeur de la bordure claire en modules (`4` par défaut, `0` sans bordure).
+- `dark` et `light` acceptent n’importe quelle `Color` (ou une chaîne de couleur abrégée comme `dark="blue5"` et `light="transparent"` dans les balises XML).
+- `module_size` définit la taille en pixels de chaque module carré (`1` par défaut, qui se redimensionne nettement par échantillonnage au plus proche voisin).
+- Omettez `version` (`1..40`) et `mask` (`0..7`) pour un dimensionnement minimal et un choix de masque automatiques ; passez `boost_ec=true` (ou simplement `boost_ec` dans les balises) pour relever automatiquement le niveau de correction d’erreurs lorsqu’il tient encore dans la version choisie.
+- `fit` vaut `"contain"` par défaut afin que les modules restent carrés dans un cadre non carré.
+- Toutes les options QR acceptent les signaux réactifs et partagent le cache de `Texture.qr_code`.

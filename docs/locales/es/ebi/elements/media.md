@@ -1,6 +1,6 @@
 # Imagen y vídeo
 
-Usa `<Image>` para mostrar mapas de bits, archivos SVG, [texturas](../graphics/textures.md) procedimentales o [shaders de píxeles 2D](../graphics/shaders.md#2d-pixel-shaders), y `<Video>` para superponer clips de vídeo dentro de una escena. Ambos admiten recorte redondeado, modos `fit` y [efectos `Effect` de píxeles en GPU](../graphics/materials-and-effects.md#gpu-pixel-effects) por capa.
+Usa `<Image>` para mostrar mapas de bits, archivos SVG, [texturas](../graphics/textures.md) procedimentales o [shaders de píxeles 2D](../graphics/shaders.md#2d-pixel-shaders), `<Video>` para superponer clips de vídeo dentro de una escena y `<QrCode>` para renderizar códigos QR escaneables conforme a ISO/IEC 18004. Los tres admiten recorte redondeado, modos `fit` y [efectos `Effect` de píxeles en GPU](../graphics/materials-and-effects.md#gpu-pixel-effects) por capa.
 
 ```ebi-demo-open
 let flowers = "https://cdn.jsdelivr.net/gh/mdn/shared-assets@bce59dcddb61940e27bb690b1298b1b311a4a7cf/videos/flower.mp4"
@@ -82,3 +82,47 @@ Una capa `<Video>` comienza a reproducirse cuando se monta en la línea de tiemp
     effects={[Effect.color_correction(exposure=0.3, saturation=0.8)]}/>
 wait(4s)
 ```
+
+## Código QR
+
+Usa `<QrCode>` para colocar un código QR nítido y escaneable conforme a ISO/IEC 18004 directamente en una escena, o [`Texture.qr_code`](../graphics/textures.md#creating-and-loading-textures) para generarlo como `Texture` para composición, filtros o materiales 3D.
+
+```ebi-demo-open
+mut hue = 220deg
+sig accent = Oklch(0.32, 0.14, hue)
+let qr = <QrCode data="https://shrimply.dev" ec="H" dark={accent} light="light1"
+    width={148pt} rounded-lg x_align={Align.Center} y_align={Align.Center}/>
+
+qr
+animate(hue, to=340deg, duration=1.8s, ease="smootherstep")
+animate(hue, to=220deg, duration=1.8s, ease="smootherstep")
+```
+
+```ebi-signature
+QrCode(
+    data: String,
+    ec: "L" | "M" | "Q" | "H" = "M",
+    quiet_zone: Number = 4,
+    dark: Color = Color("#000000"),
+    light: Color = Color("#ffffff"),
+    module_size: Number = 1,
+    version?: Number,
+    mask?: Number,
+    boost_ec: Bool = false,
+    fit: "contain" | "fill" | "cover" = "contain"
+): Element
+```
+
+| `ec` | Capacidad de recuperación | Uso habitual |
+| --- | --- | --- |
+| `"L"` | ~7% | Símbolo más compacto cuando el contraste de impresión o pantalla es limpio. |
+| `"M"` | ~15% (predeterminado) | Equilibrio general entre densidad y resistencia. |
+| `"Q"` | ~25% | Mayor tolerancia al ruido o a tamaños de pantalla pequeños. |
+| `"H"` | ~30% | Redundancia máxima, útil al superponer una insignia o logotipo central. |
+
+- `quiet_zone` establece el ancho del borde claro en módulos (`4` por defecto, `0` sin borde).
+- `dark` y `light` aceptan cualquier `Color` (o la forma abreviada de cadena de color, como `dark="blue5"` y `light="transparent"` en etiquetas XML).
+- `module_size` establece el tamaño en píxeles de cada módulo cuadrado (`1` por defecto, que escala con nitidez mediante muestreo por vecino más cercano).
+- Omite `version` (`1..40`) y `mask` (`0..7`) para elegir automáticamente el tamaño mínimo y la máscara óptima; pasa `boost_ec=true` (o simplemente `boost_ec` en etiquetas) para subir automáticamente la corrección de errores cuando siga cabiendo en la versión elegida.
+- `fit` toma `"contain"` de forma predeterminada para que los módulos sigan siendo cuadrados dentro de límites no cuadrados.
+- Todas las opciones QR aceptan señales reactivas y comparten la caché de `Texture.qr_code`.

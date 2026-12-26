@@ -1,6 +1,6 @@
 # 紋理
 
-`Texture` 是不可變的 2D 像素緩衝區，你可以從程式碼建立、從本機路徑或 URL 載入、透過 [GPU 著色器](shaders.md#2d-pixel-shaders)在 GPU 上產生、使用訊號進行反應式處理，並在 [`Image`](../elements/media.md) 元素中顯示。
+`Texture` 是不可變的 2D 像素緩衝區，你可以從程式碼建立、從本機路徑或 URL 載入、由 QR Code 產生、透過 [GPU 著色器](shaders.md#2d-pixel-shaders)在 GPU 上合成、使用訊號進行反應式處理，並在 [`Image`](../elements/media.md) 元素中顯示。
 
 ```ebi-demo-open
 let tile = Texture(size=[2,2], pixels=[Color("blue5"), Color("orange3"), Color("orange3"), Color("blue5")])
@@ -19,6 +19,7 @@ animate(hue, to=0deg, duration=1.6s, ease="smootherstep")
 ```ebi-signature
 read<Texture>(path: String): Texture
 Texture(size: List<Number, 2>, pixels?: List<Color>, fill?: Color): Texture
+Texture.qr_code(data: String, ec: "L" | "M" | "Q" | "H" = "M", quiet_zone: Number = 4, dark: Color = Color("#000000"), light: Color = Color("#ffffff"), module_size: Number = 1, version?: Number, mask?: Number, boost_ec: Bool = false): Texture
 ```
 
 `read<Texture>` 接受相對於 `.ebi` 檔案的路徑（例如 `"images/earth.jpg"`）或 HTTPS URL（在瀏覽器中，伺服器必須允許 CORS）。支援的點陣圖格式：PNG、JPEG、AVIF、WebP、HEIF/HEIC、JPEG XL、GIF、BMP、TIFF、ICO、Radiance HDR、OpenEXR、DDS、Netpbm（PBM、PGM、PPM、PAM）、Farbfeld 與 TGA。動畫圖片會載入其預設或第一個影格。
@@ -28,6 +29,21 @@ Texture(size: List<Number, 2>, pixels?: List<Color>, fill?: Color): Texture
 ```ebi
 let photo = read<Texture>("images/earth.jpg")
 <Image src={photo.grayscale()} width={170pt} height={170pt} fit="cover" rounded-lg/>
+```
+
+`Texture.qr_code` 會將 UTF-8 文字編碼為標準 ISO/IEC 18004 QR Code `Texture`。可選擇 `ec`（`"L"`、`"M"`、`"Q"` 或 `"H"`）、`quiet_zone` 邊框模組數（預設 `4`）、`dark`/`light` 色彩、選用的固定 `version`（`1..40`）與 `mask`（`0..7`），以及 `boost_ec`。在預設的 `module_size=1` 下，每個像素就是一個 QR 模組——因此 `.size()` 與 `.pixel([x, y])` 可直接讀取模組，`<Image>` 與 [`<QrCode>`](../elements/media.md#qr-code) 也能清晰縮放。在中央合成徽章或套用像素濾鏡時，請調高 `module_size`：
+
+```ebi
+let qr = Texture.qr_code(
+    "https://shrimply.dev",
+    ec="H",
+    dark=Color("#111111"),
+    light=Color("#ffffff"),
+    module_size=8,
+)
+let [w, h] = qr.size()
+let badge = Texture(size=[40, 40], fill=Color("blue3"))
+<Image src={qr.composite(over=badge, at=[(w - 40) / 2, (h - 40) / 2])} width={160pt} rounded-lg/>
 ```
 
 ## 幾何與濾鏡
@@ -91,4 +107,4 @@ let accent = Texture(size=[24,24], fill=Color("orange3")).with_alpha(alpha=0.8)
 let layered = pattern.mask(mask=mask).composite(over=accent, at=[56,56])
 ```
 
-所有 `Texture` 方法都會回傳不可變的值並接受訊號。若要了解如何顯示圖片、SVG、影片以及各圖層的 GPU `Effect`，請參閱[圖片與影片](../elements/media.md)。
+所有 `Texture` 方法都會回傳不可變的值並接受訊號。若要了解如何顯示圖片、SVG、影片、`<QrCode>` 元件以及各圖層的 GPU `Effect`，請參閱[圖片與影片](../elements/media.md)。

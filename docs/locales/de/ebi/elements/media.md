@@ -1,6 +1,6 @@
 # Bild und Video
 
-Verwende `<Image>`, um Bitmaps, SVGs, prozedurale [Texturen](../graphics/textures.md) oder [2D-Pixel-Shader](../graphics/shaders.md#2d-pixel-shaders) anzuzeigen, und `<Video>`, um Videoclips in einer Szene zu schichten. Beide unterstützen abgerundetes Zuschneiden, `fit`-Modi und ebenenbezogene [GPU-Pixel-`Effect`s](../graphics/materials-and-effects.md#gpu-pixel-effects).
+Verwende `<Image>`, um Bitmaps, SVGs, prozedurale [Texturen](../graphics/textures.md) oder [2D-Pixel-Shader](../graphics/shaders.md#2d-pixel-shaders) anzuzeigen, `<Video>`, um Videoclips in einer Szene zu schichten, und `<QrCode>`, um scanbare QR-Codes nach ISO/IEC 18004 zu rendern. Alle drei unterstützen abgerundetes Zuschneiden, `fit`-Modi und ebenenbezogene [GPU-Pixel-`Effect`s](../graphics/materials-and-effects.md#gpu-pixel-effects).
 
 ```ebi-demo-open
 let flowers = "https://cdn.jsdelivr.net/gh/mdn/shared-assets@bce59dcddb61940e27bb690b1298b1b311a4a7cf/videos/flower.mp4"
@@ -82,3 +82,47 @@ Eine `<Video>`-Ebene beginnt mit der Wiedergabe, sobald sie auf der Zeitleiste e
     effects={[Effect.color_correction(exposure=0.3, saturation=0.8)]}/>
 wait(4s)
 ```
+
+## QR-Code
+
+Verwende `<QrCode>`, um einen gestochen scharfen, scanbaren QR-Code nach ISO/IEC 18004 direkt in einer Szene zu platzieren, oder [`Texture.qr_code`](../graphics/textures.md#creating-and-loading-textures), um einen als `Texture` für Compositing, Filter oder 3D-Materialien zu erzeugen.
+
+```ebi-demo-open
+mut hue = 220deg
+sig accent = Oklch(0.32, 0.14, hue)
+let qr = <QrCode data="https://shrimply.dev" ec="H" dark={accent} light="light1"
+    width={148pt} rounded-lg x_align={Align.Center} y_align={Align.Center}/>
+
+qr
+animate(hue, to=340deg, duration=1.8s, ease="smootherstep")
+animate(hue, to=220deg, duration=1.8s, ease="smootherstep")
+```
+
+```ebi-signature
+QrCode(
+    data: String,
+    ec: "L" | "M" | "Q" | "H" = "M",
+    quiet_zone: Number = 4,
+    dark: Color = Color("#000000"),
+    light: Color = Color("#ffffff"),
+    module_size: Number = 1,
+    version?: Number,
+    mask?: Number,
+    boost_ec: Bool = false,
+    fit: "contain" | "fill" | "cover" = "contain"
+): Element
+```
+
+| `ec` | Fehlerkorrektur | Typischer Einsatz |
+| --- | --- | --- |
+| `"L"` | ~7 % | Kleinstes Symbol bei sauberem Druck- oder Displaykontrast. |
+| `"M"` | ~15 % (Standard) | Ausgewogenes Verhältnis aus Dichte und Robustheit für den Alltag. |
+| `"Q"` | ~25 % | Höhere Toleranz gegenüber Bildrauschen oder kleinen Bildschirmgrößen. |
+| `"H"` | ~30 % | Maximale Redundanz, nützlich bei einem zentralen Badge oder Logo. |
+
+- `quiet_zone` legt die Breite des hellen Rands in Modulen fest (Standard `4`, `0` für randlos).
+- `dark` und `light` akzeptieren jede `Color` (oder Kurzschreibweisen für Farbnamen wie `dark="blue5"` und `light="transparent"` in XML-Tags).
+- `module_size` legt die Pixelgröße jedes quadratischen Moduls fest (Standard `1`, was mit Nearest-Neighbor-Abtastung scharf skaliert).
+- Lass `version` (`1..40`) und `mask` (`0..7`) weg, um automatisch die kleinste Größe und optimale Maske zu wählen; übergib `boost_ec=true` (oder nur `boost_ec` in Tags), um die Fehlerkorrektur automatisch zu erhöhen, wenn sie noch in die gewählte Version passt.
+- `fit` ist standardmäßig `"contain"`, damit Module innerhalb nicht-quadratischer Grenzen quadratisch bleiben.
+- Alle QR-Optionen akzeptieren reaktive Signale und teilen sich den `Texture.qr_code`-Cache.

@@ -19,6 +19,7 @@ panko.workspace = true
 panko-core.workspace = true
 panko-interpolation.workspace = true
 image.workspace = true
+qrcodegen = "1"
 usvg.workspace = true
 svgtypes = "0.16"
 ratex-layout = "0.1"

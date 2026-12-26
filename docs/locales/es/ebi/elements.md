@@ -4,7 +4,7 @@ Los elementos visuales pueden llamarse como funciones o como [etiquetas XML](syn
 vincularse a [señales](variables.md) y programarse con [Animación](animation.md).
 
 - [Formas e iconos](elements/shapes.md): líneas y arcos de `Path`, estelas de trazo parciales, estelas de movimiento con `TracedPath` y catálogos de `Icon` incluidos.
-- [Imagen y vídeo](elements/media.md): mapas de bits, SVG y texturas con `<Image>`, capas SVG selectivas con `part`/`exclude` y clips de `<Video>`.
+- [Imagen y vídeo](elements/media.md): mapas de bits, SVG y texturas con `<Image>`, capas SVG selectivas con `part`/`exclude`, clips de `<Video>` y códigos QR con `<QrCode>`.
 - [Escenas 2D y 3D](elements/scenes.md): `Scene2D` / `Camera2D` y `Scene3D` / `Camera3D`, sólidos y mallas 3D, y proyección de etiquetas en espacio de pantalla.
 
 Guías relacionadas:

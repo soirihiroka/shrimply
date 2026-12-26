@@ -1,10 +1,11 @@
 # Dokular
 
 `Texture`, koddan oluşturabileceğiniz, yerel bir yoldan veya URL'den
-yükleyebileceğiniz, bir [GPU gölgelendiricisi](shaders.md#2d-pixel-shaders) ile
-GPU üzerinde üretebileceğiniz, sinyallerle tepkisel olarak işleyebileceğiniz
-ve bir [`Image`](../elements/media.md) öğesinde görüntüleyebileceğiniz
-değişmez bir 2B piksel arabelleğidir.
+yükleyebileceğiniz, bir QR kodundan üretebileceğiniz, bir
+[GPU gölgelendiricisi](shaders.md#2d-pixel-shaders) ile GPU üzerinde
+sentezleyebileceğiniz, sinyallerle tepkisel olarak işleyebileceğiniz ve bir
+[`Image`](../elements/media.md) öğesinde görüntüleyebileceğiniz değişmez bir
+2B piksel arabelleğidir.
 
 ```ebi-demo-open
 let tile = Texture(size=[2,2], pixels=[Color("blue5"), Color("orange3"), Color("orange3"), Color("blue5")])
@@ -23,6 +24,7 @@ animate(hue, to=0deg, duration=1.6s, ease="smootherstep")
 ```ebi-signature
 read<Texture>(path: String): Texture
 Texture(size: List<Number, 2>, pixels?: List<Color>, fill?: Color): Texture
+Texture.qr_code(data: String, ec: "L" | "M" | "Q" | "H" = "M", quiet_zone: Number = 4, dark: Color = Color("#000000"), light: Color = Color("#ffffff"), module_size: Number = 1, version?: Number, mask?: Number, boost_ec: Bool = false): Texture
 ```
 
 `read<Texture>`, `.ebi` dosyasına göre göreceli bir yolu (örneğin
@@ -37,6 +39,30 @@ için `fill` kullanın (varsayılan olarak saydamdır).
 ```ebi
 let photo = read<Texture>("images/earth.jpg")
 <Image src={photo.grayscale()} width={170pt} height={170pt} fit="cover" rounded-lg/>
+```
+
+`Texture.qr_code`, UTF-8 metnini standart bir ISO/IEC 18004 QR kodu
+`Texture` öğesine kodlar. `ec` (`"L"`, `"M"`, `"Q"` veya `"H"`), modül
+cinsinden `quiet_zone` kenar boşluğu (varsayılan `4`), `dark`/`light`
+renkleri, isteğe bağlı sabit `version` (`1..40`) ve `mask` (`0..7`) ile
+`boost_ec` seçeneklerini belirleyebilirsiniz. Varsayılan `module_size=1`
+değerinde her piksel bir QR modülüne karşılık gelir; böylece `.size()` ve
+`.pixel([x, y])` modülleri doğrudan okur ve `<Image>` /
+[`<QrCode>`](../elements/media.md#qr-code) görüntüyü keskin biçimde ölçekler.
+Ortaya bir rozet birleştirirken veya piksel filtreleri uygularken
+`module_size` değerini artırın:
+
+```ebi
+let qr = Texture.qr_code(
+    "https://shrimply.dev",
+    ec="H",
+    dark=Color("#111111"),
+    light=Color("#ffffff"),
+    module_size=8,
+)
+let [w, h] = qr.size()
+let badge = Texture(size=[40, 40], fill=Color("blue3"))
+<Image src={qr.composite(over=badge, at=[(w - 40) / 2, (h - 40) / 2])} width={160pt} rounded-lg/>
 ```
 
 ## Geometri ve filtreler
@@ -116,5 +142,6 @@ let layered = pattern.mask(mask=mask).composite(over=accent, at=[56,56])
 ```
 
 Tüm `Texture` yöntemleri değişmez değerler döndürür ve sinyalleri kabul eder.
-Görüntüleri, SVG'leri, videoları ve katman başına GPU `Effect` öğelerini
-görüntülemek için [Görüntü ve Video](../elements/media.md) sayfasına bakın.
+Görüntüleri, SVG'leri, videoları, `<QrCode>` öğelerini ve katman başına GPU
+`Effect` öğelerini görüntülemek için [Görüntü ve Video](../elements/media.md)
+sayfasına bakın.

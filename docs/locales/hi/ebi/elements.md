@@ -4,7 +4,7 @@
 [सिग्नल्स](variables.md) से बाइंड किया जा सकता है, और [Animation](animation.md) के साथ शेड्यूल किया जा सकता है।
 
 - [आकार और आइकन](elements/shapes.md): `Path` रेखाएँ और चाप, आंशिक स्ट्रोक ट्रेल, `TracedPath` गति ट्रेल, और बंडल किए गए `Icon` कैटलॉग।
-- [इमेज और वीडियो](elements/media.md): `<Image>` बिटमैप, SVG और टेक्सचर, चयनात्मक SVG `part`/`exclude` लेयर, और `<Video>` क्लिप।
+- [इमेज और वीडियो](elements/media.md): `<Image>` बिटमैप, SVG और टेक्सचर, चयनात्मक SVG `part`/`exclude` लेयर, `<Video>` क्लिप, और `<QrCode>` QR कोड।
 - [2D और 3D सीन](elements/scenes.md): `Scene2D` / `Camera2D` और `Scene3D` / `Camera3D`, 3D सॉलिड और मेश, तथा स्क्रीन-स्पेस लेबल प्रोजेक्शन।
 
 संबंधित गाइड:

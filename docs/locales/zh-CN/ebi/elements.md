@@ -4,7 +4,7 @@
 绑定到[信号](variables.md)，并使用[动画](animation.md)进行编排。
 
 - [形状与图标](elements/shapes.md)：`Path` 直线与圆弧、局部描边轨迹、`TracedPath` 运动轨迹以及内置 `Icon` 图标目录。
-- [图像与视频](elements/media.md)：`<Image>` 位图、SVG 与纹理，SVG 的 `part`/`exclude` 选择性图层，以及 `<Video>` 视频片段。
+- [图像与视频](elements/media.md)：`<Image>` 位图、SVG 与纹理，SVG 的 `part`/`exclude` 选择性图层，`<Video>` 视频片段，以及 `<QrCode>` 二维码。
 - [2D 与 3D 场景](elements/scenes.md)：`Scene2D` / `Camera2D` 与 `Scene3D` / `Camera3D`、3D 几何体与网格，以及屏幕空间标签投影。
 
 相关指南：

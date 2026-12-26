@@ -1,6 +1,6 @@
 # Obraz i wideo
 
-Użyj `<Image>`, aby wyświetlać bitmapy, pliki SVG, proceduralne [tekstury](../graphics/textures.md) lub [shadery pikseli 2D](../graphics/shaders.md#2d-pixel-shaders), oraz `<Video>`, aby nakładać klipy wideo jako warstwy w scenie. Oba elementy obsługują zaokrąglone przycinanie, tryby `fit` oraz per-warstwowe [efekty pikselowe GPU `Effect`](../graphics/materials-and-effects.md#gpu-pixel-effects).
+Użyj `<Image>`, aby wyświetlać bitmapy, pliki SVG, proceduralne [tekstury](../graphics/textures.md) lub [shadery pikseli 2D](../graphics/shaders.md#2d-pixel-shaders), `<Video>`, aby nakładać klipy wideo jako warstwy w scenie, oraz `<QrCode>`, aby renderować skanowalne kody QR ISO/IEC 18004. Wszystkie trzy elementy obsługują zaokrąglone przycinanie, tryby `fit` oraz per-warstwowe [efekty pikselowe GPU `Effect`](../graphics/materials-and-effects.md#gpu-pixel-effects).
 
 ```ebi-demo-open
 let flowers = "https://cdn.jsdelivr.net/gh/mdn/shared-assets@bce59dcddb61940e27bb690b1298b1b311a4a7cf/videos/flower.mp4"
@@ -82,3 +82,47 @@ Warstwa `<Video>` rozpoczyna odtwarzanie w momencie zamontowania na osi czasu:
     effects={[Effect.color_correction(exposure=0.3, saturation=0.8)]}/>
 wait(4s)
 ```
+
+## Kod QR
+
+Użyj `<QrCode>`, aby umieścić ostry, skanowalny kod QR ISO/IEC 18004 bezpośrednio w scenie, lub [`Texture.qr_code`](../graphics/textures.md#creating-and-loading-textures), aby wygenerować go jako obiekt `Texture` do kompozytowania, filtrowania albo materiałów 3D.
+
+```ebi-demo-open
+mut hue = 220deg
+sig accent = Oklch(0.32, 0.14, hue)
+let qr = <QrCode data="https://shrimply.dev" ec="H" dark={accent} light="light1"
+    width={148pt} rounded-lg x_align={Align.Center} y_align={Align.Center}/>
+
+qr
+animate(hue, to=340deg, duration=1.8s, ease="smootherstep")
+animate(hue, to=220deg, duration=1.8s, ease="smootherstep")
+```
+
+```ebi-signature
+QrCode(
+    data: String,
+    ec: "L" | "M" | "Q" | "H" = "M",
+    quiet_zone: Number = 4,
+    dark: Color = Color("#000000"),
+    light: Color = Color("#ffffff"),
+    module_size: Number = 1,
+    version?: Number,
+    mask?: Number,
+    boost_ec: Bool = false,
+    fit: "contain" | "fill" | "cover" = "contain"
+): Element
+```
+
+| `ec` | Zdolność odzyskiwania | Typowe zastosowanie |
+| --- | --- | --- |
+| `"L"` | ~7% | Najmniejszy symbol przy wyraźnym kontraście wydruku lub ekranu. |
+| `"M"` | ~15% (domyślny) | Uniwersalny balans między gęstością a odpornością. |
+| `"Q"` | ~25% | Wyższa tolerancja na szum lub małe rozmiary ekranu. |
+| `"H"` | ~30% | Maksymalna redundancja, przydatna przy nakładaniu plakietki lub logo na środku. |
+
+- `quiet_zone` określa szerokość jasnego marginesu w modułach (domyślnie `4`, `0` oznacza brak marginesu).
+- `dark` i `light` akceptują dowolny obiekt `Color` (lub skrócony zapis nazwy koloru w znacznikach XML, np. `dark="blue5"` i `light="transparent"`).
+- `module_size` ustawia rozmiar w pikselach każdego kwadratowego modułu (domyślnie `1`, skalowany ostro z próbkowaniem najbliższego sąsiada).
+- Pomiń `version` (`1..40`) i `mask` (`0..7`), aby automatycznie dobrać minimalny rozmiar i optymalną maskę; przekaż `boost_ec=true` (lub samo `boost_ec` w znacznikach), aby automatycznie podnieść poziom korekcji błędów, jeśli nadal mieści się w wybranej wersji.
+- `fit` domyślnie przyjmuje wartość `"contain"`, dzięki czemu moduły pozostają kwadratowe w niekwadratowych granicach.
+- Wszystkie opcje kodu QR akceptują reaktywne sygnały i współdzielą pamięć podręczną `Texture.qr_code`.

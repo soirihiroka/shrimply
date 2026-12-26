@@ -1,7 +1,7 @@
 # Textures
 
 `Texture` is an immutable 2D pixel buffer you can create from code, load from a
-local path or URL, generate on the GPU with a
+local path or URL, generate from a QR code, synthesize on the GPU with a
 [GPU shader](shaders.md#2d-pixel-shaders), process reactively with signals,
 and display in an [`Image`](../elements/media.md) element.
 
@@ -22,6 +22,7 @@ animate(hue, to=0deg, duration=1.6s, ease="smootherstep")
 ```ebi-signature
 read<Texture>(path: String): Texture
 Texture(size: List<Number, 2>, pixels?: List<Color>, fill?: Color): Texture
+Texture.qr_code(data: String, ec: "L" | "M" | "Q" | "H" = "M", quiet_zone: Number = 4, dark: Color = Color("#000000"), light: Color = Color("#ffffff"), module_size: Number = 1, version?: Number, mask?: Number, boost_ec: Bool = false): Texture
 ```
 
 `read<Texture>` accepts either a path relative to the `.ebi` file (such as
@@ -35,6 +36,27 @@ Pass `pixels` in row-major order or `fill` for a solid color (transparent by def
 ```ebi
 let photo = read<Texture>("images/earth.jpg")
 <Image src={photo.grayscale()} width={170pt} height={170pt} fit="cover" rounded-lg/>
+```
+
+`Texture.qr_code` encodes UTF-8 text into a standard ISO/IEC 18004 QR code
+`Texture`. Choose `ec` (`"L"`, `"M"`, `"Q"`, or `"H"`), `quiet_zone` border
+modules (default `4`), `dark`/`light` colors, optional fixed `version` (`1..40`)
+and `mask` (`0..7`), and `boost_ec`. At the default `module_size=1`, each pixel
+is one QR module—so `.size()` and `.pixel([x, y])` read modules directly and
+`<Image>` / [`<QrCode>`](../elements/media.md#qr-code) scale it crisply. Increase
+`module_size` when compositing a center badge or applying pixel filters:
+
+```ebi
+let qr = Texture.qr_code(
+    "https://shrimply.dev",
+    ec="H",
+    dark=Color("#111111"),
+    light=Color("#ffffff"),
+    module_size=8,
+)
+let [w, h] = qr.size()
+let badge = Texture(size=[40, 40], fill=Color("blue3"))
+<Image src={qr.composite(over=badge, at=[(w - 40) / 2, (h - 40) / 2])} width={160pt} rounded-lg/>
 ```
 
 ## Geometry and filters
@@ -110,5 +132,5 @@ let layered = pattern.mask(mask=mask).composite(over=accent, at=[56,56])
 ```
 
 All `Texture` methods return immutable values and accept signals. For
-displaying images, SVGs, videos, and per-layer GPU `Effect`s, see
-[Image and Video](../elements/media.md).
+displaying images, SVGs, videos, `<QrCode>` elements, and per-layer GPU
+`Effect`s, see [Image and Video](../elements/media.md).

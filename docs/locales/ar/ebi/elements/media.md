@@ -1,6 +1,6 @@
 # الصورة والفيديو
 
-استخدم `<Image>` لعرض الصور النقطية أو ملفات SVG أو [الكساءات الإجرائية](../graphics/textures.md) أو [مظلّلات البكسل ثنائية الأبعاد](../graphics/shaders.md#2d-pixel-shaders)، واستخدم `<Video>` لإضافة مقاطع الفيديو كطبقات داخل المشهد. يدعم كلاهما القص بزوايا دائرية، وأنماط `fit`، و[تأثيرات `Effect` للبكسل عبر GPU](../graphics/materials-and-effects.md#gpu-pixel-effects) لكل طبقة.
+استخدم `<Image>` لعرض الصور النقطية أو ملفات SVG أو [الكساءات الإجرائية](../graphics/textures.md) أو [مظلّلات البكسل ثنائية الأبعاد](../graphics/shaders.md#2d-pixel-shaders)، و`<Video>` لإضافة مقاطع الفيديو كطبقات داخل المشهد، و`<QrCode>` لتصيير رموز QR قابلة للمسح وفق معيار ISO/IEC 18004. تدعم العناصر الثلاثة القص بزوايا دائرية، وأنماط `fit`، و[تأثيرات `Effect` للبكسل عبر GPU](../graphics/materials-and-effects.md#gpu-pixel-effects) لكل طبقة.
 
 ```ebi-demo-open
 let flowers = "https://cdn.jsdelivr.net/gh/mdn/shared-assets@bce59dcddb61940e27bb690b1298b1b311a4a7cf/videos/flower.mp4"
@@ -82,3 +82,47 @@ hand.rotate_to(-125deg, duration=900ms, ease="smootherstep")
     effects={[Effect.color_correction(exposure=0.3, saturation=0.8)]}/>
 wait(4s)
 ```
+
+## رمز QR
+
+استخدم `<QrCode>` لإدراج رمز QR حاد وقابل للمسح وفق معيار ISO/IEC 18004 مباشرةً في المشهد، أو [`Texture.qr_code`](../graphics/textures.md#creating-and-loading-textures) لتوليده كـ `Texture` للتركيب أو المرشحات أو المواد ثلاثية الأبعاد.
+
+```ebi-demo-open
+mut hue = 220deg
+sig accent = Oklch(0.32, 0.14, hue)
+let qr = <QrCode data="https://shrimply.dev" ec="H" dark={accent} light="light1"
+    width={148pt} rounded-lg x_align={Align.Center} y_align={Align.Center}/>
+
+qr
+animate(hue, to=340deg, duration=1.8s, ease="smootherstep")
+animate(hue, to=220deg, duration=1.8s, ease="smootherstep")
+```
+
+```ebi-signature
+QrCode(
+    data: String,
+    ec: "L" | "M" | "Q" | "H" = "M",
+    quiet_zone: Number = 4,
+    dark: Color = Color("#000000"),
+    light: Color = Color("#ffffff"),
+    module_size: Number = 1,
+    version?: Number,
+    mask?: Number,
+    boost_ec: Bool = false,
+    fit: "contain" | "fill" | "cover" = "contain"
+): Element
+```
+
+| `ec` | قدرة الاسترداد | الاستخدام المعتاد |
+| --- | --- | --- |
+| `"L"` | ~7% | أصغر رمز ممكن عندما يكون تباين الطباعة أو العرض واضحًا. |
+| `"M"` | ~15% (افتراضي) | توازن عام بين الكثافة والمرونة. |
+| `"Q"` | ~25% | تحمّل أعلى للتشويش أو أحجام الشاشات الصغيرة. |
+| `"H"` | ~30% | أقصى تكرار للبيانات، مفيد عند وضع شارة أو شعار في المنتصف. |
+
+- يحدّد `quiet_zone` عرض الإطار الفاتح بعدد الوحدات (الافتراضي `4`، و`0` بلا إطار).
+- يقبل `dark` و`light` أي `Color` (أو اختصارًا نصيًا للون مثل `dark="blue5"` و`light="transparent"` في وسوم XML).
+- يحدّد `module_size` حجم كل وحدة مربّعة بالبكسل (الافتراضي `1`، ما يتيح تحجيمًا حادًا عبر أخذ العينات بأقرب جار).
+- اترك `version` (`1..40`) و`mask` (`0..7`) من دون تحديد لاختيار أصغر حجم ممكن وأفضل قناع تلقائيًا؛ ومرّر `boost_ec=true` (أو `boost_ec` وحدها في الوسوم) لترقية تصحيح الأخطاء تلقائيًا ما دام يناسب الإصدار المختار.
+- القيمة الافتراضية لـ `fit` هي `"contain"` كي تبقى الوحدات مربّعة داخل الحدود غير المربّعة.
+- تقبل جميع خيارات QR الإشارات التفاعلية وتتشاطر ذاكرة التخزين المؤقت الخاصة بـ `Texture.qr_code`.

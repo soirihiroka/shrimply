@@ -1,9 +1,10 @@
 # टेक्सचर
 
 `Texture` एक अपरिवर्तनीय (immutable) 2D पिक्सेल बफ़र है जिसे आप कोड से बना सकते हैं,
-स्थानीय पथ या URL से लोड कर सकते हैं, [GPU शेडर](shaders.md#2d-pixel-shaders) के
-साथ GPU पर जेनरेट कर सकते हैं, सिग्नल के साथ रिएक्टिव रूप से प्रोसेस कर सकते हैं,
-और [`Image`](../elements/media.md) तत्व में प्रदर्शित कर सकते हैं।
+स्थानीय पथ या URL से लोड कर सकते हैं, QR कोड से जेनरेट कर सकते हैं,
+[GPU शेडर](shaders.md#2d-pixel-shaders) के साथ GPU पर सिंथेसाइज़ कर सकते हैं,
+सिग्नल के साथ रिएक्टिव रूप से प्रोसेस कर सकते हैं, और
+[`Image`](../elements/media.md) तत्व में प्रदर्शित कर सकते हैं।
 
 ```ebi-demo-open
 let tile = Texture(size=[2,2], pixels=[Color("blue5"), Color("orange3"), Color("orange3"), Color("blue5")])
@@ -22,6 +23,7 @@ animate(hue, to=0deg, duration=1.6s, ease="smootherstep")
 ```ebi-signature
 read<Texture>(path: String): Texture
 Texture(size: List<Number, 2>, pixels?: List<Color>, fill?: Color): Texture
+Texture.qr_code(data: String, ec: "L" | "M" | "Q" | "H" = "M", quiet_zone: Number = 4, dark: Color = Color("#000000"), light: Color = Color("#ffffff"), module_size: Number = 1, version?: Number, mask?: Number, boost_ec: Bool = false): Texture
 ```
 
 `read<Texture>` या तो `.ebi` फ़ाइल के सापेक्ष पथ (जैसे `"images/earth.jpg"`) या
@@ -35,6 +37,28 @@ ICO, Radiance HDR, OpenEXR, DDS, Netpbm (PBM, PGM, PPM, PAM), Farbfeld और TG
 ```ebi
 let photo = read<Texture>("images/earth.jpg")
 <Image src={photo.grayscale()} width={170pt} height={170pt} fit="cover" rounded-lg/>
+```
+
+`Texture.qr_code` UTF-8 टेक्स्ट को मानक ISO/IEC 18004 QR कोड `Texture` में
+एन्कोड करता है। `ec` (`"L"`, `"M"`, `"Q"`, या `"H"`), `quiet_zone` बॉर्डर मॉड्यूल
+(डिफ़ॉल्ट `4`), `dark`/`light` रंग, वैकल्पिक निश्चित `version` (`1..40`) और `mask`
+(`0..7`), तथा `boost_ec` चुनें। डिफ़ॉल्ट `module_size=1` पर, प्रत्येक पिक्सेल एक QR
+मॉड्यूल होता है—इसलिए `.size()` और `.pixel([x, y])` सीधे मॉड्यूल पढ़ते हैं और
+`<Image>` / [`<QrCode>`](../elements/media.md#qr-code) इसे स्पष्ट रूप से स्केल
+करते हैं। केंद्र में बैज कम्पोज़िट करते समय या पिक्सेल फ़िल्टर लागू करते समय
+`module_size` बढ़ाएँ:
+
+```ebi
+let qr = Texture.qr_code(
+    "https://shrimply.dev",
+    ec="H",
+    dark=Color("#111111"),
+    light=Color("#ffffff"),
+    module_size=8,
+)
+let [w, h] = qr.size()
+let badge = Texture(size=[40, 40], fill=Color("blue3"))
+<Image src={qr.composite(over=badge, at=[(w - 40) / 2, (h - 40) / 2])} width={160pt} rounded-lg/>
 ```
 
 ## ज्यामिति और फ़िल्टर
@@ -113,5 +137,5 @@ let layered = pattern.mask(mask=mask).composite(over=accent, at=[56,56])
 ```
 
 सभी `Texture` विधियाँ अपरिवर्तनीय मान लौटाती हैं और सिग्नल स्वीकार करती हैं। छवियाँ,
-SVG, वीडियो और प्रति-लेयर GPU `Effect` प्रदर्शित करने के लिए
+SVG, वीडियो, `<QrCode>` एलिमेंट और प्रति-लेयर GPU `Effect` प्रदर्शित करने के लिए
 [छवि और वीडियो](../elements/media.md) देखें।

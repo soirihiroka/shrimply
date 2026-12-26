@@ -307,7 +307,15 @@ impl Runtime<'_, '_> {
                     expr.span,
                 );
             }
+            if name == "QrCode" && ebi_core::math::texture::QR_PARAMETERS.contains(&label) {
+                inputs.insert(
+                    label.to_owned(),
+                    self.lower_retained_argument(expr, observed, env)?,
+                );
+                continue;
+            }
             if constructor.chart.is_some()
+                && name != "QrCode"
                 && projection.is_none()
                 && label != "id"
                 && (label == "fill" || !builtin.takes_element_parameter(label))
@@ -353,7 +361,35 @@ impl Runtime<'_, '_> {
                     .map_err(|error| self.error("S140", error, expr.span))?;
             }
         }
-        if let Some(mut static_args) = constructor.chart
+        if name == "QrCode"
+            && !inputs.is_empty()
+            && let Some(static_args) = constructor.chart
+        {
+            let span = constructor.span;
+            for &param in ebi_core::math::texture::QR_PARAMETERS {
+                if !inputs.contains_key(param)
+                    && let Some(value) = static_args.get(param)
+                {
+                    inputs.insert(
+                        param.to_owned(),
+                        self.graph_node(Node::Constant(value.clone()), span)?,
+                    );
+                }
+            }
+            let node = self.graph_node(
+                Node::NativeConfig {
+                    operation: ebi_core::code::values::Native::Texture(
+                        ebi_core::math::texture::Op::QrCode,
+                    ),
+                    arguments: inputs,
+                },
+                span,
+            )?;
+            self.animation
+                .reactive
+                .bind(element.id.clone(), Property::Texture, node)
+                .map_err(self.err("S140", span))?;
+        } else if let Some(mut static_args) = constructor.chart
             && !inputs.is_empty()
         {
             let span = constructor.span;

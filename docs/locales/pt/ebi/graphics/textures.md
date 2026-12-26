@@ -1,9 +1,9 @@
 # Texturas
 
 `Texture` é um buffer de pixels 2D imutável que você pode criar a partir de
-código, carregar de um caminho local ou URL, gerar na GPU com um
-[shader de GPU](shaders.md#2d-pixel-shaders), processar reativamente com
-sinais e exibir em um elemento [`Image`](../elements/media.md).
+código, carregar de um caminho local ou URL, gerar a partir de um código QR,
+sintetizar na GPU com um [shader de GPU](shaders.md#2d-pixel-shaders), processar
+reativamente com sinais e exibir em um elemento [`Image`](../elements/media.md).
 
 ```ebi-demo-open
 let tile = Texture(size=[2,2], pixels=[Color("blue5"), Color("orange3"), Color("orange3"), Color("blue5")])
@@ -22,6 +22,7 @@ animate(hue, to=0deg, duration=1.6s, ease="smootherstep")
 ```ebi-signature
 read<Texture>(path: String): Texture
 Texture(size: List<Number, 2>, pixels?: List<Color>, fill?: Color): Texture
+Texture.qr_code(data: String, ec: "L" | "M" | "Q" | "H" = "M", quiet_zone: Number = 4, dark: Color = Color("#000000"), light: Color = Color("#ffffff"), module_size: Number = 1, version?: Number, mask?: Number, boost_ec: Bool = false): Texture
 ```
 
 `read<Texture>` aceita um caminho relativo ao arquivo `.ebi` (como
@@ -36,6 +37,28 @@ uma cor sólida (transparente por padrão).
 ```ebi
 let photo = read<Texture>("images/earth.jpg")
 <Image src={photo.grayscale()} width={170pt} height={170pt} fit="cover" rounded-lg/>
+```
+
+`Texture.qr_code` codifica texto UTF-8 em uma `Texture` de código QR
+ISO/IEC 18004 padrão. Escolha `ec` (`"L"`, `"M"`, `"Q"` ou `"H"`), módulos de borda
+`quiet_zone` (padrão `4`), cores `dark`/`light`, `version` (`1..40`) e `mask`
+(`0..7`) fixos opcionais e `boost_ec`. Com o padrão `module_size=1`, cada pixel
+é um módulo QR — assim `.size()` e `.pixel([x, y])` leem os módulos diretamente
+e `<Image>` / [`<QrCode>`](../elements/media.md#qr-code) escalam o código
+nitidamente. Aumente `module_size` ao compor um emblema central ou aplicar
+filtros de pixel:
+
+```ebi
+let qr = Texture.qr_code(
+    "https://shrimply.dev",
+    ec="H",
+    dark=Color("#111111"),
+    light=Color("#ffffff"),
+    module_size=8,
+)
+let [w, h] = qr.size()
+let badge = Texture(size=[40, 40], fill=Color("blue3"))
+<Image src={qr.composite(over=badge, at=[(w - 40) / 2, (h - 40) / 2])} width={160pt} rounded-lg/>
 ```
 
 ## Geometria e filtros
@@ -115,5 +138,5 @@ let layered = pattern.mask(mask=mask).composite(over=accent, at=[56,56])
 ```
 
 Todos os métodos de `Texture` retornam valores imutáveis e aceitam sinais. Para
-exibir imagens, SVGs, vídeos e `Effect`s de GPU por camada, consulte
-[Imagem e Vídeo](../elements/media.md).
+exibir imagens, SVGs, vídeos, elementos `<QrCode>` e `Effect`s de GPU por camada,
+consulte [Imagem e Vídeo](../elements/media.md).
