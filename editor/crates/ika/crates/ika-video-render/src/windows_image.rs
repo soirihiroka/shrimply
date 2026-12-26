@@ -93,11 +93,6 @@ pub(crate) struct Importer {
 }
 
 impl Importer {
-    pub(crate) fn clear(&mut self) {
-        self.ring.clear();
-        self.unsupported_devices.clear();
-    }
-
     fn acquire_shared(
         &mut self,
         device: &Arc<Device>,

@@ -645,12 +645,6 @@ fn import_ahb_texture(
 }
 
 impl Importer {
-    pub(crate) fn clear(&mut self) {
-        self.nv12_images.clear();
-        self.external_images.clear();
-        self.pipelines.clear();
-    }
-
     fn import_nv12(
         &mut self,
         device: &Arc<Device>,
