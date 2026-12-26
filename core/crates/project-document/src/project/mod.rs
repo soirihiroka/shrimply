@@ -1176,6 +1176,13 @@ pub fn visual_transition_default_interpolation(
 pub type Transform = Transform2D<TimelineValue<panko::Vec2>, TimelineValue<f32>>;
 
 impl VideoItem {
+    pub fn inochi(&self) -> Option<&shrimply_visual_modifiers::inochi::Inochi2DModifier> {
+        match &self.modifiers.iter().find(|m| m.enabled)?.effect {
+            ModifierEffect::Inochi2D(m) if m.file.is_some() => Some(m),
+            _ => None,
+        }
+    }
+
     pub fn source_visual_kind(&self) -> shrimply_visual_modifiers::VisualKind {
         use shrimply_visual_modifiers::VisualKind as VK;
         match self.content {
@@ -1232,6 +1239,7 @@ impl VideoItem {
         }
         use shrimply_visual_modifiers::ModifierSource as MS;
         let source = match self.content {
+            VideoItemContent::Media => MS::Video,
             VideoItemContent::Image => MS::Image,
             VideoItemContent::Paint(_) => MS::Paint,
             VideoItemContent::Text(_) => MS::Text,

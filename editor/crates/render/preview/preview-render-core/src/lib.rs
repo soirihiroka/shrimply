@@ -439,7 +439,9 @@ mod native {
         // Track and item offsets from the playback look-ahead scan, validated by ID on use.
         ebi_upcoming: HashMap<uuid::Uuid, (usize, usize)>,
         pub(crate) ebi_video_backend: Option<shrimply_visual_core::ebi::VideoBackend>,
-        pub(crate) ebi_errors: Vec<String>,
+        pub(crate) source_errors: Vec<String>,
+        pub(crate) puppets: HashMap<uuid::Uuid, shrimply_visual_core::inochi::Source>,
+        pub(crate) active_puppets: HashSet<uuid::Uuid>,
         pub(crate) ebi_active: HashSet<uuid::Uuid>,
         pub(crate) active_backgrounds: HashSet<uuid::Uuid>,
         playhead: Time,
@@ -544,8 +546,8 @@ mod native {
             }
         }
 
-        pub fn take_ebi_errors(&mut self) -> Vec<String> {
-            std::mem::take(&mut self.ebi_errors)
+        pub fn take_source_errors(&mut self) -> Vec<String> {
+            std::mem::take(&mut self.source_errors)
         }
 
         pub fn set_ebi_video_backend(&mut self, backend: shrimply_visual_core::ebi::VideoBackend) {
@@ -1021,9 +1023,13 @@ mod native {
         }
 
         fn generated_needs_update(&self) -> bool {
-            self.web
+            self.puppets
                 .values()
-                .any(shrimply_visual_core::web::Source::needs_update)
+                .any(shrimply_visual_core::inochi::Source::needs_update)
+                || self
+                    .web
+                    .values()
+                    .any(shrimply_visual_core::web::Source::needs_update)
                 || self.ebi.iter().any(|(id, clip)| {
                     if self.ebi_active.contains(id) {
                         clip.source.needs_update()
@@ -1051,6 +1057,8 @@ mod native {
 
         pub fn request_project_frame(&mut self, audio_changed: bool) {
             self.ebi_pins.clear();
+            self.puppets
+                .retain(|_, source| source.reusable_after_edit());
             if audio_changed {
                 self.audio_revision = self.audio_revision.wrapping_add(1);
                 self.audio_pending = false;
@@ -1103,6 +1111,7 @@ mod native {
             self.loading_delay = Default::default();
             self.blender.clear();
             self.web.clear();
+            self.puppets.clear();
             self.gaussians.clear();
             self.objs.clear();
             self.live_frames.clear();
@@ -1255,6 +1264,7 @@ mod native {
             self.loading = false;
             self.stabilization_pending = false;
             self.web_active.clear();
+            self.active_puppets.clear();
             self.ebi_active.clear();
             self.active_backgrounds.clear();
             self.ebi_sources = Default::default();
@@ -1276,6 +1286,8 @@ mod native {
                 }
             }
             let layers = self.layers(project, &audio, items, live_recording)?;
+            self.puppets
+                .retain(|id, _| self.active_puppets.contains(id));
             self.web.retain(|id, _| self.web_active.contains(id));
             self.evict_idle_ebi();
             self.sync_clip_cache_states(project.canvas_size);

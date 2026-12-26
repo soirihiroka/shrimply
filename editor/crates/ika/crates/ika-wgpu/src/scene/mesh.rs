@@ -93,6 +93,7 @@ struct Mipgen {
     downsample_premul_f16: wgpu::RenderPipeline,
     downsample_straight_f16: wgpu::RenderPipeline,
     downsample_straight_srgb: wgpu::RenderPipeline,
+    downsample_straight_rgba: wgpu::RenderPipeline,
 }
 
 fn anisotropic_sampler(
@@ -160,6 +161,11 @@ impl Mipgen {
                 "Ika mipgen downsample straight f16",
                 bindings::DOWNSAMPLE_STRAIGHT_ENTRY,
                 wgpu::TextureFormat::Rgba16Float,
+            ),
+            downsample_straight_rgba: build(
+                "Ika mipgen downsample straight RGBA",
+                bindings::DOWNSAMPLE_STRAIGHT_ENTRY,
+                super::RGBA,
             ),
             downsample_straight_srgb: build(
                 "Ika mipgen downsample straight srgb",
@@ -238,6 +244,7 @@ impl Renderer {
         let pipeline = match (texture.format(), scene.is_some()) {
             (wgpu::TextureFormat::Rgba16Float, true) => &m.downsample_premul_f16,
             (wgpu::TextureFormat::Rgba16Float, false) => &m.downsample_straight_f16,
+            (super::RGBA, false) => &m.downsample_straight_rgba,
             (wgpu::TextureFormat::Rgba8UnormSrgb, false) => &m.downsample_straight_srgb,
             _ => unreachable!("unsupported Ika mesh texture format"),
         };

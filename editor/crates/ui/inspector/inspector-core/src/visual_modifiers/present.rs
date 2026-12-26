@@ -70,6 +70,7 @@ pub(super) fn effect_body(
             }
             _ => unreachable!("handled by ModifierModel::params"),
         },
+        ModifierEffect::Inochi2D(v) => super::inochi::presentation(v, index, modifier_id, runtime),
         ModifierEffect::Vectorize(v) => vectorize::presentation(v, index, modifier_id, runtime),
         ModifierEffect::Rasterize(v) => {
             let mut b = SectionBuilder::new(format!("/modifiers/{index}/effect/effect"), runtime);

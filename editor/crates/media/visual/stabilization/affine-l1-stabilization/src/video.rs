@@ -31,9 +31,28 @@ impl VideoChunk {
         chunk_seconds: u32,
         overlap_seconds: u32,
     ) -> Result<Self, String> {
-        let source = Asset::new(input).snapshot()?;
+        Self::from_snapshot(
+            &Asset::new(input).snapshot()?,
+            track_id,
+            chunk_index,
+            chunk_seconds,
+            overlap_seconds,
+        )
+    }
+
+    pub fn whole(source: &shrimply_asset::AssetSnapshot, track_id: u32) -> Result<Self, String> {
+        Self::from_snapshot(source, track_id, 0, u32::MAX, 0)
+    }
+
+    fn from_snapshot(
+        source: &shrimply_asset::AssetSnapshot,
+        track_id: u32,
+        chunk_index: u64,
+        chunk_seconds: u32,
+        overlap_seconds: u32,
+    ) -> Result<Self, String> {
         let decoder = VideoDecoderSession::open(
-            &source,
+            source,
             track_id,
             DecoderBackend::hardware_for_readback,
             None,
@@ -42,12 +61,12 @@ impl VideoChunk {
         let (width, height) = decoder.dimensions();
         let (width, height) = oriented_dimensions(width, height, rotation_degrees);
         if width == 0 || height == 0 || width > i32::MAX as u32 || height > i32::MAX as u32 {
-            return Err("video stabilization has invalid dimensions".into());
+            return Err("video analysis has invalid dimensions".into());
         }
         let frame_rate = decoder.frame_rate();
         let (frame_rate_numerator, frame_rate_denominator) = fraction_as_u32_ratio(frame_rate)
             .filter(|(numerator, _)| *numerator > 0)
-            .ok_or("video stabilization requires a positive frame rate")?;
+            .ok_or("video analysis requires a positive frame rate")?;
         let first_frame =
             Time::from_seconds_u64(chunk_index.saturating_mul(u64::from(chunk_seconds)))
                 .as_frame(frame_rate);
@@ -76,6 +95,15 @@ impl VideoChunk {
         })
     }
 
+    /// Reuse sequential decoding across adjacent samples and seek for cuts or retiming.
+    pub fn read_at(&mut self, frame: u64) -> Result<Option<RgbaImage>, String> {
+        if frame != self.next_frame {
+            self.analysis_start = frame;
+            self.next_frame = frame;
+        }
+        self.read()
+    }
+
     pub fn read(&mut self) -> Result<Option<RgbaImage>, String> {
         if self.next_frame >= self.analysis_end {
             return Ok(None);
@@ -84,10 +112,10 @@ impl VideoChunk {
             match self.decoder.frame_by_index(self.next_frame, [None, None])? {
                 DecodeOutcome::Frame(frame) => frame,
                 DecodeOutcome::Progress(_) => {
-                    return Err("video stabilization requires an exact starting frame".into());
+                    return Err("video analysis requires an exact starting frame".into());
                 }
                 DecodeOutcome::Superseded(_) => {
-                    return Err("video stabilization decode was superseded".into());
+                    return Err("video analysis decode was superseded".into());
                 }
             }
         } else {
@@ -95,7 +123,7 @@ impl VideoChunk {
                 NextFrame::Frame(frame) => Some(frame),
                 NextFrame::EndOfStream => None,
                 NextFrame::Superseded => {
-                    return Err("video stabilization decode was superseded".into());
+                    return Err("video analysis decode was superseded".into());
                 }
             }
         };
@@ -107,7 +135,7 @@ impl VideoChunk {
         let frame = downloaded.as_ref().unwrap_or_else(|| frame.native());
         let (width, height) = oriented_dimensions(self.width, self.height, self.rotation_degrees);
         if frame.width() != width || frame.height() != height {
-            return Err("video stabilization frame dimensions changed".into());
+            return Err("video analysis frame dimensions changed".into());
         }
         // Keep the stabilization reference pipeline’s BGR24 conversion before channel reordering.
         let bgr = self.scaler.convert(frame)?;
@@ -133,7 +161,7 @@ impl VideoChunk {
         let first = self.first_frame.saturating_sub(self.analysis_start) as usize;
         let end = (self.central_end.saturating_sub(self.analysis_start) as usize).min(frames);
         if first >= end {
-            return Err("video stabilization chunk contains no central frames".into());
+            return Err("video analysis chunk contains no central frames".into());
         }
         Ok(first..end)
     }

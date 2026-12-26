@@ -18,6 +18,7 @@ pub enum Kind {
     Svg,
     Video,
     Asciinema,
+    Inochi2D,
 }
 define_string_enum! {
     #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -48,6 +49,29 @@ pub enum Source {
     Kernel(Arc<crate::math::texture::shader::Kernel>),
     Video(Arc<Video>),
     Asciinema(Arc<Asciinema>),
+    Inochi2D(Arc<Inochi2D>),
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Inochi2D {
+    pub bytes: Arc<Vec<u8>>,
+    pub physics: bool,
+    pub keys: Box<[ParameterKey]>,
+    pub switches: Box<[PhysicsSwitch]>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ParameterKey {
+    pub at: crate::Fraction,
+    pub name: Box<str>,
+    pub value: panko::Vec2,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PhysicsSwitch {
+    pub at: crate::Fraction,
+    pub node: Box<str>,
+    pub enabled: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -116,6 +140,25 @@ pub struct Asset {
     pub height: u32,
 }
 impl Asset {
+    pub fn from_puppet(puppet: Arc<Inochi2D>) -> Result<Self, String> {
+        if !puppet.bytes.starts_with(b"TRNSRTS\0") {
+            return Err("Expected an Inochi2D .inp or .inx file".into());
+        }
+        let fingerprint = crate::digest_json(&(
+            crate::digest(&puppet.bytes),
+            puppet.physics,
+            &puppet.keys,
+            &puppet.switches,
+        ))?;
+        // Square layout viewport. The renderer fits the rest bounds without stretching the rig.
+        Ok(Self {
+            kind: Kind::Inochi2D,
+            source: Source::Inochi2D(puppet),
+            fingerprint,
+            width: 1024,
+            height: 1024,
+        })
+    }
     pub fn from_video(
         video: impl Into<Arc<Video>>,
         [width, height]: [u32; 2],
@@ -251,6 +294,9 @@ impl<'de> Deserialize<'de> for Asset {
             Source::Texture(texture) => Self::from_texture(texture),
             Source::Kernel(kernel) => Self::from_kernel(kernel),
             Source::Shader(_) => unreachable!("renderer-only shader"),
+            Source::Inochi2D(puppet) => {
+                Self::from_puppet(puppet).map_err(serde::de::Error::custom)?
+            }
             Source::Video(video) => Self::from_video(video, [raw.width, raw.height])
                 .map_err(serde::de::Error::custom)?,
             Source::Asciinema(ac) => Self::from_asciinema(

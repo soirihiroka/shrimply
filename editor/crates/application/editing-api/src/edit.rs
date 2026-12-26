@@ -1037,7 +1037,15 @@ fn add_clip_modifier(
     project: &mut Project,
     request: &AddClipModifierRequest,
 ) -> Result<MutationResult, String> {
-    let effect = resolve_catalog_modifier(&request.modifier)?;
+    let mut effect = resolve_catalog_modifier(&request.modifier)?;
+    if let Some(source) = &request.model {
+        let ModifierEffect::Inochi2D(model) = &mut effect else {
+            return Err("The model option requires the Inochi2D modifier".into());
+        };
+        let asset = FileReference::parse(source).resolve(&project.asset_files)?;
+        model.file =
+            Some(shrimply_visual_modifiers::inochi::Inochi2DModifier::checked_model(asset)?);
+    }
     let item = project
         .video_item_mut(&request.address)
         .ok_or("video clip was not found")?;

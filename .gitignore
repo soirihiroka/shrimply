@@ -73,3 +73,4 @@ TODO-appkit-components.md
 /packaging/android/nori-demo/build/
 /packaging/android/app/src/main/jniLibs/
 /packaging/android/build/
+/compute-server/.face-models/

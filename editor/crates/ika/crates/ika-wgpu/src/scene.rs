@@ -1426,8 +1426,13 @@ impl GpuRenderer {
                             continue;
                         }
                         let unprojected = projection.is_none();
+                        let uvs = match &image {
+                            Some(Image::Bitmap { uvs, .. }) => *uvs,
+                            _ => None,
+                        };
                         let push = |frame: &mut FrameData, mode, uv| -> Result<_, String> {
-                            let indices = frame.push(geometry, projection, region, mode, uv)?;
+                            let indices =
+                                frame.push(geometry, projection, region, mode, uv, uvs)?;
                             if let Some((red, green, blue, opacity)) = mixer {
                                 let paint = frame.paints.last_mut().expect("textured quad paint");
                                 paint.image[3] = 1;
@@ -1483,6 +1488,30 @@ impl GpuRenderer {
                             }
                             None => (self.white.clone(), 0, None),
                             Some(Image::Bitmap {
+                                uvs: Some(_),
+                                revision,
+                                size,
+                                pixels,
+                                sampling,
+                                premultiplied,
+                            }) => {
+                                let image = self.cached_image(
+                                    (revision, RGBA, ImageKind::MeshBitmap),
+                                    size,
+                                    pixels,
+                                    &mut frame.used_images,
+                                    Some(encoder),
+                                )?;
+                                // Deformed parts can extend outside the painted texture.
+                                const TRANSPARENT_BORDER: u32 = 0x200;
+                                (
+                                    self.image_binding(&image, false, sampling),
+                                    image_flags(sampling, premultiplied) | TRANSPARENT_BORDER,
+                                    None,
+                                )
+                            }
+                            Some(Image::Bitmap {
+                                uvs: None,
                                 revision,
                                 size,
                                 pixels,
@@ -1883,7 +1912,7 @@ impl GpuRenderer {
                             TileSampling::RetainedMask | TileSampling::CachedMask => 8,
                             TileSampling::Repeat => 2,
                         };
-                        let indices = frame.push(geometry, None, region, mode, uv)?;
+                        let indices = frame.push(geometry, None, region, mode, uv, None)?;
                         let coverage = if geometry.depth.is_none() {
                             Coverage::Opaque
                         } else {
@@ -1918,7 +1947,7 @@ impl GpuRenderer {
                         let indices = if let Some(outline) = &geometry.outline {
                             frame.area_fill(geometry, outline, region)?
                         } else {
-                            frame.push(geometry, None, region, 1, None)?
+                            frame.push(geometry, None, region, 1, None, None)?
                         };
                         let prepared = self.materials.prepare(
                             &self.device,
@@ -3142,6 +3171,7 @@ impl FrameData {
         region: Region,
         mode: u32,
         uv_transform: Option<Affine2>,
+        uvs: Option<&[[f32; 2]]>,
     ) -> Result<Range<u32>, String> {
         let draw = self.push_paint(primitive, face.as_ref(), region, mode);
         let bounds = primitive.bounds;
@@ -3150,7 +3180,10 @@ impl FrameData {
         } else {
             Vec2::ZERO
         };
-        let calc_uv = |local: [f32; 2]| {
+        let calc_uv = |index: usize, local: [f32; 2]| {
+            if let Some(uvs) = uvs {
+                return uvs[index];
+            }
             if let Some(uv) = uv_transform {
                 uv.transform_point2(Vec2::from_array(local)).to_array()
             } else if mode == 0 {
@@ -3171,7 +3204,7 @@ impl FrameData {
                 .map(|(index, &local)| Vertex {
                     position: face.positions[index],
                     local,
-                    uv: calc_uv(local),
+                    uv: calc_uv(index, local),
                     draw,
                     normal: face
                         .normals
@@ -3183,17 +3216,22 @@ impl FrameData {
             let origin = gpu::u32_vec2(region.origin);
             let inv_viewport = gpu::u32_vec2(region.size).recip();
             let transform = primitive.transform;
-            let vertices = primitive.mesh.vertices.iter().map(|&local| {
-                let point =
-                    (transform.transform_point2(Vec2::from_array(local)) - origin) * inv_viewport;
-                Vertex {
-                    position: [point.x * 2. - 1., 1. - point.y * 2., 0.],
-                    local,
-                    uv: calc_uv(local),
-                    draw,
-                    normal: [0; 4],
-                }
-            });
+            let vertices = primitive
+                .mesh
+                .vertices
+                .iter()
+                .enumerate()
+                .map(|(index, &local)| {
+                    let point = (transform.transform_point2(Vec2::from_array(local)) - origin)
+                        * inv_viewport;
+                    Vertex {
+                        position: [point.x * 2. - 1., 1. - point.y * 2., 0.],
+                        local,
+                        uv: calc_uv(index, local),
+                        draw,
+                        normal: [0; 4],
+                    }
+                });
             self.mesh(vertices, &primitive.mesh.indices)
         }
     }

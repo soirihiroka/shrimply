@@ -4163,6 +4163,7 @@ dependencies = [
  "panko-geometry",
  "serde",
  "serde_json",
+ "shrimply-asset",
  "shrimply-project-types",
  "shrimply-property-model",
  "shrimply-scene-3d-modifiers",

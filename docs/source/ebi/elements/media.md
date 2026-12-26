@@ -101,6 +101,37 @@ A `<Video>` layer starts playing when it mounts on the timeline:
 wait(4s)
 ```
 
+**Inochi2D**
+
+Place a local `.inp` or `.inx` beside the Ebi file. Use the exact parameter
+and physics node names from your rig. The following example turns the head,
+releases all physics drivers, then restarts them.
+
+```ebi
+let avatar = <Inochi2D src="Aka.inx" width={480pt} height={480pt}
+    keys={[
+        {at: 0s, name: "Head:: Yaw-Pitch", x: -0.7, y: 0},
+        {at: 1s, name: "Head:: Yaw-Pitch", x: 0.7, y: 0}
+    ]}
+    switches={[
+        {at: 800ms, node: "*", enabled: false},
+        {at: 1500ms, node: "*", enabled: true}
+    ]} />
+Animation(children=[avatar])
+wait(2s)
+```
+
+Times follow the element's playback clock. Values use the rig's parameter
+ranges. Set `y` to zero for a one-dimensional parameter. Each track interpolates
+linearly from its default and holds its last key. Physics starts enabled unless
+you set `physics={false}`. Replace `*` with a driver name to control just that
+driver. The last applicable switch wins. While disabled, a driver leaves its
+target parameter available for direct animation.
+
+The renderer supports PNG and TGA textures, parts, composites, mesh groups
+and simple pendulum physics. It redraws the deformed mesh at the output size.
+Embedded model animations and BC7 textures are unsupported.
+
 ## QR Code
 
 Use `<QrCode>` to place a crisp, scannable ISO/IEC 18004 QR code directly in a

@@ -893,6 +893,24 @@ impl App {
                     return Ok(());
                 }
                 #[cfg(not(target_arch = "wasm32"))]
+                if let Some(shrimply_inspector_core::InspectorControlAction::SelectPuppet {
+                    modifier_id,
+                }) = control.action
+                {
+                    self.choose_file(
+                        PathAction::Puppet {
+                            target: property.target.clone(),
+                            modifier_id,
+                        },
+                        nori_sys::FileDialog::new()
+                            .set_title("Select Inochi2D model")
+                            .add_filter("Inochi2D", &["inp", "inx"]),
+                        nori_sys::Selection::Open,
+                        None,
+                    );
+                    return Ok(());
+                }
+                #[cfg(not(target_arch = "wasm32"))]
                 if let Some(
                     shrimply_inspector_core::InspectorControlAction::SelectVideoGenerationMedia {
                         model,

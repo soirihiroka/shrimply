@@ -38,6 +38,7 @@ native_mods! {
     pub mod web;
     pub mod camera_reconstruction;
     pub mod ebi;
+    pub mod inochi;
     pub mod gaussian;
     pub mod layered_image;
     pub mod modifier_cache;

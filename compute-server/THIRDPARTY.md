@@ -39,3 +39,8 @@ COMPONENT: eSpeak NG grapheme-to-phoneme engine (via espeakng-loader and phonemi
 SOURCE: https://github.com/espeak-ng/espeak-ng
 LICENSE: GNU General Public License version 3
 AUTHOR: eSpeak NG contributors
+
+COMPONENT: MediaPipe short-range face detector, 478-point face landmarker ONNX weights and canonical face geometry
+SOURCE: https://github.com/yakhyo/mediapipe-face-mesh-onnx and https://github.com/google-ai-edge/mediapipe
+LICENSE: Apache License 2.0 (see src/api/face/LICENSE)
+AUTHOR: Google and Yakhyokhuja Valikhujaev

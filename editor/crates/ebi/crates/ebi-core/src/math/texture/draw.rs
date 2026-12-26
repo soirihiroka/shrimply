@@ -89,6 +89,9 @@ fn inspect(root: &Element) -> Result<Summary, String> {
                     crate::media::Source::Video(_) => {
                         return Err("Video requires an Ebi timeline".into());
                     }
+                    crate::media::Source::Inochi2D(_) => {
+                        return Err("Inochi2D requires an Ebi timeline".into());
+                    }
                     crate::media::Source::Asciinema(_) => {
                         return Err("Asciinema requires an Ebi timeline".into());
                     }

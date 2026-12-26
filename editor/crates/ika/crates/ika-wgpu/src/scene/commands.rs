@@ -475,6 +475,7 @@ pub enum GlyphBlend {
 
 pub enum Image<'a> {
     Bitmap {
+        uvs: Option<&'a [[f32; 2]]>,
         /// Unique to these pixels and dimensions for the renderer’s lifetime.
         revision: u64,
         size: [u32; 2],

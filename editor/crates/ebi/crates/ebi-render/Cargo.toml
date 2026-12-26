@@ -5,6 +5,7 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+inochi2d = { path = "../../../../../vendor/inochi2d" }
 ika = { workspace = true, features = ["asciinema-render", "compositing", "scene", "scene-3d-core", "video"] }
 panko-core.workspace = true
 ebi-core.workspace = true

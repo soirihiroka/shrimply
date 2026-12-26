@@ -5,6 +5,7 @@ from huggingface_hub.constants import HF_HUB_CACHE
 import torch
 
 from api import gpu, resource
+from api.face import landmarker
 from api.ocr import (
     DETECTOR as OCR_DETECTOR,
     DETECTOR_REVISION as OCR_DETECTOR_REVISION,
@@ -113,6 +114,7 @@ def server_status(version: str, git_hash: str) -> dict[str, Any]:
         *(f"stt:{m}" for m in STT_MODEL_IDS if _stt_installed(m)),
         *(f"tts:{m}" for m in TTS_MODEL_IDS if _tts_installed(m)),
         *(f"sam2:{m}" for m in SAM2_MODEL_IDS if _hf_repo_cached(m)),
+        *([landmarker.CAPABILITY] if landmarker.installed() else []),
         *([f"ocr:{OCR_MODEL}"] if _ocr_installed() else []),
         *(f"pneuma:{m.name}" for m in pneuma),
         *(f"video-generation:{m}" for m in VIDEO_GENERATION_MODEL_IDS if cuda and _video_generation_installed(m)),
@@ -126,6 +128,7 @@ def server_status(version: str, git_hash: str) -> dict[str, Any]:
             *(f"stt:{m}" for m in STT_MODEL_IDS),
             *(f"tts:{m}" for m in TTS_MODEL_IDS),
             *(f"sam2:{m}" for m in SAM2_MODEL_IDS),
+            landmarker.CAPABILITY,
             f"ocr:{OCR_MODEL}",
             *(f"pneuma:{m.name}" for m in pneuma),
             *(f"video-generation:{m}" for m in VIDEO_GENERATION_MODEL_IDS if cuda),

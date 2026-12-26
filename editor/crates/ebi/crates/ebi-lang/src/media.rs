@@ -35,6 +35,8 @@ pub(crate) fn register(output: &mut Vec<Builtin>) {
     register_builtins! { output;
         source "Image"("src": Type::union_of([Type::String, Type::Texture, Type::Shader]), ..base(), ?"fit": fit(), ?"part": Type::String, ?"exclude": Type::String)
             -> Type::Element, image, r#"Render an image or texture. Use fit="cover" for a centered crop. For SVG images, use part or exclude with a single node id, preserving the original frame."#;
+        source "Inochi2D"("src": Type::String, ..base(), ?"keys": Type::list(Type::record([("at",Type::duration()),("name",Type::String),("x",Type::number()),("y",Type::number())])), ?"physics": Type::Bool, ?"switches": Type::list(Type::record([("at",Type::duration()),("node",Type::String),("enabled",Type::Bool)])))
+            -> Type::Element, image, "Draw a tracked .inp or .inx puppet. Key any parameter by name with {at, name, x, y}. Physics switches take {at, node, enabled}, using * for all drivers. Times are relative to the element.";
         source "Video"("src": Type::String, ..base(), ?"fit": fit(), ?"offset": Type::duration(), ?"rate": Type::number(), ?"loop": Type::Bool)
             -> Type::Element, image, "Play a seekable video on the scene timeline. Offset is the starting source time, rate defaults to 1, and loop defaults to false.";
         source "Asciinema"("src": Type::String, ..base(), ?"theme": Type::string_choices(panko::code_theme::CodeTheme::ALL.iter().map(|t| t.as_str())), ?"font": Type::Font, ?"font_size": Type::number(), ?"line_height": Type::number(), ?"padding": Type::number(), ?"cursor": Type::Bool, ?"cursor_style": Type::string_choices(ika::asciinema::CursorStyle::ALL.iter().map(|s| s.as_str())), ?"cursor_blink": Type::Bool, ?"fit": fit(), ?"offset": Type::duration(), ?"rate": Type::number(), ?"loop": Type::Bool)
@@ -61,6 +63,7 @@ pub(crate) fn resource(path: &str, asset: Arc<media::Asset>) -> Result<Value, St
     let [width, height] = math::media::intrinsic_size([asset.width, asset.height])?;
     native::make_element_with_geometry(
         match asset.kind {
+            media::Kind::Inochi2D => "Inochi2D",
             media::Kind::Video => "Video",
             media::Kind::Asciinema => "Asciinema",
             _ => "Image",

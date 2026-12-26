@@ -343,7 +343,9 @@ pub fn plan(item: &VideoItem) -> Result<Plan<'_>, String> {
     item.visit_modifier_stages(&item.modifiers, |index, before, after| {
         let effect = &item.modifiers[index].effect;
         match effect {
-            ModifierEffect::Vectorize(_) | ModifierEffect::Scene3d(_) => {}
+            ModifierEffect::Inochi2D(_)
+            | ModifierEffect::Vectorize(_)
+            | ModifierEffect::Scene3d(_) => {}
             // Native paths can be drawn directly into the requested grid.
             // Browser layers and Ebi are already drawn to an existing target.
             ModifierEffect::Rasterize(r)

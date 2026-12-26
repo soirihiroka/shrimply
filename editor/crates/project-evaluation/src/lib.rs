@@ -356,7 +356,23 @@ pub fn resolve_item_transform_with_audio(
     cache: &mut TransformExpressionCache,
 ) -> ResolvedTransform {
     let eval = TransformEvaluation::for_item_with_audio(project, item, position, audio);
-    resolve_transform(&item.transform, &eval, cache)
+    resolve_visual_transform(item, &eval, cache)
+}
+
+pub fn resolve_visual_transform(
+    item: &VideoItem,
+    eval: &VisualEvaluation,
+    cache: &mut TransformExpressionCache,
+) -> ResolvedTransform {
+    let Some(model) = item.inochi() else {
+        return resolve_transform(&item.transform, eval, cache);
+    };
+    let mut pose = resolve_transform(&model.transform, eval, cache);
+    pose.position += panko::Vec2::new(
+        eval.canvas_size.width as f32,
+        eval.canvas_size.height as f32,
+    ) * 0.5;
+    pose
 }
 
 pub fn resolve_item_base_transform(

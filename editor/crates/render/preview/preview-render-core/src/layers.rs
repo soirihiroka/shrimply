@@ -213,7 +213,7 @@ impl Scene {
                     (status, source.take_error(), token)
                 };
                 if let Some(error) = error {
-                    self.ebi_errors.push(error);
+                    self.source_errors.push(error);
                 }
                 let frame = match status {
                     Status::Empty => return Ok(None),
@@ -542,14 +542,15 @@ impl Scene {
                 sample_time,
                 audio,
             );
-            let transform = shrimply_project_evaluation::resolve_transform(
-                &item.transform,
+            let settings = item.inochi();
+            let transform = shrimply_project_evaluation::resolve_visual_transform(
+                item,
                 &evaluation,
                 &mut self.expressions,
             );
             let motion_blur_transform = if prepared.motion_blur_source.is_some() {
-                shrimply_project_evaluation::resolve_transform(
-                    &motion_blur_item.transform,
+                shrimply_project_evaluation::resolve_visual_transform(
+                    motion_blur_item,
                     &evaluation,
                     &mut self.expressions,
                 )
@@ -575,15 +576,45 @@ impl Scene {
                     audio
                 },
             );
-            let vector_source = matches!(
-                item.content,
-                VideoItemContent::Shape(_)
-                    | VideoItemContent::Text(_)
-                    | VideoItemContent::Paint(_)
-                    | VideoItemContent::Svg
-                    | VideoItemContent::Asciinema(_)
-            ) || shrimply_visual_core::vectorize::Plan::modifier_for_item(item)
-                .is_some();
+            let puppet = if let Some(settings) = settings {
+                self.active_puppets.insert(item.id);
+                let source = self.puppets.entry(item.id).or_default();
+                let status = source.poll(shrimply_visual_core::inochi::Request {
+                    item,
+                    settings,
+                    position: content_time,
+                    project,
+                    wake: self.source_waker.as_ref(),
+                    strict: self.strict_sources || modifier_input,
+                });
+                match status {
+                    Ok(Some(frame)) => Some(frame),
+                    Ok(None) => {
+                        self.screens.insert(address.clone(), MediaScreen::Loading);
+                        None
+                    }
+                    Err(error) if !self.strict_sources => {
+                        if source.report_error(&error) {
+                            self.source_errors.push(error);
+                        }
+                        self.screens.insert(address.clone(), MediaScreen::Offline);
+                        None
+                    }
+                    Err(error) => return Err(error),
+                }
+            } else {
+                None
+            };
+            let vector_source = puppet.is_some()
+                || matches!(
+                    item.content,
+                    VideoItemContent::Shape(_)
+                        | VideoItemContent::Text(_)
+                        | VideoItemContent::Paint(_)
+                        | VideoItemContent::Svg
+                        | VideoItemContent::Asciinema(_)
+                )
+                || shrimply_visual_core::vectorize::Plan::modifier_for_item(item).is_some();
             let mask_screen = prepared
                 .dependencies
                 .iter()
@@ -614,6 +645,7 @@ impl Scene {
                             && clip_transition.is_some_and(|t| {
                                 t.definition.kind == VisualClipTransitionKind::Morph
                             }),
+                        puppet,
                         svg: match self
                             .media
                             .frame(&address, media::Plane::Content(prepared.lane))

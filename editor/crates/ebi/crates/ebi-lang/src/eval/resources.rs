@@ -56,6 +56,72 @@ impl Runtime<'_, '_> {
         Ok((bytes, version))
     }
 
+    pub(super) fn read_puppet_resource(
+        &mut self,
+        args: &crate::prelude::ArgMap,
+        span: Span,
+    ) -> Result<Value, Diagnostic> {
+        use ebi_core::{
+            args::Args,
+            media::{Asset, Inochi2D, ParameterKey, PhysicsSwitch},
+        };
+        let a = Args::new(args);
+        let path = a
+            .str("src")
+            .and_then(|src| self.resolve_path(src, true, false))
+            .map_err(self.err("S201", span))?;
+        let (bytes, version) = self.read_tracked_bytes(path.clone(), span)?;
+        let result = (|| {
+            let at = |k: Args<'_>| {
+                let time = k.fraction("at", Unit::Duration)?;
+                if time < Fraction::from(0) {
+                    return Err(String::from("Inochi2D keys need nonnegative times"));
+                }
+                Ok(time)
+            };
+            let mut keys = Vec::new();
+            for key in a.opt_list("keys")?.into_iter().flatten() {
+                let k = Args::new(key.fields()?);
+                keys.push(ParameterKey {
+                    at: at(k)?,
+                    name: k.str("name")?.into(),
+                    value: panko::Vec2::new(k.f64("x")? as f32, k.f64("y")? as f32),
+                });
+            }
+            let mut switches = Vec::new();
+            for switch in a.opt_list("switches")?.into_iter().flatten() {
+                let k = Args::new(switch.fields()?);
+                switches.push(PhysicsSwitch {
+                    at: at(k)?,
+                    node: k.str("node")?.into(),
+                    enabled: k.bool("enabled")?,
+                });
+            }
+            keys.sort_by_key(|k| k.at);
+            switches.sort_by_key(|k| k.at);
+            let physics = a.bool_or("physics", true)?;
+            let key = digest_json(&(
+                SEMANTICS_VERSION,
+                "inochi2d",
+                &path,
+                version,
+                physics,
+                &keys,
+                &switches,
+            ))?;
+            self.cached_asset(key, |_| {
+                let asset = Asset::from_puppet(Arc::new(Inochi2D {
+                    bytes,
+                    physics,
+                    keys: keys.into(),
+                    switches: switches.into(),
+                }))?;
+                crate::media::resource(&path, Arc::new(asset))
+            })
+        })();
+        result.map_err(self.err("S306", span))
+    }
+
     pub(super) fn read_video_resource(
         &mut self,
         args: &crate::prelude::ArgMap,

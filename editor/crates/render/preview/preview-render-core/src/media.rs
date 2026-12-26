@@ -140,6 +140,9 @@ impl Request {
         accuracy: CompositeAccuracy,
         plane: Plane,
     ) -> Option<Self> {
+        if matches!(plane, Plane::Content(_)) && item.inochi().is_some() {
+            return None;
+        }
         let kind = match item.content {
             VideoItemContent::Media => Kind::Video,
             VideoItemContent::Live(_) if item.has_recorded_live_media() => Kind::Video,

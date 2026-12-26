@@ -230,6 +230,7 @@ pub fn execute(
         shrimply_blender_core::set_binary(prefs.blender_binary.clone());
         shrimply_browser_core::set_binary(prefs.chrome_binary.clone());
         shrimply_audio_engine::pneuma::set_server_urls(&prefs.compute_server_urls);
+        shrimply_visual_core::inochi::set_server_urls(&prefs.compute_server_urls);
         let encoder = settings_backend()
             .resolve(&format)
             .ok_or_else(|| format!("Video format {format} is unavailable"))?;

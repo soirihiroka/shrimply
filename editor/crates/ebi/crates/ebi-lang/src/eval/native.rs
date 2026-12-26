@@ -121,6 +121,10 @@ impl Runtime<'_, '_> {
             let value = self.load_resource(&src, ResourceKind::Media, span)?;
             args.insert("asset".into(), value);
         }
+        if name == "Inochi2D" {
+            let value = self.read_puppet_resource(args, span)?;
+            args.insert("asset".into(), value);
+        }
         if name == "Video" {
             let value = self.read_video_resource(args, span)?;
             args.insert("asset".into(), value);

@@ -1928,6 +1928,13 @@ impl App {
                     self.ui.dialog = None;
                 }
             }
+            PathAction::Puppet {
+                target,
+                modifier_id,
+            } => self
+                .active_editor()?
+                .inspector
+                .set_puppet(&target, modifier_id, &path)?,
             PathAction::GenerationMedia {
                 target,
                 model,

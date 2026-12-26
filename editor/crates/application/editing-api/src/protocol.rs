@@ -570,6 +570,8 @@ def_structs! { [derive(Clone, Debug, Serialize, Deserialize, JsonSchema), serde(
         address: ClipAddress,
         /// Visual modifier display name or slug (for example "Gaussian Blur" or "gaussian_blur").
         modifier: String,
+        /// Inochi2D puppet file, either a local path or project:/ asset.
+        model: Option<String>,
         /// Optional zero-based insertion index; appends to the end when omitted.
         index: Option<usize>,
     }

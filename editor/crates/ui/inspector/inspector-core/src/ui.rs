@@ -90,6 +90,7 @@ pub mod control {
             Some(
                 A::AddBinFile
                     | A::SelectVideoGenerationMedia { .. }
+                    | A::SelectPuppet { .. }
                     | A::SelectObject3dModel { .. }
                     | A::SelectScene3dEnvironment
                     | A::SelectPaintTexture { .. }

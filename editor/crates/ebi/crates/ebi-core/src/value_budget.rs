@@ -452,6 +452,13 @@ impl Cursor<'_> {
                             crate::media::Source::Video(v) => {
                                 c.take(size_of_val(v) + v.revision.len())
                             }
+                            crate::media::Source::Inochi2D(p) => c.take(
+                                p.bytes.len()
+                                    + std::mem::size_of_val(&*p.keys)
+                                    + std::mem::size_of_val(&*p.switches)
+                                    + p.keys.iter().map(|k| k.name.len()).sum::<usize>()
+                                    + p.switches.iter().map(|s| s.node.len()).sum::<usize>(),
+                            ),
                             crate::media::Source::Asciinema(ac) => {
                                 c.take(size_of_val(ac.as_ref()) + ac.bytes.len())
                             }

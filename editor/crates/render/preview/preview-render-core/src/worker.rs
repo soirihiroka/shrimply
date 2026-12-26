@@ -712,7 +712,7 @@ pub fn run_gpu_worker<C, F>(
             current.accuracy
         };
         let rendered = compositor.render(&project, position, accuracy);
-        for error in compositor.scene().take_ebi_errors() {
+        for error in compositor.scene().take_source_errors() {
             let _ = channels.event_tx.try_send(VideoEvent::RenderError {
                 error,
                 render_generation: current.generation,

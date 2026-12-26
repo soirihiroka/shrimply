@@ -108,6 +108,7 @@ enum MediaImage {
     Raster(Image),
     Svg(Arc<ika::svg::Svg>),
     Asciinema(AsciinemaFrame),
+    Puppet(Arc<inochi2d::Puppet>, inochi2d::Pose),
 }
 
 pub(crate) enum Surface {
@@ -282,6 +283,7 @@ impl Image {
     fn render_image(&self) -> render::Image<'_> {
         match self {
             Self::Bitmap(image) => render::Image::Bitmap {
+                uvs: None,
                 revision: image.revision(),
                 size: [image.width(), image.height()],
                 pixels: image.pixels(),
@@ -908,6 +910,7 @@ impl Context {
                 (media::Kind::Bitmap, _) => "Image",
                 (media::Kind::Svg, _) => "SVG",
                 (media::Kind::Video, _) => "Video",
+                (media::Kind::Inochi2D, _) => "Inochi2D",
                 (media::Kind::Asciinema, _) => "Asciinema",
             },
         };
@@ -2136,6 +2139,12 @@ impl<'a> Drawing<'a> {
             let image = kernel.image(size)?;
             self.charge(image.work())?;
             MediaImage::Raster(Image::Shader(Arc::new(image)))
+        } else if let media::Source::Inochi2D(puppet) = asset.source() {
+            let elapsed = self
+                .video
+                .map_or(Fraction::from(0), |sample| sample.elapsed);
+            let (model, pose) = crate::puppet::sample(asset.fingerprint(), puppet, elapsed)?;
+            MediaImage::Puppet(model, pose)
         } else if let media::Source::Asciinema(ac) = asset.source() {
             let elapsed = self
                 .video
@@ -2181,8 +2190,10 @@ impl<'a> Drawing<'a> {
         };
         let content = if radius > 0.
             || fitted != bounds
-            || matches!(&image, MediaImage::Svg(_) | MediaImage::Asciinema(_))
-        {
+            || matches!(
+                &image,
+                MediaImage::Svg(_) | MediaImage::Asciinema(_) | MediaImage::Puppet(..)
+            ) {
             context.clipped_box(bounds, Corners::Round(radius))
         } else {
             context.clone()
@@ -2203,6 +2214,15 @@ impl<'a> Drawing<'a> {
                     SvgStyle::Original(part.as_deref())
                 },
             ),
+            MediaImage::Puppet(model, pose) => drawing.draw_canvas(&content, hit, |canvas| {
+                model.draw(
+                    canvas,
+                    pose,
+                    Point::ZERO,
+                    Point::new(fitted.width(), fitted.height()),
+                    opacity,
+                )
+            }),
             MediaImage::Asciinema(ac) => drawing.asciinema(&content, ac, fitted, opacity, hit),
         };
         let Some(stroke) = &element.stroke else {

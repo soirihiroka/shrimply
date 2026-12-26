@@ -417,6 +417,11 @@ enum PathAction {
     #[cfg(not(target_arch = "wasm32"))]
     MediaSync(Arc<MediaFileSync>, MediaSyncAction),
     #[cfg(not(target_arch = "wasm32"))]
+    Puppet {
+        target: shrimply_inspector_core::InspectorTarget,
+        modifier_id: uuid::Uuid,
+    },
+    #[cfg(not(target_arch = "wasm32"))]
     GenerationMedia {
         target: shrimply_inspector_core::InspectorTarget,
         model: u64,

@@ -1028,6 +1028,7 @@ fn serve_until(path: &Path, stop: &AtomicBool, ready: impl FnOnce()) -> Result<(
         shrimply_blender_core::set_binary(preference.blender_binary);
         shrimply_browser_core::set_binary(preference.chrome_binary);
         shrimply_audio_engine::pneuma::set_server_urls(&preference.compute_server_urls);
+        shrimply_visual_core::inochi::set_server_urls(&preference.compute_server_urls);
         let player = player_state::from_project(&project);
         let server = start_session(
             Rc::new(RefCell::new(project)),

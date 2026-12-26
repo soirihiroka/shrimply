@@ -1,0 +1,13 @@
+[package]
+name = "inochi2d"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+publish = false
+
+[dependencies]
+ika = { workspace = true, features = ["scene"] }
+image = { workspace = true, features = ["tga"] }
+panko.workspace = true
+serde = { workspace = true, features = ["derive"] }
+serde_json.workspace = true

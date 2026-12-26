@@ -258,6 +258,7 @@ mod desktop {
                     return;
                 }
                 if !read_only {
+                    shrimply_visual_core::inochi::set_server_urls(&pref.compute_server_urls);
                     shrimply_audio_engine::pneuma::set_server_urls(&pref.compute_server_urls);
                     media.text_selection_enabled.set(pref.preview_ocr_enabled);
                     media

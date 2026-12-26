@@ -301,7 +301,7 @@ pub(crate) enum Item {
 #[derive(Clone)]
 pub(crate) enum DrawKind {
     Solid,
-    Image(Bitmap, ImageSampling),
+    Image(Bitmap, ImageSampling, Option<Arc<[[f32; 2]]>>),
     #[cfg(target_arch = "wasm32")]
     ExternalVideo(wgpu::ExternalTexture, ImageSampling),
     #[cfg(target_arch = "wasm32")]
@@ -374,7 +374,9 @@ impl Item {
         let same_content = match (lhs, rhs) {
             (DrawKind::Solid, DrawKind::Solid) => true,
             (DrawKind::AlphaPattern(x), DrawKind::AlphaPattern(y)) => x == y,
-            (DrawKind::Image(x, u), DrawKind::Image(y, v)) => x.revision == y.revision && u == v,
+            (DrawKind::Image(x, u, a), DrawKind::Image(y, v, b)) => {
+                a == b && x.revision == y.revision && u == v
+            }
             (DrawKind::GlyphMask(x, u), DrawKind::GlyphMask(y, v)) => {
                 x.revision == y.revision && u == v
             }
@@ -475,7 +477,7 @@ impl Item {
                 let local = geometry.visible_local(point)?;
                 let on_shape = geometry.mesh_contains(point, local, 0.)
                     && match kind {
-                        DrawKind::Image(bitmap, _) => geometry
+                        DrawKind::Image(bitmap, ..) => geometry
                             .bitmap_pixel(local, bitmap.size, &bitmap.pixels)
                             .is_some_and(|[r, g, b, a]| {
                                 a != 0 && (!luminance || r != 0 || g != 0 || b != 0)
@@ -498,7 +500,7 @@ impl Item {
         std::mem::size_of::<Self>().saturating_add(match self {
             Self::Layer(children, ..) => retained_bytes(children.as_ref().borrow()),
             Self::Draw(g, kind) => g.retained_bytes().saturating_add(match kind {
-                DrawKind::Image(bitmap, _) => bitmap.pixels.len(),
+                DrawKind::Image(bitmap, ..) => bitmap.pixels.len(),
                 DrawKind::AlphaPattern(pattern) => pattern.pixels.len(),
                 DrawKind::GlyphMask(mask, _) => mask.pixels.len(),
                 DrawKind::Tile(tile, ..) => tile.list.bytes,
@@ -567,7 +569,8 @@ impl DrawCommand for Item {
                 projection: None,
                 image: match kind {
                     DrawKind::Solid => None,
-                    DrawKind::Image(bitmap, sampling) => Some(Image::Bitmap {
+                    DrawKind::Image(bitmap, sampling, uvs) => Some(Image::Bitmap {
+                        uvs: uvs.as_deref(),
                         revision: bitmap.revision,
                         size: bitmap.size,
                         pixels: &bitmap.pixels,
@@ -839,10 +842,24 @@ impl Canvas {
         draw_mask: impl FnOnce(),
     ) -> T {
         self.save_layer(1.);
-        let start = self.recording.borrow().items.len();
         self.save();
         let content = draw_content();
         self.restore();
+        self.mask_layer(luminance, false, draw_mask);
+        self.restore();
+        content
+    }
+
+    /// Mask the contents of the current isolated layer, bounded to its coverage.
+    pub fn mask_layer(&self, luminance: bool, invert: bool, draw_mask: impl FnOnce()) {
+        let start = self
+            .recording
+            .borrow()
+            .scopes
+            .last()
+            .and_then(|s| s.layer.as_ref())
+            .expect("mask requires an isolated layer")
+            .start;
         let region = layer_region(
             self.size,
             &self.recording.borrow().items[start..],
@@ -851,10 +868,7 @@ impl Canvas {
         if let Some(region) = region {
             self.push_scope(Some((
                 1.,
-                LayerEffect::Mask {
-                    luminance,
-                    invert: false,
-                },
+                LayerEffect::Mask { luminance, invert },
                 Some(region),
             )));
             // Content already carries inherited clip coverage.
@@ -862,8 +876,6 @@ impl Canvas {
             draw_mask();
             self.restore();
         }
-        self.restore();
-        content
     }
 
     fn record_reference<T>(&self, effect: LayerEffect, draw: impl FnOnce() -> T) -> T {
@@ -1708,6 +1720,34 @@ impl Canvas {
         self.image_sampled(bounds, bitmap, opacity, ImageSampling::Nearest);
     }
 
+    /// Draw an indexed, deformable mesh with normalized texture coordinates.
+    pub fn image_mesh(
+        &self,
+        mesh: Arc<Mesh>,
+        uvs: Arc<[[f32; 2]]>,
+        bitmap: &Bitmap,
+        opacity: f32,
+    ) -> Result<(), String> {
+        if mesh.vertices.len() != uvs.len() || mesh.indices.iter().any(|&i| i as usize >= uvs.len())
+        {
+            return Err("Invalid image mesh indices or UVs".into());
+        }
+        if !self.recording.borrow_mut().charge(mesh.indices.len()) {
+            return Err("Ika drawing exceeds render work budget".into());
+        }
+        let bounds = mesh_bounds(&mesh);
+        let mut recording = self.recording.borrow_mut();
+        let mut geometry = recording
+            .state
+            .geometry(mesh, bounds, Brush::solid(Color::WHITE), None);
+        geometry.opacity = opacity;
+        recording.items.push(Item::Draw(
+            geometry,
+            DrawKind::Image(bitmap.clone(), ImageSampling::Trilinear, Some(uvs)),
+        ));
+        Ok(())
+    }
+
     pub fn image_sampled(
         &self,
         bounds: Rect,
@@ -1716,7 +1756,7 @@ impl Canvas {
         sampling: ImageSampling,
     ) {
         self.image_quad(bounds, opacity, |geometry| {
-            Item::Draw(geometry, DrawKind::Image(bitmap.clone(), sampling))
+            Item::Draw(geometry, DrawKind::Image(bitmap.clone(), sampling, None))
         });
     }
 

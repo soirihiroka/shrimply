@@ -12,6 +12,8 @@ mod draw;
 mod geometry;
 mod gpu;
 mod history;
+mod puppet;
+pub use inochi2d;
 pub mod inspector;
 mod pick;
 mod texture;

@@ -5,6 +5,7 @@ use std::io::Write;
 use std::path::Path;
 use std::time::Duration;
 
+pub mod face;
 mod managed;
 pub mod ocr;
 pub mod pneuma;

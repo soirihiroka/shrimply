@@ -784,6 +784,10 @@ macro_rules! visit_video_assets_body {
             ($visit)(environment);
         }
         for modifier in &$($m)? $self.modifiers {
+            if let ModifierEffect::Inochi2D(model) = &$($m)? modifier.effect
+                && let Some(file) = &$($m)? model.file {
+                ($visit)(file);
+            }
             if let ModifierEffect::Scene3d(effect) = &$($m)? modifier.effect
                 && let shrimply_visual_modifiers::scene_3d::Scene3dModifierEffect::Object(object) =
                     &$($m)? **effect

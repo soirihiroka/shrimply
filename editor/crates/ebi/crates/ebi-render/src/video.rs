@@ -16,7 +16,7 @@ pub(crate) fn contains(element: &Element) -> bool {
         if depth > 4 {
             return false;
         }
-        matches!(element.geometry.as_ref(), Geometry::Media { asset, .. } if matches!(asset.kind, media::Kind::Video | media::Kind::Asciinema))
+        matches!(element.geometry.as_ref(), Geometry::Media { asset, .. } if matches!(asset.kind, media::Kind::Video | media::Kind::Asciinema | media::Kind::Inochi2D))
             || matches!(
                 element.layout.plot.as_deref(),
                 Some(ebi_core::math::projection::Plot::Scene(scene))
