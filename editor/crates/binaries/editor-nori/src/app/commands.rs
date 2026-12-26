@@ -1783,13 +1783,18 @@ impl App {
                     .as_ref()
                     .ok_or("The add item menu is closed")?;
                 let (key, position) = (request.key, request.position);
-                if self
+                match self
                     .active_editor()?
                     .timeline
                     .activate_track_add_at(key, action, position, input)?
-                    == TrackAddOutcome::Import
                 {
-                    self.open_path(PathAction::ImportTrack);
+                    TrackAddOutcome::Import => self.open_path(PathAction::ImportTrack),
+                    TrackAddOutcome::Unchanged => {
+                        return Err(
+                            "Cannot add a clip here. Choose an empty frame on the track.".into(),
+                        );
+                    }
+                    TrackAddOutcome::Changed => {}
                 }
             }
             Command::DeleteTracks => {
