@@ -7,7 +7,13 @@ use shrimply_resource_pipeline::process::ProcessTask;
 pub(super) struct ScenePrep {
     pub(super) fingerprint: String,
     pub(super) canvas: CanvasSize,
-    pub(super) task: ProcessTask<Scene>,
+    pub(super) task: ProcessTask<PreparedScene>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) struct PreparedScene {
+    scene: Scene,
+    warm: Option<(Prewarmed, Box<Renderer>)>,
 }
 
 pub(super) fn prepare_scene(prepared: &Prepared, canvas: CanvasSize) -> Result<Scene, String> {
@@ -30,6 +36,7 @@ impl Source {
         &mut self,
         prepared: &Arc<Prepared>,
         canvas: CanvasSize,
+        prewarm: Option<(Time, ebi_core::Fraction)>,
     ) -> Result<bool, String> {
         if self.scene_matches(&prepared.fingerprint, canvas) {
             self.scene_prep = None;
@@ -51,8 +58,39 @@ impl Source {
             self.scene_prep = Some(ScenePrep {
                 fingerprint: prepared.fingerprint.clone(),
                 canvas,
-                task: shrimply_dependency_queue::enqueue_setup("Prepare Ebi scene", move |_| {
-                    prepare_scene(&prepared, canvas)
+                task: shrimply_dependency_queue::enqueue_setup("Prepare Ebi scene", move |ctx| {
+                    let scene = prepare_scene(&prepared, canvas)?;
+                    // Move the whole path and recording cache with the scene. Embedded
+                    // video still needs the live decoder backend and its wake callback.
+                    let warm = prewarm
+                        .filter(|_| !ctx.is_cancelled() && !scene.has_video())
+                        .map(|(position, time)| {
+                            let mut renderer = Box::<Renderer>::default();
+                            let outcome = match record(
+                                &mut renderer,
+                                &scene,
+                                time,
+                                VideoMode::Playback,
+                                &prepared,
+                                &Default::default(),
+                            ) {
+                                Ok(_) => WarmOutcome::Recorded,
+                                Err(error) => {
+                                    tracing::debug!(%error, "Could not prewarm Ebi clip");
+                                    WarmOutcome::Failed
+                                }
+                            };
+                            (
+                                Prewarmed {
+                                    fingerprint: prepared.fingerprint.clone(),
+                                    canvas,
+                                    position,
+                                    outcome,
+                                },
+                                renderer,
+                            )
+                        });
+                    Ok(PreparedScene { scene, warm })
                 }),
             });
         }
@@ -62,10 +100,19 @@ impl Source {
         };
         let prep = self.scene_prep.take().expect("finished Ebi scene");
         match result {
-            Ok(scene) => {
-                self.renderer.clear_cache();
+            Ok(PreparedScene { scene, warm }) => {
+                self.prewarmed = if let Some((attempt, renderer)) = warm {
+                    self.renderer = *renderer;
+                    self.renderer.set_video_waker(self.waker.clone());
+                    if let Some(backend) = &self.video_backend {
+                        self.renderer.set_video_backend(backend.clone());
+                    }
+                    Some(attempt)
+                } else {
+                    self.renderer.clear_cache();
+                    None
+                };
                 self.scene = Some((prep.fingerprint, canvas, scene));
-                self.prewarmed = None;
                 Ok(true)
             }
             Err(error) => {

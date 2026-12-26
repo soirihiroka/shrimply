@@ -4,7 +4,6 @@
 use ebi_core::{cache::Cache, *};
 use std::{
     collections::BTreeMap,
-    rc::Rc,
     sync::{Arc, OnceLock},
 };
 use web_time::Instant;
@@ -87,6 +86,10 @@ impl Scene {
     pub fn animation(&self) -> &Animation {
         &self.animation
     }
+    pub fn has_video(&self) -> bool {
+        self.has_video
+    }
+
     /// Host inputs change values at time zero. Layout, layer clocks and media stay shared.
     pub fn with_inputs(&self, inputs: &reactive::CellInputs) -> Result<Self, String> {
         let mut sample = self.clone();
@@ -288,7 +291,7 @@ pub struct Renderer {
     pub geometry_cache_hits: u64,
     pub geometries_prepared: u64,
     pub geometry_key_hits: u64,
-    geometry_cache: Cache<String, geometry::PreparedPath, Rc<geometry::PreparedPath>>,
+    geometry_cache: Cache<String, geometry::PreparedPath>,
     geometry_hints: BTreeMap<geometry::GeometryIdentity, geometry::GeometryHint>,
     video: video::Playback,
 }

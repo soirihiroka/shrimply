@@ -343,6 +343,69 @@ mod native {
         last_used: u64,
     }
 
+    struct UpcomingMedia<'a> {
+        start: Time,
+        position: Time,
+        item: &'a shrimply_project_document::VideoItem,
+        address: ItemAddress,
+    }
+
+    impl<'a> UpcomingMedia<'a> {
+        // Only descend through layers visible at the cut. Decode requests use
+        // local sample times but cache retention uses the projected root span.
+        fn collect(
+            self,
+            project: &'a Project,
+            ancestors: &mut Vec<uuid::Uuid>,
+            remaining: &mut usize,
+            out: &mut Vec<Self>,
+        ) {
+            use shrimply_visual_core::sequence;
+            let VideoItemContent::FoldedSequence(reference) = self.item.content else {
+                if !self.item.file.as_os_str().is_empty() {
+                    out.push(self);
+                }
+                return;
+            };
+            let item =
+                shrimply_visual_core::clip_transition::held_item(self.item, self.position, true);
+            let sample = self.item.playback_sample_time(self.position);
+            let Ok(Some((sequence, position))) =
+                sequence::resolve(project, &item, reference, sample, ancestors)
+            else {
+                return;
+            };
+            ancestors.push(reference.sequence_id);
+            let ItemAddress::Video {
+                mut sequence_path, ..
+            } = self.address
+            else {
+                unreachable!()
+            };
+            sequence_path.push(self.item.id);
+            let items = sequence::active_tracks(&sequence.video_tracks, position, None);
+            for (index, active) in items.iter().enumerate() {
+                if *remaining == 0 {
+                    break;
+                }
+                *remaining -= 1;
+                Self {
+                    start: self.start,
+                    position: sequence::morph_endpoint(&items, index)
+                        .map_or(position, |entry| entry.sample_time),
+                    item: active.item,
+                    address: ItemAddress::Video {
+                        sequence_path: sequence_path.clone(),
+                        track_id: active.track_id,
+                        item_id: active.item.id,
+                    },
+                }
+                .collect(project, ancestors, remaining, out);
+            }
+            ancestors.pop();
+        }
+    }
+
     /// Shared media scheduling and evaluated layer inputs.
     #[derive(Default)]
     pub struct Scene {
@@ -704,10 +767,9 @@ mod native {
             let horizon = time.saturating_add(Time::from_seconds(LOOKAHEAD_SECONDS));
             let far_horizon = time.saturating_add(Time::from_seconds(MAX_FAR_VIDEO_SECONDS));
             let mut ebi_candidates = Vec::new();
-            let mut video_candidates = Vec::new();
-            let mut far_video: Option<(Time, uuid::Uuid, &shrimply_project_document::VideoItem)> =
-                None;
-            let mut still_candidates = Vec::new();
+            let mut candidates = Vec::new();
+            let mut folded = Vec::new();
+            let mut far_video: Option<UpcomingMedia<'_>> = None;
             for (track_index, track) in project.video_tracks.iter().enumerate() {
                 if !track.enabled {
                     continue;
@@ -723,27 +785,54 @@ mod native {
                     let within_horizon = item.start <= horizon;
                     if within_horizon && matches!(item.content, VideoItemContent::Ebi(_)) {
                         ebi_candidates.push((item, (track_index, index)));
-                    } else if !item.file.as_os_str().is_empty() {
+                    } else if !item.file.as_os_str().is_empty()
+                        || (within_horizon
+                            && matches!(item.content, VideoItemContent::FoldedSequence(_)))
+                    {
                         let start = crate::math::clip_entry(&track.items, index);
                         if start <= time {
                             continue;
                         }
-                        if item.is_video_media() {
-                            if within_horizon {
-                                video_candidates.push((start, track.id, item));
-                            } else if far_video.is_none_or(|(best, _, _)| start < best) {
-                                far_video = Some((start, track.id, item));
+                        let candidate = UpcomingMedia {
+                            start,
+                            position: start,
+                            item,
+                            address: ItemAddress::Video {
+                                sequence_path: Vec::new(),
+                                track_id: track.id,
+                                item_id: item.id,
+                            },
+                        };
+                        if within_horizon {
+                            if matches!(item.content, VideoItemContent::FoldedSequence(_)) {
+                                folded.push(candidate);
+                            } else {
+                                candidates.push(candidate);
                             }
-                        } else if within_horizon {
-                            still_candidates.push((start, track.id, item));
+                        } else if item.is_video_media()
+                            && far_video.as_ref().is_none_or(|best| start < best.start)
+                        {
+                            far_video = Some(candidate);
                         }
                     }
                 }
             }
-            if video_candidates.is_empty()
-                && let Some(next) = far_video
+            // A shared sequence can be instanced exponentially. Charge hosts
+            // as well as leaves against the available media lookahead slots.
+            let mut remaining = UPCOMING_VIDEO_MAX + UPCOMING_STILL_MAX;
+            folded.sort_by_key(|entry| entry.start);
+            let mut ancestors = Vec::new();
+            for entry in folded {
+                if remaining == 0 {
+                    break;
+                }
+                remaining -= 1;
+                entry.collect(project, &mut ancestors, &mut remaining, &mut candidates);
+            }
+            if let Some(next) = far_video
+                && !candidates.iter().any(|entry| entry.item.is_video_media())
             {
-                video_candidates.push(next);
+                candidates.push(next);
             }
             ebi_candidates.sort_by_key(|(item, _)| item.start);
             self.ebi_upcoming.clear();
@@ -775,16 +864,17 @@ mod native {
                     );
                 }
             }
-            let make_request = |(start, track_id, item): (
-                Time,
-                uuid::Uuid,
-                &shrimply_project_document::VideoItem,
-            )| {
-                let item = shrimply_visual_core::clip_transition::held_item(
-                    item,
-                    start,
-                    start < item.start,
-                );
+            let make_request = |candidate: &UpcomingMedia<'_>| {
+                let start = candidate.position;
+                let item = candidate.item;
+                let span = if candidate.address.sequence_path().is_empty() {
+                    (item.start, item.end)
+                } else {
+                    project
+                        .projected_item_times(&candidate.address)
+                        .unwrap_or((item.start, item.end))
+                };
+                let item = shrimply_visual_core::clip_transition::held_item(item, start, true);
                 let time = if item.is_video_media() {
                     let position = shrimply_visual_core::transparent_fill::render_position(
                         project,
@@ -797,28 +887,25 @@ mod native {
                 };
                 media::Request::new(
                     &item,
-                    ItemAddress::Video {
-                        sequence_path: Vec::new(),
-                        track_id,
-                        item_id: item.id,
-                    },
+                    candidate.address.clone(),
                     time,
-                    (item.start, item.end),
+                    span,
                     self.requested_accuracy,
                     media::Plane::Content(0),
                 )
             };
-            video_candidates.sort_by_key(|(start, _, _)| *start);
-            still_candidates.sort_by_key(|(start, _, _)| *start);
-            let mut result: Vec<_> = video_candidates
-                .into_iter()
+            candidates.sort_by_key(|entry| entry.start);
+            let mut result: Vec<_> = candidates
+                .iter()
+                .filter(|entry| entry.item.is_video_media())
                 .filter_map(&make_request)
                 .filter(media::Request::can_warm)
                 .take(UPCOMING_VIDEO_MAX)
                 .collect();
             result.extend(
-                still_candidates
-                    .into_iter()
+                candidates
+                    .iter()
+                    .filter(|entry| !entry.item.is_video_media())
                     .filter_map(&make_request)
                     .filter(media::Request::can_warm)
                     .take(UPCOMING_STILL_MAX),

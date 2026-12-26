@@ -111,11 +111,18 @@ mod tests;
 
 use frame::sample_time;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum WarmOutcome {
+    Empty,
+    Recorded,
+    Failed,
+}
+
 struct Prewarmed {
     fingerprint: String,
     canvas: CanvasSize,
     position: Time,
-    has_scene: bool,
+    outcome: WarmOutcome,
 }
 
 pub struct Source {
@@ -384,10 +391,16 @@ impl Source {
             return Failed;
         }
         let built = self.scene_matches(fingerprint, canvas);
-        if self.prewarmed.as_ref().is_some_and(|warm| {
-            warm.canvas == canvas && &warm.fingerprint == fingerprint && (!warm.has_scene || built)
-        }) {
-            return Ready;
+        if let Some(warm) = &self.prewarmed
+            && warm.canvas == canvas
+            && &warm.fingerprint == fingerprint
+            && (warm.outcome == WarmOutcome::Empty || built)
+        {
+            return if warm.outcome == WarmOutcome::Failed {
+                Failed
+            } else {
+                Ready
+            };
         }
         let prepared_scene = built
             || self.scene_prep.as_ref().is_some_and(|prep| {
@@ -433,11 +446,11 @@ impl Source {
                 fingerprint: prepared.fingerprint.clone(),
                 canvas,
                 position,
-                has_scene: false,
+                outcome: WarmOutcome::Empty,
             });
             return Ok(None);
         };
-        if !self.poll_scene(&prepared, canvas)? {
+        if !self.poll_scene(&prepared, canvas, Some((position, time)))? {
             return Ok(None);
         }
         Ok(Some((prepared, time)))
@@ -457,8 +470,7 @@ impl Source {
         Ok(())
     }
 
-    /// Record the first frame of an already-built upcoming Ebi scene during idle gaps
-    /// between playback frames. Returns `Ok(true)` if recording work was performed.
+    /// Finish prewarming scenes that need a live decoder or were built on demand.
     pub fn finish_prewarm_in_project(
         &mut self,
         item: &VideoItem,
@@ -476,7 +488,7 @@ impl Source {
             warm.canvas == canvas
                 && warm.position == position
                 && warm.fingerprint == prepared.fingerprint
-                && warm.has_scene
+                && warm.outcome != WarmOutcome::Empty
         }) {
             return Ok(false);
         }
@@ -491,7 +503,11 @@ impl Source {
             fingerprint: prepared.fingerprint.clone(),
             canvas,
             position,
-            has_scene: true,
+            outcome: if result.is_ok() {
+                WarmOutcome::Recorded
+            } else {
+                WarmOutcome::Failed
+            },
         });
         result.map(|_| true)
     }
@@ -592,7 +608,7 @@ impl Source {
         if let VideoItemContent::Ebi(settings) = &item.content
             && settings.prepared_export::<Prepared>()?.is_some()
         {
-            if !self.poll_scene(&prepared, canvas)? {
+            if !self.poll_scene(&prepared, canvas, None)? {
                 return Ok(Status::Loading);
             }
             return self
@@ -605,7 +621,7 @@ impl Source {
                     fingerprint: prepared.fingerprint.clone(),
                     canvas,
                     position,
-                    has_scene: false,
+                    outcome: WarmOutcome::Empty,
                 });
             }
             return Ok(Status::Empty);
@@ -615,7 +631,7 @@ impl Source {
         } else {
             self.video_mode
         };
-        if !self.poll_scene(&prepared, canvas)? {
+        if !self.poll_scene(&prepared, canvas, None)? {
             return Ok(Status::Loading);
         }
         let frame = self.record_frame(&prepared, time, mode, &inputs)?;
@@ -624,14 +640,16 @@ impl Source {
         }
         if !strict
             && !self.prewarmed.as_ref().is_some_and(|warm| {
-                warm.canvas == canvas && warm.fingerprint == prepared.fingerprint && warm.has_scene
+                warm.canvas == canvas
+                    && warm.fingerprint == prepared.fingerprint
+                    && warm.outcome == WarmOutcome::Recorded
             })
         {
             self.prewarmed = Some(Prewarmed {
                 fingerprint: prepared.fingerprint.clone(),
                 canvas,
                 position,
-                has_scene: true,
+                outcome: WarmOutcome::Recorded,
             });
         }
         if !strict && let Some(error) = self.error.clone() {
