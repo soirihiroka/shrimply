@@ -43,7 +43,7 @@ pub use portable::register_application_font;
 #[cfg(target_arch = "wasm32")]
 pub use portable::{WebFont, configure_web_fonts};
 #[cfg(any(feature = "native-text", target_arch = "wasm32"))]
-pub use portable::{family_available, register_font_faces};
+pub use portable::{family_available, register_font_faces, register_google_font_faces};
 pub use portable::{system_font_epoch, validate};
 use std::sync::Arc;
 

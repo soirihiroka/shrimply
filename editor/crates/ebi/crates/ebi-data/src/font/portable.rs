@@ -20,7 +20,12 @@ pub fn register_application_font(path: impl AsRef<std::path::Path>) -> Result<()
 }
 
 pub fn register_font_faces(faces: &[Arc<Vec<u8>>]) -> Result<(), String> {
-    portable::register_font_faces(faces, crate::Limits::DEFAULT.max_bytes)
+    portable::register_font_faces(faces, Some(crate::Limits::DEFAULT.max_bytes))
+}
+
+/// Official catalog faces share the registry but never consume project asset limits.
+pub fn register_google_font_faces(faces: &[Arc<Vec<u8>>]) -> Result<(), String> {
+    portable::register_font_faces(faces, None)
 }
 
 #[cfg(target_arch = "wasm32")]

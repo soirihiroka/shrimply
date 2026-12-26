@@ -55,19 +55,15 @@ impl Runtime<'_, '_> {
             let filenames = face_files(&bytes, family)
                 .map_err(|e| self.error("S306", format!("Google Fonts '{family}': {e}"), span))?;
             let mut faces = Vec::new();
-            let mut remaining = self.limits.data.max_bytes;
             for filename in filenames {
                 let mut path = url::Url::parse(&directory).expect("Google Fonts directory URL");
                 path.path_segments_mut()
                     .expect("hierarchical Google Fonts URL")
                     .push(filename);
                 let (bytes, _) = self.read_tracked_bytes(path.to_string(), span)?;
-                remaining = remaining.checked_sub(bytes.len()).ok_or_else(|| {
-                    self.error("S303", "Google font exceeds its byte budget", span)
-                })?;
                 faces.push(bytes);
             }
-            return ebi_data::font::register_font_faces(&faces)
+            return ebi_data::font::register_google_font_faces(&faces)
                 .map_err(|e| self.error("S306", format!("Google Fonts '{family}': {e}"), span));
         }
         Ok(())
@@ -75,10 +71,6 @@ impl Runtime<'_, '_> {
 }
 
 fn face_files<'a>(metadata: &'a [u8], family: &str) -> Result<BTreeSet<&'a str>, &'static str> {
-    const MAX_METADATA_BYTES: usize = 1024 * 1024;
-    if metadata.len() > MAX_METADATA_BYTES {
-        return Err("metadata exceeds its byte budget");
-    }
     let text = std::str::from_utf8(metadata).map_err(|_| "metadata is not UTF-8")?;
     let name = text.lines().find_map(|line| {
         line.strip_prefix("name: ")?

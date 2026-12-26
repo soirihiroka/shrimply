@@ -15,7 +15,14 @@ use std::{
 };
 
 type Faces = Vec<([u8; 32], Arc<Vec<u8>>)>;
-static FACES: Mutex<Faces> = Mutex::new(Vec::new());
+struct Registry {
+    faces: Faces,
+    asset_bytes: usize,
+}
+static FACES: Mutex<Registry> = Mutex::new(Registry {
+    faces: Vec::new(),
+    asset_bytes: 0,
+});
 static DEFAULTS: OnceLock<(String, String)> = OnceLock::new();
 static LOCALE: Mutex<Option<String>> = Mutex::new(None);
 static REVISION: AtomicU64 = AtomicU64::new(0);
@@ -154,29 +161,33 @@ fn register(context: &mut FontContext, bytes: Arc<Vec<u8>>) -> Result<(), String
     Ok(())
 }
 
-pub fn register_font_faces(faces: &[Arc<Vec<u8>>], max_bytes: usize) -> Result<(), String> {
+pub fn register_font_faces(faces: &[Arc<Vec<u8>>], max_bytes: Option<usize>) -> Result<(), String> {
     let mut registered = FACES.lock().expect("font registry poisoned");
     let mut isolated = isolated_fonts();
-    let mut total: usize = registered.iter().map(|(_, b)| b.len()).sum();
+    let mut total = registered.asset_bytes;
     let mut new = Vec::new();
     for bytes in faces {
         let key = shrimply_resource_pipeline::fingerprint::digest_bytes(bytes);
         if registered
+            .faces
             .iter()
             .chain(&new)
             .any(|(known, _)| known == &key)
         {
             continue;
         }
-        total = total
-            .checked_add(bytes.len())
-            .filter(|size| *size <= max_bytes)
-            .ok_or("registered font assets exceed the font byte budget")?;
+        if let Some(limit) = max_bytes {
+            total = total
+                .checked_add(bytes.len())
+                .filter(|size| *size <= limit)
+                .ok_or("registered font assets exceed the font byte budget")?;
+        }
         register(&mut isolated, bytes.clone())?;
         new.push((key, bytes.clone()));
     }
     if !new.is_empty() {
-        registered.extend(new);
+        registered.faces.extend(new);
+        registered.asset_bytes = total;
         REVISION.fetch_add(1, Ordering::Release);
         drop(registered);
         crate::notify_subscribers();
@@ -299,7 +310,7 @@ impl Context {
             return Ok(());
         }
         let faces = FACES.lock().expect("font registry poisoned");
-        for (_, bytes) in &faces[self.faces..] {
+        for (_, bytes) in &faces.faces[self.faces..] {
             register(&mut self.fonts, bytes.clone())?;
             self.faces += 1;
         }

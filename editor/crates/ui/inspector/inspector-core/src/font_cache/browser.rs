@@ -115,7 +115,7 @@ pub async fn activate_browser_family(name: &str) -> Result<(), String> {
     let face = browser_face(name).await?;
     ika_fonts::portable::register_font_faces(
         &[Arc::new(face.bytes().to_vec())],
-        MAX_RESPONSE_BYTES,
+        Some(MAX_RESPONSE_BYTES),
     )?;
     ACTIVE.with_borrow_mut(|active| {
         active.insert(name.into(), FontCapabilities { axes: face.axes() })

@@ -172,6 +172,7 @@ fn load_remote(
     files: Option<&FileSources>,
 ) -> Result<SourceSnapshot, String> {
     let google_font = is_google_font_resource(path);
+    let max_bytes = if google_font { usize::MAX } else { max_bytes };
     if let Some(http) = http
         && !google_font
     {
