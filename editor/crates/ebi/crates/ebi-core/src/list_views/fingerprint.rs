@@ -11,6 +11,7 @@ struct Signatures {
     documents: Memo,
     options: Memo,
     fonts: Memo,
+    outlines: Memo,
 }
 
 #[derive(Serialize)]
@@ -32,6 +33,12 @@ impl Signatures {
         let hash = compute()?;
         cache.borrow_mut().insert(id, hash.clone());
         Ok(hash)
+    }
+    fn outline(&self, outline: &Arc<Vec<crate::TextSegment>>) -> String {
+        Self::memo(&self.outlines, outline, || {
+            Ok(math::outline::fingerprint(outline))
+        })
+        .expect("infallible outline digest")
     }
     fn font(&self, font: &crate::Font) -> FontKey {
         match font {
@@ -60,28 +67,6 @@ impl Signatures {
     }
 }
 
-struct TextKey<'a>(&'a Geometry, &'a Signatures);
-impl Serialize for TextKey<'_> {
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        let Geometry::Text {
-            text,
-            size,
-            outline,
-            bounds,
-            font,
-            pending,
-            ..
-        } = self.0
-        else {
-            return Err(serde::ser::Error::custom(
-                "Text visual key requires Text geometry",
-            ));
-        };
-        // A font recipe can affect later text signals; hash assets once rather than serializing them per glyph.
-        (text, size, outline, bounds, pending, self.1.font(font)).serialize(serializer)
-    }
-}
-
 #[derive(Serialize)]
 enum GeometryKey<'a, C> {
     Media(
@@ -93,7 +78,15 @@ enum GeometryKey<'a, C> {
     ),
     Box(&'a crate::CornerRadius, Vec<C>),
     Leaf(&'a Geometry),
-    Text(TextKey<'a>),
+    Text(
+        &'a str,
+        &'a Fraction,
+        String,
+        &'a crate::verify::Bounds,
+        bool,
+        FontKey,
+    ),
+    Outline(String, &'a crate::verify::Bounds),
     Code(Vec<C>, String),
 }
 
@@ -158,7 +151,25 @@ impl<'a, const RECURSIVE: bool> Serialize for ElementKey<'a, RECURSIVE> {
                     .code(document, options)
                     .map_err(serde::ser::Error::custom)?,
             ),
-            geometry @ Geometry::Text { .. } => GeometryKey::Text(TextKey(geometry, self.1)),
+            Geometry::Text {
+                text,
+                size,
+                outline,
+                bounds,
+                pending,
+                font,
+                edit: _,
+            } => GeometryKey::Text(
+                text,
+                size,
+                self.1.outline(outline),
+                bounds,
+                *pending,
+                self.1.font(font),
+            ),
+            Geometry::Outline { outline, bounds } => {
+                GeometryKey::Outline(self.1.outline(outline), bounds)
+            }
             geometry => GeometryKey::Leaf(geometry),
         };
         (

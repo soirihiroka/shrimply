@@ -10,6 +10,29 @@ const MAX_COORD: f64 = f32::MAX as f64 / 8.;
 const EPS: f64 = 1e-6;
 const BBOX_EPS: f64 = 1e-3;
 
+/// Hash the SVG commands and exact coordinates without formatting an outline as JSON.
+pub fn fingerprint(segments: &[TextSegment]) -> String {
+    use std::io::{BufWriter, Write};
+    let mut hash = shrimply_resource_pipeline::fingerprint::Writer::default();
+    {
+        let mut out = BufWriter::new(&mut hash);
+        for segment in segments {
+            let (command, points): (u8, &[_]) = match *segment {
+                TextSegment::Move(p) => (b'M', &[p]),
+                TextSegment::Line(p) => (b'L', &[p]),
+                TextSegment::Curve(a, b, c) => (b'C', &[a, b, c]),
+                TextSegment::Close => (b'Z', &[]),
+            };
+            out.write_all(&[command]).expect("outline digest");
+            for value in points.iter().flatten() {
+                out.write_all(&value.to_le_bytes()).expect("outline digest");
+            }
+        }
+        out.flush().expect("outline digest");
+    }
+    hash.finish()
+}
+
 define_string_enum! {
     #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
     pub enum SplitMode ("SplitMode", OPTIONS) {

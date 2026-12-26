@@ -20,7 +20,7 @@ const MAX_GEOMETRY_HINT_ENTRIES: usize = 8192;
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum GeometryIdentity {
     Geometry(usize),
-    TextOutline(usize),
+    Outline(usize),
 }
 
 pub(crate) struct GeometryHint {
@@ -54,8 +54,8 @@ pub(crate) fn prepared_path(
         element.layout.corner_style,
     ));
     let (identity, source): (GeometryIdentity, Weak<dyn Any>) = match element.geometry.as_ref() {
-        Geometry::Text { outline, .. } => (
-            GeometryIdentity::TextOutline(Arc::as_ptr(outline) as usize),
+        Geometry::Text { outline, .. } | Geometry::Outline { outline, .. } => (
+            GeometryIdentity::Outline(Arc::as_ptr(outline) as usize),
             Arc::downgrade(outline) as Weak<dyn Any>,
         ),
         _ => (
@@ -74,16 +74,13 @@ pub(crate) fn prepared_path(
         return Ok(path);
     }
     let box_corners = box_layout.map(|_| box_corners(element)).transpose()?;
-    let key = digest(
-        &match (element.geometry.as_ref(), box_corners) {
-            (Geometry::Text { outline, .. }, _) => serde_json::to_vec(outline.as_ref()),
-            (_, Some(corners)) => {
-                serde_json::to_vec(&("Box", box_layout, corners.radius().to_bits()))
-            }
-            (geometry, None) => serde_json::to_vec(geometry),
+    let key = match (element.geometry.as_ref(), box_corners) {
+        (Geometry::Text { outline, .. } | Geometry::Outline { outline, .. }, _) => {
+            math::outline::fingerprint(outline)
         }
-        .map_err(|error| error.to_string())?,
-    );
+        (_, Some(corners)) => digest_json(&("Box", box_layout, corners.radius().to_bits()))?,
+        (geometry, None) => digest_json(geometry)?,
+    };
     let prepared = if let Some(path) = renderer.geometry_cache.get(&key) {
         renderer.geometry_cache_hits += 1;
         path
