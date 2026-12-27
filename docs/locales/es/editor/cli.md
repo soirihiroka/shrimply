@@ -37,7 +37,7 @@ $ shrimply render --project project.shrimp -o video.mp4
 $ shrimply render --help
 ```
 
-Primero importa [líneas de tiempo externas](import.md) y guárdalas como `.shrimp` en el editor. Las fuentes de Blender y Manim ya deben estar aprobadas en **Configuración → Fuentes de confianza**.
+Primero importa [líneas de tiempo externas](interchange.md) y guárdalas como `.shrimp` en el editor. Las fuentes de Blender y Manim ya deben estar aprobadas en **Configuración → Fuentes de confianza**.
 
 ## Evaluar el rendimiento de la reproducción
 

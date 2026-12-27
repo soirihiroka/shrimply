@@ -248,6 +248,7 @@ impl Frame {
             }
             Self::LayeredImage(frame) => frame
                 .archive_bytes
+                .saturating_add(frame.document.retained_bytes)
                 .saturating_add(frame.document.layers.len().saturating_mul(64 * 1024)),
             Self::Svg(frame) => frame.prepared.retained_bytes(),
             Self::Asciinema(rec) => rec.retained_bytes(),
@@ -2226,17 +2227,7 @@ fn prepare_still(
         // Keep the seekable archive open. Only remote sources need a full download.
         queue::enqueue_cpu("Prepare layered image", move |_| {
             let _decode = shrimply_profiling::measure("Video media / Open layered image");
-            // PSD retains its compressed channel data. KRA keeps a seekable ZIP reader.
-            let retained = if snapshot
-                .path()
-                .extension()
-                .is_some_and(|ext| ext.eq_ignore_ascii_case("psd"))
-            {
-                snapshot.len() as usize
-            } else {
-                0
-            };
-            layered_frame(&snapshot, &key.source_key, retained)
+            layered_frame(&snapshot, &key.source_key, 0)
         })
     } else {
         if !speculative && source.file.has_bound_reader() && !source.file.remote() {

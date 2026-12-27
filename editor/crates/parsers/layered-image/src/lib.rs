@@ -1,28 +1,44 @@
 use hashbrown::HashMap;
-
-use shrimply_asset::AssetSnapshot;
+use std::sync::Arc;
 
 pub use ika::compositing::layers::LayerLayout;
 use ika::compositing::layers::LayerPixels;
-pub use kra_parser::Animation;
 use kra_parser::{Opacity, Transforms};
-pub use shrimply_render::LayerBlendMode as BlendMode;
-use std::sync::Arc;
+use shrimply_asset::{AssetSnapshot, LayeredFormat, media_extension};
+pub use shrimply_layered_image_common::{Animation, BlendMode, Node};
+use shrimply_layered_image_common::{Document, parse_blend_mode};
 
 enum LayerContent {
-    Psd(psd_parser::Raster),
+    Aseprite(ase_parser::Raster),
+    Clip(clip_parser::Raster),
+    Exr(exr_parser::Raster),
     Krita(kra_parser::LayerContent),
+    Ora(ora_parser::Raster),
+    Pdn(pdn_parser::Raster),
+    Procreate(procreate_parser::Raster),
+    Psd(psd_parser::Raster),
+    Sai(sai_parser::Content),
+    Tiff(tiff_parser::Raster),
+    Xcf(xcf_parser::Raster),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Cel {
     Still,
+    SaiArtwork(Option<ika::fonts::FontEpoch>),
     Paint(kra_parser::Cel),
+    Aseprite(ase_parser::Cel),
 }
 
 pub enum DecodedLayer {
     Pixels(LayerPixels),
+    Vector(VectorLayer),
+}
+
+#[derive(Clone)]
+pub enum VectorLayer {
     Svg(Option<Arc<ika::svg::Svg>>),
+    Sai(Arc<sai_parser::Artwork>),
 }
 
 impl ImageLayer {
@@ -31,19 +47,41 @@ impl ImageLayer {
             LayerContent::Krita(kra_parser::LayerContent::Paint(raster)) => {
                 raster.cel_at(frame).map(Cel::Paint)
             }
+            LayerContent::Aseprite(raster) => raster.cel_at(frame).map(Cel::Aseprite),
+            LayerContent::Sai(sai_parser::Content::Vector(art)) => {
+                Some(Cel::SaiArtwork(art.font_epoch()))
+            }
             _ => Some(Cel::Still),
         }
     }
 
     pub fn decode(&self, cel: Cel) -> Result<DecodedLayer, String> {
         match (&self.content, cel) {
-            (LayerContent::Psd(raster), Cel::Still) => raster.decode().map(DecodedLayer::Pixels),
             (LayerContent::Krita(kra_parser::LayerContent::Paint(raster)), Cel::Paint(key)) => {
                 raster.decode(key).map(DecodedLayer::Pixels)
             }
             (LayerContent::Krita(kra_parser::LayerContent::Svg(svg)), Cel::Still) => {
-                Ok(DecodedLayer::Svg(svg.clone()))
+                Ok(DecodedLayer::Vector(VectorLayer::Svg(svg.clone())))
             }
+            (LayerContent::Aseprite(raster), Cel::Aseprite(key)) => {
+                raster.decode(key).map(DecodedLayer::Pixels)
+            }
+            (LayerContent::Clip(raster), Cel::Still) => raster.decode().map(DecodedLayer::Pixels),
+            (LayerContent::Exr(raster), Cel::Still) => raster.decode().map(DecodedLayer::Pixels),
+            (LayerContent::Ora(raster), Cel::Still) => raster.decode().map(DecodedLayer::Pixels),
+            (LayerContent::Pdn(raster), Cel::Still) => raster.decode().map(DecodedLayer::Pixels),
+            (LayerContent::Procreate(raster), Cel::Still) => {
+                raster.decode().map(DecodedLayer::Pixels)
+            }
+            (LayerContent::Psd(raster), Cel::Still) => raster.decode().map(DecodedLayer::Pixels),
+            (LayerContent::Sai(sai_parser::Content::Raster(raster)), Cel::Still) => {
+                raster.decode().map(DecodedLayer::Pixels)
+            }
+            (LayerContent::Sai(sai_parser::Content::Vector(art)), Cel::SaiArtwork(_)) => {
+                Ok(DecodedLayer::Vector(VectorLayer::Sai(art.clone())))
+            }
+            (LayerContent::Tiff(raster), Cel::Still) => raster.decode().map(DecodedLayer::Pixels),
+            (LayerContent::Xcf(raster), Cel::Still) => raster.decode().map(DecodedLayer::Pixels),
             _ => Err("cel does not belong to this layer".into()),
         }
     }
@@ -55,6 +93,8 @@ pub struct LayeredImage {
     pub layers: Vec<ImageLayer>,
     pub groups: Vec<LayerGroup>,
     pub entries: Vec<LayerEntry>,
+    pub nodes: Vec<Node>,
+    pub retained_bytes: usize,
     pub animation: Option<Animation>,
 }
 
@@ -71,7 +111,8 @@ pub struct ImageLayer {
 }
 
 pub struct LayerGroup {
-    pub id: u32,
+    pub blend_mode: BlendMode,
+    pub clipped: bool,
     pub path: String,
     pub name: String,
     pub parent: Option<u32>,
@@ -89,31 +130,101 @@ pub struct LayerEntry {
     pub group: bool,
 }
 
-pub fn load(snapshot: &AssetSnapshot) -> Result<LayeredImage, String> {
-    let asset = snapshot.asset();
-    let extension = asset
-        .extension()
-        .and_then(|e| e.to_str())
-        .ok_or_else(|| format!("{} has no file extension", asset.display()))?;
-    macro_rules! map_groups {
-        ($groups:expr, $g:ident => $transforms:expr) => {
-            $groups
-                .into_iter()
-                .map(|$g| LayerGroup {
-                    id: $g.id,
-                    path: String::new(),
-                    name: $g.name,
-                    parent: $g.parent,
-                    visible: $g.visible,
-                    opacity: Opacity::from($g.opacity),
-                    transforms: $transforms,
-                })
-                .collect()
-        };
+pub fn is_layered_raster(snapshot: &AssetSnapshot) -> Result<bool, String> {
+    let open = || snapshot.open_reader().map_err(|e| e.to_string());
+    match format_of(snapshot) {
+        Some(LayeredFormat::Exr) => exr_parser::is_multilayer(open()?),
+        Some(LayeredFormat::Tiff) => tiff_parser::is_layered(open()?),
+        _ => Ok(false),
     }
-    let parsed = if extension.eq_ignore_ascii_case("psd") {
-        psd_parser::parse(&snapshot.read()?).and_then(|doc| {
-            let groups = map_groups!(doc.groups, g => Transforms::default());
+}
+
+fn format_of(snapshot: &AssetSnapshot) -> Option<LayeredFormat> {
+    LayeredFormat::from_extension(&media_extension(snapshot.path())?.to_ascii_lowercase())
+}
+
+const fn assert_send_sync<T: Send + Sync>() {}
+const _: () = assert_send_sync::<LayeredImage>();
+
+pub fn load(snapshot: &AssetSnapshot) -> Result<LayeredImage, String> {
+    fn convert<R>(doc: Document<R>, wrap: fn(R) -> LayerContent) -> Result<LayeredImage, String> {
+        let groups = doc
+            .groups
+            .into_iter()
+            .map(|g| LayerGroup {
+                blend_mode: g.blend_mode,
+                clipped: g.clipped,
+                path: String::new(),
+                name: g.name,
+                parent: g.parent,
+                visible: g.visible,
+                opacity: g.opacity.into(),
+                transforms: Transforms::default(),
+            })
+            .collect();
+        let layers = doc
+            .layers
+            .into_iter()
+            .map(|l| ImageLayer {
+                path: String::new(),
+                name: l.name,
+                parent: l.parent,
+                content: wrap(l.raster),
+                visible: l.visible,
+                opacity: l.opacity.into(),
+                transforms: Transforms::default(),
+                blend_mode: l.blend_mode,
+                clipped: l.clipped,
+            })
+            .collect();
+        finalize(
+            doc.width,
+            doc.height,
+            groups,
+            layers,
+            doc.nodes,
+            doc.animation,
+            doc.retained_bytes,
+        )
+    }
+
+    let asset = snapshot.path();
+    let reader = snapshot.open_reader().map_err(|e| e.to_string())?;
+    use LayeredFormat::*;
+    let parsed = match format_of(snapshot) {
+        Some(Psd) => psd_parser::parse_reader(reader).and_then(|d| convert(d, LayerContent::Psd)),
+        Some(Ora) => ora_parser::parse_reader(reader).and_then(|d| convert(d, LayerContent::Ora)),
+        Some(Xcf) => xcf_parser::parse_reader(reader).and_then(|d| convert(d, LayerContent::Xcf)),
+        Some(Pdn) => pdn_parser::parse_reader(reader).and_then(|d| convert(d, LayerContent::Pdn)),
+        Some(Clip) => {
+            clip_parser::parse_reader(reader).and_then(|d| convert(d, LayerContent::Clip))
+        }
+        Some(Procreate) => {
+            procreate_parser::parse_reader(reader).and_then(|d| convert(d, LayerContent::Procreate))
+        }
+        Some(Exr) => exr_parser::parse_reader(reader).and_then(|d| convert(d, LayerContent::Exr)),
+        Some(Tiff) => {
+            tiff_parser::parse_reader(reader).and_then(|d| convert(d, LayerContent::Tiff))
+        }
+        Some(Sai) => sai_parser::parse_reader(reader).and_then(|d| convert(d, LayerContent::Sai)),
+        Some(Aseprite) => {
+            ase_parser::parse_reader(reader).and_then(|d| convert(d, LayerContent::Aseprite))
+        }
+        Some(Krita) => kra_parser::parse_reader(reader).and_then(|doc| {
+            let groups = doc
+                .groups
+                .into_iter()
+                .map(|g| LayerGroup {
+                    blend_mode: g.blend_mode,
+                    clipped: false,
+                    path: String::new(),
+                    name: g.name,
+                    parent: g.parent,
+                    visible: g.visible,
+                    opacity: g.opacity,
+                    transforms: g.transforms,
+                })
+                .collect();
             let layers = doc
                 .layers
                 .into_iter()
@@ -122,50 +233,26 @@ pub fn load(snapshot: &AssetSnapshot) -> Result<LayeredImage, String> {
                         path: String::new(),
                         name: l.name,
                         parent: l.parent,
-                        content: LayerContent::Psd(l.raster),
+                        content: LayerContent::Krita(l.content),
                         visible: l.visible,
-                        opacity: l.opacity.into(),
-                        transforms: Transforms::default(),
-                        blend_mode: parse_blend_mode(&l.blend_mode, true)?,
-                        clipped: l.clipped,
+                        opacity: l.opacity,
+                        transforms: l.transforms,
+                        blend_mode: parse_blend_mode(&l.blend_mode, "Krita")?,
+                        clipped: false,
                     })
                 })
                 .collect::<Result<_, String>>()?;
-            Ok(finalize(doc.width, doc.height, groups, layers, None, None))
-        })
-    } else if extension.eq_ignore_ascii_case("kra") {
-        kra_parser::parse_reader(snapshot.open_reader().map_err(|e| e.to_string())?).and_then(
-            |doc| {
-                let groups = map_groups!(doc.groups, g => g.transforms);
-                let layers = doc
-                    .layers
-                    .into_iter()
-                    .map(|l| {
-                        Ok(ImageLayer {
-                            path: String::new(),
-                            name: l.name,
-                            parent: l.parent,
-                            content: LayerContent::Krita(l.content),
-                            visible: l.visible,
-                            opacity: l.opacity,
-                            transforms: l.transforms,
-                            blend_mode: parse_blend_mode(&l.blend_mode, false)?,
-                            clipped: false,
-                        })
-                    })
-                    .collect::<Result<_, String>>()?;
-                Ok(finalize(
-                    doc.width,
-                    doc.height,
-                    groups,
-                    layers,
-                    Some(&doc.nodes),
-                    doc.animation,
-                ))
-            },
-        )
-    } else {
-        return Err(format!("unsupported layered image extension {extension:?}"));
+            finalize(
+                doc.width,
+                doc.height,
+                groups,
+                layers,
+                doc.nodes,
+                doc.animation,
+                0,
+            )
+        }),
+        None => return Err(format!("unsupported layered image {}", asset.display())),
     };
     let image = parsed.map_err(|error| format!("could not parse {}: {error}", asset.display()))?;
     snapshot.verify_current()?;
@@ -177,159 +264,78 @@ fn finalize(
     height: u32,
     mut groups: Vec<LayerGroup>,
     mut layers: Vec<ImageLayer>,
-    nodes: Option<&[kra_parser::Node]>,
+    nodes: Vec<Node>,
     animation: Option<Animation>,
-) -> LayeredImage {
-    let group_by_id: HashMap<u32, usize> =
-        groups.iter().enumerate().map(|(i, g)| (g.id, i)).collect();
-    let (mut layer_dups, mut group_dups) = (HashMap::new(), HashMap::new());
-    let layer_depths: Vec<usize> = layers
-        .iter_mut()
-        .map(|l| {
-            let (path, depth) = numbered_path(
-                &groups,
-                &group_by_id,
-                &mut layer_dups,
-                l.parent,
-                &l.name,
-                false,
-            );
-            l.path = path;
-            depth
-        })
-        .collect();
-    let group_meta: Vec<(String, usize)> = groups
-        .iter()
-        .map(|g| {
-            numbered_path(
-                &groups,
-                &group_by_id,
-                &mut group_dups,
-                g.parent,
-                &g.name,
-                true,
-            )
-        })
-        .collect();
-    let mut group_depths = Vec::with_capacity(groups.len());
-    for (group, (path, depth)) in groups.iter_mut().zip(group_meta) {
-        group.path = path;
-        group_depths.push(depth);
+    retained_bytes: usize,
+) -> Result<LayeredImage, String> {
+    let mut retained_bytes = retained_bytes
+        .saturating_add(groups.len() * size_of::<LayerGroup>())
+        .saturating_add(nodes.len() * (size_of::<Node>() + size_of::<LayerEntry>()));
+    let mut duplicates = HashMap::<(bool, String), u32>::new();
+    let mut entries = Vec::with_capacity(nodes.len());
+    let mut ancestors = Vec::new();
+    let mut prefix = String::new();
+    let mut clipped_above = false;
+    for &node in &nodes {
+        let (parent, name, visible, clipped, path) = match node {
+            Node::Layer(i) => {
+                let l = &mut layers[i];
+                (l.parent, &l.name, l.visible, l.clipped, &mut l.path)
+            }
+            Node::Group(id) => {
+                let g = &mut groups[id as usize];
+                (g.parent, &g.name, g.visible, g.clipped, &mut g.path)
+            }
+        };
+        // Bottom-up compositing needs each group's children to be contiguous.
+        while ancestors.last().map(|&(id, _, _)| id) != parent {
+            let (_, len, was_clipped) = ancestors
+                .pop()
+                .ok_or("non-contiguous layered image group")?;
+            prefix.truncate(len);
+            clipped_above = was_clipped;
+        }
+        let group = matches!(node, Node::Group(_));
+        let suffix = if group { "#group" } else { "" };
+        let base = format!("{prefix}{name}{suffix}");
+        let duplicate = duplicates.entry((group, base.clone())).or_default();
+        *path = if group && *duplicate == 0 {
+            base
+        } else {
+            format!("{base}#{duplicate}")
+        };
+        *duplicate += 1;
+        // The inspector and the renderer each own a copy of the name and path.
+        retained_bytes = retained_bytes.saturating_add(2 * (name.len() + path.len()));
+        entries.push(LayerEntry {
+            path: path.clone(),
+            name: name.clone(),
+            depth: ancestors.len(),
+            visible,
+            group,
+        });
+        if let Node::Group(id) = node {
+            ancestors.push((id, prefix.len(), clipped));
+            prefix.push_str(name);
+            prefix.push('/');
+            // A clipping chain needs one alpha surface for the whole group.
+            let blend = &mut groups[id as usize].blend_mode;
+            if (clipped || clipped_above) && *blend == BlendMode::PassThrough {
+                *blend = BlendMode::Normal;
+            }
+            clipped_above = false;
+        } else {
+            clipped_above = clipped;
+        }
     }
-
-    let entry_of = |path: &String, name: &String, depth, visible, group| LayerEntry {
-        path: path.clone(),
-        name: name.clone(),
-        depth,
-        visible,
-        group,
-    };
-    let make_group = |i: usize| {
-        let g = &groups[i];
-        entry_of(&g.path, &g.name, group_depths[i], g.visible, true)
-    };
-    let make_layer = |i: usize| {
-        let l = &layers[i];
-        entry_of(&l.path, &l.name, layer_depths[i], l.visible, false)
-    };
-    let entries = match nodes {
-        Some(nodes) => nodes
-            .iter()
-            .filter_map(|node| match *node {
-                kra_parser::Node::Layer(i) => (i < layers.len()).then(|| make_layer(i)),
-                kra_parser::Node::Group(id) => group_by_id.get(&id).copied().map(make_group),
-            })
-            .collect(),
-        None => (0..groups.len())
-            .rev()
-            .map(make_group)
-            .chain((0..layers.len()).rev().map(make_layer))
-            .collect(),
-    };
-    LayeredImage {
+    Ok(LayeredImage {
         width,
         height,
         layers,
         groups,
         entries,
+        nodes,
+        retained_bytes,
         animation,
-    }
-}
-
-fn numbered_path(
-    groups: &[LayerGroup],
-    group_by_id: &HashMap<u32, usize>,
-    duplicates: &mut HashMap<String, u32>,
-    mut parent: Option<u32>,
-    name: &str,
-    is_group: bool,
-) -> (String, usize) {
-    let mut names = vec![name];
-    while let Some(group) = parent
-        .and_then(|id| group_by_id.get(&id))
-        .map(|&index| &groups[index])
-    {
-        names.push(group.name.as_str());
-        parent = group.parent;
-    }
-    let depth = names.len() - 1;
-    names.reverse();
-    let mut base = names.join("/");
-    if is_group {
-        base.push_str("#group");
-    }
-    let duplicate = duplicates.entry(base.clone()).or_default();
-    let path = if is_group && *duplicate == 0 {
-        base
-    } else {
-        format!("{base}#{duplicate}")
-    };
-    *duplicate += 1;
-    (path, depth)
-}
-
-fn parse_blend_mode(name: &str, psd: bool) -> Result<BlendMode, String> {
-    use BlendMode::*;
-    let key: String = name
-        .chars()
-        .filter(|c| !matches!(c, '_' | ' '))
-        .map(|c| c.to_ascii_lowercase())
-        .collect();
-    Ok(match key.as_str() {
-        "passthrough" if psd => PassThrough,
-        "normal" => Normal,
-        "dissolve" => Dissolve,
-        "darken" => Darken,
-        "multiply" => Multiply,
-        "colorburn" | "burn" => ColorBurn,
-        "linearburn" => LinearBurn,
-        "darkercolor" => DarkerColor,
-        "lighten" => Lighten,
-        "screen" => Screen,
-        "colordodge" | "dodge" => ColorDodge,
-        "lineardodge" | "add" => Add,
-        "lightercolor" => LighterColor,
-        "overlay" => Overlay,
-        "softlight" => SoftLight,
-        "hardlight" => HardLight,
-        "vividlight" => VividLight,
-        "linearlight" => LinearLight,
-        "pinlight" => PinLight,
-        "hardmix" | "hardmixphotoshop" => HardMix,
-        "difference" | "diff" => Difference,
-        "exclusion" => Exclusion,
-        "subtract" => Subtract,
-        "divide" => Divide,
-        "reflect" if !psd => Reflect,
-        "hue" => Hue,
-        "saturation" => Saturation,
-        "color" => Color,
-        "luminosity" | "luminize" => Luminosity,
-        _ => {
-            return Err(format!(
-                "unsupported {} blend mode {name}",
-                if psd { "PSD" } else { "Krita" }
-            ));
-        }
     })
 }

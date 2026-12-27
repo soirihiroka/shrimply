@@ -1,0 +1,11 @@
+[package]
+name = "libclipstudio"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+flate2.workspace = true
+image-webp.workspace = true
+branches.workspace = true
+turso_core.workspace = true

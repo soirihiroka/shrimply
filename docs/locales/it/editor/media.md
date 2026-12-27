@@ -29,7 +29,7 @@ Puoi aggiungere MKV e WebM direttamente alla sequenza. L’importazione di una s
 | Contenuti 3D | OBJ, GLB, PLY e 3D Gaussian Splatting |
 | Scene procedurali ed esterne | [Ebi](#ebi-clips) (`.ebi` / `.sanim`), [Blender](integrations/blender.md) (`.blend`) e [Manim](integrations/manim.md) (`.py`) |
 
-Per convertire progetti da altri editor video, consulta [Importa](import.md).
+Per convertire progetti da altri editor video, consulta [Importa](interchange.md).
 Per clip generate di parlato, video e audio, consulta
 [IA locale](integrations/local-ai.md) e [Google AI](integrations/google-ai.md).
 

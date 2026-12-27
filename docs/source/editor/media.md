@@ -32,7 +32,7 @@ You can keep using the same Shrimply version.
 ### MKV and WebM
 
 You can add MKV and WebM files directly to the timeline. When you
-[import a timeline](import.md) from another editor, Shrimply copies the streams
+[import a timeline](interchange.md) from another editor, Shrimply copies the streams
 to a compatible MP4 or MKV file. The original stays in place. If a copy would
 lose a track, alpha channel, or supplemental packet data, the import stops.
 
@@ -50,7 +50,7 @@ lose a track, alpha channel, or supplemental packet data, the import stops.
 | 3D content | OBJ, GLB, PLY, and 3D Gaussian Splatting |
 | Procedural and external scenes | [Ebi](#ebi-clips) (`.ebi` / `.sanim`), [Blender](integrations/blender.md) (`.blend`), and [Manim](integrations/manim.md) (`.py`) |
 
-To convert projects from other video editors, see [Import](import.md). For
+To convert projects from other video editors, see [Import](interchange.md). For
 generated speech, video, and audio clips, see [Local AI](integrations/local-ai.md) and [Google AI](integrations/google-ai.md).
 
 ## Krita and layered images

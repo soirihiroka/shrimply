@@ -37,7 +37,7 @@ $ shrimply render --project project.shrimp -o video.mp4
 $ shrimply render --help
 ```
 
-Importiere [externe Zeitleisten](import.md) und speichere sie zuerst als `.shrimp` im Editor. Blender- und Manim-Quellen müssen bereits unter **Einstellungen → Vertrauenswürdige Quellen** genehmigt sein.
+Importiere [externe Zeitleisten](interchange.md) und speichere sie zuerst als `.shrimp` im Editor. Blender- und Manim-Quellen müssen bereits unter **Einstellungen → Vertrauenswürdige Quellen** genehmigt sein.
 
 ## Wiedergabe-Benchmark
 

@@ -9,7 +9,7 @@
 - <span id="build-a-timeline"></span>[Linimasa](editor/timeline.md): trek, bilah alat, mode seret, penempelan ketukan, perekaman, dan prasetel pintasan.
 - [Transisi](editor/transitions.md): pegangan strip atas, sambungan potongan, potongan gerak tak tertaut, dan pratinjau Sumber A/B.
 - [Pengubah](editor/effects.md): tahap vektor dan raster, masking, baking Cache, keyframe, dan alat Lukis.
-- <span id="save-and-export"></span>[Ekspor](editor/export.md), [Impor](editor/import.md), [Integrasi](editor/integrations.md) (termasuk [AI Lokal](editor/integrations/local-ai.md) dan [Google AI](editor/integrations/google-ai.md)), serta [CLI](editor/cli.md).
+- <span id="save-and-export"></span>[Ekspor](editor/export.md), [Pertukaran Linimasa](editor/interchange.md), [Integrasi](editor/integrations.md) (termasuk [AI Lokal](editor/integrations/local-ai.md) dan [Google AI](editor/integrations/google-ai.md)), serta [CLI](editor/cli.md).
 
 ## Ebi
 

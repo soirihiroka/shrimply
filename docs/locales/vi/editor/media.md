@@ -29,7 +29,7 @@ Bạn có thể thêm MKV và WebM trực tiếp vào dòng thời gian. Khi nh�
 | Nội dung 3D | OBJ, GLB, PLY và 3D Gaussian Splatting |
 | Cảnh thủ tục và bên ngoài | [Ebi](#ebi-clips) (`.ebi` / `.sanim`), [Blender](integrations/blender.md) (`.blend`) và [Manim](integrations/manim.md) (`.py`) |
 
-Để chuyển đổi dự án từ các trình chỉnh sửa video khác, xem [Nhập](import.md).
+Để chuyển đổi dự án từ các trình chỉnh sửa video khác, xem [Nhập](interchange.md).
 Đối với các clip giọng nói, video và âm thanh được tạo sinh, xem
 [AI cục bộ](integrations/local-ai.md) và [Google AI](integrations/google-ai.md).
 

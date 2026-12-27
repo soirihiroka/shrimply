@@ -36,7 +36,7 @@ Phía trên chồng bộ hiệu chỉnh, các clip hình ảnh có các thẻ c�
   pha và số lượng mẫu.
 
 Các clip âm thanh được nhập bắt đầu với một bộ hiệu chỉnh Tăng âm (Gain) ở 0 dB trừ khi
-[dự án được nhập](import.md) chỉ định mức khác. Bạn có thể sắp xếp lại, tắt
+[dự án được nhập](interchange.md) chỉ định mức khác. Bạn có thể sắp xếp lại, tắt
 hoặc xóa nó giống như mọi bộ hiệu chỉnh khác.
 
 ## Bộ nhớ đệm kết xuất

@@ -36,7 +36,7 @@ Di atas tumpukan pengubah, klip visual menyediakan kartu tetap:
   sudut rana, fase, dan jumlah sampel.
 
 Klip audio impor dimulai dengan pengubah Penguatan (Gain) pada 0 dB kecuali
-[proyek yang diimpor](import.md) menentukan level lain. Anda dapat mengubah urutan, menonaktifkan,
+[proyek yang diimpor](interchange.md) menentukan level lain. Anda dapat mengubah urutan, menonaktifkan,
 atau menghapusnya seperti pengubah lainnya.
 
 ## Cache render

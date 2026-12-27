@@ -29,7 +29,7 @@ MKV ve WebM dosyalarını doğrudan zaman çizelgesine ekleyebilirsiniz. Zaman �
 | 3B içerik | OBJ, GLB, PLY ve 3D Gaussian Splatting |
 | Prosedürel ve harici sahneler | [Ebi](#ebi-clips) (`.ebi` / `.sanim`), [Blender](integrations/blender.md) (`.blend`) ve [Manim](integrations/manim.md) (`.py`) |
 
-Diğer video düzenleyicilerden proje dönüştürmek için [İçe Aktar](import.md)
+Diğer video düzenleyicilerden proje dönüştürmek için [İçe Aktar](interchange.md)
 sayfasına bakın. Üretilen konuşma, video ve ses klipleri için
 [Yerel Yapay Zeka](integrations/local-ai.md) ve [Google AI](integrations/google-ai.md)
 sayfalarına bakın.

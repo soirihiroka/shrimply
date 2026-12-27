@@ -29,7 +29,7 @@ MKV और WebM फ़ाइलें सीधे टाइमलाइन म�
 | 3D सामग्री | OBJ, GLB, PLY और 3D Gaussian Splatting |
 | प्रक्रियात्मक और बाहरी दृश्य | [Ebi](#ebi-clips) (`.ebi` / `.sanim`), [Blender](integrations/blender.md) (`.blend`) और [Manim](integrations/manim.md) (`.py`) |
 
-अन्य वीडियो संपादकों से प्रोजेक्ट बदलने के लिए, [आयात](import.md) देखें। जेनरेट
+अन्य वीडियो संपादकों से प्रोजेक्ट बदलने के लिए, [आयात](interchange.md) देखें। जेनरेट
 की गई वाणी, वीडियो और ऑडियो क्लिप के लिए, [स्थानीय AI](integrations/local-ai.md)
 और [Google AI](integrations/google-ai.md) देखें।
 

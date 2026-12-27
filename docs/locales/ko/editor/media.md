@@ -26,7 +26,7 @@ MKV와 WebM 파일을 타임라인에 직접 추가할 수 있습니다. 타임�
 | 3D 콘텐츠 | OBJ, GLB, PLY 및 3D Gaussian Splatting |
 | 절차적 및 외부 장면 | [Ebi](#ebi-clips)(`.ebi` / `.sanim`), [Blender](integrations/blender.md)(`.blend`) 및 [Manim](integrations/manim.md)(`.py`) |
 
-다른 영상 편집기에서 프로젝트를 변환하려면 [가져오기](import.md)를 참고하세요. 생성된 음성, 비디오 및 오디오 클립은 [로컬 AI](integrations/local-ai.md)와 [Google AI](integrations/google-ai.md)를 참고하세요.
+다른 영상 편집기에서 프로젝트를 변환하려면 [가져오기](interchange.md)를 참고하세요. 생성된 음성, 비디오 및 오디오 클립은 [로컬 AI](integrations/local-ai.md)와 [Google AI](integrations/google-ai.md)를 참고하세요.
 
 ## Krita 및 레이어 이미지
 

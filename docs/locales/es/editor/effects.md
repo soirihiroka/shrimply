@@ -36,7 +36,7 @@ Encima de la pila de modificadores, los clips visuales ofrecen tarjetas fijas:
   ángulo de obturación, fase y número de muestras.
 
 Los clips de audio importados comienzan con un modificador de Ganancia a 0 dB a menos que un
-[proyecto importado](import.md) especifique otro nivel. Puedes reordenarlo, desactivarlo
+[proyecto importado](interchange.md) especifique otro nivel. Puedes reordenarlo, desactivarlo
 o eliminarlo como cualquier otro modificador.
 
 ## Caché de renderizado

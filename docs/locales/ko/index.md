@@ -9,7 +9,7 @@
 - <span id="build-a-timeline"></span>[타임라인](editor/timeline.md): 트랙, 도구 모음, 드래그 모드, 비트 스냅, 녹음 및 단축키 프리셋.
 - [트랜지션](editor/transitions.md): 상단 스트립 핸들, 컷 이음매, 연결 해제 모션 컷, 소스 A/B 미리 보기.
 - [모디파이어](editor/effects.md): 벡터 및 래스터 단계, 마스킹, 캐시 베이킹, 키프레임 및 페인트 도구.
-- <span id="save-and-export"></span>[내보내기](editor/export.md), [가져오기](editor/import.md), [연동](editor/integrations.md)([로컬 AI](editor/integrations/local-ai.md) 및 [Google AI](editor/integrations/google-ai.md) 포함), [CLI](editor/cli.md).
+- <span id="save-and-export"></span>[내보내기](editor/export.md), [타임라인 상호 운용](editor/interchange.md), [연동](editor/integrations.md)([로컬 AI](editor/integrations/local-ai.md) 및 [Google AI](editor/integrations/google-ai.md) 포함), [CLI](editor/cli.md).
 
 ## Ebi
 

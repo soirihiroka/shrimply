@@ -36,7 +36,7 @@ Au-dessus de la pile de modificateurs, les plans visuels disposent de cartes fix
   l’angle d’obturation, la phase et le nombre d’échantillons.
 
 Les plans audio importés démarrent avec un modificateur Gain à 0 dB, sauf si un
-[projet importé](import.md) spécifie un autre niveau. Vous pouvez le réordonner, le désactiver
+[projet importé](interchange.md) spécifie un autre niveau. Vous pouvez le réordonner, le désactiver
 ou le supprimer comme n’importe quel autre modificateur.
 
 ## Mise en cache du rendu

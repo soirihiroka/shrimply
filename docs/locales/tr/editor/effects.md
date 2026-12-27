@@ -35,7 +35,7 @@ Değiştirici yığınının üstünde görsel klipler sabit kartlar sunar:
 - Dönüştürme ve Hareket bulanıklığı; konum, ölçek, döndürme, tutturma noktası ile obtüratör
   açısı, faz ve örnek sayısını ayarlar.
 
-İçe aktarılan ses klipleri, [içe aktarılan proje](import.md) başka bir düzey belirtmedikçe 0 dB’de bir
+İçe aktarılan ses klipleri, [içe aktarılan proje](interchange.md) başka bir düzey belirtmedikçe 0 dB’de bir
 Kazanç değiştiricisiyle başlar. Bunu diğer herhangi bir değiştirici gibi yeniden sıralayabilir, devre dışı
 bırakabilir veya silebilirsiniz.
 

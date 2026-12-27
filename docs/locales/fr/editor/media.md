@@ -31,7 +31,7 @@ Vous pouvez ajouter des fichiers MKV et WebM directement à la timeline. L’imp
 | Scènes procédurales et externes | [Ebi](#ebi-clips) (`.ebi` / `.sanim`), [Blender](integrations/blender.md) (`.blend`) et [Manim](integrations/manim.md) (`.py`) |
 
 Pour convertir des projets provenant d’autres logiciels de montage vidéo,
-consultez [Importer](import.md). Pour les plans générés de voix, vidéo et audio,
+consultez [Importer](interchange.md). Pour les plans générés de voix, vidéo et audio,
 consultez [IA locale](integrations/local-ai.md) et [Google AI](integrations/google-ai.md).
 
 ## Krita et images multicouches

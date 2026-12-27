@@ -30,7 +30,7 @@ Du kannst MKV und WebM direkt in die Zeitleiste einfügen. Beim Import einer Zei
 | Prozedurale und externe Szenen | [Ebi](#ebi-clips) (`.ebi` / `.sanim`), [Blender](integrations/blender.md) (`.blend`) und [Manim](integrations/manim.md) (`.py`) |
 
 Informationen zum Konvertieren von Projekten aus anderen Videoeditoren findest du
-unter [Importieren](import.md). Für generierte Sprach-, Video- und Audioclips
+unter [Importieren](interchange.md). Für generierte Sprach-, Video- und Audioclips
 siehe [Lokale KI](integrations/local-ai.md) und [Google AI](integrations/google-ai.md).
 
 ## Krita und Bilder mit Ebenen

@@ -37,7 +37,7 @@ $ shrimply render --project project.shrimp -o video.mp4
 $ shrimply render --help
 ```
 
-请先在编辑器中导入[外部时间轴](import.md)并保存为 `.shrimp` 文件。Blender 和 Manim 源必须已在**设置 → 受信任源**中获得批准。
+请先在编辑器中导入[外部时间轴](interchange.md)并保存为 `.shrimp` 文件。Blender 和 Manim 源必须已在**设置 → 受信任源**中获得批准。
 
 ## 播放性能基准测试
 

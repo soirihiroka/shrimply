@@ -1079,8 +1079,6 @@ Color sample_rgba_fast(StructuredBuffer<uint> rgba, Nv12LayerParams p, float2 so
 [shader("compute")][numthreads(16, 8, 1)]
 void composite_layer_rgba(uint3 id : SV_DispatchThreadID,
                           StructuredBuffer<uint> rgba,
-                          StructuredBuffer<uint> clip_rgba,
-                          uniform int4 clip_rect, uniform uint clip_pitch,
                           RWStructuredBuffer<uint> output,
                           uniform Nv12LayerParams p,
                           uniform uint width, uniform uint height,
@@ -1099,15 +1097,18 @@ void composite_layer_rgba(uint3 id : SV_DispatchThreadID,
   Color single = color(0.0f, 0.0f, 0.0f, 0.0f);
   if (projective_point(p.inverse, float2(canvas_x, canvas_y), source))
     single = sample_rgba_fast(rgba, p, source);
-  float opacity = p.opacity;
-  if (p.clipping_base != 0u) {
-    int2 pos = int2(ox + origin_x, oy + origin_y) - clip_rect.xy;
-    if (any(uint2(pos) >= uint2(clip_rect.zw)))
-      opacity = 0.0f;
-    else
-      opacity *= color_from_rgba(clip_rgba[uint(pos.y) * (clip_pitch / 4u) + uint(pos.x)]).a;
+  float alpha = layer_opacity(single.a, p.opacity, p.blend_mode, p.noise_seed, idx);
+  if (p.clip_to_base != 0u) {
+    // The first visible draw may be clipped if the base is outside the canvas.
+    if (clear_first != 0u) {
+      output[idx] = background;
+    } else if (alpha > 0.0f) {
+      Color base = color_from_rgba(output[idx]);
+      Color blended = blend_rgb(single, base, p.blend_mode, true);
+      output[idx] = color_to_rgba(color_from_rgb(lerp(color_rgb(base), color_rgb(blended), alpha), base.a));
+    }
+    return;
   }
-  float alpha = layer_opacity(single.a, opacity, p.blend_mode, p.noise_seed, idx);
   if (p.blend_mode == LayerBlendMode::Normal && alpha >= 1.0f) {
     output[idx] = color_to_rgba(color(single.r, single.g, single.b, 1.0f));
     return;

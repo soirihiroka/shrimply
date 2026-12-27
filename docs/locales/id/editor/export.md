@@ -1,18 +1,9 @@
 # Ekspor
 
 Klik **Ekspor** (<kbd>Ctrl+E</kbd> / <kbd>⌘E</kbd>) di bilah atas untuk merender
-linimasa menjadi berkas video, animasi, audio, atau subtitel.
-
-## Linimasa yang dapat diedit
-
-Di desktop, pilih format linimasa di **Ekspor → Jenis berkas**. Simpan berkas sumber bersama linimasa dan tautkan kembali jika dipindahkan.
-
-Mengekspor potongan dan tautan ke media lokal. Efek, judul, takarir, dan sekuens bersarang tidak disertakan.
-
-- **Final Cut Pro 7 XML** (`.xml`) — Adobe Premiere Pro, DaVinci Resolve
-- **Final Cut Pro XML** (`.fcpxml`) — Final Cut Pro
-- **OpenTimelineIO** (`.otio`) — DaVinci Resolve, Kdenlive
-- **CMX 3600 EDL** (`.edl`) — Hanya potongan video. Aktifkan satu trek video saja. Audio dan efek tidak disertakan.
+linimasa menjadi berkas video, animasi, audio, atau subtitel. Untuk mengekspor
+linimasa yang dapat diedit untuk editor video lain, lihat
+[Pertukaran Linimasa](interchange.md).
 
 <span id="export-types"></span>
 

@@ -26,7 +26,7 @@ MKV と WebM はタイムラインに直接追加できます。タイムライ�
 | 3D コンテンツ | OBJ、GLB、PLY、3D Gaussian Splatting |
 | プロシージャルおよび外部シーン | [Ebi](#ebi-clips)（`.ebi` / `.sanim`）、[Blender](integrations/blender.md)（`.blend`）、[Manim](integrations/manim.md)（`.py`） |
 
-他の動画編集ソフトからプロジェクトを変換する方法については[読み込み](import.md)を参照してください。生成された音声、映像、オーディオクリップについては[ローカル AI](integrations/local-ai.md)および [Google AI](integrations/google-ai.md) を参照してください。
+他の動画編集ソフトからプロジェクトを変換する方法については[読み込み](interchange.md)を参照してください。生成された音声、映像、オーディオクリップについては[ローカル AI](integrations/local-ai.md)および [Google AI](integrations/google-ai.md) を参照してください。
 
 ## Krita とレイヤー付き画像
 

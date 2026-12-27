@@ -9,7 +9,7 @@
 - <span id="build-a-timeline"></span>[Zeitleiste](editor/timeline.md): Spuren, Werkzeugleiste, Ziehmodi, Takteinrastung, Aufnahme und Tastenkürzel-Voreinstellungen.
 - [Übergänge](editor/transitions.md): obere Streifen-Anfasser, Schnittstellen, unverknüpfte Bewegungsschnitte und Quelle-A/B-Vorschauen.
 - [Modifikatoren](editor/effects.md): Vektor- und Rasterstufen, Maskierung, Cache-Baking, Keyframes und Malwerkzeuge.
-- <span id="save-and-export"></span>[Exportieren](editor/export.md), [Importieren](editor/import.md), [Integrationen](editor/integrations.md) (einschließlich [Lokale KI](editor/integrations/local-ai.md) und [Google AI](editor/integrations/google-ai.md)) und [CLI](editor/cli.md).
+- <span id="save-and-export"></span>[Exportieren](editor/export.md), [Zeitleisten-Austausch](editor/interchange.md), [Integrationen](editor/integrations.md) (einschließlich [Lokale KI](editor/integrations/local-ai.md) und [Google AI](editor/integrations/google-ai.md)) und [CLI](editor/cli.md).
 
 ## Ebi
 

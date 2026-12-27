@@ -29,7 +29,7 @@ Anda dapat menambahkan MKV dan WebM langsung ke linimasa. Impor linimasa mempert
 | Konten 3D | OBJ, GLB, PLY, dan 3D Gaussian Splatting |
 | Adegan prosedural dan eksternal | [Ebi](#ebi-clips) (`.ebi` / `.sanim`), [Blender](integrations/blender.md) (`.blend`), dan [Manim](integrations/manim.md) (`.py`) |
 
-Untuk mengonversi proyek dari editor video lain, lihat [Impor](import.md). Untuk
+Untuk mengonversi proyek dari editor video lain, lihat [Impor](interchange.md). Untuk
 klip ucapan, video, dan audio yang dihasilkan AI, lihat
 [AI Lokal](integrations/local-ai.md) dan [Google AI](integrations/google-ai.md).
 

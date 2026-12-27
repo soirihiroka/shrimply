@@ -11,7 +11,7 @@ export const sections: readonly { key: SectionKey; pages: readonly string[] }[] 
       "editor/transitions",
       "editor/effects",
       "editor/export",
-      "editor/import",
+      "editor/interchange",
       "editor/integrations",
       "editor/cli",
       "editor/development",
@@ -46,13 +46,14 @@ export const sections: readonly { key: SectionKey; pages: readonly string[] }[] 
 
 export const children: Record<string, string[]> = {
   "editor/install": ["editor/linux", "editor/macos", "editor/windows", "editor/android", "editor/web"],
-  "editor/import": [
-    "editor/import/premiere",
-    "editor/import/final-cut-pro",
-    "editor/import/davinci-resolve",
-    "editor/import/vegas",
-    "editor/import/kdenlive",
-    "editor/import/otio",
+  "editor/interchange": [
+    "editor/interchange/premiere",
+    "editor/interchange/final-cut-pro",
+    "editor/interchange/davinci-resolve",
+    "editor/interchange/kdenlive",
+    "editor/interchange/vegas",
+    "editor/interchange/otio",
+    "editor/interchange/edl",
   ],
   "editor/integrations": [
     "editor/integrations/blender",

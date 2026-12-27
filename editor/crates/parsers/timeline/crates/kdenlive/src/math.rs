@@ -449,33 +449,3 @@ pub fn project_marker_range(
         .min(clip.1);
     Some((start, end))
 }
-
-pub fn comment_color(
-    rgb: shrimply_project_document::Color<u8>,
-) -> shrimply_project_document::CommentColor {
-    use shrimply_project_document::{Color, CommentColor};
-    let rgb = rgb
-        .to_rgb_array()
-        .map(|c| f32::from(c) / f32::from(u8::MAX));
-    [
-        (CommentColor::Red, Color::RED3),
-        (CommentColor::Orange, Color::ORANGE3),
-        (CommentColor::Yellow, Color::YELLOW3),
-        (CommentColor::Green, Color::GREEN3),
-        (CommentColor::Blue, Color::BLUE3),
-        (CommentColor::Purple, Color::PURPLE3),
-    ]
-    .into_iter()
-    .min_by(|(_, a), (_, b)| {
-        let dist = |c: Color| {
-            c.to_rgb_array()
-                .into_iter()
-                .zip(rgb)
-                .map(|(l, r)| (l - r).powi(2))
-                .sum::<f32>()
-        };
-        dist(*a).total_cmp(&dist(*b))
-    })
-    .expect("comment palette is nonempty")
-    .0
-}

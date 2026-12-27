@@ -37,7 +37,7 @@ $ shrimply render --project project.shrimp -o video.mp4
 $ shrimply render --help
 ```
 
-請先在編輯器中匯入[外部時間軸](import.md)並將其儲存為 `.shrimp`。Blender 與 Manim 來源必須先在**設定 → 受信任的來源**中核准。
+請先在編輯器中匯入[外部時間軸](interchange.md)並將其儲存為 `.shrimp`。Blender 與 Manim 來源必須先在**設定 → 受信任的來源**中核准。
 
 ## 播放效能基準測試
 

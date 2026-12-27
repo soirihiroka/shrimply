@@ -4,7 +4,7 @@ use crate::sources::{CacheTag, TimelineCache};
 use crate::{Compositor, ebi};
 use shrimply_preview_render::{Source, worker::WarmProgress};
 use shrimply_project_document::project::{CanvasSize, Project};
-use shrimply_render::{LayerKind, Region, place_canvas_region};
+use shrimply_render::{LayerKind, Nv12LayerParams, place_canvas_region};
 use shrimply_resource_pipeline::process::ProcessTask;
 use shrimply_visual::{
     generated::CanvasExtent,
@@ -27,23 +27,27 @@ struct FlatKey {
     plan_hash: u64,
 }
 
+fn hash_params(p: &Nv12LayerParams, h: &mut impl Hasher) {
+    p.inverse.to_cols_array().map(f32::to_bits).hash(h);
+    p.opacity.to_bits().hash(h);
+    (p.blend_mode as u32).hash(h);
+    (p.address_mode as u32).hash(h);
+    p.noise_seed.hash(h);
+    p.clip_to_base.hash(h);
+}
+
 fn hash_plan(plan: &Prepared) -> u64 {
     let mut h = std::collections::hash_map::DefaultHasher::new();
     plan.layers.len().hash(&mut h);
     for layer in &plan.layers {
         layer.source.hash(&mut h);
-        layer
-            .params
-            .inverse
-            .to_cols_array()
-            .map(f32::to_bits)
-            .hash(&mut h);
         layer.cel.hash(&mut h);
-        layer.params.opacity.to_bits().hash(&mut h);
-        (layer.params.blend_mode as u32).hash(&mut h);
-        (layer.params.address_mode as u32).hash(&mut h);
-        layer.params.noise_seed.hash(&mut h);
-        layer.params.clipping_base.hash(&mut h);
+        hash_params(&layer.params, &mut h);
+    }
+    for group in &plan.groups {
+        group.end.hash(&mut h);
+        group.children.hash(&mut h);
+        hash_params(&group.params, &mut h);
     }
     h.finish()
 }
@@ -60,13 +64,6 @@ struct Warm {
     span: (panko_core::Time, panko_core::Time),
     plan: Box<Prepared>,
     tasks: Vec<(LayerKey, Option<ProcessTask<DecodedLayer>>)>,
-}
-
-fn decoded_layer_bytes(decoded: &DecodedLayer) -> usize {
-    match decoded {
-        DecodedLayer::Pixels(pixels) => pixels.bytes.len().max(1),
-        DecodedLayer::Svg(_) => 4096,
-    }
 }
 
 impl FlatKey {
@@ -119,6 +116,28 @@ impl Default for SourceCache {
 }
 
 impl SourceCache {
+    fn cache_decoded(
+        &mut self,
+        key: &LayerKey,
+        layer: DecodedLayer,
+        tag: Option<CacheTag>,
+        speculative: bool,
+    ) -> Arc<DecodedLayer> {
+        let decoded = Arc::new(layer);
+        // Vector data already lives in the source document. Keeping a second cache
+        // reference would retain the entire artwork after the document is evicted.
+        if let DecodedLayer::Pixels(pixels) = decoded.as_ref() {
+            self.host_layers.insert(
+                key.clone(),
+                decoded.clone(),
+                pixels.bytes.len().max(1),
+                tag,
+                speculative,
+            );
+        }
+        decoded
+    }
+
     pub(crate) fn set_playhead(&mut self, time: panko_core::Time, forward: bool) {
         self.layers.set_playhead(time, forward);
         self.host_layers.set_playhead(time, forward);
@@ -202,23 +221,23 @@ fn upload(
 ) -> Result<(Buffer, LayerLayout, bool), String> {
     let uploaded = match decoded {
         DecodedLayer::Pixels(pixels) => (compositor.renderer.upload(&pixels.bytes)?, pixels.layout),
-        DecodedLayer::Svg(svg) => {
+        DecodedLayer::Vector(layer) => {
             let size = CanvasSize {
                 width: plan.document.width.max(1),
                 height: plan.document.height.max(1),
             };
-            let frame = layered_image::svg_layer(svg.clone(), size);
+            let frame = layered_image::vector_layer(layer.clone(), size);
             let (buffer, region, _) = ebi::render_generated(
                 &mut compositor.renderer,
                 &mut compositor.ebi_gpu,
                 ebi::Drawing::Frame(&frame),
-                CanvasExtent::Full,
+                CanvasExtent::Tight,
                 submissions,
             )?;
             (
                 buffer,
                 LayerLayout::Rgba {
-                    region: Region::full([size.width, size.height]),
+                    region,
                     pitch: region.size[0] * size_of::<u32>() as u32,
                 },
             )
@@ -362,17 +381,9 @@ pub(super) fn warm_next(
                 }
             }
             Some(task) => match task.poll_with_wake(wake.as_ref()) {
-                std::task::Poll::Ready(Ok(decoded)) => {
-                    let decoded = Arc::new(decoded);
-                    compositor.layered_sources.host_layers.insert(
-                        key.clone(),
-                        decoded.clone(),
-                        decoded_layer_bytes(&decoded),
-                        tag,
-                        true,
-                    );
-                    decoded
-                }
+                std::task::Poll::Ready(Ok(decoded)) => compositor
+                    .layered_sources
+                    .cache_decoded(&key, decoded, tag, true),
                 std::task::Poll::Ready(Err(error)) => return Err(error),
                 std::task::Poll::Pending => {
                     remaining.push((key, Some(task)));
@@ -382,13 +393,13 @@ pub(super) fn warm_next(
         };
         let estimated_bytes = match decoded.as_ref() {
             DecodedLayer::Pixels(pixels) => pixels.bytes.len(),
-            DecodedLayer::Svg(_) => {
+            DecodedLayer::Vector(_) => {
                 crate::effects::rgba_counts(
                     (
                         warm.plan.document.width.max(1),
                         warm.plan.document.height.max(1),
                     ),
-                    "Layered image SVG layer",
+                    "Layered image vector layer",
                 )?
                 .2
             }
@@ -478,39 +489,26 @@ fn composite_with(
         return Ok(cached.clone());
     }
 
-    // Parallel-decode any missing layers when entering a cold layered image synchronously.
-    let mut pending_sync: Vec<(LayerKey, ProcessTask<DecodedLayer>)> = Vec::new();
-    for layer in &plan.layers {
-        let key = LayerKey::new(plan, layer);
-        if compositor.layered_sources.layers.get(&key, tag).is_some()
-            || pending_sync.iter().any(|(k, _)| k == &key)
-        {
-            continue;
-        }
-        if let Some(cached) = compositor
-            .layered_sources
-            .host_layers
-            .get(&key, tag)
-            .cloned()
-        {
-            upload(
-                compositor,
-                key,
-                plan,
-                &cached,
-                tag,
-                speculative,
-                submissions,
-            )?;
-            continue;
-        }
-        let existing = compositor.layered_sources.warm.as_mut().and_then(|warm| {
-            let pos = warm.tasks.iter().position(|(k, _)| k == &key)?;
-            warm.tasks.remove(pos).1
-        });
-        let task = existing.unwrap_or_else(|| spawn_layer_decode(plan, layer, false));
-        pending_sync.push((key, task));
-    }
+    // Start cold decodes in parallel, then upload once in paint order. A buffer
+    // can be larger than the cache or be evicted before the next layer is ready.
+    let sources = &mut compositor.layered_sources;
+    let pending: Vec<_> = plan
+        .layers
+        .iter()
+        .map(|layer| {
+            let key = LayerKey::new(plan, layer);
+            if sources.layers.get(&key, tag).is_some()
+                || sources.host_layers.get(&key, tag).is_some()
+            {
+                return None;
+            }
+            let existing = sources.warm.as_mut().and_then(|warm| {
+                let pos = warm.tasks.iter().position(|(k, _)| k == &key)?;
+                warm.tasks.swap_remove(pos).1
+            });
+            Some(existing.unwrap_or_else(|| spawn_layer_decode(plan, layer, false)))
+        })
+        .collect();
     let wait_task = |task: ProcessTask<DecodedLayer>| -> Result<DecodedLayer, String> {
         let current = std::thread::current();
         let wake: shrimply_resource_pipeline::process::Wake = Arc::new(move || current.unpark());
@@ -521,60 +519,27 @@ fn composite_with(
             }
         }
     };
-    for (key, task) in pending_sync {
-        let _decode = shrimply_profiling::measure("GPU rendering / Decode and upload image layer");
-        let decoded = Arc::new(wait_task(task)?);
-        compositor.layered_sources.host_layers.insert(
-            key.clone(),
-            decoded.clone(),
-            decoded_layer_bytes(&decoded),
-            tag,
-            speculative,
-        );
-        upload(
-            compositor,
-            key,
-            plan,
-            &decoded,
-            tag,
-            speculative,
-            submissions,
-        )?;
-    }
 
     let mut layers = Vec::with_capacity(plan.layers.len());
-    for layer in &plan.layers {
+    let mut groups = plan.groups.iter().peekable();
+    let size = (flat_key.width, flat_key.height);
+    for (index, (layer, task)) in plan.layers.iter().zip(pending).enumerate() {
         let key = LayerKey::new(plan, layer);
         let (source, layout) =
             if let Some(cached) = compositor.layered_sources.layers.get(&key, tag) {
                 cached.clone()
-            } else if let Some(cached) = compositor
-                .layered_sources
-                .host_layers
-                .get(&key, tag)
-                .cloned()
-            {
-                let (source, layout, _) = upload(
-                    compositor,
-                    key,
-                    plan,
-                    &cached,
-                    tag,
-                    speculative,
-                    submissions,
-                )?;
-                (source, layout)
             } else {
-                let _decode =
-                    shrimply_profiling::measure("GPU rendering / Decode and upload image layer");
-                let decoded = Arc::new(plan.document.layers[layer.source].decode(layer.cel)?);
-                compositor.layered_sources.host_layers.insert(
-                    key.clone(),
-                    decoded.clone(),
-                    decoded_layer_bytes(&decoded),
-                    tag,
-                    speculative,
-                );
+                let sources = &mut compositor.layered_sources;
+                let decoded = if let Some(cached) = sources.host_layers.get(&key, tag) {
+                    cached.clone()
+                } else {
+                    let _decode = shrimply_profiling::measure("GPU rendering / Decode image layer");
+                    let value = match task {
+                        Some(task) => wait_task(task)?,
+                        None => plan.document.layers[layer.source].decode(layer.cel)?,
+                    };
+                    sources.cache_decoded(&key, value, tag, speculative)
+                };
                 let (source, layout, _) = upload(
                     compositor,
                     key,
@@ -595,18 +560,56 @@ fn composite_with(
             LayerLayout::Tiles => p.kind = LayerKind::RgbaTiles,
         }
         layers.push((p, source));
+        while let Some(group) = groups.next_if(|g| g.end == index + 1) {
+            let start = layers.len() - group.children;
+            let buffer = composite_stack(compositor, &mut layers[start..], size, submissions)?;
+            layers.truncate(start);
+            layers.push((group.params, buffer));
+        }
     }
-    let output = composite_into(
-        &mut compositor.renderer,
-        &layers,
-        (flat_key.width, flat_key.height),
-        0,
-        submissions,
-    )?;
+    let output = composite_stack(compositor, &mut layers, size, submissions)?;
     let bytes = output.len();
     compositor
         .layered_sources
         .flattened
         .insert(flat_key, output.clone(), bytes, tag, speculative);
     Ok(output)
+}
+
+// Composite clipped siblings over their transformed base in isolation. The
+// shader preserves base coverage, then the base blend and opacity apply once.
+fn composite_stack(
+    compositor: &mut Compositor,
+    layers: &mut [(Nv12LayerParams, Buffer)],
+    size: (u32, u32),
+    submissions: &mut Vec<Submission>,
+) -> Result<Buffer, String> {
+    let mut draw = |stack: &[(Nv12LayerParams, Buffer)]| {
+        composite_into(&mut compositor.renderer, stack, size, 0, submissions)
+    };
+    if !layers.iter().any(|(p, _)| p.clip_to_base != 0) {
+        return draw(layers);
+    }
+    let mut stack = Vec::with_capacity(layers.len());
+    for chain in layers.chunk_by_mut(|_, (p, _)| p.clip_to_base != 0) {
+        if chain.len() == 1 {
+            stack.push(chain[0].clone());
+            continue;
+        }
+        let base = &mut chain[0].0;
+        let mut params = shrimply_visual::raster_modifiers::rgba_params(
+            size.0,
+            size.1,
+            size.0,
+            shrimply_render::math::Mat3::IDENTITY,
+            base.opacity,
+            base.blend_mode,
+            shrimply_render::VideoSampleMethod::Bilinear,
+        );
+        params.noise_seed = base.noise_seed;
+        base.blend_mode = shrimply_render::LayerBlendMode::Normal;
+        base.opacity = 1.;
+        stack.push((params, draw(chain)?));
+    }
+    draw(&stack)
 }

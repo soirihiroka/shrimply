@@ -6,19 +6,21 @@ use std::ops::Range;
 use std::path::Path;
 
 use math::{frame_time, number, range_field, rational_rate, rational_time};
-use panko_core::{Fraction, fraction_ratio_i128, time_from_frame};
+use panko_core::{FRACTION_ZERO, Fraction, fraction_ratio_i128, time_from_frame};
 use serde_json::Value;
+use shrimply_audio_modifiers::{AudioModifierEffect, PanModifier};
 use shrimply_media_import::interchange::{
-    MediaClip, MediaTrackKind, NestedClip, document, interchange_path, intersect_range,
-    project_base, project_name, range_duration,
+    MediaClip, MediaTrackKind, NestedClip, apply_audio_cut_transition, apply_audio_fade,
+    apply_video_cut_transition, apply_video_fade, background_item, comment_tracks, document,
+    interchange_path, intersect_range, join_marker_text, math as ic_math, project_base,
+    project_name, push_audio_modifier, range_duration, solid_color_item, warn_if_offline,
 };
 use shrimply_project_document::{
-    AudioClipTransition, AudioClipTransitionCurve, AudioItem, AudioTrack, AudioTransition,
-    Background, BackgroundGenerator, CanvasSize, Color, FoldedSequence, Project, SolidColor, Time,
-    TransitionSide, VideoItem, VisualClipTransition, VisualSource, VisualTrack, VisualTransition,
-    default_playback_speed, scaled_time_delta,
+    AudioItem, AudioTrack, BackgroundGenerator, CanvasSize, ClipMarker, Color, CommentItem,
+    FoldedSequence, Project, Time, TransitionSide, VideoItem, VisualSource, VisualTrack,
+    WhiteNoise, default_playback_speed, scaled_time_delta,
 };
-use shrimply_property_model::timeline_value::TimelineValue;
+use shrimply_property_model::timeline_value::{TimelineBool, TimelineValue};
 use uuid::Uuid;
 
 pub use shrimply_project_document::InterchangeDocument as ImportResult;
@@ -51,6 +53,7 @@ pub fn from_value(
         frame_step: time_from_frame(1, fps).ok_or_else(|| "invalid project FPS".to_owned())?,
         warnings: BTreeSet::new(),
         folded_sequences: Vec::new(),
+        comments: Vec::new(),
     };
     let tracks = importer.composition(stack, MediaTrackKind::Video, &item_range(stack)?)?;
     let mut project = Project {
@@ -59,6 +62,7 @@ pub fn from_value(
         fps,
         video_tracks: tracks.video_tracks,
         audio_tracks: tracks.audio_tracks,
+        comment_tracks: comment_tracks(importer.comments, importer.frame_step),
         folded_sequences: importer.folded_sequences,
         ..Default::default()
     };
@@ -72,6 +76,11 @@ enum Item {
     Audio(Box<AudioItem>),
 }
 
+struct ParsedTransition {
+    range: Range<Time>,
+    name: String,
+}
+
 struct Importer<'a> {
     base: &'a Path,
     canvas_size: CanvasSize,
@@ -79,6 +88,7 @@ struct Importer<'a> {
     frame_step: Time,
     warnings: BTreeSet<String>,
     folded_sequences: Vec<FoldedSequence>,
+    comments: Vec<CommentItem>,
 }
 
 impl Importer<'_> {
@@ -89,6 +99,7 @@ impl Importer<'_> {
         trim: &Range<Time>,
     ) -> Result<FoldedSequence, String> {
         self.warn_annotations(node, false);
+        self.collect_comments(node, Time::ZERO, trim)?;
         let mut result = FoldedSequence {
             name: node
                 .get("name")
@@ -108,6 +119,7 @@ impl Importer<'_> {
                         let range = item_range(child)?;
                         let visible = range.start.saturating_add(trim.start)
                             ..range.end.min(range.start.saturating_add(trim.end));
+                        self.collect_comments(child, Time::ZERO, &visible)?;
                         self.add_track(&mut result, child, inherited_kind, &visible)?;
                     } else {
                         self.add_track(&mut result, child, inherited_kind, trim)?;
@@ -126,6 +138,35 @@ impl Importer<'_> {
             }
         }
         Ok(result)
+    }
+
+    fn collect_comments(
+        &mut self,
+        node: &Value,
+        origin: Time,
+        trim: &Range<Time>,
+    ) -> Result<(), String> {
+        let Some(list) = node["markers"].as_array() else {
+            return Ok(());
+        };
+        for entry in list {
+            let Some(range) = range_field(entry, "marked_range")? else {
+                continue;
+            };
+            let abs_start = origin.saturating_add(range.start);
+            let abs_end = abs_start.saturating_add(range_duration(&range).max(self.frame_step));
+            let visible = intersect_range(&(abs_start..abs_end), trim);
+            if visible.start >= visible.end {
+                continue;
+            }
+            let start = frame_time(visible.start.saturating_sub(trim.start), self.fps)?;
+            let end = frame_time(visible.end.saturating_sub(trim.start), self.fps)?
+                .max(start.saturating_add(self.frame_step));
+            let mut item = CommentItem::new(start, end, marker_text(entry));
+            item.color = ic_math::named_comment_color(entry["color"].as_str().unwrap_or(""));
+            self.comments.push(item);
+        }
+        Ok(())
     }
 
     fn add_track(
@@ -154,6 +195,11 @@ impl Importer<'_> {
             std::slice::from_ref(node)
         };
         let items = self.track_items(children, kind, trim)?;
+        let gain_db = node
+            .pointer("/metadata/shrimply/gain_db")
+            .and_then(Value::as_f64)
+            .map(|v| (v as f32).clamp(-60.0, 36.0))
+            .unwrap_or(0.0);
         match kind {
             MediaTrackKind::Video => result.video_tracks.push(VisualTrack {
                 id: Uuid::new_v4(),
@@ -169,7 +215,7 @@ impl Importer<'_> {
             MediaTrackKind::Audio => result.audio_tracks.push(AudioTrack {
                 id: Uuid::new_v4(),
                 enabled: !disabled(node),
-                gain_db: 0.0,
+                gain_db,
                 items: items
                     .into_iter()
                     .map(|item| match item {
@@ -203,6 +249,9 @@ impl Importer<'_> {
             }
             let source = item_range(child)?;
             let end = cursor.saturating_add(range_duration(&source));
+            if matches!(schema(child), Some("Gap.1" | "Filler.1")) {
+                self.collect_comments(child, cursor, trim)?;
+            }
             let visible = intersect_range(&(cursor..end), trim);
             let mut item = if visible.start < visible.end {
                 let start = frame_time(visible.start.saturating_sub(trim.start), self.fps)?;
@@ -252,13 +301,6 @@ impl Importer<'_> {
         if matches!(schema(node), Some("Gap.1" | "Filler.1")) {
             return Ok(None);
         }
-        if disabled(node) {
-            self.warnings.insert(format!(
-                "Disabled item {} was preserved as a gap",
-                item_name(node)
-            ));
-            return Ok(None);
-        }
         match schema(node) {
             Some("Clip.1" | "Clip.2") => self.clip(node, kind, range, source, trim_head),
             Some("Track.1" | "Stack.1") => self.nested(node, kind, range, source, trim_head),
@@ -282,6 +324,7 @@ impl Importer<'_> {
         trim_head: Time,
     ) -> Result<Option<Item>, String> {
         let reference = active_reference(clip)?;
+        let enabled = !disabled(clip);
         self.warn_annotations(clip, schema(reference) == Some("ExternalReference.1"));
         match schema(reference) {
             Some("ExternalReference.1") => {
@@ -297,27 +340,33 @@ impl Importer<'_> {
                     return Ok(None);
                 }
                 let path = interchange_path(self.base, target)?;
-                if !path.is_file() {
-                    self.warnings
-                        .insert(format!("Media {} does not exist", path.display()));
-                }
+                warn_if_offline(&path, &mut self.warnings);
                 let available = range_field(reference, "available_range")?;
                 let speed = self.playback_speed(clip)?;
                 let reference_start = available.as_ref().map_or(Time::ZERO, |range| range.start);
                 let source_start = source.start.signed_sub(reference_start);
-                let offset = source_start.saturating_add(scaled_time_delta(trim_head, speed));
+                let offset = source_start
+                    .saturating_add(scaled_time_delta(trim_head, speed))
+                    .max(Time::ZERO);
                 let source_duration = available.as_ref().map(range_duration).unwrap_or_else(|| {
                     source_start.saturating_add(
-                        scaled_time_delta(range_duration(source), speed).max(self.frame_step),
+                        scaled_time_delta(range_duration(source), speed.abs()).max(self.frame_step),
                     )
                 });
+                let markers = parse_otio_markers(clip, reference_start)?;
+                let stream = clip
+                    .pointer("/metadata/shrimply/stream")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0) as u32;
                 let media = MediaClip {
+                    enabled,
                     speed,
+                    stream,
                     source_offset: offset,
                     source_duration: Some(source_duration),
+                    markers,
                     ..MediaClip::new(path, range)
                 };
-                let markers = parse_otio_markers(clip, reference_start)?;
                 Ok(Some(match kind {
                     MediaTrackKind::Video => {
                         let mut item = media.video(self.canvas_size);
@@ -325,34 +374,61 @@ impl Importer<'_> {
                             item.playback_fps =
                                 rational_rate(&reference["available_range"]["duration"]["rate"])?;
                         }
-                        item.markers = markers;
+                        apply_shrimply_video_metadata(clip, &mut item);
                         Item::Video(Box::new(item))
                     }
                     MediaTrackKind::Audio => {
                         let mut item = media.audio();
-                        item.markers = markers;
+                        apply_shrimply_audio_metadata(clip, &mut item);
                         Item::Audio(Box::new(item))
                     }
                 }))
             }
             Some("GeneratorReference.1") if kind == MediaTrackKind::Video => {
-                let color = (reference["generator_kind"].as_str() == Some("kdenlive:SolidColor"))
-                    .then(|| {
-                        reference
-                            .pointer("/parameters/kdenlive/color")?
-                            .as_str()
-                            .and_then(parse_kdenlive_color)
-                    })
-                    .flatten();
-                if let Some(color) = color {
+                let gen_kind = reference["generator_kind"].as_str().unwrap_or("");
+                let lower = gen_kind.to_ascii_lowercase();
+                if let Some(color) = parse_generator_color(reference, &lower) {
+                    let mut item = solid_color_item(self.canvas_size, range, color);
+                    if !enabled {
+                        item.visibility = TimelineValue::new_const(TimelineBool::False);
+                    }
+                    apply_shrimply_video_metadata(clip, &mut item);
+                    return Ok(Some(Item::Video(Box::new(item))));
+                }
+                if lower.contains("bars") || lower.contains("smpte") {
                     let mut item =
-                        VideoItem::background_item(self.canvas_size, range.start, range.end);
-                    item.source_duration = range_duration(&range);
-                    item.content = VisualSource::Background(Box::new(Background {
-                        generator: BackgroundGenerator::SolidColor(Box::new(SolidColor {
-                            color: TimelineValue::new_const(color),
-                        })),
-                    }));
+                        background_item(self.canvas_size, range, BackgroundGenerator::TestPattern);
+                    if !enabled {
+                        item.visibility = TimelineValue::new_const(TimelineBool::False);
+                    }
+                    apply_shrimply_video_metadata(clip, &mut item);
+                    return Ok(Some(Item::Video(Box::new(item))));
+                }
+                if lower.contains("noise") {
+                    let mut item = background_item(
+                        self.canvas_size,
+                        range,
+                        BackgroundGenerator::WhiteNoise(Box::<WhiteNoise>::default()),
+                    );
+                    if !enabled {
+                        item.visibility = TimelineValue::new_const(TimelineBool::False);
+                    }
+                    apply_shrimply_video_metadata(clip, &mut item);
+                    return Ok(Some(Item::Video(Box::new(item))));
+                }
+                if lower == "shrimply:text"
+                    && let Some(text) = reference
+                        .pointer("/parameters/text")
+                        .and_then(Value::as_str)
+                {
+                    let mut item = VideoItem::text_item(self.canvas_size, range.start, range.end);
+                    if let VisualSource::Text(ref mut t) = item.content {
+                        t.text = TimelineValue::new_const(text.to_owned());
+                    }
+                    if !enabled {
+                        item.visibility = TimelineValue::new_const(TimelineBool::False);
+                    }
+                    apply_shrimply_video_metadata(clip, &mut item);
                     return Ok(Some(Item::Video(Box::new(item))));
                 }
                 self.warnings.insert(format!(
@@ -417,31 +493,34 @@ impl Importer<'_> {
             source_duration: range_duration(source),
         };
         self.folded_sequences.push(sequence);
+        let enabled = !disabled(node);
         Ok(Some(match kind {
-            MediaTrackKind::Video => Item::Video(Box::new(nested.video(self.canvas_size))),
-            MediaTrackKind::Audio => Item::Audio(Box::new(nested.audio())),
+            MediaTrackKind::Video => {
+                let mut item = nested.video(self.canvas_size);
+                if !enabled {
+                    item.visibility = TimelineValue::new_const(TimelineBool::False);
+                }
+                Item::Video(Box::new(item))
+            }
+            MediaTrackKind::Audio => {
+                let mut item = nested.audio();
+                item.enabled = enabled;
+                Item::Audio(Box::new(item))
+            }
         }))
     }
 
     fn warn_annotations(&mut self, node: &Value, external: bool) {
         let effects_omitted = node["effects"].as_array().is_some_and(|effects| {
             effects.iter().any(|effect| {
-                !disabled(effect) && !(external && schema(effect) == Some("LinearTimeWarp.1"))
+                !disabled(effect)
+                    && !(external
+                        && matches!(schema(effect), Some("LinearTimeWarp.1" | "FreezeFrame.1")))
             })
         });
         if effects_omitted {
             self.warnings.insert(format!(
                 "{} contains unsupported OTIO effects",
-                item_name(node)
-            ));
-        }
-        if !(external && node["OTIO_SCHEMA"].as_str() == Some("Clip.2"))
-            && node["markers"]
-                .as_array()
-                .is_some_and(|marks| !marks.is_empty())
-        {
-            self.warnings.insert(format!(
-                "{} contains OTIO markers that were omitted",
                 item_name(node)
             ));
         }
@@ -455,17 +534,11 @@ impl Importer<'_> {
             .flatten()
             .filter(|effect| !disabled(effect))
         {
-            if schema(effect) != Some("LinearTimeWarp.1") {
-                continue;
-            }
-            let value = number(&effect["time_scalar"])?;
-            if value == Fraction::from(0_u8) {
-                self.warnings.insert(format!(
-                    "{} has a zero-speed effect that was omitted",
-                    item_name(clip)
-                ));
-                continue;
-            }
+            let value = match schema(effect) {
+                Some("FreezeFrame.1") => FRACTION_ZERO,
+                Some("LinearTimeWarp.1") => number(&effect["time_scalar"])?,
+                _ => continue,
+            };
             if speed.replace(value).is_some() {
                 self.warnings.insert(format!(
                     "{} has multiple retiming effects; only the last was applied",
@@ -476,101 +549,137 @@ impl Importer<'_> {
         Ok(speed.unwrap_or_else(default_playback_speed))
     }
 
-    fn transition(&mut self, node: &Value) -> Result<Option<Range<Time>>, String> {
+    fn transition(&mut self, node: &Value) -> Result<Option<ParsedTransition>, String> {
         if disabled(node) {
             return Ok(None);
         }
         let kind = node["transition_type"].as_str().unwrap_or("SMPTE_Dissolve");
-        if kind != "SMPTE_Dissolve" {
-            self.warnings
-                .insert(format!("Unsupported OTIO transition {kind} was skipped"));
-            return Ok(None);
-        }
+        let name = node["name"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .unwrap_or(kind);
         let before = rational_time(&node["in_offset"])?;
         let after = rational_time(&node["out_offset"])?;
         if before < Time::ZERO || after < Time::ZERO {
             return Err("OTIO transition offsets must be nonnegative".into());
         }
-        Ok(Some(Time::ZERO.signed_sub(before)..after))
+        Ok(Some(ParsedTransition {
+            range: Time::ZERO.signed_sub(before)..after,
+            name: if kind == "Custom_Transition" {
+                name.to_owned()
+            } else {
+                format!("{kind} {name}")
+            },
+        }))
     }
 
     fn apply_transition(
         &mut self,
-        transition: Range<Time>,
+        transition: ParsedTransition,
         outgoing: Option<&mut Item>,
         incoming: Option<&mut Item>,
     ) {
+        let range = transition.range;
+        let is_cut = outgoing.is_some() && incoming.is_some();
         match (outgoing, incoming) {
             (Some(Item::Video(left)), Some(Item::Video(right))) => {
-                left.transitions.to_next = Some(VisualClipTransition::new(
+                apply_video_cut_transition(
+                    left,
                     right.id,
-                    range_duration(&transition),
-                ));
+                    range_duration(&range),
+                    &transition.name,
+                );
             }
             (Some(Item::Audio(left)), Some(Item::Audio(right))) => {
-                left.transitions.to_next = Some(Box::new(AudioClipTransition {
-                    target_item_id: right.id,
-                    duration: range_duration(&transition),
-                    curve: AudioClipTransitionCurve::EqualPower,
-                }));
+                apply_audio_cut_transition(
+                    left,
+                    right.id,
+                    range_duration(&range),
+                    &transition.name,
+                );
             }
-            (Some(item), None) => self.apply_fade(
-                item,
-                TransitionSide::Outro,
-                Time::ZERO.signed_sub(transition.start),
-            ),
-            (None, Some(item)) => self.apply_fade(item, TransitionSide::Intro, transition.end),
+            (Some(Item::Video(item)), None) => {
+                apply_video_fade(
+                    item,
+                    TransitionSide::Outro,
+                    Time::ZERO.signed_sub(range.start),
+                    self.canvas_size,
+                );
+            }
+            (Some(Item::Audio(item)), None) => {
+                apply_audio_fade(
+                    item,
+                    TransitionSide::Outro,
+                    Time::ZERO.signed_sub(range.start),
+                );
+            }
+            (None, Some(Item::Video(item))) => {
+                apply_video_fade(item, TransitionSide::Intro, range.end, self.canvas_size);
+            }
+            (None, Some(Item::Audio(item))) => {
+                apply_audio_fade(item, TransitionSide::Intro, range.end);
+            }
             _ => return,
         }
-        if transition.start.saturating_add(transition.end) != Time::ZERO {
-            self.warnings.insert("Asymmetric OTIO dissolves were approximated with centered crossfades or one-sided fades".into());
+        if is_cut && range.start.saturating_add(range.end) != Time::ZERO {
+            self.warnings.insert(
+                "Asymmetric OTIO cut transitions were approximated with centered transitions"
+                    .into(),
+            );
         }
     }
+}
 
-    fn apply_fade(&self, item: &mut Item, side: TransitionSide, length: Time) {
-        fn pick<'a, T>(
-            side: TransitionSide,
-            intro: &'a mut Option<T>,
-            outro: &'a mut Option<T>,
-            duration: fn(&T) -> Time,
-        ) -> (&'a mut Option<T>, Option<Time>) {
-            match side {
-                TransitionSide::Intro => (intro, outro.as_ref().map(duration)),
-                TransitionSide::Outro => (outro, intro.as_ref().map(duration)),
-            }
-        }
-        let clamped = |start: Time, end: Time, opposite: Option<Time>| {
-            let room = end
-                .saturating_sub(start)
-                .saturating_sub(opposite.unwrap_or(Time::ZERO));
-            let len = length.min(room);
-            (len > Time::ZERO).then_some(len)
-        };
-        match item {
-            Item::Video(item) => {
-                let (slot, opp) = pick(
-                    side,
-                    &mut item.transitions.intro,
-                    &mut item.transitions.outro,
-                    |f| f.duration,
-                );
-                if let Some(len) = clamped(item.start, item.end, opp) {
-                    *slot = Some(VisualTransition::new(side, len, self.canvas_size));
-                }
-            }
-            Item::Audio(item) => {
-                let (slot, opp) = pick(
-                    side,
-                    &mut item.transitions.intro,
-                    &mut item.transitions.outro,
-                    |f| f.duration,
-                );
-                if let Some(len) = clamped(item.start, item.end, opp) {
-                    *slot = Some(AudioTransition::new(side, len));
-                }
-            }
-        }
+fn apply_shrimply_video_metadata(clip: &Value, item: &mut VideoItem) {
+    let Some(meta) = clip.pointer("/metadata/shrimply") else {
+        return;
+    };
+    if let Some(opacity) = meta["opacity"].as_f64() {
+        item.compositing.opacity = TimelineValue::new_const((opacity as f32).clamp(0.0, 1.0));
     }
+    if let Some(mode) = meta["blend_mode"]
+        .as_str()
+        .and_then(ic_math::blend_mode_by_name)
+    {
+        item.compositing.blend_mode = TimelineValue::new_const(mode);
+    }
+}
+
+fn apply_shrimply_audio_metadata(clip: &Value, item: &mut AudioItem) {
+    let Some(meta) = clip.pointer("/metadata/shrimply") else {
+        return;
+    };
+    if let Some(gain_db) = meta["gain_db"].as_f64() {
+        item.gain_mut_or_insert().decibels =
+            TimelineValue::new_const((gain_db as f32).clamp(-60.0, 36.0));
+    }
+    if let Some(pan) = meta["pan"].as_f64() {
+        push_audio_modifier(
+            item,
+            AudioModifierEffect::Pan(PanModifier {
+                position: TimelineValue::new_const((pan as f32).clamp(-1.0, 1.0)),
+            }),
+        );
+    }
+}
+
+fn parse_generator_color(reference: &Value, lower_kind: &str) -> Option<Color<u8>> {
+    if lower_kind == "kdenlive:solidcolor" {
+        return reference
+            .pointer("/parameters/kdenlive/color")?
+            .as_str()
+            .and_then(parse_kdenlive_color);
+    }
+    if lower_kind.contains("solid") || lower_kind == "black" || lower_kind == "slug" {
+        if let Some(hex) = reference
+            .pointer("/parameters/color")
+            .and_then(Value::as_str)
+        {
+            return parse_kdenlive_color(hex);
+        }
+        return Some(Color::<u8>::BLACK);
+    }
+    None
 }
 
 fn item_range(node: &Value) -> Result<Range<Time>, String> {
@@ -629,7 +738,18 @@ fn active_reference(clip: &Value) -> Result<&Value, String> {
 }
 
 fn parse_kdenlive_color(value: &str) -> Option<Color<u8>> {
-    let raw = u32::from_str_radix(value.trim_start_matches("0x"), 16).ok()?;
+    let hex = value
+        .trim()
+        .trim_start_matches("0x")
+        .trim_start_matches('#');
+    if hex.len() == 6 {
+        let rgb = u32::from_str_radix(hex, 16).ok()?;
+        return Some(Color::<u8>::from_rgb_u32(rgb));
+    }
+    if hex.len() != 8 {
+        return None;
+    }
+    let raw = u32::from_str_radix(hex, 16).ok()?;
     let [alpha, red, green, blue] = raw.to_be_bytes();
     Some(Color::<u8>::from_rgba(red, green, blue, alpha))
 }
@@ -665,11 +785,15 @@ fn children(node: &Value) -> Result<&[Value], String> {
         .ok_or_else(|| format!("{} is missing its children", item_name(node)))
 }
 
-fn parse_otio_markers(
-    clip: &Value,
-    reference_start: Time,
-) -> Result<Vec<shrimply_project_document::project::ClipMarker>, String> {
-    use shrimply_project_document::project::{ClipMarker, CommentColor};
+fn marker_text(entry: &Value) -> String {
+    join_marker_text(
+        entry["name"].as_str().unwrap_or(""),
+        entry["comment"].as_str().unwrap_or(""),
+    )
+    .unwrap_or_default()
+}
+
+fn parse_otio_markers(clip: &Value, reference_start: Time) -> Result<Vec<ClipMarker>, String> {
     let Some(list) = clip["markers"].as_array() else {
         return Ok(Vec::new());
     };
@@ -680,30 +804,9 @@ fn parse_otio_markers(
         };
         let at = range.start.signed_sub(reference_start).max(Time::ZERO);
         let duration = range_duration(&range);
-        let name = entry["name"].as_str().unwrap_or("");
-        let comment = entry["comment"].as_str().unwrap_or("");
-        let text = match (name.is_empty(), comment.is_empty()) {
-            (false, false) => format!("{name}: {comment}"),
-            (false, true) => name.to_owned(),
-            (true, false) => comment.to_owned(),
-            (true, true) => String::new(),
-        };
-        let color = match entry["color"]
-            .as_str()
-            .unwrap_or("")
-            .to_ascii_uppercase()
-            .as_str()
-        {
-            "RED" | "PINK" => CommentColor::Red,
-            "ORANGE" => CommentColor::Orange,
-            "GREEN" => CommentColor::Green,
-            "BLUE" | "CYAN" => CommentColor::Blue,
-            "PURPLE" | "MAGENTA" => CommentColor::Purple,
-            _ => CommentColor::Yellow,
-        };
-        let mut marker = ClipMarker::new(at, text);
+        let mut marker = ClipMarker::new(at, marker_text(entry));
         marker.duration = duration;
-        marker.color = color;
+        marker.color = ic_math::named_comment_color(entry["color"].as_str().unwrap_or(""));
         out.push(marker);
     }
     Ok(out)

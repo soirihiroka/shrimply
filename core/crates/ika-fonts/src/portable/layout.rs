@@ -389,6 +389,14 @@ pub fn layout(
     LAYOUT.with_borrow_mut(|context| layout_with(context, font, text, options, style))
 }
 
+pub fn family_list(families: &[String]) -> FontFamily<'static> {
+    let names: Vec<_> = families
+        .iter()
+        .filter_map(|name| FontFamilyName::parse(name).map(FontFamilyName::into_owned))
+        .collect();
+    FontFamily::List(names.into())
+}
+
 /// Shape styled text with caller-owned layout scratch and the shared font registry.
 pub fn layout_with<B: Brush>(
     scratch: &mut LayoutContext<B>,
@@ -424,11 +432,7 @@ pub fn layout_with<B: Brush>(
             }
             Font::Family(families) => {
                 context.sync()?;
-                let names: Vec<_> = families
-                    .iter()
-                    .filter_map(|name| FontFamilyName::parse(name).map(FontFamilyName::into_owned))
-                    .collect();
-                (&mut context.fonts, FontFamily::List(names.into()))
+                (&mut context.fonts, family_list(families))
             }
         };
         build_checked_layout(

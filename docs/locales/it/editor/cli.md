@@ -37,7 +37,7 @@ $ shrimply render --project project.shrimp -o video.mp4
 $ shrimply render --help
 ```
 
-Importa prima le [sequenze esterne](import.md) e salvale come `.shrimp` nell'editor. Le sorgenti Blender e Manim devono essere già approvate in **Impostazioni → Sorgenti attendibili**.
+Importa prima le [sequenze esterne](interchange.md) e salvale come `.shrimp` nell'editor. Le sorgenti Blender e Manim devono essere già approvate in **Impostazioni → Sorgenti attendibili**.
 
 ## Benchmark della riproduzione
 

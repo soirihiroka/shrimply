@@ -1,0 +1,11 @@
+[package]
+name = "shrimply-procreate-parser"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+ika-compositing.workspace = true
+lz4_flex.workspace = true
+shrimply-asset.workspace = true
+shrimply-layered-image-common.workspace = true
+zip.workspace = true

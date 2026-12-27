@@ -9,7 +9,7 @@
 - <span id="build-a-timeline"></span>[Таймлайн](editor/timeline.md): дорожки, панель инструментов, режимы перетаскивания, привязка к ритму, запись и наборы горячих клавиш.
 - [Переходы](editor/transitions.md): верхние маркеры, стыки склеек, отвязанные склейки движения и предпросмотр источников A/B.
 - [Модификаторы](editor/effects.md): векторные и растровые этапы, маскирование, запекание кэша, ключевые кадры и инструменты рисования.
-- <span id="save-and-export"></span>[Экспорт](editor/export.md), [Импорт](editor/import.md), [Интеграции](editor/integrations.md) (включая [Локальный ИИ](editor/integrations/local-ai.md) и [Google AI](editor/integrations/google-ai.md)) и [CLI](editor/cli.md).
+- <span id="save-and-export"></span>[Экспорт](editor/export.md), [Обмен таймлайнами](editor/interchange.md), [Интеграции](editor/integrations.md) (включая [Локальный ИИ](editor/integrations/local-ai.md) и [Google AI](editor/integrations/google-ai.md)) и [CLI](editor/cli.md).
 
 ## Ebi
 

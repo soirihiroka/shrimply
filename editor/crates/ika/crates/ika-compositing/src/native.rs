@@ -22,7 +22,7 @@ pub struct TransitionMask {
 
 /// A normal layer with no addressing, motion sampling, or crop effects.
 pub fn normal_texel_layer(p: &Nv12LayerParams) -> bool {
-    p.clipping_base == 0
+    p.clip_to_base == 0
         && p.crop == [0.0; 4]
         && p.padding == [0.0; 4]
         && p.motion_sample_count == 0
@@ -40,8 +40,12 @@ pub fn place_canvas_region(p: &mut Nv12LayerParams, region: Region) {
         return;
     }
     [p.source_width, p.source_height] = size;
-    p.inverse = Mat3::from_translation(-Vec2::from_array(origin.map(|value| value as f32)));
-    p.sample_method = crate::VideoSampleMethod::Nearest;
+    if p.inverse == Mat3::IDENTITY {
+        p.sample_method = crate::VideoSampleMethod::Nearest;
+    }
+    // Convert canvas coordinates to the cropped buffer after undoing the layer transform.
+    let offset = Vec2::from_array(origin.map(|value| value as f32));
+    p.inverse = Mat3::from_translation(-offset) * p.inverse;
 }
 
 /// The composited rectangle of a normal one-texel-per-pixel layer.

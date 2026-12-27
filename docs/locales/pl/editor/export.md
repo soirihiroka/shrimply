@@ -1,18 +1,9 @@
 # Eksport
 
 Kliknij **Eksportuj** (<kbd>Ctrl+E</kbd> / <kbd>⌘E</kbd>) na pasku nagłówka, aby
-wyrenderować oś czasu do plików wideo, animacji, dźwięku lub napisów.
-
-## Edytowalne osie czasu
-
-Na komputerze wybierz format osi czasu w menu **Eksportuj → Typ pliku**. Zachowaj pliki źródłowe razem z osią czasu i po przeniesieniu połącz je ponownie.
-
-Eksportuje cięcia i odnośniki do lokalnych multimediów. Pomija efekty, tytuły, napisy i zagnieżdżone sekwencje.
-
-- **Final Cut Pro 7 XML** (`.xml`) — Adobe Premiere Pro, DaVinci Resolve
-- **Final Cut Pro XML** (`.fcpxml`) — Final Cut Pro
-- **OpenTimelineIO** (`.otio`) — DaVinci Resolve, Kdenlive
-- **CMX 3600 EDL** (`.edl`) — Tylko cięcia obrazu. Włącz jedną ścieżkę wideo. Dźwięk i efekty zostaną pominięte.
+wyrenderować oś czasu do plików wideo, animacji, dźwięku lub napisów. Aby
+wyeksportować edytowalną oś czasu dla innego edytora wideo, zobacz
+[Wymiana osi czasu](interchange.md).
 
 <span id="export-types"></span>
 

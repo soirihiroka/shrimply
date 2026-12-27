@@ -1,4 +1,4 @@
-use panko_core::{Fraction, Time, fraction_denominator, fraction_numerator};
+use panko_core::{Fraction, Time, fraction_denominator, fraction_new, fraction_numerator};
 use roxmltree::Node;
 use shrimply_project_document::CanvasSize;
 
@@ -15,8 +15,8 @@ pub fn time_attribute(node: Node<'_, '_>, attribute: &str) -> Result<Option<Time
         .transpose()
 }
 
-fn parse_time(value: &str) -> Option<Time> {
-    let value = value.strip_suffix('s')?;
+pub fn parse_time(value: &str) -> Option<Time> {
+    let value = value.trim().strip_suffix('s')?;
     let (numerator, denominator) = value.split_once('/').unwrap_or((value, "1"));
     let denominator = denominator.parse::<u32>().ok()?;
     (denominator > 0).then_some(())?;
@@ -33,6 +33,25 @@ pub fn frame_rate(duration: Time) -> Option<Fraction> {
             fraction_numerator(duration.seconds) as u64,
         )
     })
+}
+
+pub fn conform_rate_fps(value: &str) -> Option<Fraction> {
+    match value.trim() {
+        "23.98" => Some(fraction_new(24_000, 1_001)),
+        "24" => Some(fraction_new(24, 1)),
+        "25" => Some(fraction_new(25, 1)),
+        "29.97" => Some(fraction_new(30_000, 1_001)),
+        "30" => Some(fraction_new(30, 1)),
+        "47.95" => Some(fraction_new(48_000, 1_001)),
+        "48" => Some(fraction_new(48, 1)),
+        "50" => Some(fraction_new(50, 1)),
+        "59.94" => Some(fraction_new(60_000, 1_001)),
+        "60" => Some(fraction_new(60, 1)),
+        other => other
+            .parse::<f64>()
+            .ok()
+            .and_then(shrimply_media_import::interchange::math::frame_rate),
+    }
 }
 
 pub fn predefined_format(name: &str) -> Option<(CanvasSize, Time)> {

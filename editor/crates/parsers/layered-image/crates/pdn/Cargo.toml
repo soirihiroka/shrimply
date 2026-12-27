@@ -1,0 +1,10 @@
+[package]
+name = "shrimply-pdn-parser"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+flate2.workspace = true
+ika-compositing.workspace = true
+shrimply-asset.workspace = true
+shrimply-layered-image-common.workspace = true

@@ -40,6 +40,8 @@ struct SystemRaster {
     centered: bool,
 }
 
+pub const GLYPH_BUDGET: usize = 64 * 1024 * 1024;
+
 pub struct PreparedParagraph {
     scale: f32,
     runs: Vec<TextRun>,
@@ -192,14 +194,14 @@ impl PreparedParagraph {
         canvas: &Canvas,
         color: Color,
         paint: TextPaint,
-        mut max_bytes: usize,
+        remaining: &mut usize,
     ) -> Result<(), String> {
         Self::draw_with(cache, canvas, color, paint, None, |scale| match paragraph {
             portable::ShapedParagraph::Horizontal(p) => {
-                Self::new(portable::glyph_runs(p, None), scale, &mut max_bytes, None)
+                Self::new(portable::glyph_runs(p, None), scale, remaining, None)
             }
             portable::ShapedParagraph::Vertical(_) => {
-                Self::from_visitor(scale, &mut max_bytes, |visit| paragraph.visit_glyphs(visit))
+                Self::from_visitor(scale, remaining, |visit| paragraph.visit_glyphs(visit))
             }
         })
     }

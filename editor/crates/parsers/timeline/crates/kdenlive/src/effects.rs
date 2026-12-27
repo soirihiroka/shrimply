@@ -1,25 +1,52 @@
 use std::collections::BTreeSet;
+use std::path::Path;
 
 use panko::{Mat3, Vec2};
-use panko_core::{Fraction, fit_nonnegative_fraction_pair};
+use panko_core::Fraction;
 use panko_geometry::Rect;
-use shrimply_audio_modifiers::{AudioModifier, AudioModifierEffect, GainModifier};
-use shrimply_media_import::interchange::xml;
+use shrimply_audio_modifiers::{
+    AudioModifierEffect, CompressorModifier, EchoModifier, EqualizerModifier, FilterMode,
+    FilterModifier, GainModifier, LimiterModifier, LoudnessNormalizeModifier, NoiseGateModifier,
+    PanModifier, PitchModifier, TremoloModifier,
+};
+use shrimply_media_import::interchange::{
+    apply_audio_fade, apply_video_fade, interchange_path, math as ic_math, push_audio_modifier,
+    push_raster_modifier, xml,
+};
 use shrimply_project_document::{
-    AlphaMaskShape, AudioItem, AudioTransition, CanvasSize, Interpolation, LayerBlendMode, Time,
-    TransitionSide, VideoItem, VisualAlphaMask, VisualModifier, VisualTransition,
+    AlphaMaskShape, AudioItem, CanvasSize, Interpolation, LayerBlendMode, Time, TransitionSide,
+    VideoItem, VisualAlphaMask,
 };
 use shrimply_property_model::timeline_value::{
-    TimelineBase, TimelineCurveKeyframe, TimelineValue, TimelineValueType,
+    TimelineCurveKeyframe, TimelineValue, TimelineValueType,
 };
 use shrimply_visual_modifiers::{
-    ModifierEffect, RasterModifierEffect,
+    RasterModifierEffect,
     chroma_key::ChromaKeyModifier,
+    chromatic_aberration::ChromaticAberrationModifier,
     color_correction::ColorCorrectionModifier,
+    color_grading::{ColorGradingModifier, LutModifier},
+    colorize_duotone::ColorizeDuotoneModifier,
     crop::{CropEdges, CropModifier},
+    directional_blur::DirectionalBlurModifier,
+    dithering::DitheringModifier,
+    edge_detection::EdgeDetectionModifier,
+    emboss::EmbossModifier,
+    film_grain::FilmGrainModifier,
     gaussian_blur::{GaussianBlurChannels, GaussianBlurModifier},
+    glitch::GlitchModifier,
+    glow_bloom::GlowBloomModifier,
+    invert::InvertModifier,
+    kaleidoscope::KaleidoscopeModifier,
+    lens_distortion::LensDistortionModifier,
+    luma_key::LumaKeyModifier,
+    mirror::MirrorModifier,
+    pixelate_mosaic::PixelateMosaicModifier,
+    posterize::PosterizeModifier,
+    sharpen::SharpenModifier,
+    threshold::ThresholdModifier,
+    vignette::VignetteModifier,
 };
-use uuid::Uuid;
 
 use super::{Converter, Element, ImportError, MltNode, invalid, math, parse_mlt_color};
 
@@ -35,10 +62,50 @@ const ALPHA_SPOT_SUBTRACT: u32 = 4;
 const MASKABLE_VISUAL_EFFECTS: &[&str] = &[
     "qtcrop",
     "avfilter.gblur",
+    "avfilter.dblur",
+    "frei0r.boxblur",
+    "box_blur",
+    "boxblur",
     "chroma",
+    "frei0r.lumakey",
+    "lumakey",
     "frei0r.saturat0r",
     "frei0r.hueshift0r",
+    "frei0r.brightness",
+    "brightness",
+    "frei0r.contrast0r",
+    "avfilter.eq",
     "lift_gamma_gain",
+    "frei0r.colgate",
+    "avfilter.lut3d",
+    "invert",
+    "frei0r.invert0r",
+    "avfilter.negate",
+    "avfilter.hflip",
+    "avfilter.vflip",
+    "frei0r.flippo",
+    "mirror",
+    "frei0r.pixeliz0r",
+    "frei0r.vignette",
+    "vignette",
+    "frei0r.sharpness",
+    "avfilter.unsharp",
+    "frei0r.tint0r",
+    "frei0r.posterize",
+    "frei0r.threshold0r",
+    "frei0r.glow",
+    "frei0r.emboss",
+    "frei0r.sobel",
+    "frei0r.edgeglow",
+    "frei0r.kaleid0sc0pe",
+    "frei0r.defish0r",
+    "avfilter.lenscorrection",
+    "frei0r.rgbshift0r",
+    "frei0r.rgbsplit0r",
+    "frei0r.glitch0r",
+    "avfilter.noise",
+    "grain",
+    "frei0r.dither",
 ];
 
 type CropAnimation = [Vec<math::Keyframe<f32>>; 4];
@@ -63,7 +130,7 @@ impl EffectContext {
     where
         U: TimelineValueType<Keyframe = TimelineCurveKeyframe<U>>,
     {
-        timeline_value(
+        ic_math::timeline_value(
             keyframes
                 .into_iter()
                 .map(|kf| (self.frame_time(kf.frame), map(kf.value), kf.interpolation))
@@ -161,6 +228,35 @@ impl Converter<'_> {
         }
     }
 
+    pub(super) fn track_gain_db(&self, tractor: Element<'_>) -> f32 {
+        let mut db = 0.0_f32;
+        for filter in
+            xml::children(tractor, "filter").filter(|f| f.property("disable") != Some("1"))
+        {
+            match filter_id(filter) {
+                "gain" => {
+                    if let Some(gain) = filter
+                        .property("gain")
+                        .and_then(|v| v.parse::<f32>().ok())
+                        .filter(|v| v.is_finite() && *v > 0.0)
+                    {
+                        db += ic_math::gain_db(gain);
+                    }
+                }
+                "volume" => {
+                    if let Ok(Some(level)) = constant_scalar_animation(
+                        filter.property("level").unwrap_or("0=0"),
+                        self.fps,
+                    ) {
+                        db += level;
+                    }
+                }
+                _ => {}
+            }
+        }
+        db.clamp(-60.0, 36.0)
+    }
+
     pub(super) fn apply_visual_effects(
         &mut self,
         entry: Element<'_>,
@@ -192,18 +288,14 @@ impl Converter<'_> {
             let modifier_start = item.modifiers.len();
             match id {
                 "fade_from_black" => {
-                    item.transitions.intro = Some(VisualTransition::new(
-                        TransitionSide::Intro,
-                        filter_duration(filter, item.start, item.end, self.fps),
-                        self.canvas_size,
-                    ));
+                    if let Some(dur) = filter_duration(filter, item.start, item.end, self.fps) {
+                        apply_video_fade(item, TransitionSide::Intro, dur, self.canvas_size);
+                    }
                 }
                 "fade_to_black" => {
-                    item.transitions.outro = Some(VisualTransition::new(
-                        TransitionSide::Outro,
-                        filter_duration(filter, item.start, item.end, self.fps),
-                        self.canvas_size,
-                    ));
+                    if let Some(dur) = filter_duration(filter, item.start, item.end, self.fps) {
+                        apply_video_fade(item, TransitionSide::Outro, dur, self.canvas_size);
+                    }
                 }
                 "qtcrop" => {
                     let mut masked = None;
@@ -215,7 +307,57 @@ impl Converter<'_> {
                     self.apply_crop(filter, entry, ctx, item, slot)?;
                 }
                 "avfilter.gblur" => self.apply_blur(filter, ctx, item)?,
+                "frei0r.boxblur" | "box_blur" | "boxblur" => {
+                    let radius = if id == "frei0r.boxblur" {
+                        ctx.scalar(filter, "blur", "0=0.05", |v| (v * 50.0).clamp(0.0, 100.0))?
+                    } else {
+                        ctx.scalar(filter, "hradius", "0=5", |v| v.clamp(0.0, 100.0))?
+                    };
+                    push_raster_modifier(
+                        item,
+                        RasterModifierEffect::GaussianBlur(GaussianBlurModifier {
+                            radius: scalar_to_vec2(&radius),
+                            channels: GaussianBlurChannels::Rgba,
+                        }),
+                    );
+                    self.warn("Kdenlive box blur was approximated with Shrimply Gaussian blur.");
+                }
+                "avfilter.dblur" => {
+                    push_raster_modifier(
+                        item,
+                        RasterModifierEffect::DirectionalBlur(DirectionalBlurModifier {
+                            angle_degrees: ctx.scalar(filter, "av.angle", "0=45", |v| v)?,
+                            radius: ctx
+                                .scalar(filter, "av.radius", "0=5", |v| v.clamp(0.0, 100.0))?,
+                        }),
+                    );
+                }
                 "chroma" => self.apply_chroma(filter, ctx, item)?,
+                "frei0r.lumakey" | "lumakey" => {
+                    let threshold = ctx.scalar(filter, "threshold", "0=0.5", |v| {
+                        if v > 1.0 {
+                            (v / 255.0).clamp(0.0, 1.0)
+                        } else {
+                            v.clamp(0.0, 1.0)
+                        }
+                    })?;
+                    let softness = ctx.scalar(filter, "slope", "0=0.1", |v| {
+                        if v > 1.0 {
+                            (v / 255.0).clamp(0.0, 1.0)
+                        } else {
+                            v.clamp(0.0, 1.0)
+                        }
+                    })?;
+                    let invert = filter.property("prelevel").is_some_and(|v| v != "0");
+                    push_raster_modifier(
+                        item,
+                        RasterModifierEffect::LumaKey(LumaKeyModifier {
+                            threshold,
+                            softness,
+                            invert,
+                        }),
+                    );
+                }
                 "frei0r.saturat0r" => push_color_correction(
                     item,
                     ColorCorrectionModifier {
@@ -230,18 +372,324 @@ impl Converter<'_> {
                         ..Default::default()
                     },
                 ),
+                "frei0r.brightness" => push_color_correction(
+                    item,
+                    ColorCorrectionModifier {
+                        brightness: ctx.scalar(filter, "Brightness", "0=0.5", |v| {
+                            ((v - 0.5) * 2.0).clamp(-1.0, 1.0)
+                        })?,
+                        ..Default::default()
+                    },
+                ),
+                "brightness" => push_color_correction(
+                    item,
+                    ColorCorrectionModifier {
+                        value: ctx.scalar(filter, "level", "0=1", |v| v.clamp(0.0, 2.0))?,
+                        ..Default::default()
+                    },
+                ),
+                "frei0r.contrast0r" => push_color_correction(
+                    item,
+                    ColorCorrectionModifier {
+                        contrast: ctx.scalar(filter, "Contrast", "0=0.5", |v| {
+                            ((v - 0.5) * 2.0).clamp(-1.0, 1.0)
+                        })?,
+                        ..Default::default()
+                    },
+                ),
+                "avfilter.eq" => push_color_correction(
+                    item,
+                    ColorCorrectionModifier {
+                        brightness: ctx
+                            .scalar(filter, "av.brightness", "0=0", |v| v.clamp(-1.0, 1.0))?,
+                        contrast: ctx
+                            .scalar(filter, "av.contrast", "0=1", |v| (v - 1.0).clamp(-1.0, 1.0))?,
+                        saturation: ctx
+                            .scalar(filter, "av.saturation", "0=1", |v| v.clamp(0.0, 2.0))?,
+                        gamma: ctx.scalar(filter, "av.gamma", "0=1", |v| v.clamp(0.01, 10.0))?,
+                        ..Default::default()
+                    },
+                ),
                 "lift_gamma_gain" => {
-                    push_color_correction(
+                    push_raster_modifier(
                         item,
-                        ColorCorrectionModifier {
-                            brightness: ctx.scalar(filter, "lift_r", "0=0", |v| v)?,
-                            gamma: ctx.scalar(filter, "gamma_r", "0=1", |v| v)?,
-                            value: ctx.scalar(filter, "gain_r", "0=1", |v| v)?,
+                        RasterModifierEffect::ColorGrading(Box::new(ColorGradingModifier {
+                            lift: [
+                                ctx.scalar(filter, "lift_r", "0=0", |v| v.clamp(-1.0, 1.0))?,
+                                ctx.scalar(filter, "lift_g", "0=0", |v| v.clamp(-1.0, 1.0))?,
+                                ctx.scalar(filter, "lift_b", "0=0", |v| v.clamp(-1.0, 1.0))?,
+                            ],
+                            gamma: [
+                                ctx.scalar(filter, "gamma_r", "0=1", |v| v.clamp(0.1, 4.0))?,
+                                ctx.scalar(filter, "gamma_g", "0=1", |v| v.clamp(0.1, 4.0))?,
+                                ctx.scalar(filter, "gamma_b", "0=1", |v| v.clamp(0.1, 4.0))?,
+                            ],
+                            gain: [
+                                ctx.scalar(filter, "gain_r", "0=1", |v| v.clamp(0.0, 4.0))?,
+                                ctx.scalar(filter, "gain_g", "0=1", |v| v.clamp(0.0, 4.0))?,
+                                ctx.scalar(filter, "gain_b", "0=1", |v| v.clamp(0.0, 4.0))?,
+                            ],
                             ..Default::default()
-                        },
+                        })),
                     );
-                    self.warn(
-                        "Kdenlive lift/gamma/gain was approximated with Shrimply color correction; per-channel differences cannot be represented.",
+                }
+                "frei0r.colgate" => {
+                    push_raster_modifier(
+                        item,
+                        RasterModifierEffect::ColorGrading(Box::new(ColorGradingModifier {
+                            kelvin: ctx.scalar(filter, "Color Temperature", "0=6500", |v| {
+                                let k = if v <= 1.0 { v * 15000.0 } else { v };
+                                k.clamp(1000.0, 15000.0)
+                            })?,
+                            ..Default::default()
+                        })),
+                    );
+                }
+                "avfilter.lut3d" => {
+                    if let Some(file) = filter.property("av.file").filter(|s| !s.is_empty()) {
+                        let lut_path = interchange_path(&self.root_dir, file)
+                            .unwrap_or_else(|_| Path::new(file).to_path_buf())
+                            .to_string_lossy()
+                            .into_owned();
+                        push_raster_modifier(
+                            item,
+                            RasterModifierEffect::Lut(LutModifier {
+                                lut_path,
+                                ..Default::default()
+                            }),
+                        );
+                    }
+                }
+                "invert" | "frei0r.invert0r" | "avfilter.negate" => {
+                    push_raster_modifier(
+                        item,
+                        RasterModifierEffect::Invert(InvertModifier::default()),
+                    );
+                }
+                "avfilter.hflip" => {
+                    push_raster_modifier(
+                        item,
+                        RasterModifierEffect::Mirror(MirrorModifier {
+                            horizontal: true,
+                            vertical: false,
+                        }),
+                    );
+                }
+                "avfilter.vflip" => {
+                    push_raster_modifier(
+                        item,
+                        RasterModifierEffect::Mirror(MirrorModifier {
+                            horizontal: false,
+                            vertical: true,
+                        }),
+                    );
+                }
+                "frei0r.flippo" => {
+                    let horizontal = filter.property("X axis").is_some_and(|v| v != "0");
+                    let vertical = filter.property("Y axis").is_some_and(|v| v != "0");
+                    push_raster_modifier(
+                        item,
+                        RasterModifierEffect::Mirror(MirrorModifier {
+                            horizontal,
+                            vertical,
+                        }),
+                    );
+                }
+                "mirror" => {
+                    let mode = filter.property("mirror").unwrap_or("horizontal");
+                    let horizontal = matches!(mode, "horizontal" | "flop" | "xflip");
+                    let vertical = matches!(mode, "vertical" | "flip" | "yflip");
+                    push_raster_modifier(
+                        item,
+                        RasterModifierEffect::Mirror(MirrorModifier {
+                            horizontal: horizontal || !vertical,
+                            vertical,
+                        }),
+                    );
+                }
+                "frei0r.pixeliz0r" => {
+                    let w = self.canvas_size.width.max(1) as f32;
+                    let h = self.canvas_size.height.max(1) as f32;
+                    push_raster_modifier(
+                        item,
+                        RasterModifierEffect::PixelateMosaic(PixelateMosaicModifier {
+                            block_width: ctx.scalar(filter, "Block Size X", "0=0.05", |v| {
+                                (v * w).clamp(1.0, 512.0)
+                            })?,
+                            block_height: ctx.scalar(filter, "Block Size Y", "0=0.05", |v| {
+                                (v * h).clamp(1.0, 512.0)
+                            })?,
+                        }),
+                    );
+                }
+                "frei0r.vignette" | "vignette" => {
+                    let (midpoint, softness, amount) = if id == "frei0r.vignette" {
+                        (
+                            ctx.scalar(filter, "clearCenter", "0=0.5", |v| v.clamp(0.0, 1.0))?,
+                            ctx.scalar(filter, "soft", "0=0.5", |v| v.clamp(0.0, 1.0))?,
+                            TimelineValue::new_const(0.6),
+                        )
+                    } else {
+                        (
+                            ctx.scalar(filter, "radius", "0=0.5", |v| v.clamp(0.0, 1.0))?,
+                            ctx.scalar(filter, "smooth", "0=0.5", |v| v.clamp(0.0, 1.0))?,
+                            ctx.scalar(filter, "opacity", "0=0.5", |v| v.clamp(0.0, 1.0))?,
+                        )
+                    };
+                    push_raster_modifier(
+                        item,
+                        RasterModifierEffect::Vignette(VignetteModifier {
+                            amount,
+                            midpoint,
+                            softness,
+                        }),
+                    );
+                }
+                "frei0r.sharpness" | "avfilter.unsharp" => {
+                    let (amount, radius) = if id == "frei0r.sharpness" {
+                        (
+                            ctx.scalar(filter, "Amount", "0=0.3", |v| (v * 2.0).clamp(0.0, 2.0))?,
+                            ctx.scalar(filter, "Size", "0=0.2", |v| (v * 10.0).clamp(0.5, 20.0))?,
+                        )
+                    } else {
+                        (
+                            ctx.scalar(filter, "av.la", "0=1", |v| v.clamp(0.0, 2.0))?,
+                            ctx.scalar(filter, "av.lx", "0=5", |v| (v * 0.5).clamp(0.5, 20.0))?,
+                        )
+                    };
+                    push_raster_modifier(
+                        item,
+                        RasterModifierEffect::Sharpen(SharpenModifier { amount, radius }),
+                    );
+                }
+                "frei0r.tint0r" => {
+                    let shadow_color = filter
+                        .property("Map black to")
+                        .and_then(|s| parse_mlt_color(s).ok())
+                        .unwrap_or(shrimply_project_document::Color::<u8>::BLACK);
+                    let highlight_color = filter
+                        .property("Map white to")
+                        .and_then(|s| parse_mlt_color(s).ok())
+                        .unwrap_or(shrimply_project_document::Color::<u8>::WHITE);
+                    push_raster_modifier(
+                        item,
+                        RasterModifierEffect::ColorizeDuotone(ColorizeDuotoneModifier {
+                            shadow_color: TimelineValue::new_const(shadow_color),
+                            highlight_color: TimelineValue::new_const(highlight_color),
+                        }),
+                    );
+                }
+                "frei0r.posterize" => {
+                    push_raster_modifier(
+                        item,
+                        RasterModifierEffect::Posterize(PosterizeModifier {
+                            levels: ctx.scalar(filter, "posterize_levels", "0=0.2", |v| {
+                                if v <= 1.0 {
+                                    (2.0 + v * 48.0).clamp(2.0, 256.0)
+                                } else {
+                                    v.clamp(2.0, 256.0)
+                                }
+                            })?,
+                        }),
+                    );
+                }
+                "frei0r.threshold0r" => {
+                    push_raster_modifier(
+                        item,
+                        RasterModifierEffect::Threshold(ThresholdModifier {
+                            threshold: ctx
+                                .scalar(filter, "Threshold", "0=0.5", |v| v.clamp(0.0, 1.0))?,
+                            ..Default::default()
+                        }),
+                    );
+                }
+                "frei0r.glow" => {
+                    push_raster_modifier(
+                        item,
+                        RasterModifierEffect::GlowBloom(GlowBloomModifier {
+                            radius: ctx.scalar(filter, "Blur", "0=0.5", |v| {
+                                (v * 40.0).clamp(0.0, 100.0)
+                            })?,
+                            ..Default::default()
+                        }),
+                    );
+                }
+                "frei0r.emboss" => {
+                    push_raster_modifier(
+                        item,
+                        RasterModifierEffect::Emboss(EmbossModifier {
+                            direction_degrees: ctx
+                                .scalar(filter, "azimuth", "0=0.375", |v| v * 360.0)?,
+                            depth: ctx.scalar(filter, "width45", "0=0.25", |v| {
+                                (v * 8.0).clamp(0.0, 20.0)
+                            })?,
+                            ..Default::default()
+                        }),
+                    );
+                }
+                "frei0r.sobel" | "frei0r.edgeglow" => {
+                    push_raster_modifier(
+                        item,
+                        RasterModifierEffect::EdgeDetection(EdgeDetectionModifier::default()),
+                    );
+                }
+                "frei0r.kaleid0sc0pe" => {
+                    push_raster_modifier(
+                        item,
+                        RasterModifierEffect::Kaleidoscope(KaleidoscopeModifier::default()),
+                    );
+                }
+                "frei0r.defish0r" | "avfilter.lenscorrection" => {
+                    let distortion = if id == "frei0r.defish0r" {
+                        ctx.scalar(filter, "Amount", "0=0.2", |v| v.clamp(-1.0, 1.0))?
+                    } else {
+                        ctx.scalar(filter, "av.k1", "0=0.2", |v| v.clamp(-1.0, 1.0))?
+                    };
+                    push_raster_modifier(
+                        item,
+                        RasterModifierEffect::LensDistortion(LensDistortionModifier {
+                            distortion,
+                            ..Default::default()
+                        }),
+                    );
+                }
+                "frei0r.rgbshift0r" | "frei0r.rgbsplit0r" => {
+                    push_raster_modifier(
+                        item,
+                        RasterModifierEffect::ChromaticAberration(
+                            ChromaticAberrationModifier::default(),
+                        ),
+                    );
+                }
+                "frei0r.glitch0r" => {
+                    push_raster_modifier(
+                        item,
+                        RasterModifierEffect::Glitch(GlitchModifier {
+                            strength: ctx.scalar(filter, "Glitch frequency", "0=0.35", |v| {
+                                v.clamp(0.0, 1.0)
+                            })?,
+                            ..Default::default()
+                        }),
+                    );
+                }
+                "avfilter.noise" | "grain" => {
+                    let amount = if id == "avfilter.noise" {
+                        ctx.scalar(filter, "av.alls", "0=10", |v| (v / 100.0).clamp(0.0, 1.0))?
+                    } else {
+                        ctx.scalar(filter, "noise", "0=10", |v| (v / 100.0).clamp(0.0, 1.0))?
+                    };
+                    push_raster_modifier(
+                        item,
+                        RasterModifierEffect::FilmGrain(FilmGrainModifier {
+                            amount,
+                            ..Default::default()
+                        }),
+                    );
+                }
+                "frei0r.dither" => {
+                    push_raster_modifier(
+                        item,
+                        RasterModifierEffect::Dithering(DitheringModifier::default()),
                     );
                 }
                 "avfilter.colorcorrect" => {
@@ -256,21 +704,12 @@ impl Converter<'_> {
             }
             if let Some(mask) = &active_mask {
                 let modifiers = &mut item.modifiers[modifier_start..];
-                assert!(
-                    !modifiers.is_empty(),
-                    "supported masked Kdenlive effect did not create a modifier"
-                );
                 for modifier in modifiers {
                     modifier.alpha_mask = Some(mask.clone());
                 }
             }
         }
-        fit_transition_durations(
-            item.transitions.intro.as_mut().map(|t| &mut t.duration),
-            item.transitions.outro.as_mut().map(|t| &mut t.duration),
-            item.start,
-            item.end,
-        );
+
         Ok(())
     }
 
@@ -409,12 +848,12 @@ impl Converter<'_> {
                 push_crop_frame(&mut crop, frame, percentages, crop_interp);
             }
         }
-        item.transform.position = timeline_value(positions);
+        item.transform.position = ic_math::timeline_value(positions);
         item.transform.anchor = TimelineValue::new_const(source.anchor);
-        item.transform.scale = timeline_value(scales);
+        item.transform.scale = ic_math::timeline_value(scales);
         item.transform.shear = TimelineValue::new_const(Vec2::ZERO);
-        item.transform.rotation_degrees = timeline_value(rotations);
-        item.compositing.opacity = timeline_value(opacities);
+        item.transform.rotation_degrees = ic_math::timeline_value(rotations);
+        item.compositing.opacity = ic_math::timeline_value(opacities);
         item.compositing.blend_mode = TimelineValue::new_const(
             match qtblends
                 .last()
@@ -422,7 +861,18 @@ impl Converter<'_> {
                 .unwrap_or("0")
             {
                 "0" => LayerBlendMode::Normal,
+                "12" => LayerBlendMode::Add,
+                "13" => LayerBlendMode::Multiply,
                 "14" => LayerBlendMode::Screen,
+                "15" => LayerBlendMode::Overlay,
+                "16" => LayerBlendMode::Darken,
+                "17" => LayerBlendMode::Lighten,
+                "18" => LayerBlendMode::ColorDodge,
+                "19" => LayerBlendMode::ColorBurn,
+                "20" => LayerBlendMode::HardLight,
+                "21" => LayerBlendMode::SoftLight,
+                "22" => LayerBlendMode::Difference,
+                "23" => LayerBlendMode::Exclusion,
                 unsupported => {
                     self.warn(format!(
                         "Kdenlive blend mode {unsupported} is unsupported and was imported as Normal."
@@ -442,7 +892,7 @@ impl Converter<'_> {
         if !crop.iter().flatten().any(|kf| kf.value > 0.0) {
             return Ok(None);
         }
-        push_raster(item, ctx.crop_modifier(crop.clone()));
+        push_raster_modifier(item, ctx.crop_modifier(crop.clone()));
         Ok(Some(crop))
     }
 
@@ -527,7 +977,7 @@ impl Converter<'_> {
             push_crop_frame(&mut combined, frame, comb, interp);
         }
         *imported_crop = Some(combined);
-        push_raster(item, ctx.crop_modifier(relative));
+        push_raster_modifier(item, ctx.crop_modifier(relative));
         Ok(())
     }
 
@@ -554,7 +1004,7 @@ impl Converter<'_> {
             })?,
             channels,
         };
-        push_raster(item, RasterModifierEffect::GaussianBlur(effect));
+        push_raster_modifier(item, RasterModifierEffect::GaussianBlur(effect));
         Ok(())
     }
 
@@ -573,7 +1023,7 @@ impl Converter<'_> {
             similarity: ctx.scalar(filter, "variance", "0=0.35", |v| v)?,
             ..Default::default()
         };
-        push_raster(item, RasterModifierEffect::ChromaKey(effect));
+        push_raster_modifier(item, RasterModifierEffect::ChromaKey(effect));
         Ok(())
     }
 
@@ -588,32 +1038,178 @@ impl Converter<'_> {
         {
             match filter_id(filter) {
                 "fadein" => {
-                    item.transitions.intro = Some(AudioTransition::new(
-                        TransitionSide::Intro,
-                        filter_duration(filter, item.start, item.end, self.fps),
-                    ));
+                    if let Some(dur) = filter_duration(filter, item.start, item.end, self.fps) {
+                        apply_audio_fade(&mut item, TransitionSide::Intro, dur);
+                    }
                 }
                 "fadeout" => {
-                    item.transitions.outro = Some(AudioTransition::new(
-                        TransitionSide::Outro,
-                        filter_duration(filter, item.start, item.end, self.fps),
-                    ));
+                    if let Some(dur) = filter_duration(filter, item.start, item.end, self.fps) {
+                        apply_audio_fade(&mut item, TransitionSide::Outro, dur);
+                    }
                 }
                 "gain" => {
-                    let gain = filter.property("gain").unwrap_or("1").parse::<f32>()?;
-                    let decibels =
-                        TimelineValue::new_const(20.0 * gain.max(f32::MIN_POSITIVE).log10());
-                    item.modifiers
-                        .push(AudioModifier::new(AudioModifierEffect::Gain(
-                            GainModifier { decibels },
-                        )));
+                    let decibels = ctx.scalar(filter, "gain", "0=1", ic_math::gain_db)?;
+                    push_audio_modifier(
+                        &mut item,
+                        AudioModifierEffect::Gain(GainModifier { decibels }),
+                    );
                 }
                 "volume" => {
                     let decibels = ctx.scalar(filter, "level", "0=0", |v| v)?;
-                    item.modifiers
-                        .push(AudioModifier::new(AudioModifierEffect::Gain(
-                            GainModifier { decibels },
-                        )));
+                    push_audio_modifier(
+                        &mut item,
+                        AudioModifierEffect::Gain(GainModifier { decibels }),
+                    );
+                }
+                "panner" | "audiobalance" => {
+                    let position = ctx.scalar(filter, "start", "0=0.5", |v| {
+                        (v * 2.0 - 1.0).clamp(-1.0, 1.0)
+                    })?;
+                    push_audio_modifier(
+                        &mut item,
+                        AudioModifierEffect::Pan(PanModifier { position }),
+                    );
+                }
+                "avfilter.lowpass" | "avfilter.highpass" => {
+                    let mode = if filter_id(filter) == "avfilter.highpass" {
+                        FilterMode::HighPass
+                    } else {
+                        FilterMode::LowPass
+                    };
+                    let cutoff_hz =
+                        ctx.scalar(filter, "av.f", "0=1000", |v| v.clamp(20.0, 20_000.0))?;
+                    push_audio_modifier(
+                        &mut item,
+                        AudioModifierEffect::Filter(Box::new(FilterModifier {
+                            mode,
+                            cutoff_hz,
+                            ..Default::default()
+                        })),
+                    );
+                }
+                "rbpitch" => {
+                    let semitones = ctx.scalar(filter, "pitchscale", "0=1", |v| {
+                        (12.0 * v.max(0.01).log2()).clamp(-24.0, 24.0)
+                    })?;
+                    push_audio_modifier(
+                        &mut item,
+                        AudioModifierEffect::Pitch(Box::new(PitchModifier {
+                            semitones,
+                            ..Default::default()
+                        })),
+                    );
+                }
+                "avfilter.acompressor" => {
+                    push_audio_modifier(
+                        &mut item,
+                        AudioModifierEffect::Compressor(Box::new(CompressorModifier {
+                            threshold_db: ctx.scalar(filter, "av.threshold", "0=0.125", |v| {
+                                if v > 0.0 && v <= 1.0 {
+                                    ic_math::gain_db(v).clamp(-60.0, 0.0)
+                                } else {
+                                    v.clamp(-60.0, 0.0)
+                                }
+                            })?,
+                            ratio: ctx.scalar(filter, "av.ratio", "0=2", |v| v.clamp(1.0, 20.0))?,
+                            attack_ms: ctx
+                                .scalar(filter, "av.attack", "0=20", |v| v.clamp(0.01, 2_000.0))?,
+                            release_ms: ctx.scalar(filter, "av.release", "0=250", |v| {
+                                v.clamp(0.01, 9_000.0)
+                            })?,
+                            makeup_db: ctx.scalar(filter, "av.makeup", "0=1", |v| {
+                                if v > 0.0 {
+                                    ic_math::gain_db(v).clamp(0.0, 36.0)
+                                } else {
+                                    0.0
+                                }
+                            })?,
+                            ..Default::default()
+                        })),
+                    );
+                }
+                "avfilter.alimiter" => {
+                    push_audio_modifier(
+                        &mut item,
+                        AudioModifierEffect::Limiter(Box::new(LimiterModifier {
+                            ceiling_db: ctx.scalar(filter, "av.limit", "0=1", |v| {
+                                if v > 0.0 && v <= 1.0 {
+                                    ic_math::gain_db(v).clamp(-24.0, 0.0)
+                                } else {
+                                    v.clamp(-24.0, 0.0)
+                                }
+                            })?,
+                            release_ms: ctx
+                                .scalar(filter, "av.release", "0=50", |v| v.clamp(1.0, 8_000.0))?,
+                        })),
+                    );
+                }
+                "avfilter.aecho" => {
+                    push_audio_modifier(
+                        &mut item,
+                        AudioModifierEffect::Echo(Box::new(EchoModifier {
+                            delay_ms: ctx
+                                .scalar(filter, "av.delays", "0=250", |v| v.clamp(1.0, 2_000.0))?,
+                            feedback: ctx
+                                .scalar(filter, "av.decays", "0=0.35", |v| v.clamp(0.0, 0.95))?,
+                            ..Default::default()
+                        })),
+                    );
+                }
+                "avfilter.chorus" => {
+                    push_audio_modifier(&mut item, AudioModifierEffect::Chorus(Box::default()));
+                }
+                "avfilter.tremolo" => {
+                    push_audio_modifier(
+                        &mut item,
+                        AudioModifierEffect::Tremolo(Box::new(TremoloModifier {
+                            rate_hz: ctx.scalar(filter, "av.f", "0=5", |v| v.clamp(0.1, 20.0))?,
+                            depth: ctx.scalar(filter, "av.d", "0=0.5", |v| v.clamp(0.0, 1.0))?,
+                        })),
+                    );
+                }
+                "avfilter.agate" => {
+                    push_audio_modifier(
+                        &mut item,
+                        AudioModifierEffect::NoiseGate(Box::new(NoiseGateModifier {
+                            threshold_db: ctx.scalar(filter, "av.threshold", "0=0.01", |v| {
+                                if v > 0.0 && v <= 1.0 {
+                                    ic_math::gain_db(v).clamp(-80.0, 0.0)
+                                } else {
+                                    v.clamp(-80.0, 0.0)
+                                }
+                            })?,
+                            attack_ms: ctx
+                                .scalar(filter, "av.attack", "0=20", |v| v.clamp(0.1, 500.0))?,
+                            release_ms: ctx
+                                .scalar(filter, "av.release", "0=250", |v| v.clamp(1.0, 2_000.0))?,
+                        })),
+                    );
+                }
+                "ladspa.1197" => {
+                    push_audio_modifier(
+                        &mut item,
+                        AudioModifierEffect::Equalizer(Box::new(EqualizerModifier {
+                            low_db: ctx.scalar(filter, "0", "0=0", |v| v.clamp(-24.0, 24.0))?,
+                            mid_db: ctx.scalar(filter, "1", "0=0", |v| v.clamp(-24.0, 24.0))?,
+                            high_db: ctx.scalar(filter, "2", "0=0", |v| v.clamp(-24.0, 24.0))?,
+                        })),
+                    );
+                }
+                "loudness" | "dynamic_loudness" => {
+                    push_audio_modifier(
+                        &mut item,
+                        AudioModifierEffect::LoudnessNormalize(Box::new(
+                            LoudnessNormalizeModifier {
+                                target_lufs: ctx.scalar(
+                                    filter,
+                                    "target_loudness",
+                                    "0=-14",
+                                    |v| v.clamp(-36.0, 0.0),
+                                )?,
+                                ..Default::default()
+                            },
+                        )),
+                    );
                 }
                 "" => {}
                 unsupported => self.warn(format!(
@@ -621,14 +1217,24 @@ impl Converter<'_> {
                 )),
             }
         }
-        fit_transition_durations(
-            item.transitions.intro.as_mut().map(|t| &mut t.duration),
-            item.transitions.outro.as_mut().map(|t| &mut t.duration),
-            item.start,
-            item.end,
-        );
+
         item.gain_mut_or_insert();
         Ok(item)
+    }
+}
+
+fn scalar_to_vec2(value: &TimelineValue<f32>) -> TimelineValue<Vec2> {
+    match &value.base {
+        shrimply_property_model::timeline_value::TimelineBase::Const(v) => {
+            TimelineValue::new_const(Vec2::splat(*v))
+        }
+        shrimply_property_model::timeline_value::TimelineBase::Keyframes(kfs) => {
+            ic_math::timeline_value(
+                kfs.iter()
+                    .map(|kf| (kf.time, Vec2::splat(kf.value), kf.interpolation_to_next))
+                    .collect(),
+            )
+        }
     }
 }
 
@@ -694,21 +1300,6 @@ fn alpha_spot_mask(
         ],
         invert,
     }))
-}
-
-fn fit_transition_durations(
-    intro: Option<&mut Time>,
-    outro: Option<&mut Time>,
-    start: Time,
-    end: Time,
-) {
-    if let (Some(intro), Some(outro)) = (intro, outro) {
-        (intro.seconds, outro.seconds) = fit_nonnegative_fraction_pair(
-            end.seconds - start.seconds,
-            intro.seconds,
-            outro.seconds,
-        );
-    }
 }
 
 fn push_crop_frame(
@@ -864,27 +1455,6 @@ fn lerp_rect(from: math::RectValue, to: math::RectValue, progress: f32) -> math:
     }
 }
 
-fn timeline_value<T: TimelineValueType<Keyframe = TimelineCurveKeyframe<T>>>(
-    mut values: Vec<(Time, T, Interpolation)>,
-) -> TimelineValue<T> {
-    if values.len() == 1 {
-        return TimelineValue::new_const(values.pop().expect("single keyframe").1);
-    }
-    TimelineValue::new(TimelineBase::Keyframes(
-        values
-            .into_iter()
-            .map(
-                |(time, value, interpolation_to_next)| TimelineCurveKeyframe {
-                    id: Uuid::new_v4(),
-                    time,
-                    value,
-                    interpolation_to_next,
-                },
-            )
-            .collect(),
-    ))
-}
-
 fn filter_id<'a>(filter: Element<'a>) -> &'a str {
     filter
         .property("kdenlive_id")
@@ -933,29 +1503,23 @@ fn constant_scalar_animation(value: &str, fps: Fraction) -> Result<Option<f32>, 
     Ok(values.iter().all(|kf| kf.value == first).then_some(first))
 }
 
-fn push_raster(item: &mut VideoItem, effect: RasterModifierEffect) {
-    item.modifiers
-        .push(VisualModifier::new(ModifierEffect::Raster(Box::new(
-            effect,
-        ))));
-}
-
 fn push_color_correction(item: &mut VideoItem, effect: ColorCorrectionModifier) {
-    push_raster(
+    push_raster_modifier(
         item,
         RasterModifierEffect::ColorCorrection(Box::new(effect)),
     );
 }
 
-fn filter_duration(filter: Element<'_>, start: Time, end: Time, fps: Fraction) -> Time {
-    filter
+fn filter_duration(filter: Element<'_>, start: Time, end: Time, fps: Fraction) -> Option<Time> {
+    let dur = filter
         .attribute("out")
         .and_then(|out| {
             let s = math::parse_frame(filter.attribute("in").unwrap_or("0"), fps).ok()?;
             let e = math::parse_frame(out, fps).ok()?;
-            Some(math::time(e - s + 1, fps))
+            (e >= s).then(|| math::time(e - s + 1, fps))
         })
         .unwrap_or(Time {
             seconds: end.seconds - start.seconds,
-        })
+        });
+    (dur > Time::ZERO).then_some(dur)
 }

@@ -89,7 +89,7 @@ Above the modifier stack, visual clips provide fixed cards:
   angle, phase, and sample count.
 
 Imported audio clips start with a Gain modifier at 0 dB unless an
-[imported project](import.md) specifies another level. You can reorder, disable,
+[imported project](interchange.md) specifies another level. You can reorder, disable,
 or delete it like any other modifier.
 
 ## Render caching

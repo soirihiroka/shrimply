@@ -5,4 +5,9 @@ edition = "2024"
 
 [dependencies]
 ika-compositing.workspace = true
-psd.workspace = true
+shrimply-asset.workspace = true
+shrimply-layered-image-common.workspace = true
+
+[dev-dependencies]
+flate2.workspace = true
+moxcms.workspace = true

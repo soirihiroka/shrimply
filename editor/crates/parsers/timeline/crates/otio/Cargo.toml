@@ -5,6 +5,7 @@ edition = "2024"
 
 [dependencies]
 serde_json.workspace = true
+shrimply-audio-modifiers.workspace = true
 shrimply-property-model = { workspace = true }
 panko-core = { workspace = true }
 shrimply-media-import.workspace = true

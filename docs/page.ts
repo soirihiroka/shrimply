@@ -503,7 +503,7 @@ function Landing({ locale, flatpak, homebrew, powershell, obtainium }: Installat
       visual: template`<ul class="bento-pills">
           ${importFormats.map(({ name, ext }) => template`<li><span>${escape(name)}</span><code dir="ltr">${escape(ext)}</code></li>`)}
         </ul>`,
-      links: [{ href: docs("editor/import.html"), label: t.landing.importLink }],
+      links: [{ href: docs("editor/interchange.html"), label: t.landing.importLink }],
     },
     {
       id: "ai",

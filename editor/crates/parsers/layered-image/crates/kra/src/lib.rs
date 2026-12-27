@@ -12,10 +12,18 @@ use std::sync::{Arc, Mutex};
 
 use half::f16;
 use ika_compositing::layers::{LayerPixels, RgbaTiles, TILE_EDGE, validate_canvas};
-use moxcms::{ColorProfile, Layout, TransformOptions};
 use panko::IVec2;
 use roxmltree::Node as Element;
 use shrimply_asset::ReadSeek;
+pub use shrimply_layered_image_common::Node;
+use shrimply_layered_image_common::color::{
+    ColorMap, ColorModel as Model, bgra_to_rgba, color_transform as common_color_transform,
+    convert_to_rgba, unit_float_to_u8,
+};
+use shrimply_layered_image_common::io::{
+    ZipArchiveReader as Archive, parse_xml as xml, read_optional_zip_entry as read_optional_entry,
+    read_zip_entry as read_entry, read_zip_file,
+};
 use zip::ZipArchive;
 
 pub struct Document {
@@ -43,29 +51,12 @@ pub enum LayerContent {
 }
 
 pub struct Group {
-    pub id: u32,
+    pub blend_mode: shrimply_layered_image_common::BlendMode,
     pub name: String,
     pub parent: Option<u32>,
     pub visible: bool,
     pub opacity: Opacity,
     pub transforms: Transforms,
-}
-
-#[derive(Clone, Copy)]
-pub enum Node {
-    Layer(usize),
-    Group(u32),
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum Model {
-    Rgb,
-    Gray,
-    Cmyk,
-    Lab,
-    Xyz,
-    YCbCr,
-    Alpha,
 }
 
 #[derive(Clone, Copy, Eq, PartialEq)]
@@ -142,8 +133,6 @@ impl PixelSpec {
     }
 }
 
-type Archive = ZipArchive<BufReader<Box<dyn ReadSeek>>>;
-
 pub fn parse(bytes: &[u8]) -> Result<Document, String> {
     parse_reader(Box::new(Cursor::new(bytes.to_owned())))
 }
@@ -188,7 +177,14 @@ pub fn parse_reader(reader: Box<dyn ReadSeek>) -> Result<Document, String> {
             let id = groups.len() as u32;
             parents.insert(node.id(), id);
             groups.push(Group {
-                id,
+                blend_mode: if node.attribute("passthrough") == Some("1") {
+                    shrimply_layered_image_common::BlendMode::PassThrough
+                } else {
+                    shrimply_layered_image_common::parse_blend_mode(
+                        node.attribute("compositeop").unwrap_or("normal"),
+                        "Krita",
+                    )?
+                },
                 name,
                 parent,
                 visible,
@@ -240,7 +236,7 @@ pub fn parse_reader(reader: Box<dyn ReadSeek>) -> Result<Document, String> {
         });
     }
     let animation = last_key
-        .map(|last| Animation::read(&mut archive, name, image, last))
+        .map(|last| animation::read_animation(&mut archive, name, image, last))
         .transpose()?;
     Ok(Document {
         width,
@@ -250,45 +246,6 @@ pub fn parse_reader(reader: Box<dyn ReadSeek>) -> Result<Document, String> {
         nodes,
         animation,
     })
-}
-
-fn read_entry(archive: &mut Archive, name: &str) -> Result<Vec<u8>, String> {
-    read_optional_entry(archive, name)?.ok_or_else(|| format!("missing {name}"))
-}
-
-fn read_zip_file<R: Read>(
-    mut file: zip::read::ZipFile<'_, R>,
-    label: &str,
-) -> Result<Vec<u8>, String> {
-    let capacity = usize::try_from(file.size()).map_err(|_| format!("{label} is too large"))?;
-    let mut bytes = Vec::new();
-    bytes
-        .try_reserve_exact(capacity)
-        .map_err(|e| e.to_string())?;
-    file.read_to_end(&mut bytes)
-        .map_err(|error| format!("could not read {label}: {error}"))?;
-    Ok(bytes)
-}
-
-fn read_optional_entry(archive: &mut Archive, name: &str) -> Result<Option<Vec<u8>>, String> {
-    match archive.by_name(name) {
-        Ok(file) => read_zip_file(file, name).map(Some),
-        Err(zip::result::ZipError::FileNotFound) => Ok(None),
-        Err(error) => Err(format!("could not open {name}: {error}")),
-    }
-}
-
-fn xml(bytes: &[u8]) -> Result<roxmltree::Document<'_>, String> {
-    let text = std::str::from_utf8(bytes).map_err(|e| e.to_string())?;
-    // Krita writes a public DOCTYPE on the document and its XML sidecars.
-    roxmltree::Document::parse_with_options(
-        text,
-        roxmltree::ParsingOptions {
-            allow_dtd: true,
-            ..Default::default()
-        },
-    )
-    .map_err(|e| e.to_string())
 }
 
 fn required<'a>(node: Element<'a, '_>, key: &str) -> Result<&'a str, String> {
@@ -428,29 +385,12 @@ fn read_header(
     Ok(value.to_string())
 }
 
-enum ColorMap {
-    Alpha,
-    SrgbDirect,
-    Icc(Arc<moxcms::Transform8BitExecutor>),
-}
-
 fn delinearize_into(linear: &[u8], pixel_size: usize, out: &mut [u8]) {
     let stride = linear.len() / pixel_size;
     for pixel in 0..stride {
         for byte in 0..pixel_size {
             out[pixel * pixel_size + byte] = linear[byte * stride + pixel];
         }
-    }
-}
-
-fn bgra_to_rgba(src: &[u8], dst: &mut [u8]) {
-    for (s, d) in src
-        .as_chunks::<4>()
-        .0
-        .iter()
-        .zip(dst.as_chunks_mut::<4>().0)
-    {
-        *d = [s[2], s[1], s[0], s[3]];
     }
 }
 
@@ -477,37 +417,8 @@ impl Raster {
             return Ok(());
         }
         let source = normalize_u8(native, self.spec)?;
-        match &self.color_map {
-            ColorMap::Icc(transform) => transform
-                .transform(&source, rgba)
-                .map_err(|e| format!("ICC transform failed: {e:?}"))?,
-            ColorMap::SrgbDirect => rgba.copy_from_slice(&source),
-            ColorMap::Alpha => {
-                for (&gray, pixel) in source.iter().zip(rgba.as_chunks_mut::<4>().0) {
-                    *pixel = [gray, gray, gray, u8::MAX];
-                }
-            }
-        }
-        Ok(())
+        convert_to_rgba(&self.color_map, &source, rgba)
     }
-}
-
-fn is_identity_rgba8(transform: &Arc<moxcms::Transform8BitExecutor>) -> bool {
-    // Verify identity across a 9x9x9 RGB cube plus the full 256-step gray ramp.
-    const STEPS: [u8; 9] = [0, 32, 64, 96, 128, 160, 192, 224, 255];
-    let mut input = Vec::with_capacity((9 * 9 * 9 + 256) * 4);
-    for r in STEPS {
-        for g in STEPS {
-            for b in STEPS {
-                input.extend_from_slice(&[r, g, b, 255]);
-            }
-        }
-    }
-    for v in 0..=255u8 {
-        input.extend_from_slice(&[v, v, v, 255]);
-    }
-    let mut output = vec![0u8; input.len()];
-    transform.transform(&input, &mut output).is_ok() && output == input
 }
 
 fn color_transform(
@@ -515,41 +426,7 @@ fn color_transform(
     profile: Option<&[u8]>,
     profile_name: Option<&str>,
 ) -> Result<ColorMap, String> {
-    if spec.model == Model::Alpha {
-        return Ok(ColorMap::Alpha);
-    }
-    let source_profile = if let Some(profile) = profile {
-        ColorProfile::new_from_slice(profile)
-            .map_err(|error| format!("could not parse embedded ICC profile: {error:?}"))?
-    } else if spec.model == Model::Rgb
-        && profile_name
-            .is_none_or(|name| name.is_empty() || name.to_ascii_lowercase().contains("srgb"))
-    {
-        return Ok(ColorMap::SrgbDirect);
-    } else {
-        return Err(format!(
-            "{:?} pixels require an embedded ICC profile",
-            spec.model,
-        ));
-    };
-    let destination_profile = ColorProfile::new_srgb();
-    let layout = match spec.model {
-        Model::Gray => Layout::GrayAlpha,
-        Model::Cmyk => Layout::Cmyka,
-        _ => Layout::Rgba,
-    };
-    let transform = source_profile
-        .create_transform_8bit(
-            layout,
-            &destination_profile,
-            Layout::Rgba,
-            TransformOptions::default(),
-        )
-        .map_err(|error| format!("could not create ICC transform: {error:?}"))?;
-    if spec.model == Model::Rgb && is_identity_rgba8(&transform) {
-        return Ok(ColorMap::SrgbDirect);
-    }
-    Ok(ColorMap::Icc(transform))
+    common_color_transform(spec.model, profile, profile_name, false)
 }
 
 fn normalize_u8(native: &[u8], spec: PixelSpec) -> Result<Cow<'_, [u8]>, String> {
@@ -596,6 +473,191 @@ fn normalize_u8(native: &[u8], spec: PixelSpec) -> Result<Cow<'_, [u8]>, String>
     Ok(Cow::Owned(output))
 }
 
-fn unit_float_to_u8(value: f32) -> u8 {
-    (value.clamp(0.0, 1.0) * 255.0).round() as u8
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ika_compositing::layers::LayerLayout;
+    use panko_core::{Fraction, Time};
+    use std::io::Write;
+    use zip::ZipWriter;
+    use zip::write::SimpleFileOptions;
+
+    fn build_kra(entries: &[(&str, &[u8])]) -> Vec<u8> {
+        let mut cursor = Cursor::new(Vec::new());
+        {
+            let mut zip = ZipWriter::new(&mut cursor);
+            let opts = SimpleFileOptions::default();
+            for (name, data) in entries {
+                zip.start_file(*name, opts).unwrap();
+                zip.write_all(data).unwrap();
+            }
+            zip.finish().unwrap();
+        }
+        cursor.into_inner()
+    }
+
+    fn build_lzf_tile_layer(bgra: [u8; 4]) -> Vec<u8> {
+        let pixels = TILE_EDGE * TILE_EDGE;
+        let mut planar = Vec::with_capacity(pixels * 4);
+        for ch in bgra {
+            planar.extend(std::iter::repeat_n(ch, pixels));
+        }
+        let compressed = lzf::compress(&planar).expect("lzf compress uniform planar tile");
+        let mut out = format!(
+            "VERSION 2\nTILEWIDTH {TILE_EDGE}\nTILEHEIGHT {TILE_EDGE}\nPIXELSIZE 4\nDATA 1\n0,0,LZF,{}\n",
+            compressed.len() + 1
+        )
+        .into_bytes();
+        out.push(1); // LZF compressed flag
+        out.extend_from_slice(&compressed);
+        out
+    }
+
+    #[test]
+    fn parses_nested_groups_lzf_tiles_svg_and_fixed_rate_animation() {
+        let maindoc = br#"<?xml version="1.0" encoding="UTF-8"?>
+<DOC>
+  <IMAGE name="testdoc" width="64" height="64" colorspacename="RGBA">
+    <layers>
+      <layer nodetype="grouplayer" name="Scene" visible="1" opacity="200">
+        <layers>
+          <layer nodetype="paintlayer" name="Anim" filename="layer1" visible="1" opacity="255" compositeop="multiply" x="4" y="8" keyframes="layer1.keyframes"/>
+          <layer nodetype="shapelayer" name="Vector" filename="layer2" visible="1" opacity="255"/>
+        </layers>
+      </layer>
+    </layers>
+  </IMAGE>
+</DOC>"#;
+
+        let keyframes = br#"<?xml version="1.0" encoding="UTF-8"?>
+<keyframes>
+  <channel name="content">
+    <keyframe time="0" frame="layer1.f0"><offset x="2" y="3"/></keyframe>
+    <keyframe time="4" frame="layer1.f0"/>
+  </channel>
+  <channel name="opacity">
+    <keyframe time="0" value="0" interpolation="linear"/>
+    <keyframe time="4" value="100" interpolation="linear"/>
+  </channel>
+</keyframes>"#;
+
+        let anim_index = br#"<?xml version="1.0" encoding="UTF-8"?>
+<animation>
+  <framerate value="12"/>
+  <range from="0" to="11"/>
+  <currentTime value="2"/>
+</animation>"#;
+
+        let svg = br##"<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"><rect x="0" y="0" width="32" height="32" fill="#ff0000"/></svg>"##;
+        let tile_data = build_lzf_tile_layer([10, 20, 30, 255]); // BGRA -> RGBA [30, 20, 10, 255]
+        let default_pixel = [100u8, 150, 200, 255]; // BGRA -> RGBA [200, 150, 100, 255]
+
+        let bytes = build_kra(&[
+            ("maindoc.xml", maindoc),
+            ("testdoc/layers/layer1.keyframes", keyframes),
+            ("testdoc/layers/layer1.f0", &tile_data),
+            ("testdoc/layers/layer1.f0.defaultpixel", &default_pixel),
+            ("testdoc/layers/layer2.shapelayer/content.svg", svg),
+            ("testdoc/animation/index.xml", anim_index),
+        ]);
+
+        let doc = parse(&bytes).expect("parse synthetic KRA");
+        assert_eq!((doc.width, doc.height), (64, 64));
+        assert_eq!(doc.groups.len(), 1);
+        assert_eq!(doc.groups[0].name, "Scene");
+        assert!(doc.groups[0].visible);
+        assert_eq!(doc.groups[0].opacity.at(0), 200);
+        assert_eq!(
+            doc.nodes,
+            vec![Node::Group(0), Node::Layer(0), Node::Layer(1)]
+        );
+
+        // Animation::FixedRate checks
+        let anim = doc.animation.as_ref().expect("animation present");
+        match anim {
+            Animation::FixedRate {
+                fps,
+                start,
+                end,
+                current,
+            } => {
+                assert_eq!(*fps, Fraction::from(12u32));
+                assert_eq!((*start, *end, *current), (0, 11, 2));
+            }
+            other => panic!("expected FixedRate animation, got {other:?}"),
+        }
+        assert_eq!(
+            anim.duration(),
+            Time {
+                seconds: Fraction::from(1u64)
+            }
+        );
+        assert_eq!(
+            anim.frame_at(Time {
+                seconds: Fraction::new(1u64, 2u64)
+            }),
+            6
+        );
+
+        // Paint layer with animated opacity + LZF tile + cloned cel + default pixel
+        let paint = &doc.layers[0];
+        assert_eq!(paint.name, "Anim");
+        assert_eq!(paint.parent, Some(0));
+        assert_eq!(paint.blend_mode, "multiply");
+        assert_eq!(paint.opacity.at(0), 0);
+        assert_eq!(paint.opacity.at(2), 127);
+        assert_eq!(paint.opacity.at(4), 255);
+        let LayerContent::Paint(raster) = &paint.content else {
+            panic!("expected Paint layer");
+        };
+        let cel0 = raster.cel_at(0).expect("cel at frame 0");
+        let cel4 = raster.cel_at(4).expect("cloned cel at frame 4");
+        assert_eq!(cel0, cel4);
+        let pixels = raster.decode(cel0).expect("decode LZF cel");
+        assert!(matches!(pixels.layout, LayerLayout::Tiles));
+        // Header word 0: default pixel RGBA; words 3..5: cel offset (2, 3); word 7: first tile pixel RGBA
+        assert_eq!(&pixels.bytes[0..4], &[200, 150, 100, 255]);
+        assert_eq!(
+            i32::from_le_bytes(pixels.bytes[12..16].try_into().unwrap()),
+            2
+        );
+        assert_eq!(
+            i32::from_le_bytes(pixels.bytes[16..20].try_into().unwrap()),
+            3
+        );
+        assert_eq!(&pixels.bytes[28..32], &[30, 20, 10, 255]);
+
+        // SVG shape layer
+        let shape = &doc.layers[1];
+        assert_eq!(shape.name, "Vector");
+        assert_eq!(shape.parent, Some(0));
+        assert!(matches!(shape.content, LayerContent::Svg(Some(_))));
+    }
+
+    #[test]
+    fn normalizes_u16_f32_and_enforces_icc_for_cmyk() {
+        let rgba16 = PixelSpec::parse("RGBA16").unwrap();
+        let mut raw16 = Vec::new();
+        // BGRA16 LE: B=0x1000, G=0x8000, R=0xFF00, A=0xFFFF -> RGBA8 [0xFF, 0x80, 0x10, 0xFF]
+        for v in [0x1000u16, 0x8000, 0xFF00, 0xFFFF] {
+            raw16.extend_from_slice(&v.to_le_bytes());
+        }
+        assert_eq!(
+            &*normalize_u8(&raw16, rgba16).unwrap(),
+            &[0xFF, 0x80, 0x10, 0xFF]
+        );
+
+        let rgbaf32 = PixelSpec::parse("RGBAF32").unwrap();
+        let mut rawf32 = Vec::new();
+        for v in [1.0f32, 0.5, 0.0, 0.25] {
+            rawf32.extend_from_slice(&v.to_le_bytes());
+        }
+        assert_eq!(
+            &*normalize_u8(&rawf32, rgbaf32).unwrap(),
+            &[255, 128, 0, 64]
+        );
+
+        let cmyk = PixelSpec::parse("CMYK").unwrap();
+        assert!(color_transform(cmyk, None, None).is_err());
+    }
 }

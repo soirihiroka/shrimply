@@ -2,18 +2,8 @@
 
 Fai clic su **Esporta** (<kbd>Ctrl+E</kbd> / <kbd>⌘E</kbd>) nella barra
 superiore per renderizzare la sequenza in file video, animazione, audio o
-sottotitoli.
-
-## Timeline modificabili
-
-Sul desktop scegli un formato di timeline in **Esporta → Tipo di file**. Conserva i file sorgente con la timeline e ricollegali se li sposti.
-
-Esporta tagli e collegamenti ai file locali. Effetti, titoli, sottotitoli e sequenze nidificate sono esclusi.
-
-- **Final Cut Pro 7 XML** (`.xml`) — Adobe Premiere Pro, DaVinci Resolve
-- **Final Cut Pro XML** (`.fcpxml`) — Final Cut Pro
-- **OpenTimelineIO** (`.otio`) — DaVinci Resolve, Kdenlive
-- **CMX 3600 EDL** (`.edl`) — Solo tagli video. Attiva una sola traccia video. Audio ed effetti sono esclusi.
+sottotitoli. Per esportare una timeline modificabile per un altro editor video,
+consulta [Interscambio di timeline](interchange.md).
 
 <span id="export-types"></span>
 

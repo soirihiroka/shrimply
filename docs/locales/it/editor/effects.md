@@ -36,7 +36,7 @@ Sopra lo stack dei modificatori, le clip visive offrono schede fisse:
   angolo dell’otturatore, fase e numero di campioni.
 
 Le clip audio importate partono con un modificatore Guadagno a 0 dB a meno che un
-[progetto importato](import.md) non specifichi un altro livello. Puoi riordinarlo, disattivarlo
+[progetto importato](interchange.md) non specifichi un altro livello. Puoi riordinarlo, disattivarlo
 o eliminarlo come qualsiasi altro modificatore.
 
 ## Cache di rendering

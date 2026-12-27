@@ -29,7 +29,7 @@
 | 3D-контент | OBJ, GLB, PLY и 3D Gaussian Splatting |
 | Процедурные и внешние сцены | [Ebi](#ebi-clips) (`.ebi` / `.sanim`), [Blender](integrations/blender.md) (`.blend`) и [Manim](integrations/manim.md) (`.py`) |
 
-Чтобы конвертировать проекты из других видеоредакторов, см. [Импорт](import.md).
+Чтобы конвертировать проекты из других видеоредакторов, см. [Импорт](interchange.md).
 О сгенерированных клипах речи, видео и аудио см. [Локальный ИИ](integrations/local-ai.md)
 и [Google AI](integrations/google-ai.md).
 

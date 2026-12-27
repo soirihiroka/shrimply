@@ -36,7 +36,7 @@ Nad stosem modyfikatorów klipy wizualne udostępniają stałe karty:
   kąt migawki, fazę i liczbę próbek.
 
 Importowane klipy audio startują z modyfikatorem Wzmocnienie ustawionym na 0 dB, chyba że
-[zaimportowany projekt](import.md) określa inny poziom. Możesz go przestawiać, wyłączać
+[zaimportowany projekt](interchange.md) określa inny poziom. Możesz go przestawiać, wyłączać
 lub usuwać tak jak każdy inny modyfikator.
 
 ## Buforowanie renderu

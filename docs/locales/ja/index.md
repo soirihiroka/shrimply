@@ -9,7 +9,7 @@
 - <span id="build-a-timeline"></span>[タイムライン](editor/timeline.md)：トラック、ツールレール、ドラッグモード、ビートスナップ、録音、ショートカットプリセット。
 - [トランジション](editor/transitions.md)：トップストリップハンドル、カットシーム、リンク解除されたモーションカット、ソース A/B プレビュー。
 - [モディファイヤー](editor/effects.md)：ベクターおよびラスターステージ、マスキング、キャッシュベイク、キーフレーム、ペイントツール。
-- <span id="save-and-export"></span>[書き出し](editor/export.md)、[読み込み](editor/import.md)、[連携機能](editor/integrations.md)（[ローカル AI](editor/integrations/local-ai.md)および [Google AI](editor/integrations/google-ai.md)を含む）、[CLI](editor/cli.md)。
+- <span id="save-and-export"></span>[書き出し](editor/export.md)、[タイムライン相互運用](editor/interchange.md)、[連携機能](editor/integrations.md)（[ローカル AI](editor/integrations/local-ai.md)および [Google AI](editor/integrations/google-ai.md)を含む）、[CLI](editor/cli.md)。
 
 ## Ebi
 

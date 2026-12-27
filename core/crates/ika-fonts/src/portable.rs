@@ -12,8 +12,8 @@ pub use layout::preload_system_fonts;
 #[cfg(feature = "system")]
 pub use layout::system_outlines;
 pub use layout::{
-    LayoutOptions, configure_default_families, configure_locale, epoch, family_available, layout,
-    layout_with, register_font_faces,
+    LayoutOptions, configure_default_families, configure_locale, epoch, family_available,
+    family_list, layout, layout_with, register_font_faces,
 };
 pub use parley::layout::{Affinity, Alignment, Cursor, Selection};
 pub use skrifa::bitmap::{BitmapData, BitmapGlyph, Origin as BitmapOrigin};
@@ -691,6 +691,20 @@ pub fn visit_clusters(
             glyph,
         )
     })
+}
+
+/// Convert a Windows character-cell height to (em size, baseline from the top).
+/// The OS/2 clipping metrics include internal leading unlike typographic metrics.
+pub fn windows_cell(font: &FontData, height: f32) -> Option<(f32, f32)> {
+    let face = parse_face(font).ok()?;
+    let metrics = face.os2().ok()?;
+    let ascent = f32::from(metrics.us_win_ascent());
+    let total = ascent + f32::from(metrics.us_win_descent());
+    let units = f32::from(face.head().ok()?.units_per_em());
+    if total == 0. || units == 0. {
+        return None;
+    }
+    Some((height * units / total, height * ascent / total))
 }
 
 pub(crate) fn parse_face(font: &FontData) -> Result<FontRef<'_>, String> {

@@ -11,8 +11,7 @@ use flate2::bufread::GzDecoder;
 use panko_core::{Fraction, Time};
 use roxmltree::{Document, Node};
 use shrimply_media_import::interchange::{
-    MediaClip, MediaTrackKind, document, project_name, push_tracks, resolve_media_path,
-    warn_if_offline,
+    MediaClip, MediaTrackKind, document, project_name, resolve_media_path, warn_if_offline,
     xml::{at, attr, child, children, number, text},
 };
 use shrimply_project_document::project::{CanvasSize, Project};

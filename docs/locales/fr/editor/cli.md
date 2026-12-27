@@ -37,7 +37,7 @@ $ shrimply render --project project.shrimp -o video.mp4
 $ shrimply render --help
 ```
 
-Importez d’abord les [timelines externes](import.md) et enregistrez-les au format `.shrimp` dans l’éditeur. Les sources Blender et Manim doivent déjà être approuvées dans **Paramètres → Sources de confiance**.
+Importez d’abord les [timelines externes](interchange.md) et enregistrez-les au format `.shrimp` dans l’éditeur. Les sources Blender et Manim doivent déjà être approuvées dans **Paramètres → Sources de confiance**.
 
 ## Mesurer les performances de lecture
 

@@ -65,7 +65,7 @@ impl media::LayeredImageFrame {
         evaluation: &VisualEvaluation,
         expressions: &mut TransformExpressionCache,
     ) -> Option<Source> {
-        let index = match self.document.animation {
+        let index = match &self.document.animation {
             Some(animation) if !item.is_static_visual_media() => {
                 let time = shrimply_project_document::project::video_source_time_with_duration(
                     item,
@@ -74,7 +74,7 @@ impl media::LayeredImageFrame {
                 )?;
                 animation.frame_at(time)
             }
-            Some(animation) => animation.current,
+            Some(animation) => animation.current(),
             None => 0,
         };
         Some(Source::LayeredImage(Box::new(

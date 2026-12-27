@@ -37,7 +37,7 @@ $ shrimply render --project project.shrimp -o video.mp4
 $ shrimply render --help
 ```
 
-먼저 에디터에서 [외부 타임라인](import.md)을 가져와 `.shrimp`로 저장하세요. Blender 및 Manim 소스는 이미 **설정 → 신뢰할 수 있는 소스**에서 승인되어 있어야 합니다.
+먼저 에디터에서 [외부 타임라인](interchange.md)을 가져와 `.shrimp`로 저장하세요. Blender 및 Manim 소스는 이미 **설정 → 신뢰할 수 있는 소스**에서 승인되어 있어야 합니다.
 
 ## 재생 벤치마크
 

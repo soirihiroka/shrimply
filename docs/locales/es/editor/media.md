@@ -30,7 +30,7 @@ Puedes añadir MKV y WebM directamente a la línea de tiempo. Al importar una l�
 | Escenas procedimentales y externas | [Ebi](#ebi-clips) (`.ebi` / `.sanim`), [Blender](integrations/blender.md) (`.blend`) y [Manim](integrations/manim.md) (`.py`) |
 
 Para convertir proyectos de otros editores de vídeo, consulta
-[Importar](import.md). Para clips generados de voz, vídeo y audio, consulta
+[Importar](interchange.md). Para clips generados de voz, vídeo y audio, consulta
 [IA local](integrations/local-ai.md) y [Google AI](integrations/google-ai.md).
 
 ## Krita e imágenes por capas

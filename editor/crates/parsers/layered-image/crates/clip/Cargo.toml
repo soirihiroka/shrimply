@@ -1,0 +1,15 @@
+[package]
+name = "shrimply-clip-parser"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+ika-compositing.workspace = true
+libclipstudio.workspace = true
+shrimply-asset.workspace = true
+shrimply-layered-image-common.workspace = true
+
+[dev-dependencies]
+flate2.workspace = true
+moxcms.workspace = true
+turso_core.workspace = true

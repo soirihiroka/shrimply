@@ -9,7 +9,7 @@
 - <span id="build-a-timeline"></span>[時間軸](editor/timeline.md)：軌道、工具列、拖曳模式、節拍吸附、錄製與快捷鍵預設組。
 - [轉場](editor/transitions.md)：頂部條狀控點、剪輯接縫、取消連結的動態剪輯與來源 A/B 預覽。
 - [修改器](editor/effects.md)：向量與點陣階段、遮罩、快取烘焙、關鍵影格與繪製工具。
-- <span id="save-and-export"></span>[匯出](editor/export.md)、[匯入](editor/import.md)、[整合功能](editor/integrations.md)（包含[本機 AI](editor/integrations/local-ai.md) 與 [Google AI](editor/integrations/google-ai.md)）以及 [CLI](editor/cli.md)。
+- <span id="save-and-export"></span>[匯出](editor/export.md)、[時間軸交換](editor/interchange.md)、[整合功能](editor/integrations.md)（包含[本機 AI](editor/integrations/local-ai.md) 與 [Google AI](editor/integrations/google-ai.md)）以及 [CLI](editor/cli.md)。
 
 ## Ebi
 

@@ -29,7 +29,7 @@ Pliki MKV i WebM można dodawać bezpośrednio do osi czasu. Import osi czasu za
 | Treści 3D | OBJ, GLB, PLY i 3D Gaussian Splatting |
 | Sceny proceduralne i zewnętrzne | [Ebi](#ebi-clips) (`.ebi` / `.sanim`), [Blender](integrations/blender.md) (`.blend`) i [Manim](integrations/manim.md) (`.py`) |
 
-Aby przekonwertować projekty z innych edytorów wideo, zobacz [Import](import.md).
+Aby przekonwertować projekty z innych edytorów wideo, zobacz [Import](interchange.md).
 Informacje o generowanych klipach mowy, wideo i dźwięku znajdziesz w sekcjach
 [Lokalna AI](integrations/local-ai.md) oraz [Google AI](integrations/google-ai.md).
 

@@ -72,6 +72,7 @@ members = [
     "editor/crates/ui/preview/provider",
     "editor/crates/ui/timeline",
     "vendor/inochi2d",
+    "vendor/libclipstudio",
     "vendor/libcodec/shrimply-audio",
     "vendor/libcodec/shrimply-braw",
     "vendor/libcodec/shrimply-prores",
@@ -83,7 +84,7 @@ members = [
     "vendor/vision",
 ]
 default-members = ["editor/crates/binaries/editor"]
-exclude = ["external/winit", "target/winit", "external/wgpu", "target/wgpu", "core", "project-server", "external/vtracer", "editor/crates/ebi", "vendor/libcodec/shrimply-aac", "vendor/ogg", "vendor/nonfree-codec/codec-ipc", "vendor/nonfree-codec/worker"]
+exclude = ["vendor/libsai", "external/winit", "target/winit", "external/wgpu", "target/wgpu", "core", "project-server", "external/vtracer", "editor/crates/ebi", "vendor/libcodec/shrimply-aac", "vendor/ogg", "vendor/nonfree-codec/codec-ipc", "vendor/nonfree-codec/worker"]
 
 [workspace.package]
 version = "0.3.5"
@@ -152,6 +153,15 @@ shrimply-i18n = { path = "core/crates/i18n" }
 shrimply-inspector = { path = "editor/crates/ui/inspector", default-features = false }
 shrimply-keyframe-graph = { path = "editor/crates/ui/keyframe-graph" }
 shrimply-layered-image-parser = { path = "editor/crates/parsers/layered-image" }
+shrimply-layered-image-common = { path = "editor/crates/parsers/layered-image/crates/common" }
+libsai = { path = "vendor/libsai" }
+libclipstudio = { path = "vendor/libclipstudio" }
+exr = "1"
+tiff = "0.11"
+lz4_flex = "0.14"
+image-webp = "0.2"
+turso_core = { version = "=0.8.4", default-features = false, features = ["fs", "json", "uuid"] }
+branches = { version = "0.4", default-features = false, features = ["std"] }
 shrimply-local-ipc = { path = "editor/crates/application/local-ipc" }
 shrimply-lip-sync = { path = "editor/crates/media/audio/lip-sync" }
 shrimply-manim-bridge = { path = "editor/crates/media/visual/manim/manim-bridge" }
@@ -263,7 +273,6 @@ parley = { version = "0.14", default-features = false, features = ["std"] }
 pipewire = { version = "0.10", features = ["v0_3_44"] }
 png = "0.18"
 image = { version = "=0.25.10", default-features = false, features = ["png", "jpeg"] }
-psd = "0.3"
 quick-xml = "0.42"
 roxmltree = "0.21"
 rangemap = "1"
@@ -373,6 +382,45 @@ opt-level = 2
 
 # Image/archive decompression and color conversion run on media playback hot paths.
 [profile.dev.package.shrimply-kra-parser]
+opt-level = 2
+
+[profile.dev.package.shrimply-layered-image-common]
+opt-level = 2
+
+[profile.dev.package.shrimply-ora-parser]
+opt-level = 2
+
+[profile.dev.package.shrimply-xcf-parser]
+opt-level = 2
+
+[profile.dev.package.shrimply-ase-parser]
+opt-level = 2
+
+[profile.dev.package.shrimply-pdn-parser]
+opt-level = 2
+
+[profile.dev.package.shrimply-psd-parser]
+opt-level = 2
+
+[profile.dev.package.shrimply-clip-parser]
+opt-level = 2
+
+[profile.dev.package.shrimply-procreate-parser]
+opt-level = 2
+
+[profile.dev.package.shrimply-exr-parser]
+opt-level = 2
+
+[profile.dev.package.shrimply-tiff-parser]
+opt-level = 2
+
+[profile.dev.package.shrimply-sai-parser]
+opt-level = 2
+
+[profile.dev.package.libsai]
+opt-level = 2
+
+[profile.dev.package.libclipstudio]
 opt-level = 2
 
 [profile.dev.package.lzf]

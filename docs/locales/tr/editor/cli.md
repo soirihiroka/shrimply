@@ -37,7 +37,7 @@ $ shrimply render --project project.shrimp -o video.mp4
 $ shrimply render --help
 ```
 
-Önce [harici zaman çizelgelerini](import.md) içe aktarın ve düzenleyicide `.shrimp` olarak kaydedin. Blender ve Manim kaynakları **Ayarlar → Güvenilir Kaynaklar** bölümünde önceden onaylanmış olmalıdır.
+Önce [harici zaman çizelgelerini](interchange.md) içe aktarın ve düzenleyicide `.shrimp` olarak kaydedin. Blender ve Manim kaynakları **Ayarlar → Güvenilir Kaynaklar** bölümünde önceden onaylanmış olmalıdır.
 
 ## Oynatma karşılaştırması
 

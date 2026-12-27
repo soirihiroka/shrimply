@@ -28,7 +28,7 @@
 | תוכן תלת-ממדי | OBJ, GLB, PLY ו-3D Gaussian Splatting |
 | סצנות פרוצדורליות וחיצוניות | [Ebi](#ebi-clips) (`.ebi` / `.sanim`), [Blender](integrations/blender.md) (`.blend`) ו-[Manim](integrations/manim.md) (`.py`) |
 
-להמרת פרויקטים מעורכי וידאו אחרים, ראו [ייבוא](import.md). עבור קליפים שנוצרו
+להמרת פרויקטים מעורכי וידאו אחרים, ראו [ייבוא](interchange.md). עבור קליפים שנוצרו
 של דיבור, וידאו ושמע, ראו [בינה מלאכותית מקומית](integrations/local-ai.md)
 ו-[Google AI](integrations/google-ai.md).
 

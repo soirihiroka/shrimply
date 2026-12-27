@@ -1,17 +1,6 @@
 # 書き出し
 
-ヘッダーバーの**書き出し**（<kbd>Ctrl+E</kbd> / <kbd>⌘E</kbd>）をクリックすると、タイムラインをビデオ、アニメーション、オーディオ、または字幕ファイルとしてレンダリングできます。
-
-## 編集可能なタイムライン
-
-デスクトップ版の**書き出し → ファイル形式**でタイムライン形式を選びます。元のメディアファイルも一緒に保管し、移動した場合は再リンクしてください。
-
-カットとローカルメディアへのリンクを書き出します。エフェクト、タイトル、字幕、ネストしたシーケンスは含まれません。
-
-- **Final Cut Pro 7 XML** (`.xml`) — Adobe Premiere Pro, DaVinci Resolve
-- **Final Cut Pro XML** (`.fcpxml`) — Final Cut Pro
-- **OpenTimelineIO** (`.otio`) — DaVinci Resolve, Kdenlive
-- **CMX 3600 EDL** (`.edl`) — 映像のカットのみ。ビデオトラックを 1 本だけ有効にしてください。音声とエフェクトは含まれません。
+ヘッダーバーの**書き出し**（<kbd>Ctrl+E</kbd> / <kbd>⌘E</kbd>）をクリックすると、タイムラインをビデオ、アニメーション、オーディオ、または字幕ファイルとしてレンダリングできます。別の動画編集ソフト向けの編集可能なタイムラインを書き出すには、[タイムライン相互運用](interchange.md)を参照してください。
 
 <span id="export-types"></span>
 
@@ -21,8 +10,8 @@ GIF、Animated PNG、PNG、QuickTime Animation、FFV1 を除くすべてのビ�
 
 | ビデオコーデック | コンテナ | ハードウェアエンコーダー | 透過 |
 | --- | --- | --- | --- |
-| H.264、H.265 | MP4、MOV、MKV、AVI | NVIDIA NVENC（Linux、Windows）、VA-API（Linux 上の AMD および Intel）、VideoToolbox（macOS）、MediaCodec（Android）、WebCodecs（Web） | 非対応 |
-| AV1 | MP4、MKV、WebM、AVI | NVIDIA NVENC（Linux、Windows）、WebCodecs（Web） | 非対応 |
+| H.264、H.265 | MP4、MOV、MKV、AVI | NVIDIA NVENC（Linux、Windows）、Intel Quick Sync および AMD AMF（Windows）、VA-API（Linux 上の AMD および Intel）、VideoToolbox（macOS）、MediaCodec（Android）、WebCodecs（Web） | 非対応 |
+| AV1 | MP4、MKV、WebM、AVI | NVIDIA NVENC（Linux、Windows）、Intel Quick Sync および AMD AMF（Windows）、WebCodecs（Web） | 非対応 |
 | VP8 | MKV、WebM、AVI | CPU（対応環境では WebCodecs も使用可） | MKV、WebM（デスクトップ） |
 | VP9 | MP4、MKV、WebM、AVI | CPU（対応環境では WebCodecs も使用可） | MKV、WebM（デスクトップ） |
 | ProRes | MOV、MKV、AVI | CPU のみ | 4444 および 4444 XQ プロファイル |

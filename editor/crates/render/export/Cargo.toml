@@ -37,7 +37,11 @@ ndk = { version = "0.9", default-features = false }
 [target.'cfg(not(any(target_os = "android", target_arch = "wasm32")))'.dependencies]
 ika-video-render = { workspace = true, default-features = true }
 url.workspace = true
+uuid.workspace = true
 shrimply-compositor.workspace = true
+shrimply-audio-modifiers.workspace = true
+shrimply-property-model.workspace = true
+shrimply-visual-modifiers = { workspace = true, features = ["preview", "text-mesh"] }
 
 [dev-dependencies]
 fastrand = "2"

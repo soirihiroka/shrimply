@@ -219,8 +219,10 @@ impl<'a> Converter<'a> {
                     continue;
                 }
                 if is_audio {
+                    let gain_db = self.track_gain_db(target);
                     audio_tracks.push(AudioTrack {
                         enabled: hidden != "audio" && hidden != "both",
+                        gain_db,
                         items: self.walk_playlist(
                             lane,
                             "astream",

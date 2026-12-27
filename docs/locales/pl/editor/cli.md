@@ -37,7 +37,7 @@ $ shrimply render --project project.shrimp -o video.mp4
 $ shrimply render --help
 ```
 
-Najpierw zaimportuj [zewnętrzne osie czasu](import.md) i zapisz je w edytorze jako `.shrimp`. Źródła Blender i Manim muszą być wcześniej zatwierdzone w sekcji **Ustawienia → Zaufane źródła**.
+Najpierw zaimportuj [zewnętrzne osie czasu](interchange.md) i zapisz je w edytorze jako `.shrimp`. Źródła Blender i Manim muszą być wcześniej zatwierdzone w sekcji **Ustawienia → Zaufane źródła**.
 
 ## Testy wydajności odtwarzania
 

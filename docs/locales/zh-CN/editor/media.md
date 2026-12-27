@@ -26,7 +26,7 @@
 | 3D 内容 | OBJ、GLB、PLY 和 3D Gaussian Splatting |
 | 程序化与外部场景 | [Ebi](#ebi-clips)（`.ebi` / `.sanim`）、[Blender](integrations/blender.md)（`.blend`）和 [Manim](integrations/manim.md)（`.py`） |
 
-要转换其他视频剪辑软件的项目，请参阅[导入](import.md)。要了解生成的语音、视频和音频剪辑，请参阅[本地 AI](integrations/local-ai.md) 与 [Google AI](integrations/google-ai.md)。
+要转换其他视频剪辑软件的项目，请参阅[导入](interchange.md)。要了解生成的语音、视频和音频剪辑，请参阅[本地 AI](integrations/local-ai.md) 与 [Google AI](integrations/google-ai.md)。
 
 ## Krita 与分层图像
 

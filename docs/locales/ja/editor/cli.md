@@ -37,7 +37,7 @@ $ shrimply render --project project.shrimp -o video.mp4
 $ shrimply render --help
 ```
 
-[外部タイムライン](import.md)を読み込んだ場合は、最初にエディター内で `.shrimp` として保存してください。Blender および Manim のソースは、あらかじめ **設定 → 信頼済みソース** で承認されている必要があります。
+[外部タイムライン](interchange.md)を読み込んだ場合は、最初にエディター内で `.shrimp` として保存してください。Blender および Manim のソースは、あらかじめ **設定 → 信頼済みソース** で承認されている必要があります。
 
 ## 再生のベンチマーク
 

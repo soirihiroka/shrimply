@@ -5,7 +5,12 @@ edition = "2024"
 
 [dependencies]
 flate2.workspace = true
+panko.workspace = true
 panko-core.workspace = true
 roxmltree.workspace = true
+shrimply-audio-modifiers.workspace = true
 shrimply-media-import.workspace = true
 shrimply-project-document = { workspace = true, default-features = false }
+shrimply-property-model.workspace = true
+shrimply-visual-modifiers = { workspace = true, features = ["preview", "text-mesh"] }
+uuid.workspace = true

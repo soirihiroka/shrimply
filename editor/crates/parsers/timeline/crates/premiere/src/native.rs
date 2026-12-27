@@ -1,5 +1,12 @@
 use std::collections::HashMap;
 
+use std::ops::Range;
+
+use shrimply_media_import::interchange::{
+    apply_range_audio_transitions, apply_range_video_transitions, pack_lanes,
+};
+use shrimply_project_document::{AudioTrack, VisualTrack};
+
 use super::*;
 use math::{tick_frame_rate, tick_time};
 
@@ -68,12 +75,13 @@ pub(super) fn parse(path: &Path, root: Node<'_, '_>) -> Result<ImportResult, Str
             let enabled = !metadata
                 .and_then(|node| text(node, "IsMuted"))
                 .is_some_and(is_true);
-            if at(track, &["TransitionItems", "TrackItems"])
-                .is_some_and(|items| items.children().any(|node| node.is_element()))
-            {
-                warnings.insert("Premiere transitions were imported as cuts.".into());
-            }
-            let clips = at(track, &["ClipItems", "TrackItems"])
+            let transitions: Vec<(Range<Time>, String)> =
+                at(track, &["TransitionItems", "TrackItems"])
+                    .into_iter()
+                    .flat_map(|node| children(node, "TrackItem"))
+                    .filter_map(|reference| graph.transition(graph.resolve(reference)?))
+                    .collect();
+            let clips: Vec<MediaClip> = at(track, &["ClipItems", "TrackItems"])
                 .into_iter()
                 .flat_map(|node| children(node, "TrackItem"))
                 .filter_map(|reference| {
@@ -84,12 +92,54 @@ pub(super) fn parse(path: &Path, root: Node<'_, '_>) -> Result<ImportResult, Str
                     graph.clip(path, item, kind, &mut warnings)
                 })
                 .collect();
-            push_tracks(&mut project, kind, enabled, clips, &mut warnings);
+            let (lanes, overflowed) = pack_lanes(
+                clips
+                    .into_iter()
+                    .map(|clip| (clip.range.clone(), clip))
+                    .collect(),
+            );
+            if overflowed {
+                warnings.insert("Overlapping clips were placed on adjacent tracks.".into());
+            }
+            let step = project.frame_step();
+            match kind {
+                MediaTrackKind::Video => {
+                    for lane in lanes {
+                        let mut items: Vec<_> = lane
+                            .into_iter()
+                            .map(|clip| clip.video(project.canvas_size))
+                            .collect();
+                        apply_range_video_transitions(
+                            &mut items,
+                            &transitions,
+                            project.canvas_size,
+                            step,
+                        );
+                        project.video_tracks.push(VisualTrack {
+                            enabled,
+                            items: items.into(),
+                            ..VisualTrack::default()
+                        });
+                    }
+                }
+                MediaTrackKind::Audio => {
+                    for lane in lanes {
+                        let mut items: Vec<_> = lane.into_iter().map(|clip| clip.audio()).collect();
+                        apply_range_audio_transitions(&mut items, &transitions, step);
+                        project.audio_tracks.push(AudioTrack {
+                            enabled,
+                            items: items.into(),
+                            ..AudioTrack::default()
+                        });
+                    }
+                }
+            }
         }
     }
     if project.video_tracks.is_empty() && project.audio_tracks.is_empty() {
         return Err("The Premiere sequence has no readable video or audio tracks".into());
     }
+    project.normalize_clip_transitions();
     warnings.insert("Premiere effects, graphics, mixer settings, and markers are outside the native importer’s scope.".into());
     document(project, warnings)
 }
@@ -189,20 +239,16 @@ impl<'a, 'input> Graph<'a, 'input> {
         {
             offset -= media_start;
         }
-        let speed = text(binding, "PlaybackSpeed").and_then(|speed| speed.parse::<Fraction>().ok());
-        let speed = match speed {
-            Some(speed)
-                if speed > panko_core::FRACTION_ZERO && panko_core::fraction_is_finite(speed) =>
-            {
-                speed
-            }
-            Some(_) => {
-                warnings.insert(format!(
-                    "Premiere reverse or freeze speed on {name} was omitted."
-                ));
-                Fraction::from(1u64)
-            }
-            None => Fraction::from(1u64),
+        let speed = text(binding, "PlaybackSpeed")
+            .and_then(|speed| speed.parse::<Fraction>().ok())
+            .filter(|speed| panko_core::fraction_is_finite(*speed))
+            .unwrap_or_else(|| Fraction::from(1u64));
+        let speed = if text(binding, "Reversed").is_some_and(is_true)
+            && speed > panko_core::FRACTION_ZERO
+        {
+            -speed
+        } else {
+            speed
         };
         if child(binding, "TimeRemapping").is_some() {
             warnings.insert("Premiere variable-speed remapping was omitted.".into());
@@ -216,6 +262,22 @@ impl<'a, 'input> Graph<'a, 'input> {
             source_duration: duration.map(tick_time),
             ..MediaClip::new(path, tick_time(start)..tick_time(end))
         })
+    }
+
+    fn transition(&self, item: Node<'a, 'input>) -> Option<(Range<Time>, String)> {
+        let tr = child(item, "TransitionTrackItem").unwrap_or(item);
+        let timing = child(tr, "TrackItem")?;
+        let start = number::<i64>(timing, "Start")?;
+        let end = number::<i64>(timing, "End")?;
+        if start < 0 || end <= start {
+            return None;
+        }
+        let name = self
+            .follow(tr, &["Component"])
+            .and_then(|c| text(c, "DisplayName").or_else(|| text(c, "MatchName")))
+            .unwrap_or("Cross Dissolve")
+            .to_owned();
+        Some((tick_time(start)..tick_time(end), name))
     }
 
     fn clip_binding(

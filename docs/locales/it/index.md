@@ -9,7 +9,7 @@
 - <span id="build-a-timeline"></span>[Sequenza](editor/timeline.md): tracce, barra degli strumenti, modalità di trascinamento, aggancio al ritmo, registrazione e preset di scorciatoie.
 - [Transizioni](editor/transitions.md): maniglie superiori, giunzioni di taglio, tagli di movimento scollegati e anteprime Sorgente A/B.
 - [Modificatori](editor/effects.md): stadi vettoriali e raster, mascheratura, baking della cache, fotogrammi chiave e strumenti di pittura.
-- <span id="save-and-export"></span>[Esporta](editor/export.md), [Importa](editor/import.md), [Integrazioni](editor/integrations.md) (incluse [IA locale](editor/integrations/local-ai.md) e [Google AI](editor/integrations/google-ai.md)) e [CLI](editor/cli.md).
+- <span id="save-and-export"></span>[Esporta](editor/export.md), [Interscambio di timeline](editor/interchange.md), [Integrazioni](editor/integrations.md) (incluse [IA locale](editor/integrations/local-ai.md) e [Google AI](editor/integrations/google-ai.md)) e [CLI](editor/cli.md).
 
 ## Ebi
 

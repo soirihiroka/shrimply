@@ -6,17 +6,18 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 
-use panko_core::Time;
+use panko_core::{Fraction, Time};
 use roxmltree::{Document, Node};
 use shrimply_media_import::interchange::{
-    MediaClip, document, interchange_url, intersect_range, pack_tracks, project_base, project_name,
-    snapped_range, warn_if_offline,
+    MediaClip, apply_range_audio_transitions, apply_range_video_transitions, background_item,
+    comment_tracks, document, interchange_url, intersect_range, join_marker_text, pack_tracks,
+    project_base, project_name, snapped_range, solid_color_item, warn_if_offline,
     xml::{Element, attr, child, children, parse_str, read_file},
 };
 use shrimply_media_import::{FileKind, file_kind};
 use shrimply_project_document::{
-    AudioItem, AudioTrack, CanvasSize, CaptionTrack, ClipMarker, CommentItem, CommentTrack,
-    Project, VideoItem, VisualSource, VisualTrack, caption::CaptionItem,
+    AudioItem, AudioTrack, BackgroundGenerator, CanvasSize, CaptionTrack, ClipMarker, Color,
+    CommentItem, Project, VideoItem, VisualSource, VisualTrack, WhiteNoise, caption::CaptionItem,
 };
 use shrimply_property_model::timeline_value::TimelineValue;
 
@@ -83,11 +84,13 @@ pub fn from_document(path: &Path, xml: &Document<'_>) -> Result<ImportResult, St
         resources,
         warnings: BTreeSet::new(),
         canvas: project.canvas_size,
+        fps: project.fps,
         frame_duration: Time::ZERO,
         video: BTreeMap::new(),
         audio: BTreeMap::new(),
         captions: BTreeMap::new(),
         comments: Vec::new(),
+        transitions: Vec::new(),
         group_count: 0,
     };
     if projects.next().is_some() {
@@ -108,6 +111,7 @@ pub fn from_document(path: &Path, xml: &Document<'_>) -> Result<ImportResult, St
             .warn("The FCPXML sequence has no usable frame rate. The Shrimply default was used.");
     }
     importer.canvas = project.canvas_size;
+    importer.fps = project.fps;
     importer.frame_duration =
         panko_core::time_from_frame(1, project.fps).ok_or("Invalid FCPXML project frame rate")?;
 
@@ -138,20 +142,58 @@ pub fn from_document(path: &Path, xml: &Document<'_>) -> Result<ImportResult, St
             .collect()
         };
     }
-    project.video_tracks = tracks!(
-        importer.video.into_values().flat_map(pack_tracks),
-        VisualTrack
-    );
-    project.audio_tracks = tracks!(
-        importer.audio.into_values().flat_map(pack_tracks),
-        AudioTrack
-    );
+    let step = importer.frame_duration;
+    let canvas = importer.canvas;
+    for (layer, clips) in importer.video {
+        let layer_tr: Vec<_> = importer
+            .transitions
+            .iter()
+            .filter(|t| t.video && t.layer == layer)
+            .map(|t| (t.range.clone(), t.video_name.clone()))
+            .collect();
+        for mut items in pack_tracks(clips) {
+            if !layer_tr.is_empty() {
+                apply_range_video_transitions(&mut items, &layer_tr, canvas, step);
+            }
+            project.video_tracks.push(VisualTrack {
+                items: items.into(),
+                ..VisualTrack::default()
+            });
+        }
+    }
+    for ((layer, _), clips) in importer.audio {
+        let layer_tr: Vec<_> = importer
+            .transitions
+            .iter()
+            .filter(|t| t.audio && t.layer == layer)
+            .map(|t| (t.range.clone(), t.audio_name.clone()))
+            .collect();
+        for mut items in pack_tracks(clips) {
+            if !layer_tr.is_empty() {
+                apply_range_audio_transitions(&mut items, &layer_tr, step);
+            }
+            project.audio_tracks.push(AudioTrack {
+                items: items.into(),
+                ..AudioTrack::default()
+            });
+        }
+    }
     project.caption_tracks = tracks!(
         importer.captions.into_values().flat_map(pack_tracks),
         CaptionTrack
     );
-    project.comment_tracks = tracks!(pack_tracks(importer.comments).into_iter(), CommentTrack);
+    project.comment_tracks = comment_tracks(importer.comments, step);
+    project.normalize_clip_transitions();
     document(project, importer.warnings)
+}
+
+struct StorylineTransition {
+    layer: Layer,
+    range: Range<Time>,
+    video_name: String,
+    audio_name: String,
+    video: bool,
+    audio: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -232,11 +274,13 @@ struct Importer<'a> {
     resources: HashMap<&'a str, Element<'a>>,
     warnings: BTreeSet<String>,
     canvas: CanvasSize,
+    fps: Fraction,
     frame_duration: Time,
     video: BTreeMap<Layer, Vec<Timed<VideoItem>>>,
     audio: BTreeMap<(Layer, &'a str), Vec<Timed<AudioItem>>>,
     captions: BTreeMap<&'a str, Vec<Timed<CaptionItem>>>,
-    comments: Vec<Timed<CommentItem>>,
+    comments: Vec<CommentItem>,
+    transitions: Vec<StorylineTransition>,
     group_count: u64,
 }
 
@@ -306,7 +350,7 @@ impl<'a> Importer<'a> {
 
         let tag = node.tag_name().name();
         if tag == "transition" {
-            self.warn("Final Cut Pro transitions were imported as cuts.");
+            self.record_transition(node, parent, offset)?;
             return Ok(None);
         }
         if tag == "audition" {
@@ -332,6 +376,7 @@ impl<'a> Importer<'a> {
             .attribute("ref")
             .and_then(|id| self.resources.get(id).copied());
         let asset = resource.filter(|node| node.has_tag_name("asset"));
+        let effect = resource.filter(|node| node.has_tag_name("effect"));
         let nested =
             resource.and_then(|node| child(node, "sequence").or_else(|| child(node, "multicam")));
         let asset_start = opt_time(asset, "start")?;
@@ -383,7 +428,7 @@ impl<'a> Importer<'a> {
             layer: parent.layer.child(lane),
             components: parent.components.selected(node.attribute("srcEnable")),
             enabled: parent.enabled && node.attribute("enabled") != Some("0"),
-            gain: parent.gain + adjustments::volume(node),
+            gain: parent.gain + adjustments::volume_static(node),
             depth: parent.depth + 1,
         };
         self.warn_adjustments(node, tag);
@@ -396,9 +441,14 @@ impl<'a> Importer<'a> {
                         node,
                         asset,
                         &scope,
+                        start,
                         asset_start.unwrap_or(Time::ZERO),
                         source_duration,
                     )?;
+                } else if tag == "video"
+                    && let Some(effect) = effect
+                {
+                    self.generator(node, effect, &scope, start);
                 } else {
                     self.warn(format!(
                         "An FCPXML {tag} has no supported media asset and was skipped."
@@ -424,7 +474,7 @@ impl<'a> Importer<'a> {
                 }
             }
             "caption" => self.caption(node, &scope),
-            "title" => self.title(node, &scope),
+            "title" => self.title(node, &scope, start),
             "clip" | "sync-clip" | "gap" => {}
             _ => unreachable!("only story elements enter the timeline walk"),
         }
@@ -432,8 +482,6 @@ impl<'a> Importer<'a> {
             self.markers(node, &scope)?;
         }
 
-        // Anchored clips can extend outside their immediate anchor. Contained clips
-        // are limited to the time range of their container.
         let anchored = Scope {
             origin,
             layer: scope.layer.clone(),
@@ -446,6 +494,110 @@ impl<'a> Importer<'a> {
             self.visit(child, child_scope, Time::ZERO)?;
         }
         Ok(Some(offset.saturating_add(duration)))
+    }
+
+    fn record_transition(
+        &mut self,
+        node: Element<'a>,
+        parent: &Scope,
+        offset: Time,
+    ) -> Result<(), String> {
+        let Some(duration) = time_attribute(node, "duration")?.filter(|d| *d > Time::ZERO) else {
+            return Ok(());
+        };
+        let offset = time_attribute(node, "offset")?.unwrap_or(offset);
+        let start = parent
+            .origin
+            .saturating_add(offset)
+            .snapped(self.frame_duration);
+        let end = start.saturating_add(
+            duration
+                .snapped(self.frame_duration)
+                .max(self.frame_duration),
+        );
+        let video_filter = child(node, "filter-video");
+        let audio_filter = child(node, "filter-audio");
+        let has_video = video_filter.is_some() || audio_filter.is_none();
+        let has_audio = audio_filter.is_some() || video_filter.is_none();
+        let fallback_name = node.attribute("name").unwrap_or("Cross Dissolve");
+        let video_name = video_filter
+            .map(|f| adjustments::filter_display_name(f, &self.resources))
+            .filter(|n| !n.is_empty())
+            .unwrap_or(fallback_name);
+        let audio_name = audio_filter
+            .map(|f| adjustments::filter_display_name(f, &self.resources))
+            .filter(|n| !n.is_empty())
+            .unwrap_or(fallback_name);
+        self.transitions.push(StorylineTransition {
+            layer: parent.layer.track(),
+            range: start..end,
+            video_name: video_name.to_owned(),
+            audio_name: audio_name.to_owned(),
+            video: has_video && parent.components.video,
+            audio: has_audio && parent.components.audio,
+        });
+        Ok(())
+    }
+
+    fn generator(
+        &mut self,
+        node: Element<'a>,
+        effect: Element<'a>,
+        scope: &Scope,
+        clip_start: Time,
+    ) {
+        let range = scope.video.clone();
+        if !scope.components.video || range.start >= range.end {
+            return;
+        }
+        let Some(range) = self.frame_range(range) else {
+            return;
+        };
+        let name = effect
+            .attribute("name")
+            .or_else(|| node.attribute("name"))
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        let mut item = if name.contains("bars") || name.contains("smpte") {
+            background_item(self.canvas, range.clone(), BackgroundGenerator::TestPattern)
+        } else if name.contains("noise") {
+            background_item(
+                self.canvas,
+                range.clone(),
+                BackgroundGenerator::WhiteNoise(Box::<WhiteNoise>::default()),
+            )
+        } else if name.contains("solid")
+            || name.contains("custom")
+            || name.contains("color")
+            || name.contains("slug")
+        {
+            let color = children(node, "param")
+                .find(|p| {
+                    p.attribute("name")
+                        .is_some_and(|n| n.to_ascii_lowercase().contains("color"))
+                })
+                .and_then(|p| p.attribute("value"))
+                .and_then(adjustments::parse_rgba_color)
+                .unwrap_or(Color::<u8>::BLACK);
+            solid_color_item(self.canvas, range.clone(), color)
+        } else {
+            self.warn("Unsupported Final Cut Pro generators were omitted.");
+            return;
+        };
+        item.visibility = TimelineValue::new_const(scope.enabled.into());
+        adjustments::visual(
+            node,
+            self.canvas,
+            Some(self.canvas),
+            clip_start,
+            &mut item,
+            &mut self.warnings,
+        );
+        adjustments::apply_video_filters(node, &self.resources, &mut item, &mut self.warnings);
+        self.video
+            .entry(scope.layer.track())
+            .or_default()
+            .push((range, item));
     }
 
     fn multicam(
@@ -485,6 +637,7 @@ impl<'a> Importer<'a> {
         node: Element<'a>,
         asset: Element<'a>,
         scope: &Scope,
+        clip_start: Time,
         asset_start: Time,
         duration: Option<Time>,
     ) -> Result<bool, String> {
@@ -515,8 +668,12 @@ impl<'a> Importer<'a> {
                     && (audio_only || asset.attribute("hasAudio") == Some("1"))))
             && adjustments::audio_enabled(node);
         let stream = attr::<u32>(node, "srcID").unwrap_or(1).saturating_sub(1);
+        let retiming = adjustments::retiming(node, self.fps, asset_start, &mut self.warnings)?;
         let media_clip = |importer: &mut Self, range: Range<Time>| {
-            let source_offset = range.start.saturating_sub(source_begin);
+            let source_offset = retiming
+                .as_ref()
+                .and_then(|r| r.source_offset_override)
+                .unwrap_or_else(|| range.start.saturating_sub(source_begin));
             Some(MediaClip {
                 source_offset,
                 source_duration: source_end,
@@ -543,10 +700,21 @@ impl<'a> Importer<'a> {
             if let Some(fps) = frame_duration.and_then(frame_rate) {
                 item.playback_fps = fps;
             }
+            if let Some(retime) = &retiming {
+                item.playback_speed = retime.speed.clone();
+            }
             item.group_id = group_id;
             item.visibility = TimelineValue::new_const(scope.enabled.into());
             item.markers = clip_markers.clone();
-            adjustments::visual(node, self.canvas, size, &mut item);
+            adjustments::visual(
+                node,
+                self.canvas,
+                size,
+                clip_start,
+                &mut item,
+                &mut self.warnings,
+            );
+            adjustments::apply_video_filters(node, &self.resources, &mut item, &mut self.warnings);
             self.video
                 .entry(scope.layer.track())
                 .or_default()
@@ -554,10 +722,14 @@ impl<'a> Importer<'a> {
         }
         if let Some(clip) = audio {
             let mut item = clip.audio();
+            if let Some(retime) = &retiming {
+                item.playback_speed = retime.speed.clone();
+            }
             item.group_id = group_id;
             item.enabled = scope.enabled;
             item.markers = clip_markers;
-            item.gain_mut_or_insert().decibels = TimelineValue::new_const(scope.gain);
+            adjustments::audio_adjustments(node, clip_start, scope.gain, &mut item);
+            adjustments::apply_audio_filters(node, &self.resources, &mut item, &mut self.warnings);
             let role = node
                 .attribute("audioRole")
                 .or_else(|| node.attribute("role"))
@@ -611,7 +783,7 @@ impl<'a> Importer<'a> {
         }
     }
 
-    fn title(&mut self, node: Element<'a>, scope: &Scope) {
+    fn title(&mut self, node: Element<'a>, scope: &Scope, clip_start: Time) {
         let range = scope.video.clone();
         if scope.components.video
             && range.start < range.end
@@ -623,14 +795,21 @@ impl<'a> Importer<'a> {
                 unreachable!("text item constructor must create text content");
             };
             text.text = TimelineValue::new_const(title);
+            adjustments::apply_title_style(node, text);
             item.visibility = TimelineValue::new_const(scope.enabled.into());
+            adjustments::visual(
+                node,
+                self.canvas,
+                Some(self.canvas),
+                clip_start,
+                &mut item,
+                &mut self.warnings,
+            );
+            adjustments::apply_video_filters(node, &self.resources, &mut item, &mut self.warnings);
             self.video
                 .entry(scope.layer.track())
                 .or_default()
                 .push((range, item));
-            self.warn(
-                "Final Cut Pro titles with text were imported using Shrimply's default text style.",
-            );
         } else {
             self.warn("An FCPXML title without editable text was skipped.");
         }
@@ -641,7 +820,7 @@ impl<'a> Importer<'a> {
             .children()
             .filter(|node| matches!(node.tag_name().name(), "marker" | "chapter-marker"))
         {
-            let Some(text) = marker.attribute("value").filter(|text| !text.is_empty()) else {
+            let Some(text) = marker_text(marker) else {
                 continue;
             };
             let position = scope
@@ -655,10 +834,8 @@ impl<'a> Importer<'a> {
             if range.start < range.end
                 && let Some(range) = self.frame_range(range)
             {
-                self.comments.push((
-                    range.clone(),
-                    CommentItem::new(range.start, range.end, text.to_owned()),
-                ));
+                self.comments
+                    .push(CommentItem::new(range.start, range.end, text));
             }
         }
         Ok(())
@@ -671,29 +848,14 @@ impl<'a> Importer<'a> {
         {
             let name = adjustment.tag_name().name();
             match name {
-                "timeMap" | "conform-rate" => {
-                    self.warn(format!("An FCPXML {name} timing adjustment was omitted."))
-                }
-                "filter-video" | "filter-video-mask" | "filter-audio" | "filter" => {
-                    self.warn("Final Cut Pro effects and color grades were omitted.");
-                }
-                "adjust-volume" | "adjust-transform" | "adjust-conform" | "adjust-blend" => {
-                    if child(adjustment, "param").is_some() {
-                        self.warn("Animated Final Cut Pro adjustments were reduced to their static values.");
-                    }
-                    if matches!(name, "adjust-transform" | "adjust-conform" | "adjust-blend")
-                        && !matches!(tag, "asset-clip" | "video")
+                "adjust-volume" | "adjust-panner" | "adjust-transform" | "adjust-conform"
+                | "adjust-blend" | "adjust-crop" => {
+                    if matches!(
+                        name,
+                        "adjust-transform" | "adjust-conform" | "adjust-blend" | "adjust-crop"
+                    ) && !matches!(tag, "asset-clip" | "video" | "title")
                     {
-                        self.warn(
-                            "Final Cut Pro adjustments on clip containers or titles were omitted.",
-                        );
-                    }
-                    if name == "adjust-blend"
-                        && adjustment
-                            .attribute("mode")
-                            .is_some_and(|value| value != "normal")
-                    {
-                        self.warn("Final Cut Pro blend modes were imported as Normal.");
+                        self.warn("Final Cut Pro adjustments on clip containers were omitted.");
                     }
                 }
                 name if name.starts_with("adjust-") => {
@@ -737,13 +899,20 @@ fn story_text(node: Element<'_>) -> Option<String> {
     (!texts.trim().is_empty()).then_some(texts)
 }
 
+fn marker_text(marker: Element<'_>) -> Option<String> {
+    join_marker_text(
+        marker.attribute("value").unwrap_or(""),
+        marker.attribute("note").unwrap_or(""),
+    )
+}
+
 fn parse_clip_markers(node: Element<'_>, asset_start: Time) -> Result<Vec<ClipMarker>, String> {
     let mut out = Vec::new();
     for marker in node
         .children()
         .filter(|node| matches!(node.tag_name().name(), "marker" | "chapter-marker"))
     {
-        let Some(text) = marker.attribute("value").filter(|text| !text.is_empty()) else {
+        let Some(text) = marker_text(marker) else {
             continue;
         };
         let start = time_attribute(marker, "start")?.unwrap_or(Time::ZERO);
@@ -751,7 +920,7 @@ fn parse_clip_markers(node: Element<'_>, asset_start: Time) -> Result<Vec<ClipMa
             continue;
         }
         let at = start.saturating_sub(asset_start);
-        let mut entry = ClipMarker::new(at, text.to_owned());
+        let mut entry = ClipMarker::new(at, text);
         entry.duration = time_attribute(marker, "duration")?.unwrap_or(Time::ZERO);
         out.push(entry);
     }

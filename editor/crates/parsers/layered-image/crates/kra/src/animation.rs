@@ -1,78 +1,58 @@
 use super::*;
 use crate::math::{Interpolation, ScalarKey};
-use panko_core::{Fraction, Time};
+use panko_core::Fraction;
 use std::collections::BTreeMap;
 
-#[derive(Clone, Copy)]
-pub struct Animation {
-    pub fps: Fraction,
-    pub start: u32,
-    pub end: u32,
-    pub current: u32,
-}
+pub use shrimply_layered_image_common::Animation;
 
-impl Animation {
-    pub(super) fn read(
-        archive: &mut Archive,
-        name: &str,
-        image: Element<'_, '_>,
-        last: u32,
-    ) -> Result<Self, String> {
-        // KisKraLoader reads the legacy block first, then the separate index.
-        let mut fps = 24u32;
-        let mut start = 0;
-        let mut end = None;
-        let mut current = 0;
-        let index = read_optional_entry(archive, &format!("{name}/animation/index.xml"))?;
-        let index = index.as_deref().map(xml).transpose()?;
-        for root in image
-            .children()
-            .filter(|n| n.has_tag_name("animation"))
-            .chain(index.iter().map(|doc| doc.root_element()))
-        {
-            for node in root.children() {
-                match node.tag_name().name() {
-                    "framerate" => fps = number(node, "value")?,
-                    "currentTime" => current = number(node, "value")?,
-                    "range" if node.has_attribute("from") => {
-                        start = number(node, "from")?;
-                        end = node
-                            .attribute("to")
-                            .map(|_| number(node, "to"))
-                            .transpose()?;
-                    }
-                    _ => {}
+pub(super) fn read_animation(
+    archive: &mut Archive,
+    name: &str,
+    image: Element<'_, '_>,
+    last: u32,
+) -> Result<Animation, String> {
+    // KisKraLoader reads the legacy block first, then the separate index.
+    let mut fps = 24u32;
+    let mut start = 0;
+    let mut end = None;
+    let mut current = 0;
+    let index = read_optional_entry(archive, &format!("{name}/animation/index.xml"))?;
+    let index = index.as_deref().map(xml).transpose()?;
+    for root in image
+        .children()
+        .filter(|n| n.has_tag_name("animation"))
+        .chain(index.iter().map(|doc| doc.root_element()))
+    {
+        for node in root.children() {
+            match node.tag_name().name() {
+                "framerate" => fps = number(node, "value")?,
+                "currentTime" => current = number(node, "value")?,
+                "range" if node.has_attribute("from") => {
+                    start = number(node, "from")?;
+                    end = node
+                        .attribute("to")
+                        .map(|_| number(node, "to"))
+                        .transpose()?;
                 }
+                _ => {}
             }
         }
-        let end = end.unwrap_or(last.max(start));
-        if fps == 0 || end < start {
-            return Err(format!(
-                "invalid Krita playback range {start}..={end} at {fps} fps"
-            ));
-        }
-        Ok(Self {
-            fps: Fraction::from(fps),
-            start,
-            end,
-            current,
-        })
     }
-
-    pub fn duration(self) -> Time {
-        panko_core::time_from_frame(u64::from(self.end - self.start) + 1, self.fps)
-            .expect("validated Krita playback range")
+    let end = end.unwrap_or(last.max(start));
+    if fps == 0 || end < start {
+        return Err(format!(
+            "invalid Krita playback range {start}..={end} at {fps} fps"
+        ));
     }
-
-    pub fn frame_at(self, time: Time) -> u32 {
-        self.start
-            + time
-                .as_frame(self.fps)
-                .min(u64::from(self.end - self.start)) as u32
-    }
+    Ok(Animation::FixedRate {
+        fps: Fraction::from(fps),
+        start,
+        end,
+        current,
+    })
 }
 
-#[derive(Clone, Copy, Eq, PartialEq, Hash)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
 pub struct Cel {
     data: usize,
     default_pixel: Option<usize>,

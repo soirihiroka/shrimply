@@ -30,6 +30,7 @@ use std::sync::{Arc, Mutex, OnceLock, Weak};
 
 use panko::UVec2;
 use panko_core::Fraction;
+use shrimply_asset::{LayeredFormat, media_extension};
 use shrimply_project_document::CanvasSize;
 #[cfg(not(target_arch = "wasm32"))]
 use shrimply_resource_pipeline::process::ProcessTask;
@@ -240,15 +241,6 @@ pub fn request_inspection(
     job
 }
 
-fn media_extension(path: &Path) -> Option<&str> {
-    let extension = path.extension()?.to_str()?;
-    if extension.eq_ignore_ascii_case("part") {
-        Path::new(path.file_stem()?).extension()?.to_str()
-    } else {
-        Some(extension)
-    }
-}
-
 pub fn bin_file_accepts_source(previous: &Path, source: &Path) -> bool {
     match file_kind(previous) {
         Some(previous) => Some(previous) == file_kind(source),
@@ -293,13 +285,16 @@ pub fn file_kind(path: &Path) -> Option<FileKind> {
         "py" => FileKind::Visual(Manim),
         #[cfg(not(target_arch = "wasm32"))]
         "blend" if shrimply_blender::SUPPORTED => FileKind::Visual(Blender),
-        "psd" | "kra" => FileKind::Visual(LayeredImage),
         "obj" | "glb" | "gltf" | "vrm" | "fbx" | "usd" | "usda" | "usdc" | "usdz" => {
             FileKind::Visual(Obj)
         }
         "ply" => FileKind::Visual(Gaussian),
         "vtt" | "srt" => FileKind::Vtt,
+        // TIFF and EXR start as raster files until inspection finds multiple layers.
         extension if ika::image::RASTER_EXTENSIONS.contains(&extension) => FileKind::Visual(Image),
+        extension if LayeredFormat::from_extension(extension).is_some() => {
+            FileKind::Visual(LayeredImage)
+        }
         "aac" | "aiff" | "aif" | "alac" | "flac" | "m4a" | "mp3" | "ogg" | "opus" | "wav" => {
             FileKind::Audio
         }
@@ -558,6 +553,10 @@ pub fn inspect_asset(
             snapshot.open_reader().map_err(|error| error.to_string())?,
         )) {
         FileKind::Visual(VisualMediaKind::Video)
+    } else if file_kind == FileKind::Visual(VisualMediaKind::Image)
+        && shrimply_layered_image_parser::is_layered_raster(&snapshot)?
+    {
+        FileKind::Visual(VisualMediaKind::LayeredImage)
     } else {
         file_kind
     };
@@ -697,7 +696,7 @@ pub fn inspect_asset(
             );
             if let Some(animation) = image.animation {
                 info.duration = animation.duration();
-                info.video_fps = Some(animation.fps);
+                info.video_fps = Some(animation.fps());
             }
             info.layered_image_layers = image
                 .entries

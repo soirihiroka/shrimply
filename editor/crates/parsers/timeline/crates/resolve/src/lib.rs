@@ -9,13 +9,14 @@ use std::path::Path;
 use panko_core::{Fraction, Time, time_from_signed_frame};
 use roxmltree::{Document, Node};
 use shrimply_media_import::interchange::{
-    MediaClip, MediaTrackKind, NestedClip, document, pack_lanes, range_duration,
-    resolve_media_path, warn_if_offline,
+    MediaClip, MediaTrackKind, NestedClip, apply_range_audio_transitions,
+    apply_range_video_transitions, document, pack_lanes, range_duration, resolve_media_path,
+    warn_if_offline,
     xml::{Element, at, child, children, text},
 };
 use shrimply_project_document::project::{
-    AudioItem, AudioTrack, CanvasSize, FoldedSequence, InterchangeDocument, Project, VideoItem,
-    VisualTrack,
+    AudioItem, AudioTrack, CanvasSize, CaptionItem, CaptionTrack, FoldedSequence,
+    InterchangeDocument, Project, VideoItem, VisualTrack,
 };
 use uuid::Uuid;
 use zip::ZipArchive;
@@ -203,10 +204,12 @@ fn import(path: &Path, documents: &[(&str, Document<'_>)]) -> Result<Interchange
         ..Project::default()
     };
     project.set_video_settings(metadata.canvas, metadata.fps)?;
-    let timeline = importer.import_sequence(selected, metadata, metadata)?;
+    let (timeline, caption_tracks) = importer.import_sequence(selected, metadata, metadata)?;
     project.video_tracks = timeline.video_tracks;
     project.audio_tracks = timeline.audio_tracks;
+    project.caption_tracks = caption_tracks;
     project.folded_sequences = importer.folded_sequences;
+    project.normalize_clip_transitions();
     project.prune_folded_sequences();
     document(project, importer.warnings)
 }
@@ -293,7 +296,7 @@ impl<'a> Importer<'a> {
         sequence: Sequence<'a>,
         metadata: Metadata,
         output: Metadata,
-    ) -> Result<FoldedSequence, String> {
+    ) -> Result<(FoldedSequence, Vec<CaptionTrack>), String> {
         if self.stack.contains(&sequence.id) || self.stack.len() >= MAX_SEQUENCE_DEPTH {
             return Err("Resolve timeline has a cyclic or deeply nested sequence".into());
         }
@@ -316,10 +319,18 @@ impl<'a> Importer<'a> {
             video_tracks: Vec::new(),
             audio_tracks: Vec::new(),
         };
+        let step = time_from_signed_frame(1, output.fps).ok_or("Invalid Resolve frame rate")?;
         for kind in [MediaTrackKind::Video, MediaTrackKind::Audio] {
             for track in records(root, track_field(kind)) {
                 let mut clips = Vec::new();
+                let mut transitions = Vec::new();
                 for node in records(track, "Items") {
+                    if node.has_tag_name("Sm2TiTransition") {
+                        if let Some(tr) = self.transition(node, metadata, output) {
+                            transitions.push(tr);
+                        }
+                        continue;
+                    }
                     if let Some(clip) = self.clip(node, kind, metadata, output)? {
                         clips.push(clip);
                     }
@@ -327,15 +338,48 @@ impl<'a> Importer<'a> {
                 if number::<u32>(track, "Flags").is_some_and(|flags| flags != 0) {
                     self.warnings.insert("Resolve track flags were omitted. Check track visibility and audio routing.".into());
                 }
-                self.push_tracks(&mut result, kind, output.canvas, clips);
+                self.push_tracks(&mut result, kind, output.canvas, clips, &transitions, step);
             }
         }
-        if records(root, "SubtitleTrackVec").any(|track| records(track, "Items").next().is_some()) {
-            self.warnings
-                .insert("Resolve subtitle tracks were omitted.".into());
+        let mut caption_tracks = Vec::new();
+        for track in records(root, "SubtitleTrackVec") {
+            let mut items = Vec::new();
+            let mut omitted = false;
+            for node in records(track, "Items") {
+                let range = number(node, "Start")
+                    .zip(number(node, "Duration"))
+                    .and_then(|(s, d)| math::clip_range(s, d, metadata.start, metadata.fps))
+                    .and_then(|r| {
+                        if metadata.fps == output.fps {
+                            Some(r)
+                        } else {
+                            math::conform_range(r, output.fps)
+                        }
+                    });
+                let content = text(node, "Text")
+                    .or_else(|| text(node, "TitleText"))
+                    .or_else(|| text(node, "Name"))
+                    .filter(|s| !s.trim().is_empty());
+                if let (Some(range), Some(content)) = (range, content) {
+                    items.push(CaptionItem::new(range.start, range.end, content.to_owned()));
+                } else {
+                    omitted = true;
+                }
+            }
+            if !items.is_empty() {
+                caption_tracks.push(CaptionTrack {
+                    items: items.into(),
+                    ..CaptionTrack::default()
+                });
+            }
+            if omitted {
+                self.warnings.insert(
+                    "Some Resolve subtitle items could not be read and were omitted.".into(),
+                );
+            }
         }
         self.stack.pop();
-        Ok(result)
+        Ok((result, caption_tracks))
     }
 
     fn clip(
@@ -409,7 +453,11 @@ impl<'a> Importer<'a> {
             let source_duration = timemap
                 .and_then(|value| math::source_duration(value, rate.unwrap_or(metadata.fps)))
                 .map(|duration| duration.max(trim_end));
+            let enabled = !text(node, "IsEnabled")
+                .or_else(|| text(node, "ClipEnabled"))
+                .is_some_and(|v| v.eq_ignore_ascii_case("false") || v == "0");
             Source::Media(MediaClip {
+                enabled,
                 source_offset: offset,
                 source_duration,
                 stream: number(node, "MediaTrackIdx").unwrap_or(0),
@@ -440,23 +488,33 @@ impl<'a> Importer<'a> {
                 "Resolve nested sequence settings were conformed to the enclosing project.".into(),
             );
         }
-        let folded = self.import_sequence(sequence, metadata, output)?;
-        let duration = folded
-            .video_tracks
-            .iter()
-            .filter_map(|track| track.items.last().map(|item| item.end))
-            .chain(
-                folded
-                    .audio_tracks
-                    .iter()
-                    .filter_map(|track| track.items.last().map(|item| item.end)),
-            )
-            .max()
-            .unwrap_or(Time::ZERO);
+        let (folded, _) = self.import_sequence(sequence, metadata, output)?;
+        let duration = folded.duration();
         let value = (folded.id, duration);
         self.folded_sequences.push(folded);
         self.folded.insert(id, value);
         Ok(value)
+    }
+
+    fn transition(
+        &self,
+        node: Element<'a>,
+        metadata: Metadata,
+        output: Metadata,
+    ) -> Option<(Range<Time>, String)> {
+        let range = number(node, "Start")
+            .zip(number(node, "Duration"))
+            .and_then(|(s, d)| math::clip_range(s, d, metadata.start, metadata.fps))?;
+        let range = if metadata.fps == output.fps {
+            range
+        } else {
+            math::conform_range(range, output.fps)?
+        };
+        let name = text(node, "Name")
+            .or_else(|| text(node, "TransitionType"))
+            .unwrap_or("Cross Dissolve")
+            .to_owned();
+        Some((range, name))
     }
 
     fn push_tracks(
@@ -465,6 +523,8 @@ impl<'a> Importer<'a> {
         kind: MediaTrackKind,
         canvas: CanvasSize,
         clips: Vec<Clip>,
+        transitions: &[(Range<Time>, String)],
+        step: Time,
     ) {
         let (lanes, overflowed) =
             pack_lanes(clips.into_iter().map(|clip| (clip.range(), clip)).collect());
@@ -474,20 +534,25 @@ impl<'a> Importer<'a> {
         }
         match kind {
             MediaTrackKind::Video => {
-                result
-                    .video_tracks
-                    .extend(lanes.into_iter().map(|lane| VisualTrack {
-                        items: lane.into_iter().map(|clip| clip.video(canvas)).collect(),
+                for lane in lanes {
+                    let mut items: Vec<VideoItem> =
+                        lane.into_iter().map(|clip| clip.video(canvas)).collect();
+                    apply_range_video_transitions(&mut items, transitions, canvas, step);
+                    result.video_tracks.push(VisualTrack {
+                        items: items.into(),
                         ..VisualTrack::default()
-                    }))
+                    });
+                }
             }
             MediaTrackKind::Audio => {
-                result
-                    .audio_tracks
-                    .extend(lanes.into_iter().map(|lane| AudioTrack {
-                        items: lane.into_iter().map(Clip::audio).collect(),
+                for lane in lanes {
+                    let mut items: Vec<AudioItem> = lane.into_iter().map(Clip::audio).collect();
+                    apply_range_audio_transitions(&mut items, transitions, step);
+                    result.audio_tracks.push(AudioTrack {
+                        items: items.into(),
                         ..AudioTrack::default()
-                    }))
+                    });
+                }
             }
         }
     }

@@ -1,18 +1,9 @@
 # Exportieren
 
 Klicke in der Kopfleiste auf **Exportieren** (<kbd>Ctrl+E</kbd> / <kbd>⌘E</kbd>),
-um die Zeitleiste als Video-, Animations-, Audio- oder Untertiteldatei zu rendern.
-
-## Bearbeitbare Zeitleisten
-
-Wähle auf dem Desktop unter **Exportieren → Dateityp** ein Zeitleistenformat. Bewahre die Quelldateien zusammen mit der Zeitleiste auf und verknüpfe sie nach dem Verschieben erneut.
-
-Exportiert Schnitte und Verweise auf lokale Medien. Effekte, Titel, Untertitel und verschachtelte Sequenzen entfallen.
-
-- **Final Cut Pro 7 XML** (`.xml`) — Adobe Premiere Pro, DaVinci Resolve
-- **Final Cut Pro XML** (`.fcpxml`) — Final Cut Pro
-- **OpenTimelineIO** (`.otio`) — DaVinci Resolve, Kdenlive
-- **CMX 3600 EDL** (`.edl`) — Nur Bildschnitte. Aktiviere eine einzelne Videospur. Ton und Effekte entfallen.
+um die Zeitleiste als Video-, Animations-, Audio- oder Untertiteldatei zu
+rendern. Um eine bearbeitbare Zeitleiste für einen anderen Videoeditor zu
+exportieren, siehe [Zeitleisten-Austausch](interchange.md).
 
 <span id="export-types"></span>
 

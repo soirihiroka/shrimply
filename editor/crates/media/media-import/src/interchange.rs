@@ -2,11 +2,15 @@
 use super::remux::check_cancellation;
 use super::*;
 use percent_encoding::percent_decode_str;
+use shrimply_audio_modifiers::{AudioModifier, AudioModifierEffect};
 use shrimply_project_document::project::{
-    AudioSource, AudioTrack, AudioTransition, InterchangeDocument, SequenceReference,
-    TransitionSide, VisualSource, VisualTrack, VisualTransition, scaled_time_delta,
+    AudioClipTransition, AudioSource, AudioTrack, AudioTransition, Background, BackgroundGenerator,
+    ClipMarker, Color, CommentItem, CommentTrack, InterchangeDocument, LayerBlendMode,
+    SequenceReference, SolidColor, TransitionSide, VisualClipTransition, VisualSource, VisualTrack,
+    VisualTransition, scaled_time_delta,
 };
 use shrimply_resource_pipeline::CancelToken;
+use shrimply_visual_modifiers::{ModifierEffect, RasterModifierEffect};
 use std::collections::BTreeSet;
 use std::io::{ErrorKind, Read};
 use std::ops::Range;
@@ -123,6 +127,8 @@ pub struct MediaClip {
     pub group_id: Option<u64>,
     pub level: f32,
     pub fades: [Time; 2],
+    pub blend_mode: LayerBlendMode,
+    pub markers: Vec<ClipMarker>,
 }
 
 impl MediaClip {
@@ -138,6 +144,8 @@ impl MediaClip {
             group_id: None,
             level: 1.0,
             fades: [Time::ZERO; 2],
+            blend_mode: LayerBlendMode::Normal,
+            markers: Vec::new(),
         }
     }
 
@@ -186,6 +194,10 @@ impl MediaClip {
         if self.level != 1.0 {
             item.compositing.opacity = TimelineValue::new_const(self.level.min(1.0));
         }
+        if self.blend_mode != LayerBlendMode::Normal {
+            item.compositing.blend_mode = TimelineValue::new_const(self.blend_mode);
+        }
+        item.markers = self.markers.clone();
         [item.transitions.intro, item.transitions.outro] =
             self.fades(|side, duration| VisualTransition::new(side, duration, canvas_size));
         if !self.enabled {
@@ -209,6 +221,7 @@ impl MediaClip {
             .file(Asset::new(&self.path))
             .build();
         item.enabled = self.enabled && self.level > 0.0;
+        item.markers = self.markers.clone();
         [item.transitions.intro, item.transitions.outro] = self.fades(AudioTransition::new);
         item
     }
@@ -253,6 +266,221 @@ pub fn push_tracks(
                 }))
         }
     }
+}
+
+fn apply_fade_slot<T>(
+    clip_duration: Time,
+    side: TransitionSide,
+    duration: Time,
+    (intro_slot, outro_slot): (&mut Option<T>, &mut Option<T>),
+    duration_mut: fn(&mut T) -> &mut Time,
+    make: impl Fn(TransitionSide, Time) -> T,
+) {
+    if duration <= Time::ZERO {
+        return;
+    }
+    let (intro_req, outro_req) = match side {
+        TransitionSide::Intro => (
+            Some(duration),
+            outro_slot.as_mut().map(|t| *duration_mut(t)),
+        ),
+        TransitionSide::Outro => (
+            intro_slot.as_mut().map(|t| *duration_mut(t)),
+            Some(duration),
+        ),
+    };
+    let (intro, outro) = shrimply_timeline_edit::edit::fitted_transition_durations(
+        clip_duration,
+        intro_req,
+        outro_req,
+    );
+    let (target, target_dur, other, other_dur) = match side {
+        TransitionSide::Intro => (intro_slot, intro, outro_slot, outro),
+        TransitionSide::Outro => (outro_slot, outro, intro_slot, intro),
+    };
+    *target = target_dur.map(|len| make(side, len));
+    if let Some(existing) = other.as_mut() {
+        if let Some(len) = other_dur {
+            *duration_mut(existing) = len;
+        } else {
+            *other = None;
+        }
+    }
+}
+
+pub fn apply_video_fade(
+    item: &mut VideoItem,
+    side: TransitionSide,
+    duration: Time,
+    canvas_size: CanvasSize,
+) {
+    apply_fade_slot(
+        item.end.saturating_sub(item.start),
+        side,
+        duration,
+        (&mut item.transitions.intro, &mut item.transitions.outro),
+        |t| &mut t.duration,
+        |side, len| VisualTransition::new(side, len, canvas_size),
+    );
+}
+
+pub fn apply_audio_fade(item: &mut AudioItem, side: TransitionSide, duration: Time) {
+    apply_fade_slot(
+        item.end.saturating_sub(item.start),
+        side,
+        duration,
+        (&mut item.transitions.intro, &mut item.transitions.outro),
+        |t| &mut t.duration,
+        AudioTransition::new,
+    );
+}
+
+pub fn apply_video_cut_transition(
+    left: &mut VideoItem,
+    right_id: Uuid,
+    duration: Time,
+    name: &str,
+) {
+    if duration <= Time::ZERO {
+        return;
+    }
+    let mut transition = VisualClipTransition::new(right_id, duration);
+    let (kind, color) = math::classify_visual_transition(name);
+    transition.set_kind(kind);
+    if let Some(color) = color {
+        transition.fade_color = color;
+    }
+    left.transitions.to_next = Some(transition);
+}
+
+pub fn apply_audio_cut_transition(
+    left: &mut AudioItem,
+    right_id: Uuid,
+    duration: Time,
+    name: &str,
+) {
+    if duration <= Time::ZERO {
+        return;
+    }
+    left.transitions.to_next = Some(Box::new(AudioClipTransition {
+        target_item_id: right_id,
+        duration,
+        curve: math::classify_audio_transition(name),
+    }));
+}
+
+pub fn apply_range_video_transitions(
+    items: &mut [VideoItem],
+    transitions: &[(Range<Time>, String)],
+    canvas: CanvasSize,
+    tolerance: Time,
+) {
+    let near = |a: Time, b: Time| a.abs_diff(b) <= tolerance;
+    for (tr, name) in transitions {
+        let duration = range_duration(tr);
+        if let Some(i) = items
+            .windows(2)
+            .position(|w| w[0].end >= tr.start && w[0].end <= tr.end && near(w[0].end, w[1].start))
+        {
+            let right_id = items[i + 1].id;
+            apply_video_cut_transition(&mut items[i], right_id, duration, name);
+        } else if let Some(item) = items.iter_mut().find(|c| near(c.start, tr.start)) {
+            apply_video_fade(item, TransitionSide::Intro, duration, canvas);
+        } else if let Some(item) = items.iter_mut().find(|c| near(c.end, tr.end)) {
+            apply_video_fade(item, TransitionSide::Outro, duration, canvas);
+        }
+    }
+}
+
+pub fn apply_range_audio_transitions(
+    items: &mut [AudioItem],
+    transitions: &[(Range<Time>, String)],
+    tolerance: Time,
+) {
+    let near = |a: Time, b: Time| a.abs_diff(b) <= tolerance;
+    for (tr, name) in transitions {
+        let duration = range_duration(tr);
+        if let Some(i) = items
+            .windows(2)
+            .position(|w| w[0].end >= tr.start && w[0].end <= tr.end && near(w[0].end, w[1].start))
+        {
+            let right_id = items[i + 1].id;
+            apply_audio_cut_transition(&mut items[i], right_id, duration, name);
+        } else if let Some(item) = items.iter_mut().find(|c| near(c.start, tr.start)) {
+            apply_audio_fade(item, TransitionSide::Intro, duration);
+        } else if let Some(item) = items.iter_mut().find(|c| near(c.end, tr.end)) {
+            apply_audio_fade(item, TransitionSide::Outro, duration);
+        }
+    }
+}
+
+pub fn push_raster_modifier(item: &mut VideoItem, effect: RasterModifierEffect) {
+    item.modifiers
+        .push(VisualModifier::new(ModifierEffect::Raster(Box::new(
+            effect,
+        ))));
+}
+
+pub fn push_audio_modifier(item: &mut AudioItem, effect: AudioModifierEffect) {
+    item.modifiers.push(AudioModifier::new(effect));
+}
+
+pub fn background_item(
+    canvas_size: CanvasSize,
+    range: Range<Time>,
+    generator: BackgroundGenerator,
+) -> VideoItem {
+    let mut item = VideoItem::background_item(canvas_size, range.start, range.end);
+    item.source_duration = range_duration(&range);
+    item.content = VisualSource::Background(Box::new(Background { generator }));
+    item
+}
+
+pub fn solid_color_item(
+    canvas_size: CanvasSize,
+    range: Range<Time>,
+    color: Color<u8>,
+) -> VideoItem {
+    background_item(
+        canvas_size,
+        range,
+        BackgroundGenerator::SolidColor(Box::new(SolidColor {
+            color: TimelineValue::new_const(color),
+        })),
+    )
+}
+
+pub fn join_marker_text(primary: &str, secondary: &str) -> Option<String> {
+    let primary = primary.trim();
+    let secondary = secondary.trim();
+    match (primary.is_empty(), secondary.is_empty()) {
+        (false, false) => Some(format!("{primary}: {secondary}")),
+        (false, true) => Some(primary.to_owned()),
+        (true, false) => Some(secondary.to_owned()),
+        (true, true) => None,
+    }
+}
+
+pub fn comment_tracks(mut items: Vec<CommentItem>, step: Time) -> Vec<CommentTrack> {
+    if items.is_empty() {
+        return Vec::new();
+    }
+    for item in &mut items {
+        item.start = item.start.snapped(step);
+        item.end = item.end.snapped(step).max(item.start.saturating_add(step));
+    }
+    pack_tracks(
+        items
+            .into_iter()
+            .map(|item| (item.start..item.end, item))
+            .collect(),
+    )
+    .into_iter()
+    .map(|items| CommentTrack {
+        items: items.into(),
+        ..CommentTrack::default()
+    })
+    .collect()
 }
 
 pub fn document(

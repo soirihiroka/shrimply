@@ -37,7 +37,7 @@ $ shrimply render --project project.shrimp -o video.mp4
 $ shrimply render --help
 ```
 
-Hãy nhập các [dòng thời gian bên ngoài](import.md) và lưu chúng thành tệp `.shrimp` trong trình chỉnh sửa trước. Các nguồn Blender và Manim phải được phê duyệt trước trong **Cài đặt → Nguồn đáng tin cậy**.
+Hãy nhập các [dòng thời gian bên ngoài](interchange.md) và lưu chúng thành tệp `.shrimp` trong trình chỉnh sửa trước. Các nguồn Blender và Manim phải được phê duyệt trước trong **Cài đặt → Nguồn đáng tin cậy**.
 
 ## Đo chuẩn hiệu năng phát lại
 

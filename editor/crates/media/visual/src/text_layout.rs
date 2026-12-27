@@ -1,5 +1,5 @@
 use ika::draw::{self, Path};
-use ika::portable_text::{PreparedParagraph, RasterPaint, TextPaint};
+use ika::portable_text::{GLYPH_BUDGET, PreparedParagraph, RasterPaint, TextPaint};
 use ika_fonts::{
     FontEpoch,
     portable::{self, Alignment, PositionedGlyph, epoch, shaping},
@@ -53,11 +53,10 @@ pub struct TextLayout {
 }
 
 const MAX_LAYOUT_CACHE_ENTRIES: usize = 1024;
-const MAX_LAYOUT_CACHE_BYTES: usize = 64 * 1024 * 1024;
 
 thread_local! {
     static LAYOUTS: RefCell<Cache<Key, TextLayout, Rc<TextLayout>>> = RefCell::new(
-        Cache::new(MAX_LAYOUT_CACHE_BYTES, MAX_LAYOUT_CACHE_ENTRIES),
+        Cache::new(GLYPH_BUDGET, MAX_LAYOUT_CACHE_ENTRIES),
     );
 }
 
@@ -170,13 +169,14 @@ impl TextLayout {
     ) -> Result<(), String> {
         canvas.save();
         canvas.transform(self.transform);
+        let mut remaining = GLYPH_BUDGET;
         let result = PreparedParagraph::draw_shaped(
             self.shaped.as_ref(),
             &self.runs,
             canvas,
             color,
             paint,
-            MAX_LAYOUT_CACHE_BYTES,
+            &mut remaining,
         );
         if matches!(paint, TextPaint::All) {
             for &rect in &self.underlines {

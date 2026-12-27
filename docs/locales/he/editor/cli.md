@@ -37,7 +37,7 @@ $ shrimply render --project project.shrimp -o video.mp4
 $ shrimply render --help
 ```
 
-ייבאו [צירי זמן חיצוניים](import.md) ושמרו אותם תחילה כ-`.shrimp` בעורך. מקורות Blender ו-Manim חייבים להיות מאושרים מראש ב-**הגדרות ← מקורות מהימנים**.
+ייבאו [צירי זמן חיצוניים](interchange.md) ושמרו אותם תחילה כ-`.shrimp` בעורך. מקורות Blender ו-Manim חייבים להיות מאושרים מראש ב-**הגדרות ← מקורות מהימנים**.
 
 ## מדידת ביצועי הפעלה
 

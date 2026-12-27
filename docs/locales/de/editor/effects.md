@@ -36,7 +36,7 @@ ersetzt alle Eigenschaften und Modifikatoren auf dem Zielclip.
   Verschlusswinkel, Phase und Sample-Anzahl fest.
 
 Importierte Audioclips starten mit einem Gain-Modifikator bei 0 dB, sofern ein
-[importiertes Projekt](import.md) keinen anderen Pegel vorgibt. Du kannst ihn wie jeden anderen Modifikator
+[importiertes Projekt](interchange.md) keinen anderen Pegel vorgibt. Du kannst ihn wie jeden anderen Modifikator
 neu anordnen, deaktivieren oder löschen.
 
 ## Render-Caching

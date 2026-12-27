@@ -37,7 +37,7 @@ $ shrimply render --project project.shrimp -o video.mp4
 $ shrimply render --help
 ```
 
-Impor [linimasa eksternal](import.md) dan simpan sebagai `.shrimp` di editor terlebih dahulu. Sumber Blender dan Manim harus sudah disetujui di **Pengaturan → Sumber Tepercaya**.
+Impor [linimasa eksternal](interchange.md) dan simpan sebagai `.shrimp` di editor terlebih dahulu. Sumber Blender dan Manim harus sudah disetujui di **Pengaturan → Sumber Tepercaya**.
 
 ## Benchmark pemutaran
 

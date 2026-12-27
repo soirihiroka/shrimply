@@ -29,7 +29,7 @@
 | المحتوى ثلاثي الأبعاد | OBJ وGLB وPLY و3D Gaussian Splatting |
 | المشاهد الإجرائية والخارجية | [Ebi](#ebi-clips) (`.ebi` / `.sanim`) و[Blender](integrations/blender.md) (`.blend`) و[Manim](integrations/manim.md) (`.py`) |
 
-لتحويل المشاريع من برامج تحرير فيديو أخرى، راجع [الاستيراد](import.md). وللمقاطع
+لتحويل المشاريع من برامج تحرير فيديو أخرى، راجع [الاستيراد](interchange.md). وللمقاطع
 الصوتية والمرئية ومقاطع الكلام المولّدة، راجع
 [الذكاء الاصطناعي المحلي](integrations/local-ai.md) و[Google AI](integrations/google-ai.md).
 

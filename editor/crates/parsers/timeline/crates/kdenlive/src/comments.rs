@@ -35,7 +35,10 @@ pub(super) fn marker_colors(
                 .filter(|hex| hex.len() == 6)
                 .ok_or_else(|| invalid("marker category color must be #RRGGBB"))?;
             let rgb = Color::<u8>::from_rgb_u32(u32::from_str_radix(hex, 16)?);
-            colors.insert(index, math::comment_color(rgb));
+            colors.insert(
+                index,
+                shrimply_media_import::interchange::math::comment_color(rgb),
+            );
         }
     }
     Ok(colors)
