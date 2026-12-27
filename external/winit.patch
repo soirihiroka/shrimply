@@ -166,15 +166,15 @@
 --- a/src/platform_impl/linux/wayland/seat/keyboard/mod.rs
 +++ b/src/platform_impl/linux/wayland/seat/keyboard/mod.rs
 @@ -2,5 +2,5 @@
-
+ 
  use std::sync::Mutex;
 -use std::time::Duration;
 +use std::time::{Duration, Instant};
-
+ 
  use calloop::timer::{TimeoutAction, Timer};
 @@ -8,4 +8,5 @@
  use tracing::warn;
-
+ 
 +use sctk::reexports::client::protocol::wl_callback::WlCallback;
  use sctk::reexports::client::protocol::wl_keyboard::{
      Event as WlKeyboardEvent, KeyState as WlKeyState, KeymapFormat as WlKeymapFormat, WlKeyboard,
@@ -189,13 +189,13 @@
          let seat_state = match state.seats.get_mut(&data.seat.id()) {
 @@ -153,5 +154,5 @@
                  }
-
+ 
 -                keyboard_state.current_repeat = Some(key);
 +                keyboard_state.current_repeat = Some((key, None));
-
+ 
                  // NOTE terminate ongoing timer and start a new timer.
 @@ -162,43 +163,28 @@
-
+ 
                  let timer = Timer::from_duration(delay);
                  let wl_keyboard = wl_keyboard.clone();
 +                let display = conn.display();
@@ -225,7 +225,7 @@
 +                        else {
 +                            return TimeoutAction::Drop;
                          };
-
+ 
 -                        // NOTE: The removed on event source is batched, but key change to `None`
 -                        // is instant.
 -                        let repeat_keycode = match keyboard_state.current_repeat {
@@ -263,7 +263,7 @@
                      keyboard_state.current_repeat = None;
 @@ -271,4 +257,33 @@
  }
-
+ 
 +impl Dispatch<WlCallback, (WlKeyboard, Instant)> for WinitState {
 +    fn event(
 +        state: &mut Self,
@@ -297,13 +297,13 @@
  #[derive(Debug)]
 @@ -289,6 +304,6 @@
      pub repeat_token: Option<RegistrationToken>,
-
+ 
 -    /// The current repeat raw key.
 -    pub current_repeat: Option<u32>,
 +    /// Raw key and outstanding compositor sync for the current press.
 +    current_repeat: Option<(u32, Option<WlCallback>)>,
  }
-
+ 
 --- a/src/platform_impl/linux/wayland/seat/pointer/mod.rs
 +++ b/src/platform_impl/linux/wayland/seat/pointer/mod.rs
 @@ -63,10 +63,10 @@
