@@ -274,6 +274,7 @@ def _build_offloaded_pipeline(request: GenerationRequest, cache_dir: str | None,
     return pipe
 
 
+@gpu.model_loader
 def _prepare_managed_pipeline(
     request: GenerationRequest, cache_dir: str | None,
     *, blocks: tuple[str, ...] | None = None, pop_decode: bool = False,
@@ -331,6 +332,7 @@ def _release_generation_pipeline(pipe: Any, workflow: str | None = None) -> None
     gpu.clear_cuda_cache("cuda", collect=True)
 
 
+@gpu.model_loader
 def _build_decode_pipeline(model: str, workflow: str, cache_dir: str | None) -> Any:
     from diffusers.modular_pipelines.modular_pipeline import SequentialPipelineBlocks
 
@@ -382,6 +384,7 @@ def decode_checkpoint(checkpoint: Path, output: Path, model: str = MODEL_ID, pro
     return {"output": str(output), "checkpoint": str(checkpoint), "sampling_rate": rate, "decode_elapsed_seconds": elapsed, "peak_gpu_memory_gib": torch.cuda.max_memory_allocated() / 2**30}
 
 
+@gpu.model_loader
 def build_pipeline(request: GenerationRequest) -> tuple[Any, str, str]:
     cache_dir = env.minimax_h3_cache_directory()
     memory = ("hybrid" if torch.cuda.mem_get_info()[0] >= 70 * 2**30 else "stream") if request.memory == "auto" else request.memory
@@ -404,7 +407,6 @@ def generate(request: GenerationRequest, progress: Callable[[str, WorkerState], 
     request.validate()
     request.output.parent.mkdir(parents=True, exist_ok=True)
     started = time.monotonic()
-    torch.cuda.reset_peak_memory_stats()
     checkpoint = request.checkpoint or request.output.with_suffix(request.output.suffix + ".latents.safetensors")
     cond_ckpt = checkpoint.with_name(checkpoint.name.removesuffix(".latents.safetensors") + ".conditioning.safetensors")
     num_frames = align_num_frames(request.duration)

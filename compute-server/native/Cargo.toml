@@ -1,0 +1,13 @@
+[workspace]
+members = ["inference", "indextts", "ocr", "whisper", "mediapipe", "sam2", "parakeet", "qwen-asr", "vggt", "qwen-tts", "python"]
+resolver = "3"
+
+[workspace.dependencies]
+cudarc = { version = "0.19", default-features = false, features = ["std", "dynamic-loading"] }
+anyhow = "1"
+serde = {version = "1", features = ["derive"]}
+serde_json = "1"
+sha2 = "0.11"
+
+[profile.release]
+opt-level = 3

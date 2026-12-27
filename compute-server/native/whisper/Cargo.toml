@@ -1,0 +1,10 @@
+[package]
+name = "shrimply-whisper"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+anyhow.workspace = true
+shrimply-inference = {path = "../inference"}
+serde.workspace = true
+serde_json.workspace = true

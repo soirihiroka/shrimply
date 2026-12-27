@@ -1,10 +1,7 @@
-from collections.abc import Generator
+from collections.abc import Callable
 from dataclasses import dataclass
-from functools import lru_cache
 import logging
 from pathlib import Path
-import traceback
-from typing import Literal
 
 import librosa
 import numpy as np
@@ -23,8 +20,6 @@ from api.pneuma.inference.runtime import (
 
 logger = logging.getLogger("shrimply.pneuma")
 SAMPLE_RATE, WINDOW = 16_000, 160
-type ConversionStatus = Literal["running", "success", "error"]
-type ConversionEvent = tuple[ConversionStatus, str, tuple[int, np.ndarray] | None]
 
 
 @dataclass(frozen=True, slots=True)
@@ -69,7 +64,8 @@ def _resolve_model_path(model_name: str, weight_root: Path) -> Path:
     return st if st.exists() else (convert_legacy_inference_checkpoint(pth) if (pth := path.with_suffix(".pth")).exists() else path)
 
 
-@lru_cache(maxsize=1)
+@gpu.worker_cache()
+@gpu.model_loader
 def _load_voice_model(model_path: Path, mtime_ns: int, size: int, is_half: bool) -> LoadedVoiceModel:
     logger.info("Loading voice model from %s (mtime_ns=%d, size=%d)", model_path, mtime_ns, size)
     weights, target_sr, version = load_inference_checkpoint(model_path)
@@ -94,82 +90,64 @@ def _synthesize_segment(content_model: HubertModelWrapper, net_g: PneumaModel, a
     return segment
 
 
-def _format_error(stage: str, error: BaseException) -> str:
-    msg = (f"CUDA out of memory while {stage}." + (f" {d}" if (d := str(error).splitlines()[0].strip()) else "")) if gpu.is_out_of_memory(error) else f"Failed with error:\n{traceback.format_exc()}"
-    logger.warning(msg)
-    return msg
-
-
-def convert_voice_iter(model_name: str, input_audio: tuple[int, np.ndarray], pitch_offset: int, f0_method: PitchMethod, *, weight_root: Path, speed: float = 1.0, maintain_pitch: bool = True) -> Generator[ConversionEvent]:
+def convert_voice(model_name: str, input_audio: tuple[int, np.ndarray], pitch_offset: int, f0_method: PitchMethod, *, progress: Callable[[str], None], weight_root: Path, speed: float = 1.0, maintain_pitch: bool = True) -> tuple[int, np.ndarray]:
     if not (model_name := model_name.strip()):
-        yield "error", "Model is required.", None
-        return
+        raise ValueError("Model is required.")
     sr, raw_audio = input_audio
     if model_name.lower() == "none":
-        try:
-            if sr <= 0 or (audio := _coerce_mono_f32(raw_audio)).size == 0:
-                raise ValueError("Audio and a positive sample rate are required.")
-            audio = _adjust_speed(audio, sr, speed, maintain_pitch=maintain_pitch)
-            yield "running", "Input audio prepared.", None
-            yield "success", "No model selected; returned prepared input audio.", (sr, audio)
-        except Exception as err:
-            yield "error", _format_error("preparing input audio", err), None
-        return
+        if sr <= 0 or (audio := _coerce_mono_f32(raw_audio)).size == 0:
+            raise ValueError("Audio and a positive sample rate are required.")
+        audio = _adjust_speed(audio, sr, speed, maintain_pitch=maintain_pitch)
+        progress("Input audio prepared.")
+        return sr, audio
 
-    yield "running", "Loading voice model.", None
+    progress("Loading voice model.")
     is_half = use_half_precision()
-    try:
-        model_path = _resolve_model_path(model_name, weight_root)
-        st = model_path.stat()
-        model = _load_voice_model(model_path, st.st_mtime_ns, st.st_size, is_half)
-    except Exception as err:
-        yield "error", _format_error("loading voice model", err), None
-        return
-    yield "running", "Voice model ready.", None
+    model_path = _resolve_model_path(model_name, weight_root)
+    st = model_path.stat()
+    model = _load_voice_model(model_path, st.st_mtime_ns, st.st_size, is_half)
+    progress("Voice model ready.")
 
-    try:
-        audio = _adjust_speed(_coerce_mono_f32(raw_audio), sr, speed, maintain_pitch=maintain_pitch)
-        if sr != SAMPLE_RATE:
-            if audio.size < 10:
-                raise ValueError(f"Mono audio signal length ({audio.size}) is too small to resample.")
-            audio = np.asarray(librosa.resample(audio, orig_sr=sr, target_sr=SAMPLE_RATE), dtype=np.float32).reshape(-1)
-        if audio.size and (peak := float(np.abs(audio).max())) > 0.0:
-            audio = np.asarray(audio / peak * (0.9 * 0.75) + 0.25 * audio, dtype=np.float32)
-        yield "running", "Input audio prepared.", None
-        yield "running", "Loading content model.", None
-        content_model = content_model_for_version(model.version)
-        yield "running", "Content model ready.", None
+    audio = _adjust_speed(_coerce_mono_f32(raw_audio), sr, speed, maintain_pitch=maintain_pitch)
+    if sr != SAMPLE_RATE:
+        if audio.size < 10:
+            raise ValueError(f"Mono audio signal length ({audio.size}) is too small to resample.")
+        audio = np.asarray(librosa.resample(audio, orig_sr=sr, target_sr=SAMPLE_RATE), dtype=np.float32).reshape(-1)
+    if audio.size and (peak := float(np.abs(audio).max())) > 0.0:
+        audio = np.asarray(audio / peak * (0.9 * 0.75) + 0.25 * audio, dtype=np.float32)
+    progress("Input audio prepared.")
+    progress("Loading content model.")
+    content_model = content_model_for_version(model.version)
+    progress("Content model ready.")
 
-        x_pad, x_query, x_center, x_max = chunk_config()
-        t_pad, t_pad_tgt, t_query, t_center, t_max = SAMPLE_RATE * x_pad, model.target_sr * x_pad, SAMPLE_RATE * x_query, SAMPLE_RATE * x_center, SAMPLE_RATE * x_max
-        t_pad2 = t_pad * 2
-        split_points: list[int] = []
-        audio_ref = np.pad(audio, (WINDOW // 2, WINDOW // 2), mode="reflect")
-        if audio_ref.shape[0] > t_max:
-            audio_sum = np.convolve(np.abs(audio_ref), np.ones(WINDOW, dtype=np.float32), mode="valid")[: audio.shape[0]]
-            split_points = [t - t_query + int(np.argmin(audio_sum[t - t_query : t + t_query])) for t in range(t_center, audio.shape[0], t_center)]
+    x_pad, x_query, x_center, x_max = chunk_config()
+    t_pad, t_pad_tgt, t_query, t_center, t_max = SAMPLE_RATE * x_pad, model.target_sr * x_pad, SAMPLE_RATE * x_query, SAMPLE_RATE * x_center, SAMPLE_RATE * x_max
+    t_pad2 = t_pad * 2
+    split_points: list[int] = []
+    audio_ref = np.pad(audio, (WINDOW // 2, WINDOW // 2), mode="reflect")
+    if audio_ref.shape[0] > t_max:
+        audio_sum = np.convolve(np.abs(audio_ref), np.ones(WINDOW, dtype=np.float32), mode="valid")[: audio.shape[0]]
+        split_points = [t - t_query + int(np.argmin(audio_sum[t - t_query : t + t_query])) for t in range(t_center, audio.shape[0], t_center)]
 
-        audio_pad = np.asarray(np.pad(audio, (t_pad, t_pad), mode="reflect"), dtype=np.float32)
-        p_len, device = audio_pad.shape[0] // WINDOW, get_device()
-        coarse_pitch, continuous_f0 = extract_f0(torch.as_tensor(audio_pad, device=device, dtype=torch.float32), p_len, pitch_offset, f0_method, is_half=is_half, window=WINDOW, sr=SAMPLE_RATE)
-        coarse_pitch, continuous_f0 = coarse_pitch[:p_len].to(device=device, dtype=torch.int32).unsqueeze(0), continuous_f0[:p_len].to(device=device, dtype=torch.float32).unsqueeze(0)
-        yield "running", f"Extracted F0 with {f0_method}", None
+    audio_pad = np.asarray(np.pad(audio, (t_pad, t_pad), mode="reflect"), dtype=np.float32)
+    p_len, device = audio_pad.shape[0] // WINDOW, get_device()
+    coarse_pitch, continuous_f0 = extract_f0(torch.as_tensor(audio_pad, device=device, dtype=torch.float32), p_len, pitch_offset, f0_method, is_half=is_half, window=WINDOW, sr=SAMPLE_RATE)
+    coarse_pitch, continuous_f0 = coarse_pitch[:p_len].to(device=device, dtype=torch.int32).unsqueeze(0), continuous_f0[:p_len].to(device=device, dtype=torch.float32).unsqueeze(0)
+    progress(f"Extracted F0 with {f0_method}")
 
-        layer, segments, total_segments, start = hubert_output_layer(model.version), [], len(split_points) + 1, 0
-        for idx, raw_sp in enumerate([*split_points, None]):
-            sp = None if raw_sp is None else raw_sp // WINDOW * WINDOW
-            seg_audio = audio_pad[start:] if sp is None else audio_pad[start : sp + t_pad2 + WINDOW]
-            p_end = None if sp is None else (sp + t_pad2) // WINDOW
-            segments.append(_synthesize_segment(content_model, model.net_g, seg_audio, coarse_pitch[:, start // WINDOW : p_end], continuous_f0[:, start // WINDOW : p_end], is_half=is_half, output_layer=layer)[t_pad_tgt:-t_pad_tgt])
-            yield "running", f"Segment {idx + 1}/{total_segments} converted", None
-            if sp is not None:
-                start = sp
+    layer, segments, total_segments, start = hubert_output_layer(model.version), [], len(split_points) + 1, 0
+    for idx, raw_sp in enumerate([*split_points, None]):
+        sp = None if raw_sp is None else raw_sp // WINDOW * WINDOW
+        seg_audio = audio_pad[start:] if sp is None else audio_pad[start : sp + t_pad2 + WINDOW]
+        p_end = None if sp is None else (sp + t_pad2) // WINDOW
+        segments.append(_synthesize_segment(content_model, model.net_g, seg_audio, coarse_pitch[:, start // WINDOW : p_end], continuous_f0[:, start // WINDOW : p_end], is_half=is_half, output_layer=layer)[t_pad_tgt:-t_pad_tgt])
+        progress(f"Segment {idx + 1}/{total_segments} converted")
+        if sp is not None:
+            start = sp
 
-        audio_opt = np.asarray(np.concatenate(segments), dtype=np.float32)
-        if audio_opt.size and (peak := float(np.abs(audio_opt).max())) > 0.99:
-            audio_opt = np.asarray(audio_opt / peak * 0.99, dtype=np.float32)
-        del coarse_pitch, continuous_f0
-        gpu.clear_cuda_cache(device)
-        yield "success", "Conversion completed.", (model.target_sr, audio_opt)
-    except Exception as err:
-        yield "error", _format_error("converting audio", err), None
+    audio_opt = np.asarray(np.concatenate(segments), dtype=np.float32)
+    if audio_opt.size and (peak := float(np.abs(audio_opt).max())) > 0.99:
+        audio_opt = np.asarray(audio_opt / peak * 0.99, dtype=np.float32)
+    del coarse_pitch, continuous_f0
+    gpu.clear_cuda_cache(device)
+    return model.target_sr, audio_opt

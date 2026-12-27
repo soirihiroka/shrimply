@@ -2,6 +2,13 @@ from api.protocol import AudioInput, TableColumn, TableInput, TextInput, ToggleI
 from api.tts.protocol import InputDefinition, ModelInfo
 from api.tts.yukkuri.phonetics import VOICE_PRESETS
 
+INDEX_SAMPLE_RATE = 22_050
+INDEX_HOP_LENGTH = 256
+INDEX_REFERENCE_RATE = 24_000
+INDEX_REFERENCE_SECONDS = 15
+INDEX_GPT_LAYERS = 24
+INDEX_GPT_WIDTH = 1_280
+INDEX_MAX_TEXT_TOKENS = 600
 INDEX_MAX_MEL_TOKENS = 1_815
 INDEX_MAX_ACOUSTIC_SEQUENCE = 8_192
 
@@ -54,7 +61,7 @@ INDEX_INPUTS: list[InputDefinition] = [
     num("num_beams", "Beams", 3, 1, 20),
     num("repetition_penalty", "Repetition penalty", 10, ratio(1, 100), 30, ratio(1, 100)),
     num("max_mel_tokens", "Maximum mel tokens", 1500, 1, INDEX_MAX_MEL_TOKENS),
-    num("max_text_tokens_per_segment", "Maximum text tokens per segment", 120, 1, 600),
+    num("max_text_tokens_per_segment", "Maximum text tokens per segment", 120, 1, INDEX_MAX_TEXT_TOKENS),
     num("intersegment_silence", "Intersegment silence in seconds", ratio(1, 5), 0, 10, ratio(1, 1000)),
     TableInput(key="glossary", label="Pronunciation glossary", columns=[
         TableColumn(key="term", label="Term", required=True, max_length=256),

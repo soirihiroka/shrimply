@@ -3,6 +3,7 @@ import logging
 from fastapi import Request
 from fastapi.responses import Response
 
+import env
 from api import gpu, handle_archive_job, resource
 from api.sam2.protocol import (
     ANALYSIS_REQUEST_VALIDATOR, ARCHIVE_MAGIC, MAXIMUM_ARCHIVE_BYTES, MAXIMUM_FRAME_BYTES,
@@ -20,6 +21,9 @@ MODEL_PARAMETERS = {
 
 
 def profile(model_id: ModelId) -> resource.ResourceProfile:
+    if env.INFERENCE_BACKEND == "native":
+        # FP32 weights, positional grids and the peak Hiera workspace.
+        return resource.ResourceProfile(resident_vram=MODEL_PARAMETERS[model_id] * 4 + 128 * MIB, active_vram=2048 * MIB)
     return resource.ResourceProfile(resident_vram=MODEL_PARAMETERS[model_id] * gpu.inference_dtype(gpu.device).itemsize, active_vram=512 * MIB)
 
 

@@ -29,7 +29,7 @@ MiniMax H3 视频生成权重受 **MiniMax H3 Community License Agreement** 约�
 IndexTTS 2 和 2.5 受 **bilibili Model Use License Agreement** 约束。下载这些模型前，请阅读以下协议：
 
 - [上游 IndexTTS 许可证](https://github.com/index-tts/index-tts/blob/main/LICENSE)
-- [Shrimply 中随附的副本](https://github.com/soirihiroka/shrimply/blob/main/compute-server/src/api/tts/index_tts_2_0/LICENSE)
+- [Shrimply 中随附的副本](https://github.com/soirihiroka/shrimply/blob/main/compute-server/src/api/tts/index_tts/LICENSE)
 
 ### VGGT-1B (VGGT-SLAM)
 

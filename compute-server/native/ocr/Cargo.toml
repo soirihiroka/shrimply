@@ -1,0 +1,8 @@
+[package]
+name = "shrimply-ocr"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+anyhow.workspace = true
+shrimply-inference = {path = "../inference"}

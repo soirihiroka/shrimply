@@ -3,7 +3,7 @@ from typing import Annotated, Literal
 from pydantic import Field, TypeAdapter, model_validator
 
 from api.media import AudioUpload, raw_audio_bytes
-from api.protocol import ErrorEvent, ModelProgressEvent, ModelResultEvent, ProtocolModel, QueuedEvent
+from api.protocol import ErrorEvent, ModelProgressEvent, ModelResultEvent, ProtocolModel
 
 type PitchMethod = Literal["crepe", "rmvpe", "fcpe", "swift-f0"]
 type WorkerState = Literal["stopped", "loading", "converting", "ready"]
@@ -45,6 +45,5 @@ class ResultEvent(ModelResultEvent[ConvertedAudio]): ...
 
 
 type WorkerEvent = Annotated[ProgressEvent | ResultEvent | ErrorEvent, Field(discriminator="kind")]
-type StreamEvent = Annotated[QueuedEvent | ProgressEvent | ResultEvent | ErrorEvent, Field(discriminator="kind")]
 CONVERSION_REQUEST_VALIDATOR = TypeAdapter(ConversionRequest)
 WORKER_EVENT_VALIDATOR = TypeAdapter(WorkerEvent)

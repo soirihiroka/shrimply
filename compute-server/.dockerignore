@@ -4,3 +4,5 @@
 __pycache__
 *.pyc
 .face-models
+native/target
+src/_shrimply_inference.so

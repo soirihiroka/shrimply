@@ -1,4 +1,5 @@
 from collections.abc import Callable
+from functools import wraps
 from importlib import import_module
 from typing import Any
 
@@ -14,16 +15,16 @@ from transformers.utils.generic import merge_with_config_defaults
 
 from api import gpu
 
-for _dep in ("onnxruntime", "sox"):
-    gpu.stub_module(_dep, replace=True)
-
-_orig_check, _orig_doc = transformers_generic.check_model_inputs, transformers_utils.auto_docstring
-transformers_generic.check_model_inputs = lambda func=None: merge_with_config_defaults if func is None else merge_with_config_defaults(func)
-transformers_utils.auto_docstring = lambda obj=None, **_kw: obj if obj is not None else (lambda doc: doc)
-try:
-    qwen_tts = import_module("qwen_tts")
-finally:
-    transformers_generic.check_model_inputs, transformers_utils.auto_docstring = _orig_check, _orig_doc
+with gpu.temporary_modules() as stub:
+    stub("onnxruntime")
+    stub("sox")
+    _orig_check, _orig_doc = transformers_generic.check_model_inputs, transformers_utils.auto_docstring
+    transformers_generic.check_model_inputs = lambda func=None: merge_with_config_defaults if func is None else merge_with_config_defaults(func)
+    transformers_utils.auto_docstring = lambda obj=None, **_kw: obj if obj is not None else (lambda doc: doc)
+    try:
+        qwen_tts = import_module("qwen_tts")
+    finally:
+        transformers_generic.check_model_inputs, transformers_utils.auto_docstring = _orig_check, _orig_doc
 
 Qwen3TTSModel, VoiceClonePromptItem = qwen_tts.Qwen3TTSModel, qwen_tts.VoiceClonePromptItem
 _cfg_mod = import_module("qwen_tts.core.models.configuration_qwen3_tts")
@@ -109,6 +110,7 @@ _talker_cls, _talker_out = _model_mod.Qwen3TTSTalkerForConditionalGeneration, _m
 _orig_talker_forward = _talker_cls.forward
 
 
+@wraps(_orig_talker_forward)
 def _talker_forward(self: Any, *args: Any, **kwargs: Any) -> Any:
     seq = kwargs.get("inputs_embeds") if kwargs.get("inputs_embeds") is not None else (kwargs.get("input_ids") if "input_ids" in kwargs else (args[0] if args else None))
     if kwargs.get("cache_position") is None and isinstance(seq, torch.Tensor):

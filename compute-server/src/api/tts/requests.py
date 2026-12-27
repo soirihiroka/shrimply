@@ -1,14 +1,15 @@
 from fractions import Fraction
 from typing import Annotated, Literal, Self
 
-from pydantic import Field, TypeAdapter, model_validator
+from pydantic import Field, TypeAdapter, ValidateAs, model_validator
 
 from api.protocol import (
-    ProtocolModel, TableValue, TextValue, get_input, get_int, get_number, get_select, get_text, get_toggle,
+    ProtocolModel, TableValue, get_input, get_int, get_number, get_select, get_text, get_toggle,
     validate_request_inputs,
 )
-from api.tts.catalog import MODELS
-from api.tts.protocol import Audio, AudioValue, ModelInfo, Precision, SynthesisRequest
+from api.tts.catalog import INDEX_MAX_MEL_TOKENS, INDEX_MAX_TEXT_TOKENS, MODELS
+from api.tts.index_tts import MODEL_VERSIONS
+from api.tts.protocol import Audio, AudioValue, ModelId, ModelInfo, Precision, SynthesisRequest
 from api.tts.yukkuri import LanguageId as YukkuriLanguage, SoundCharacter as YukkuriCharacter, VoiceId as YukkuriVoice
 
 type QwenLanguage = Literal["Auto", "Chinese", "English", "Japanese", "Korean", "German", "French", "Russian", "Portuguese", "Spanish", "Italian"]
@@ -26,7 +27,6 @@ QWEN_LANGUAGE_VALIDATOR = TypeAdapter(QwenLanguage)
 QWEN_SPEAKER_VALIDATOR = TypeAdapter(QwenSpeaker)
 INDEX_LANGUAGE_VALIDATOR = TypeAdapter(IndexLanguage)
 INDEX_MODEL_VALIDATOR = TypeAdapter(IndexModelId)
-PRECISION_VALIDATOR = TypeAdapter(Precision)
 YUKKURI_LANGUAGE_VALIDATOR = TypeAdapter(YukkuriLanguage)
 YUKKURI_VOICE_VALIDATOR = TypeAdapter(YukkuriVoice)
 YUKKURI_CHARACTER_VALIDATOR = TypeAdapter(YukkuriCharacter)
@@ -136,7 +136,7 @@ class IndexSampling(ProtocolModel):
     length_penalty: float = Field(allow_inf_nan=False)
     num_beams: int = Field(ge=1)
     repetition_penalty: PosFloat
-    max_mel_tokens: int = Field(ge=1, le=1815)
+    max_mel_tokens: int = Field(ge=1, le=INDEX_MAX_MEL_TOKENS)
 
 
 class GlossaryEntry(ProtocolModel):
@@ -160,7 +160,7 @@ class IndexTts2Request(ProtocolModel):
     emotion: IndexEmotion
     timing: IndexTiming
     sampling: IndexSampling
-    max_text_tokens_per_segment: int = Field(ge=1, le=600)
+    max_text_tokens_per_segment: int = Field(ge=1, le=INDEX_MAX_TEXT_TOKENS)
     intersegment_silence: Fraction
     glossary: list[GlossaryEntry]
 
@@ -199,14 +199,14 @@ type ModelRequest = Annotated[
 ]
 
 
-def request_precision(request: SynthesisRequest) -> Precision:
-    if "precision" not in request.inputs:
-        return "auto"
-    return PRECISION_VALIDATOR.validate_python(get_select(request.inputs, "precision"))
+class SpeechJob(ProtocolModel):
+    request: ModelRequest
+    precision: Precision
 
-
-def request_text(request: SynthesisRequest) -> str:
-    return val.value if isinstance(val := request.inputs.get("text"), TextValue) else ""
+    def for_worker(self, model: ModelId, precision: Precision) -> ModelRequest:
+        if self.request.model != model or self.precision != precision:
+            raise ValueError(f"Speech request does not match worker {model} ({precision})")
+        return self.request
 
 
 def _parse_index_emotion(inp) -> IndexEmotion:
@@ -249,7 +249,7 @@ def parse_request(request: SynthesisRequest) -> ModelRequest:
             timbre=float(get_number(inp, "timbre")),
             breathiness=float(get_number(inp, "breathiness")),
         )
-    if request.model in ("IndexTeam/IndexTTS-2", "IndexTeam/IndexTTS-2.5"):
+    if request.model in MODEL_VERSIONS:
         mid, timing = INDEX_MODEL_VALIDATOR.validate_python(request.model), parse_timing()
         do_sample = get_toggle(inp, "do_sample")
         typical = get_toggle(inp, "typical_sampling") if do_sample else False
@@ -282,3 +282,13 @@ def parse_request(request: SynthesisRequest) -> ModelRequest:
             return QwenVoiceDesignRequest(model=request.model, text=text_val, language=language, instruction=get_text(inp, "instruction"))
         case _:
             raise ValueError(f"Model {request.model} is not a Qwen model")
+
+
+def _speech_job(wire: SynthesisRequest) -> SpeechJob:
+    request = parse_request(wire)
+    precision = get_select(wire.inputs, "precision") if "precision" in wire.inputs else "auto"
+    return SpeechJob.model_validate({"request": request, "precision": precision})
+
+
+# Validate the wire format once, before scheduling or starting a worker.
+SPEECH_JOB_VALIDATOR = TypeAdapter(Annotated[SpeechJob, ValidateAs(SynthesisRequest, _speech_job)])

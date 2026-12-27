@@ -15,8 +15,9 @@ from api.ocr import (
 )
 from api.pneuma import models as pneuma_models
 from api.sam2.protocol import MODEL_IDS as SAM2_MODEL_IDS
-from api.stt.protocol import MODEL_IDS as STT_MODEL_IDS
+from api.stt.protocol import MODEL_IDS as STT_MODEL_IDS, QWEN_ALIGNER_ID, QWEN_MODEL_ID
 from api.tracking_3d.protocol import MODEL_IDS as TRACKING_3D_MODEL_IDS
+from api.tts.index_tts import MODEL_VERSIONS
 from api.tts.protocol import MODEL_IDS as TTS_MODEL_IDS
 from api.tts.yukkuri.synth import WEIGHTS_PATH as YUKKURI_WEIGHTS_PATH
 from api.video_generation.protocol import MODEL_IDS as VIDEO_GENERATION_MODEL_IDS
@@ -28,16 +29,7 @@ _INDEX_TTS_SHARED_REPOS = (
     "nvidia/bigvgan_v2_22khz_80band_256x",
 )
 _VGGT_SALAD_CKPT = Path.home() / ".cache" / "huggingface" / "dino_salad.ckpt"
-_QWEN_ASR_ALIGNER_REPO = "Qwen/Qwen3-ForcedAligner-0.6B"
 _WEIGHT_SUFFIXES = (".safetensors", ".bin", ".pt", ".pth", ".onnx")
-
-
-def _snapshot_has_weights(snapshot: Path) -> bool:
-    return any(
-        entry.suffix in _WEIGHT_SUFFIXES
-        for entry in snapshot.rglob("*")
-        if entry.is_file() or entry.is_symlink()
-    )
 
 
 def _hf_repo_cached(
@@ -50,14 +42,11 @@ def _hf_repo_cached(
     snapshots = root / f"models--{repo_id.replace('/', '--')}" / "snapshots"
     if not snapshots.is_dir():
         return False
-    candidates = [snapshots / revision] if revision else list(snapshots.iterdir())
+    candidates = (snapshots / revision,) if revision else snapshots.iterdir()
     for snapshot in candidates:
-        if not snapshot.is_dir():
+        if required_file is not None and not (snapshot / required_file).is_file():
             continue
-        if required_file is not None:
-            if (snapshot / required_file).exists() and _snapshot_has_weights(snapshot):
-                return True
-        elif _snapshot_has_weights(snapshot):
+        if any(entry.suffix in _WEIGHT_SUFFIXES and entry.is_file() for entry in snapshot.rglob("*")):
             return True
     return False
 
@@ -74,21 +63,24 @@ def _video_generation_installed(model_id: str) -> bool:
 def _tts_installed(model_id: str) -> bool:
     if model_id == "shrimply/open-yukkuri":
         return YUKKURI_WEIGHTS_PATH.is_file()
-    if model_id == "IndexTeam/IndexTTS-2":
-        return all(_hf_repo_cached(r) for r in ("IndexTeam/IndexTTS-2", "amphion/MaskGCT", *_INDEX_TTS_SHARED_REPOS))
-    if model_id == "IndexTeam/IndexTTS-2.5":
-        return all(_hf_repo_cached(r) for r in ("IndexTeam/IndexTTS-2.5", *_INDEX_TTS_SHARED_REPOS))
+    if version := MODEL_VERSIONS.get(model_id):
+        if env.INFERENCE_BACKEND == "native":
+            from api.tts.index_tts.native import asset_path, assets_ready
+            if assets_ready(asset_path(version)):
+                return True
+        repos = ("amphion/MaskGCT",) if version == "2.0" else ()
+        return all(_hf_repo_cached(r) for r in (model_id, *repos, *_INDEX_TTS_SHARED_REPOS))
     return _hf_repo_cached(model_id)
 
 
 def _stt_installed(model_id: str) -> bool:
-    if model_id == "Qwen/Qwen3-ASR-0.6B-hf":
-        return _hf_repo_cached(model_id) and _hf_repo_cached(_QWEN_ASR_ALIGNER_REPO)
+    if model_id == QWEN_MODEL_ID:
+        return _hf_repo_cached(model_id) and _hf_repo_cached(QWEN_ALIGNER_ID)
     return _hf_repo_cached(model_id)
 
 
 def _tracking_3d_installed(model_id: str) -> bool:
-    if model_id == "colmap":
+    if model_id == "colmap/colmap":
         return True
     if model_id == "MIT-SPARK/VGGT-SLAM":
         return _hf_repo_cached("facebook/VGGT-1B", required_file="model.pt") and _VGGT_SALAD_CKPT.is_file()

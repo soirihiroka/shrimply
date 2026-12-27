@@ -1,25 +1,26 @@
+from functools import lru_cache
+from inspect import unwrap
 from io import BytesIO
 import logging
-from multiprocessing.connection import Connection
 
 import numpy as np
 import torch
-from transformers import Sam2VideoModel, Sam2VideoProcessor
+from PIL import Image
 
+import env
 from api import gpu
-from api.media import load_image, read_exact, scan_archive
-from api.resource import run_worker_loop
-from api.sam2.protocol import ANALYSIS_REQUEST_VALIDATOR, ARCHIVE_MAGIC, MAXIMUM_FRAME_BYTES, MaskEvent, ProgressEvent, ResultEvent
+from api.media import FrameArchive, load_image
+from api.resource import ModelWorker, run_worker_loop
+from api.sam2.protocol import AnalysisRequest, MaskEvent, ProgressEvent, ResultEvent
 
 logger = logging.getLogger("shrimply.sam2.worker")
 MASK_SIZE, MODEL_SIZE, QUANTIZATION_SCALE = 256, 1024, 16
 
 
-def load_frame(file, offset: tuple[int, int]) -> torch.Tensor:
-    file.seek(offset[0])
-    if (decoded := load_image(BytesIO(read_exact(file, offset[1], "SAM2 proxy")))).size != (MODEL_SIZE, MODEL_SIZE):
+def load_frame(data: bytes) -> Image.Image:
+    if (decoded := load_image(BytesIO(data))).size != (MODEL_SIZE, MODEL_SIZE):
         raise ValueError(f"SAM2 proxy frame has invalid size {decoded.size}")
-    return torch.from_numpy(np.array(decoded)).permute(2, 0, 1).contiguous()
+    return decoded
 
 
 def quantize_mask(mask: torch.Tensor) -> bytes:
@@ -40,34 +41,65 @@ def make_session(processor, device: torch.device, dtype: torch.dtype, request):
     return session
 
 
-def run(connection: Connection, model_id: str, device_name: str) -> None:
+def run(worker: ModelWorker, model_id: str, device_name: str) -> None:
     device = torch.device(device_name)
     dtype = gpu.inference_dtype(device)
 
     def init(send):
         send(ProgressEvent(message="Loading SAM2 model...", completed_frames=0, total_frames=1))
+        if env.INFERENCE_BACKEND == "native":
+            from huggingface_hub import hf_hub_download
+
+            load = gpu.native_factory("Sam2", device)
+            model = load(config=hf_hub_download(model_id, "config.json"), weights=hf_hub_download(model_id, "model.safetensors"))
+            return model, None
+
+        from transformers import Sam2VideoModel, Sam2VideoProcessor
+
         processor, model = Sam2VideoProcessor.from_pretrained(model_id), Sam2VideoModel.from_pretrained(model_id, dtype=dtype)
+        # Transformers stores these embeddings in two static LRUs. Give each
+        # module its own cache so the last frame cannot outlive the model.
+        for layer in model.modules():
+            if callable(build := getattr(layer, "build_sine_position_embedding", None)):
+                setattr(layer, "build_sine_position_embedding", lru_cache(1)(unwrap(build)))
         type(model).to(model, device)
         model.eval()
         logger.info("SAM2 model ready model=%s device=%s dtype=%s", model_id, device, dtype)
         return model, processor
 
-    def handle(payload: bytes, state, send) -> None:
+    def handle(archive: FrameArchive[AnalysisRequest], state, send) -> ResultEvent:
         model, processor = state
-        path, offsets = payload.decode(), []
-        req = scan_archive(path, magic=ARCHIVE_MAGIC, max_header=1024 * 1024, max_frame=MAXIMUM_FRAME_BYTES, validator=ANALYSIS_REQUEST_VALIDATOR, label="SAM2 proxy", on_frame=lambda _i, o, n, _f: offsets.append((o, n)))
+        req = archive.request
+        points: list[tuple[float, float, int]] = []
+        if processor is None:
+            if req.box:
+                points.extend((x, y, label) for (x, y), label in ((req.box.minimum, 2), (req.box.maximum, 3)))
+            points.extend((p.x, p.y, p.label) for p in req.points)
         completed = 0
-        with open(path, "rb") as file, torch.inference_mode():
-            for indices, reverse in ((range(req.seed_frame, req.frame_count), False), (range(req.seed_frame, -1, -1), True)):
-                session = make_session(processor, device, dtype, req)
-                for idx in indices:
-                    frame = processor(images=load_frame(file, offsets[idx]), device="cpu", return_tensors="pt").pixel_values[0].to(device=device, dtype=dtype)
-                    output = model(inference_session=session, frame_idx=idx, frame=frame, reverse=reverse)
-                    if not (reverse and idx == req.seed_frame):
-                        send(MaskEvent(frame_index=idx, mask=quantize_mask(output.pred_masks)))
-                        completed += 1
-                        send(ProgressEvent(message="Tracking objects...", completed_frames=completed, total_frames=req.frame_count))
-                    session.processed_frames.pop(idx, None)
-        send(ResultEvent(completed_frames=completed))
+        with open(archive.path, "rb") as file, torch.inference_mode():
+            for reverse in (False, True):
+                # Native keeps the seed memory across the direction change.
+                session = make_session(processor, device, dtype, req) if processor is not None else None
+                first = req.seed_frame - int(reverse and processor is None)
+                for idx in range(first, -1, -1) if reverse else range(first, req.frame_count):
+                    image = load_frame(archive.read_frame(file, idx))
+                    if session is None:
+                        # A seed at the forward endpoint still anchors the backward pass.
+                        terminal = idx == 0 if reverse else idx + 1 == req.frame_count and (idx != req.seed_frame or idx == 0)
+                        mask = model.frame(image.tobytes(), points if idx == req.seed_frame else [], reverse and idx == first, terminal)
+                    else:
+                        tensor = torch.from_numpy(np.array(image)).permute(2, 0, 1).contiguous()
+                        frame = processor(images=tensor, device="cpu", return_tensors="pt").pixel_values[0].to(device=device, dtype=dtype)
+                        output = model(inference_session=session, frame_idx=idx, frame=frame, reverse=reverse)
+                        session.processed_frames.pop(idx, None)
+                        if reverse and idx == req.seed_frame:
+                            continue
+                        mask = quantize_mask(output.pred_masks)
+                    send(MaskEvent(frame_index=idx, mask=mask))
+                    completed += 1
+                    send(ProgressEvent(message="Tracking objects...", completed_frames=completed, total_frames=req.frame_count))
+        if processor is None:
+            model.reset()
+        return ResultEvent(completed_frames=completed)
 
-    run_worker_loop(connection, device_name, worker_logger=logger, label="SAM2", init=init, handle=handle, error_code="analysis_failed")
+    run_worker_loop(worker, device_name, worker_logger=logger, label="SAM2", init=init, handle=handle, error_code="analysis_failed")

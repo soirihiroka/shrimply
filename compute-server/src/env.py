@@ -12,6 +12,10 @@ def _path(name: str, default: Path) -> Path:
     return Path(v).expanduser().resolve() if (v := os.environ.get(name)) else default
 
 
+INFERENCE_BACKEND = os.environ.get("SHRIMPLY_INFERENCE_BACKEND", "python")
+if INFERENCE_BACKEND not in {"python", "native"}:
+    raise ValueError("SHRIMPLY_INFERENCE_BACKEND must be python or native")
+
 SERVER_GIT_HASH = os.environ.get("SHRIMPLY_SERVER_GIT_HASH", "").strip()
 SERVER_HOST = os.environ.get("SHRIMPLY_SERVER_HOST", "0.0.0.0")
 SERVER_PORT = _positive_int("SHRIMPLY_SERVER_PORT", 27487)
@@ -32,15 +36,3 @@ def minimax_h3_decode_offload() -> str:
     if (value := os.environ.get("MINIMAX_H3_DECODE_OFFLOAD", "auto").lower()) not in {"auto", "gpu", "disk"}:
         raise ValueError("MINIMAX_H3_DECODE_OFFLOAD must be auto, gpu, or disk")
     return value
-
-
-def set_pneuma_device(device: str) -> None:
-    os.environ["SHRIMPLY_PNEUMA_DEVICE"] = device
-
-
-def pneuma_device() -> str:
-    return os.environ.get("SHRIMPLY_PNEUMA_DEVICE", "cpu")
-
-
-def configure_video_generation_worker() -> None:
-    os.environ.update(MALLOC_ARENA_MAX="2", OMP_NUM_THREADS="1", MKL_NUM_THREADS="1", TOKENIZERS_PARALLELISM="false")

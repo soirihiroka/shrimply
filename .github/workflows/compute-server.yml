@@ -8,6 +8,9 @@ on:
     paths: &inputs
       - ".github/workflows/compute-server.yml"
       - "compute-server/**"
+      - "editor/crates/gpu/slang/slang-build/**"
+      - "core/crates/panko/src/adw.toml"
+      - "Cargo.toml"
       - "!**/*.md"
       - "!**/*.rst"
       - "!**/docs/**"
@@ -44,7 +47,32 @@ jobs:
           container=$(docker create ghcr.io/astral-sh/uv:0.13.5)
           trap 'docker rm "$container" >/dev/null' EXIT
           docker cp "$container:/uv" "$RUNNER_TEMP/uv"
-          PATH="$RUNNER_TEMP:$PATH" make -C compute-server check
+          PATH="$RUNNER_TEMP:$PATH" make -C compute-server check test
+
+  native:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-26.04
+    strategy: &cuda
+      fail-fast: false
+      matrix:
+        include:
+          - cuda: "12.6"
+            aliases: cuda12 default
+          - cuda: "13.0"
+            aliases: cuda13
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@v4
+      - name: Build extension and run host tests for CUDA ${{ matrix.cuda }}
+        uses: docker/build-push-action@v7
+        with:
+          context: compute-server
+          build-contexts: shrimply=.
+          target: native
+          build-args: CUDA_VERSION=${{ matrix.cuda }}
+          cache-from: type=registry,ref=${{ env.SERVER_IMAGE }}:buildcache-cuda${{ matrix.cuda }}
 
   build-and-release:
     needs: check
@@ -53,14 +81,7 @@ jobs:
     permissions:
       contents: read
       packages: write
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - cuda: "12.6"
-            aliases: cuda12 default
-          - cuda: "13.0"
-            aliases: cuda13
+    strategy: *cuda
     env:
       CUDA_VERSION: ${{ matrix.cuda }}
       IMAGE_CHANNEL: ${{ github.ref == 'refs/heads/main' && 'tumbleweed' || 'dev' }}
@@ -87,6 +108,7 @@ jobs:
         uses: docker/build-push-action@v7
         with:
           context: compute-server
+          build-contexts: shrimply=.
           platforms: linux/amd64
           load: true
           tags: ${{ env.SERVER_IMAGE }}:${{ env.IMAGE_TAG }}

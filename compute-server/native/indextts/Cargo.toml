@@ -1,0 +1,22 @@
+[package]
+name = "shrimply-indextts"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+anyhow.workspace = true
+shrimply-inference = {path = "../inference"}
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+libloading = "0.9"
+tokenizers = {version = "0.22", default-features = false, features = ["fancy-regex"]}
+fancy-regex = "0.16"
+rand = "0.9"
+rand_distr = "0.5"
+num-rational = "0.4"
+rustfft = "6"
+bytemuck = "1"
+
+[build-dependencies]
+cc = "1"

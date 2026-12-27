@@ -43,7 +43,7 @@ IndexTTS 2 और 2.5 **bilibili Model Use License Agreement** द्वार�
 मॉडल डाउनलोड करने से पहले समझौता पढ़ें:
 
 - [अपस्ट्रीम IndexTTS लाइसेंस](https://github.com/index-tts/index-tts/blob/main/LICENSE)
-- [Shrimply में शामिल प्रति](https://github.com/soirihiroka/shrimply/blob/main/compute-server/src/api/tts/index_tts_2_0/LICENSE)
+- [Shrimply में शामिल प्रति](https://github.com/soirihiroka/shrimply/blob/main/compute-server/src/api/tts/index_tts/LICENSE)
 
 ### VGGT-1B (VGGT-SLAM)
 

@@ -3,5 +3,7 @@ services:
     image: shrimply-compute:dev
     build:
       context: .
+      additional_contexts:
+        shrimply: ..
       args:
         SHRIMPLY_SERVER_GIT_HASH: ${SHRIMPLY_SERVER_GIT_HASH:-}

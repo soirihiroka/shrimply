@@ -40,7 +40,7 @@ IndexTTS 2 및 2.5에는 **bilibili Model Use License Agreement**가 적용됩�
 모델을 다운로드하기 전에 라이선스 약관을 읽어보세요:
 
 - [원본 IndexTTS 라이선스](https://github.com/index-tts/index-tts/blob/main/LICENSE)
-- [Shrimply에 포함된 사본](https://github.com/soirihiroka/shrimply/blob/main/compute-server/src/api/tts/index_tts_2_0/LICENSE)
+- [Shrimply에 포함된 사본](https://github.com/soirihiroka/shrimply/blob/main/compute-server/src/api/tts/index_tts/LICENSE)
 
 ### VGGT-1B (VGGT-SLAM)
 

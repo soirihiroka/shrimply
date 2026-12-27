@@ -1,5 +1,5 @@
-from functools import lru_cache
 import logging
+from threading import Lock
 from math import log
 from pathlib import Path
 from typing import Any, Literal
@@ -12,6 +12,7 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
+from api import gpu
 from api.pneuma.inference.runtime import (
     LEGACY_RVC_REPO_ID, PitchMethod, autocast, get_device,
     model_cache_dir, prepare_model, resolve_safetensors_asset, to_half_or_float,
@@ -259,7 +260,8 @@ def _load_swift_f0() -> SwiftF0Torch:
     return model.to(get_device()).eval().requires_grad_(False)
 
 
-@lru_cache(maxsize=3)
+@gpu.worker_cache(3)
+@gpu.model_loader
 def _load_f0_model(name: Literal["rmvpe", "fcpe", "swift-f0"], is_half: bool) -> Any:
     if name == "rmvpe":
         return RMVPE(is_half=is_half)
@@ -294,11 +296,21 @@ def _resize_and_interpolate(source: torch.Tensor, target_len: int) -> torch.Tens
     return _linear_interp(pos, pos[voiced], data[voiced])
 
 
+_crepe_lock = Lock()
+
+
 def extract_f0(x: torch.Tensor, p_len: int, f0_up_key: int, f0_method: PitchMethod, *, is_half: bool, window: int, sr: int) -> tuple[torch.Tensor, torch.Tensor]:
     f0_min, f0_max = 50, 1100
     if f0_method == "crepe":
         import torchcrepe
-        f0, pd = torchcrepe.predict(x.unsqueeze(0), sr, window, f0_min, f0_max, batch_size=512, device=x.device, return_periodicity=True)
+        # torchcrepe keeps its last network on a module-level function.
+        with _crepe_lock:
+            try:
+                f0, pd = torchcrepe.predict(x.unsqueeze(0), sr, window, f0_min, f0_max, batch_size=512, device=x.device, return_periodicity=True)
+            finally:
+                for attr in ("model", "capacity"):
+                    if hasattr(torchcrepe.infer, attr):
+                        delattr(torchcrepe.infer, attr)
         pd, f0 = torchcrepe.filter.median(pd, 3), torchcrepe.filter.mean(f0, 3)
         f0[pd < 0.1] = 0
         raw_f0 = f0[0]

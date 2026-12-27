@@ -45,7 +45,7 @@ IndexTTS 2 und 2.5 unterliegen dem **bilibili Model Use License Agreement**.
 Lies die Vereinbarung, bevor du die Modelle herunterlädst:
 
 - [Upstream-Lizenz von IndexTTS](https://github.com/index-tts/index-tts/blob/main/LICENSE)
-- [In Shrimply enthaltene Kopie](https://github.com/soirihiroka/shrimply/blob/main/compute-server/src/api/tts/index_tts_2_0/LICENSE)
+- [In Shrimply enthaltene Kopie](https://github.com/soirihiroka/shrimply/blob/main/compute-server/src/api/tts/index_tts/LICENSE)
 
 ### VGGT-1B (VGGT-SLAM)
 

@@ -1,0 +1,142 @@
+from dataclasses import dataclass
+from pathlib import Path
+
+from huggingface_hub import hf_hub_download, snapshot_download
+from safetensors.torch import load_file
+import torch
+from torch import Tensor
+from transformers import SeamlessM4TFeatureExtractor, Wav2Vec2BertModel
+
+from api.model_progress import StreamedModelProgress
+from api.nn import load_checkpoint
+from . import IndexVersion
+from .acoustic import AcousticModel
+from .gpt import UnifiedVoice
+from .semantic_codec import EnhancedCodec, RepCodec
+from .speaker_encoder import SpeakerEncoder
+from .text import LANGUAGES, MultilingualTextTokenizer, TextTokenizer
+from .vocoder import Vocoder, VocoderConfig
+
+_EMOTION_PROTOTYPE_COUNTS = (3, 17, 2, 8, 4, 5, 10, 24)
+
+
+@dataclass(frozen=True, slots=True)
+class ModelPaths:
+    version: IndexVersion
+    main: Path
+    w2v_bert: Path
+    semantic_codec: Path | None
+    speaker_encoder: Path
+    vocoder: Path
+
+
+@dataclass(frozen=True, slots=True, eq=False)
+class IndexModels:
+    version: IndexVersion
+    device: torch.device
+    dtype: torch.dtype
+    gpt_dtype: torch.dtype
+    feature_extractor: SeamlessM4TFeatureExtractor
+    semantic_model: Wav2Vec2BertModel
+    semantic_mean: Tensor
+    semantic_standard_deviation: Tensor
+    semantic_codec: RepCodec | EnhancedCodec
+    gpt: UnifiedVoice
+    acoustic: AcousticModel
+    speaker_encoder: SpeakerEncoder
+    vocoder: Vocoder
+    emotion_prototypes: tuple[Tensor, ...]
+    speaker_prototypes: tuple[Tensor, ...]
+    tokenizer: TextTokenizer | MultilingualTextTokenizer
+    emotion_text_model: Path
+
+
+def _torch_load(path: Path) -> object:
+    return torch.load(path, map_location="cpu", weights_only=True, mmap=True)
+
+
+def download_model_paths(cache_directory: Path, version: IndexVersion = "2.0") -> ModelPaths:
+    cache_directory.mkdir(parents=True, exist_ok=True)
+    c = str(cache_directory)
+    shared = ["gpt.pth", "s2mel.pth", "wav2vec2bert_stats.pt", "feat1.pt", "feat2.pt", "qwen0.6bemo4-merge/*"]
+    if version == "2.0":
+        main = Path(snapshot_download("IndexTeam/IndexTTS-2", cache_dir=c, allow_patterns=["bpe.model", *shared]))
+        semantic_codec: Path | None = Path(hf_hub_download("amphion/MaskGCT", "semantic_codec/model.safetensors", cache_dir=c, tqdm_class=StreamedModelProgress))
+    else:
+        main = Path(snapshot_download("IndexTeam/IndexTTS-2.5", cache_dir=c, allow_patterns=["codec.pth", "multilingual_zh_ja_yue_char_del.tiktoken", *shared]))
+        semantic_codec = None
+    return ModelPaths(
+        version, main,
+        Path(snapshot_download("facebook/w2v-bert-2.0", cache_dir=c, allow_patterns=["config.json", "model.safetensors", "preprocessor_config.json"])),
+        semantic_codec,
+        Path(hf_hub_download("funasr/campplus", "campplus_cn_common.bin", cache_dir=c, tqdm_class=StreamedModelProgress)),
+        Path(snapshot_download("nvidia/bigvgan_v2_22khz_80band_256x", cache_dir=c, allow_patterns=["config.json", "bigvgan_generator.pt"])),
+    )
+
+
+def _tensor_map(values: object, path: Path) -> dict[str, Tensor]:
+    if not isinstance(values, dict) or any(not isinstance(k, str) or not isinstance(v, Tensor) for k, v in values.items()):
+        raise ValueError(f"Checkpoint {path} must map strings to tensors")
+    return {k.removeprefix("module."): v for k, v in values.items()}
+
+
+def _load_state(path: Path, key: str | None = None, *, fallback: bool = False) -> dict[str, Tensor]:
+    if not isinstance(loaded := _torch_load(path), dict):
+        raise ValueError(f"Checkpoint {path} must contain a mapping")
+    selected = loaded.get(key) if key is not None else loaded
+    return _tensor_map(loaded if selected is None and fallback else selected, path)
+
+
+def load_models(paths: ModelPaths, device: torch.device, dtype: torch.dtype) -> IndexModels:
+    is_v25 = paths.version == "2.5"
+    rt_dtype = torch.float32 if is_v25 else dtype
+    feature_extractor = SeamlessM4TFeatureExtractor.from_pretrained(paths.w2v_bert, local_files_only=True)
+    # Avoid retaining mmap metadata on each reload without duplicating the 2.3 GB checkpoint.
+    semantic_model = Wav2Vec2BertModel.from_pretrained(
+        None, config=paths.w2v_bert, local_files_only=True, dtype=rt_dtype, device_map=device,
+        state_dict=load_file(paths.w2v_bert / "model.safetensors", backend="pread"),
+    ).eval()
+    stats = _load_state(paths.main / "wav2vec2bert_stats.pt")
+    semantic_mean, semantic_std = stats["mean"].to(device=device, dtype=rt_dtype), torch.sqrt(stats["var"]).to(device=device, dtype=rt_dtype)
+
+    if is_v25:
+        semantic_codec: RepCodec | EnhancedCodec = load_checkpoint(EnhancedCodec, _load_state(paths.main / "codec.pth", "model"), device, rt_dtype)
+    else:
+        if paths.semantic_codec is None:
+            raise ValueError("IndexTTS 2.0 requires a semantic codec checkpoint path")
+        semantic_codec = load_checkpoint(RepCodec, load_file(paths.semantic_codec, backend="pread"), device, rt_dtype)
+
+    gpt = load_checkpoint(
+        lambda: UnifiedVoice(is_v25=is_v25, num_languages=len(LANGUAGES) if is_v25 else None),
+        _load_state(paths.main / "gpt.pth", "model", fallback=True), device, dtype,
+    )
+    gpt.prepare_for_inference()
+
+    s2mel_path = paths.main / "s2mel.pth"
+    if not isinstance(s2mel := _torch_load(s2mel_path), dict) or not isinstance(net := s2mel.get("net"), dict):
+        raise ValueError(f"Checkpoint {s2mel_path} is missing state group net")
+    acoustic_state = {f"models.{name}.{k}": v for name, sub in net.items() if name in ("cfm", "length_regulator", "gpt_layer") for k, v in _tensor_map(sub, s2mel_path).items()}
+    acoustic = load_checkpoint(AcousticModel, acoustic_state, device, rt_dtype)
+    acoustic.prepare()
+
+    speaker_encoder = load_checkpoint(SpeakerEncoder, _load_state(paths.speaker_encoder), device, rt_dtype)
+    voc_cfg = VocoderConfig.model_validate_json((paths.vocoder / "config.json").read_text(encoding="utf-8"))
+    vocoder = load_checkpoint(lambda: Vocoder(voc_cfg), _load_state(paths.vocoder / "bigvgan_generator.pt", "generator"), device, rt_dtype)
+
+    def _protos(name: str, target_dtype: torch.dtype) -> tuple[Tensor, ...]:
+        if not isinstance(loaded := _torch_load(paths.main / name), Tensor):
+            raise ValueError(f"Checkpoint {name} must contain a tensor")
+        parts = tuple(loaded.to(device=device, dtype=target_dtype).split(_EMOTION_PROTOTYPE_COUNTS, dim=0))
+        if len(parts) != 8:
+            raise ValueError("Emotion prototype checkpoint has an invalid shape")
+        return parts
+
+    tokenizer: TextTokenizer | MultilingualTextTokenizer = (
+        MultilingualTextTokenizer(paths.main / "multilingual_zh_ja_yue_char_del.tiktoken", paths.main.parent / "indextts-2.5-normalizer-cache")
+        if is_v25 else TextTokenizer(paths.main / "bpe.model", paths.main.parent / "indextts-normalizer-cache")
+    )
+    return IndexModels(
+        paths.version, device, rt_dtype, dtype, feature_extractor, semantic_model, semantic_mean, semantic_std,
+        semantic_codec, gpt, acoustic, speaker_encoder, vocoder,
+        _protos("feat2.pt", dtype), _protos("feat1.pt", rt_dtype), tokenizer, paths.main / "qwen0.6bemo4-merge",
+    )

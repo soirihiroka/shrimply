@@ -44,7 +44,7 @@ Community License Agreement**. Использование ограничено �
 Agreement**. Перед загрузкой моделей ознакомьтесь с соглашением:
 
 - [Оригинальная лицензия IndexTTS](https://github.com/index-tts/index-tts/blob/main/LICENSE)
-- [Копия в составе Shrimply](https://github.com/soirihiroka/shrimply/blob/main/compute-server/src/api/tts/index_tts_2_0/LICENSE)
+- [Копия в составе Shrimply](https://github.com/soirihiroka/shrimply/blob/main/compute-server/src/api/tts/index_tts/LICENSE)
 
 ### VGGT-1B (VGGT-SLAM)
 

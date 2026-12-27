@@ -27,7 +27,7 @@ dependencies = [
     "pytorch-lightning>=2.6,<3",
     "pytorch-metric-learning>=3,<4",
     "qwen-tts",
-    "safetensors>=0.7,<1",
+    "safetensors>=0.8,<1",
     "sentencepiece>=0.2.1,<1",
     "scipy>=1.17,<2",
     "salad",
@@ -84,6 +84,7 @@ url = "https://download.pytorch.org/whl/cu126"
 explicit = true
 
 [tool.pyrefly]
+search-path = ["src", "scripts"]
 project-includes = [
     "**/*.py*",
     "**/*.ipynb",

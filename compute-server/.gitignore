@@ -1,3 +1,7 @@
 .venv/
 .docker/
 .gradio/
+
+/native/target/
+/src/_shrimply_inference.so
+!/native/Cargo.lock

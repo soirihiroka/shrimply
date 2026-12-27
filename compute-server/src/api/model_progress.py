@@ -1,19 +1,22 @@
 from collections.abc import Callable, Generator
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
+from contextvars import ContextVar
+from threading import Lock
 import importlib
 from typing import Any, cast
 
 from tqdm.auto import tqdm
 
-_report_progress: Callable[[str], None] | None = None
-_last_progress: str | None = None
+_report: ContextVar[Callable[[str], None] | None] = ContextVar("progress", default=None)
+_hooks = ExitStack()
+_lock = Lock()
+_users = 0
 
 
 class StreamedModelProgress(tqdm):
     def display(self, msg: str | None = None, pos: int | None = None) -> None:
         del msg, pos
-        global _last_progress
-        if _report_progress is None or not self.total:
+        if (report := _report.get()) is None or not self.total:
             return
         percent = max(0, min(100, round(self.n * 100 / self.total)))
         desc = self.desc.strip().rstrip(":")
@@ -21,30 +24,35 @@ class StreamedModelProgress(tqdm):
             desc = "Preparing model cache" if "reconstruct" in desc.lower() else "Downloading model"
         elif not desc:
             desc = "Loading model"
-        if (message := f"{desc} · {percent}%") != _last_progress:
-            _last_progress = message
-            _report_progress(message)
+        if (message := f"{desc} · {percent}%") != getattr(self, "_last_progress", None):
+            self._last_progress = message
+            report(message)
 
 
 @contextmanager
 def stream_model_progress(report: Callable[[str], None], *, include_diffusers: bool = False) -> Generator[None]:
-    global _last_progress, _report_progress
-    prev_report, prev_progress = _report_progress, _last_progress
-    _report_progress, _last_progress = report, None
+    # Libraries expose process-wide hooks. Restore them only after the last
+    # concurrent loader exits. Callbacks and progress messages stay local.
+    global _users
     tf_log = importlib.import_module("transformers.utils.logging")
-    prev_tf = tf_log.set_tqdm_hook(lambda _f, a, kw: cast(Any, StreamedModelProgress)(*a, **kw))
     snap = importlib.import_module("huggingface_hub._snapshot_download")
-    prev_snap = getattr(snap, "hf_tqdm")
-    setattr(snap, "hf_tqdm", StreamedModelProgress)
-    diff_log = importlib.import_module("diffusers.utils.logging") if include_diffusers else None
-    prev_diff = diff_log.tqdm_lib.tqdm if diff_log is not None else None
-    if diff_log is not None:
-        diff_log.tqdm_lib.tqdm = StreamedModelProgress
+    diff = importlib.import_module("diffusers.utils.logging") if include_diffusers else None
+    with _lock:
+        if not _users:
+            previous = tf_log.set_tqdm_hook(lambda _f, a, kw: cast(Any, StreamedModelProgress)(*a, **kw))
+            _hooks.callback(tf_log.set_tqdm_hook, previous)
+            _hooks.callback(setattr, snap, "hf_tqdm", getattr(snap, "hf_tqdm"))
+            setattr(snap, "hf_tqdm", StreamedModelProgress)
+        if diff is not None and diff.tqdm_lib.tqdm is not StreamedModelProgress:
+            _hooks.callback(setattr, diff.tqdm_lib, "tqdm", diff.tqdm_lib.tqdm)
+            diff.tqdm_lib.tqdm = StreamedModelProgress
+        _users += 1
+    token = _report.set(report)
     try:
         yield
     finally:
-        if diff_log is not None:
-            diff_log.tqdm_lib.tqdm = prev_diff
-        setattr(snap, "hf_tqdm", prev_snap)
-        tf_log.set_tqdm_hook(prev_tf)
-        _report_progress, _last_progress = prev_report, prev_progress
+        _report.reset(token)
+        with _lock:
+            _users -= 1
+            if not _users:
+                _hooks.close()

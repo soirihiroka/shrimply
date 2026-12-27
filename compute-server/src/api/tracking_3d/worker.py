@@ -1,16 +1,16 @@
 import logging
-from multiprocessing.connection import Connection
 from pathlib import Path
+import sys
 import tempfile
 
 import numpy as np
 import torch
 
+import env
 from api import gpu
-from api.media import read_exact, scan_archive
-from api.resource import run_worker_loop
+from api.media import FrameArchive
+from api.resource import ModelWorker, run_worker_loop
 from api.tracking_3d.protocol import (
-    ANALYSIS_REQUEST_VALIDATOR, ARCHIVE_MAGIC, MAXIMUM_HEADER_BYTES, MAXIMUM_JPEG_BYTES,
     AnalysisRequest, CameraEvent, ModelId, ProgressEvent, Projection, ResultEvent,
 )
 
@@ -25,18 +25,16 @@ _CAMERA_MODELS = {
 }
 
 
-def unpack_archive(path: str, image_path: Path) -> tuple[AnalysisRequest, list[Path]]:
+def unpack_archive(archive: FrameArchive[AnalysisRequest], image_path: Path) -> list[Path]:
     images: list[Path] = []
-
-    def on_frame(idx: int, _off: int, length: int, file) -> None:
-        if length:
-            (img := image_path / f"frame_{idx:010}.jpg").write_bytes(read_exact(file, length, "3D tracking"))
-            images.append(img)
-
-    req = scan_archive(path, magic=ARCHIVE_MAGIC, max_header=MAXIMUM_HEADER_BYTES, max_frame=MAXIMUM_JPEG_BYTES, validator=ANALYSIS_REQUEST_VALIDATOR, label="3D tracking", indexed=True, on_frame=on_frame)
+    with open(archive.path, "rb") as file:
+        for seq, idx in enumerate(archive.indices):
+            image = image_path / f"frame_{idx:010}.jpg"
+            image.write_bytes(archive.read_frame(file, seq))
+            images.append(image)
     if len(images) < 2:
         raise ValueError("3D tracking requires at least two visible frames")
-    return req, images
+    return images
 
 
 def colmap_options(pycolmap, request: AnalysisRequest, device_index: str | None):
@@ -113,19 +111,18 @@ class HeadlessViewer: ...
 
 def load_vggt_slam(device: torch.device):
     __import__("pytorch_lightning")
-    gpu.stub_module("open3d")
-    mpl = gpu.stub_module("matplotlib", package=True)
-    for sub in ("pyplot", "colors", "cm"):
-        setattr(mpl, sub, gpu.stub_module(f"matplotlib.{sub}"))
-    gpu.stub_module("mpl_toolkits", package=True)
-    gpu.stub_module("mpl_toolkits.mplot3d", Axes3D=HeadlessViewer)
-    gpu.stub_module("vggt_slam.viewer", Viewer=HeadlessViewer)
     from huggingface_hub import hf_hub_download
-    from vggt.models.vggt import VGGT
-    from vggt_slam.solver import Solver
 
-    torch.cuda.set_device(device)
-    dtype = gpu.inference_dtype(device)
+    with gpu.temporary_modules() as stub:
+        stub("open3d")
+        if "matplotlib" not in sys.modules:
+            stub("matplotlib", package=True, **{sub: stub(f"matplotlib.{sub}") for sub in ("pyplot", "colors", "cm")})
+        stub("mpl_toolkits", package=True)
+        stub("mpl_toolkits.mplot3d", Axes3D=HeadlessViewer)
+        stub("vggt_slam.viewer", Viewer=HeadlessViewer)
+        from vggt.models.vggt import VGGT
+        from vggt_slam.solver import Solver
+
     persistent = Path.home() / ".cache" / "huggingface" / "dino_salad.ckpt"
     if not persistent.exists():
         persistent.parent.mkdir(parents=True, exist_ok=True)
@@ -134,8 +131,19 @@ def load_vggt_slam(device: torch.device):
     if not salad.exists():
         salad.parent.mkdir(parents=True, exist_ok=True)
         salad.symlink_to(persistent)
-    model = VGGT()
-    model.load_state_dict(torch.load(hf_hub_download(repo_id="facebook/VGGT-1B", filename="model.pt"), map_location="cpu", weights_only=True))
+    source = Path(hf_hub_download(repo_id="facebook/VGGT-1B", filename="model.pt"))
+    if env.INFERENCE_BACKEND == "native":
+        from api.tracking_3d.native import load_vggt
+
+        infer = load_vggt(device, source)
+    else:
+        infer = _torch_vggt(VGGT(), device, source)
+    return infer, Solver(init_conf_threshold=CONFIDENCE_THRESHOLD, lc_thres=LOOP_CLOSURE_THRESHOLD, vis_imgs=False)
+
+
+def _torch_vggt(model, device: torch.device, source: Path):
+    dtype = gpu.inference_dtype(device)
+    model.load_state_dict(torch.load(source, map_location="cpu", weights_only=True))
     model.eval().to(device=device, dtype=dtype)
     cam_head, depth_head = model.camera_head, model.depth_head
     assert cam_head is not None and depth_head is not None
@@ -144,11 +152,14 @@ def load_vggt_slam(device: torch.device):
         images = (images.unsqueeze(0) if images.ndim == 4 else images).to(dtype=dtype)
         with torch.inference_mode(), torch.autocast(device_type="cuda", dtype=dtype):
             tokens, patch_idx, target_tokens, match_ratio = model.aggregator(images, compute_similarity)
+            # The installed aggregator appends unpaired backbone features for segmentation.
+            tokens = tokens[:model.aggregator.aa_block_num]
             pose_enc = cam_head(tokens)[-1]
             depth, depth_conf = depth_head(tokens, images=images, patch_start_idx=patch_idx)
         return {"pose_enc": pose_enc, "depth": depth, "depth_conf": depth_conf, "images": images, "target_tokens": target_tokens, "image_match_ratio": match_ratio}
 
-    return infer, Solver(init_conf_threshold=CONFIDENCE_THRESHOLD, lc_thres=LOOP_CLOSURE_THRESHOLD, vis_imgs=False)
+    return infer
+
 
 
 def reset_solver(solver) -> None:
@@ -202,7 +213,7 @@ def analyze_vggt_slam(send, model, solver, images: list[Path]) -> int:
     return len(cameras)
 
 
-def run(connection: Connection, model_id: ModelId, device_name: str) -> None:
+def run(worker: ModelWorker, model_id: ModelId, device_name: str) -> None:
     device = torch.device(device_name)
 
     def init(send):
@@ -217,14 +228,13 @@ def run(connection: Connection, model_id: ModelId, device_name: str) -> None:
         logger.info("3D tracking backend ready model=%s device=%s", model_id, device)
         return backend
 
-    def handle(payload: bytes, backend, send) -> None:
+    def handle(archive: FrameArchive[AnalysisRequest], backend, send) -> ResultEvent:
         with tempfile.TemporaryDirectory(prefix="shrimply-3dtracking-worker-") as directory:
             work = Path(directory)
             (img_dir := work / "images").mkdir()
-            req, images = unpack_archive(payload.decode(), img_dir)
-            if req.model != model_id:
-                raise ValueError("3D tracking archive backend does not match worker")
+            req = archive.request
+            images = unpack_archive(archive, img_dir)
             count = analyze_vggt_slam(send, backend[0], backend[1], images) if isinstance(backend, tuple) else analyze_colmap(send, backend, req, images, work, device_name)
-        send(ResultEvent(camera_count=count))
+        return ResultEvent(camera_count=count)
 
-    run_worker_loop(connection, device_name, worker_logger=logger, label="3D tracking", init=init, handle=handle, error_code="analysis_failed")
+    run_worker_loop(worker, device_name, worker_logger=logger, label="3D tracking", init=init, handle=handle, error_code="analysis_failed")
