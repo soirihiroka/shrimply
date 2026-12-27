@@ -1748,7 +1748,8 @@ impl App {
         #[cfg(not(target_arch = "wasm32"))]
         if self.ui.presenter.is_none()
             && let Screen::Editor(editor) = &mut self.screen
-            && editor.is_preview_playing()
+            && (editor.is_preview_playing()
+                || player_state::preview_pending(&editor.session.player_state))
         {
             for error in editor.poll_preview().1 {
                 self.ui.toasts.push(error);

@@ -416,17 +416,12 @@ impl Decoder {
                 self.cache_interval(start, end, &trail_image, content_accurate);
             }
         }
-        self.cache_frame(frame.0, &image, content_accurate);
+        if let Some(end) = self.session.frame_end(&frame) {
+            self.cache_interval(frame.0, end, &image, content_accurate);
+        }
         let position = frame.0;
         self.current = Some((frame, image.clone()));
         Ok(ImageOutcome::Frame(position, image, progress))
-    }
-
-    fn cache_frame(&mut self, start: Time, image: &DecodedImage, content_accurate: bool) {
-        let Some(end) = self.session.next_frame_time().filter(|end| *end > start) else {
-            return;
-        };
-        self.cache_interval(start, end, image, content_accurate);
     }
 
     fn cache_interval(

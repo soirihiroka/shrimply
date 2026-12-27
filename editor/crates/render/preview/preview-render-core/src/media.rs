@@ -128,8 +128,11 @@ impl Request {
             || (self.time == req.time
                 && satisfies_accuracy(self.accuracy, req.accuracy, &req.source))
     }
-    fn satisfies_decode(&self, req: &Self) -> bool {
-        self.matches_source(req) && self.satisfies_sample(req)
+    fn satisfies_decode(&self, req: &Self, frame: &Frame) -> bool {
+        !matches!(frame, Frame::Loading(_))
+            && !frame.is_decode_progress()
+            && self.matches_source(req)
+            && self.satisfies_sample(req)
     }
 
     pub fn new(
@@ -1022,12 +1025,10 @@ impl Media {
                         for (id, (done_req, frame)) in frames {
                             let dominated =
                                 self.frames.get(&id).is_some_and(|(cur_req, cur_frame)| {
-                                    !matches!(cur_frame, Frame::Loading(_))
-                                        && !cur_frame.is_decode_progress()
-                                        && (cur_req.satisfies_decode(&done_req)
-                                            || requests
-                                                .iter()
-                                                .any(|r| r.id == id && cur_req.satisfies_decode(r)))
+                                    cur_req.satisfies_decode(&done_req, cur_frame)
+                                        || requests
+                                            .iter()
+                                            .any(|r| cur_req.satisfies_decode(r, cur_frame))
                                 });
                             if !dominated {
                                 if let Some((_, old)) = self.frames.insert(id, (done_req, frame)) {
@@ -1082,11 +1083,9 @@ impl Media {
             );
         }
         let has_exact_frame = |frames: &Frames, req: &Request| {
-            frames.get(&req.id).is_some_and(|(done, frame)| {
-                !matches!(frame, Frame::Loading(_))
-                    && !frame.is_decode_progress()
-                    && done.satisfies_decode(req)
-            })
+            frames
+                .get(&req.id)
+                .is_some_and(|(done, frame)| done.satisfies_decode(req, frame))
         };
         // Zero-wait fast path: satisfy requests directly from prefetched video
         // rings and warmed stills without blocking on the media worker thread.
@@ -1171,7 +1170,7 @@ impl Media {
                     }
                     (req.accuracy.realtime_playback() && advanced)
                         || crate::is_interactive_scrub(req.accuracy)
-                        || done.satisfies_decode(req)
+                        || done.satisfies_decode(req, frame)
                 })
             });
         let retry_progress = !changed
@@ -1277,9 +1276,7 @@ impl Media {
     pub(super) fn samples_current(&self) -> bool {
         self.requested.iter().all(|req| {
             self.frames.get(&req.id).is_some_and(|(done, frame)| {
-                !matches!(frame, Frame::Loading(_) | Frame::Offline(_))
-                    && !frame.is_decode_progress()
-                    && done.satisfies_decode(req)
+                !matches!(frame, Frame::Offline(_)) && done.satisfies_decode(req, frame)
             })
         })
     }
@@ -1299,6 +1296,11 @@ impl Media {
                     screen = true;
                 }
                 Some((_, Frame::Offline(_))) => screen = true,
+                Some((done, frame))
+                    if req.accuracy.content_accurate() && !done.satisfies_decode(req, frame) =>
+                {
+                    return true;
+                }
                 _ => {}
             }
         }

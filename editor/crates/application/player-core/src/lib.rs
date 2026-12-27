@@ -292,6 +292,10 @@ pub fn step_playback_speed_reverse(state: &SharedPlayerState) {
     set_transport(state, true, Some(speed));
 }
 
+pub fn preview_pending(state: &SharedPlayerState) -> bool {
+    state.borrow().preview_pending
+}
+
 /// A visible preview can still be decoding the frame requested at open or seek.
 /// Keep audio and the playhead together until that picture arrives.
 pub fn set_preview_pending(state: &SharedPlayerState, pending: bool) {

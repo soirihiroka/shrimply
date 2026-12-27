@@ -2830,7 +2830,11 @@ impl App {
             return false;
         }
         let now = Instant::now();
-        if now < next {
+        // A slow seek must finish before a held button can supersede it.
+        if now < next
+            || matches!(action, Action::Previous(player) | Action::Next(player)
+                if self.transport(player).is_some_and(|t| player_state::preview_pending(t.state)))
+        {
             return false;
         }
         self.ui.gesture = Gesture::StepRepeat(action, now + STEP_REPEAT_TICK);

@@ -432,6 +432,16 @@ impl VideoDecoderSession {
         dispatch_session!(&self.0, d => d.next_frame_time())
     }
 
+    /// A canceled seek may leave lookahead unrelated to a cached frame.
+    pub fn frame_end(&self, frame: &DecodedVisual) -> Option<Time> {
+        if let Session::Ffmpeg(d) = &self.0
+            && !d.covers(frame, frame.0)
+        {
+            return None;
+        }
+        self.next_frame_time().filter(|end| *end > frame.0)
+    }
+
     pub fn set_exact_trail_limit(&mut self, limit: usize) {
         if let Session::Ffmpeg(d) = &mut self.0 {
             d.exact_trail_limit = limit;
@@ -1011,7 +1021,6 @@ impl FfmpegSession {
         // request takes the exact path and decodes from that keyframe to the requested timestamp.
         let decode_to_target = self.can_decode_forward(
             position,
-            Time::ZERO,
             Some(Time::from_seconds(LOCAL_FORWARD_DECODE_SECONDS)),
         );
         let continuing_active_seek = self.last_decoded_position.is_none()
@@ -1059,6 +1068,16 @@ impl FfmpegSession {
         }
     }
 
+    fn covers(&self, frame: &DecodedVisual, position: Time) -> bool {
+        candidate_precedes_retained_lookahead(
+            frame,
+            &self.previous_decoded_frame,
+            position,
+            self.lookahead.as_ref(),
+            &self.last_decoded_frame,
+        )
+    }
+
     fn frame_at_exact(
         &mut self,
         position: Time,
@@ -1103,15 +1122,9 @@ impl FfmpegSession {
         // even when it differs from the nominal duration.
         if self.active_request.is_none()
             && self.seek_target.is_none()
-            && let Some(frame) = candidate.as_ref().filter(|frame| {
-                candidate_precedes_retained_lookahead(
-                    frame,
-                    &self.previous_decoded_frame,
-                    position,
-                    self.lookahead.as_ref(),
-                    &self.last_decoded_frame,
-                )
-            })
+            && let Some(frame) = candidate
+                .as_ref()
+                .filter(|frame| self.covers(frame, position))
         {
             self.finish_exact(position);
             return Ok(DecodeOutcome::Frame(Some(frame.clone())));
@@ -1119,17 +1132,10 @@ impl FfmpegSession {
 
         let maximum_forward_gap =
             (!mode.continuous()).then_some(Time::from_seconds(LOCAL_FORWARD_DECODE_SECONDS));
-        // Cancellation can discard the candidate preceding a retained lookahead frame. Without
-        // that candidate, decoding forward from beyond the target would return lookahead forever.
-        let backward_tolerance =
-            if cached_frame(candidate.as_ref(), position, self.frame_duration).is_some() {
-                self.frame_duration
-            } else {
-                Time::ZERO
-            };
+        // A nominal frame duration cannot prove coverage after cancellation or on
+        // variable-rate video. Only the verified lookahead interval above can.
         if active.is_none() || (candidate.is_none() && self.last_decoded_position.is_some()) {
-            let must_seek =
-                !self.can_decode_forward(position, backward_tolerance, maximum_forward_gap);
+            let must_seek = !self.can_decode_forward(position, maximum_forward_gap);
             let seeked = if must_seek {
                 self.seek(position)?;
                 true
@@ -1428,18 +1434,13 @@ impl FfmpegSession {
         }
     }
 
-    fn can_decode_forward(
-        &self,
-        position: Time,
-        backward_tolerance: Time,
-        maximum_forward_gap: Option<Time>,
-    ) -> bool {
+    fn can_decode_forward(&self, position: Time, maximum_forward_gap: Option<Time>) -> bool {
         let Some(last_decoded_position) = self.last_decoded_position else {
             return false;
         };
         // Cancellation can consume the requested frame before it reaches the caller.
         // With no retained lookahead, reading forward would skip that frame.
-        if position.saturating_add(backward_tolerance) < last_decoded_position
+        if position < last_decoded_position
             || (position == last_decoded_position && self.lookahead.is_none())
         {
             return false;
