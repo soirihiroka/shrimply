@@ -1798,7 +1798,10 @@ impl FfmpegSession {
                 flags = (*context).flags,
                 low_delay = ((*context).flags & sys::AV_CODEC_FLAG_LOW_DELAY as i32) != 0,
                 frame_format = ?frame.format(),
-                hardware_surface = hw_ctx.is_some(),
+                // MediaCodec carries its surface buffer in data[3] without an AVHWFramesContext.
+                hardware_surface = hw_ctx.is_some()
+                    || (frame.format() == ffmpeg::format::Pixel::MEDIACODEC
+                        && !(*raw_frame).data[3].is_null()),
                 software_format = ?software_format,
                 coded_width = (*context).coded_width,
                 coded_height = (*context).coded_height,

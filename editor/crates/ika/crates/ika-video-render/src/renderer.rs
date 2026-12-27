@@ -73,7 +73,7 @@ impl SubmissionState {
         device: &Device,
         command_buffers: impl IntoIterator<Item = wgpu::CommandBuffer>,
         keepalive: K,
-    ) {
+    ) -> bool {
         let index = device.queue.submit(command_buffers);
         *self.index.lock().expect("submission index lock poisoned") = index.clone();
         if index.is_some() {
@@ -82,9 +82,11 @@ impl SubmissionState {
                 state.mark_done();
                 wgpu_util::defer_drop(keepalive);
             });
+            true
         } else {
             self.mark_done();
             wgpu_util::defer_drop(keepalive);
+            false
         }
     }
 }
