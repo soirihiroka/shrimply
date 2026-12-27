@@ -1,6 +1,7 @@
 local cmd = { 'ebi-lsp' }
 for _, candidate in ipairs({
   'shrimply',
+  'shrimply-dev',
   vim.fn.expand('~/.local/bin/shrimply'),
   vim.fn.expand('~/Applications/Shrimply.app/Contents/MacOS/shrimply'),
   '/Applications/Shrimply.app/Contents/MacOS/shrimply',
