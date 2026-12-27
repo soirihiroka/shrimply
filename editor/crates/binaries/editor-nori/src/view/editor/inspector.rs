@@ -576,7 +576,6 @@ fn document(
         .expressions
         .advance(&mut ui.controls.animating, duration);
     let mut sections = ui.scratch.vec();
-    let mut layouts = ui.scratch.vec();
     let mut total = 0.;
     let mut index = 0;
     for (id, item) in category.items.iter().enumerate() {
@@ -611,7 +610,7 @@ fn document(
             }
             InspectorListItem::Flat(section) => (section, None, true, 1.),
         };
-        let first = layouts.len();
+        let mut layouts = ui.scratch.vec();
         let mut body = 0.;
         if progress > 0. {
             let width = if card.is_some() {
@@ -620,6 +619,7 @@ fn document(
             } else {
                 bounds.width()
             };
+            layouts.reserve_exact(section.controls.len());
             let mut hidden_below = usize::MAX;
             for (offset, control) in section.controls.iter().enumerate() {
                 let tree_expanded = if let Some(tree) = &control.tree {
@@ -658,8 +658,9 @@ fn document(
         }
         let height =
             card.map_or(0., |(_, expander)| expander.header_height()) + (body * progress).round();
+        let layouts = layouts.into_bump_slice();
         sections.push((
-            id, index, section, card, expanded, total, height, body, first,
+            id, index, section, card, expanded, total, height, body, layouts,
         ));
         total += height + ROW_GAP;
         index += section.controls.len();
@@ -668,7 +669,7 @@ fn document(
     let offset = ctx.inspector_scroll.visual_offset();
     // Keep one more row mounted in either direction for focus traversal.
     let mounted = bounds.outset(vec2(0., BUTTON + ROW_GAP));
-    for &(id, base, section, card, expanded, top, height, body, first) in &sections {
+    for &(id, base, section, card, expanded, top, height, body, layouts) in &sections {
         let top = bounds.top() + top - offset;
         if top >= mounted.bottom() {
             break;
@@ -689,8 +690,7 @@ fn document(
         let wb_pick = ctx.state.grading_wb_pick;
         let mut controls = |ui: &mut Ui<'_>, rect: Rect| {
             let mut y = rect.bottom() - body + if card.is_some() { 4. } else { 0. };
-            for (offset, control) in section.controls.iter().enumerate() {
-                let layout = layouts[first + offset];
+            for (offset, (control, &layout)) in section.controls.iter().zip(layouts).enumerate() {
                 let height = layout.height;
                 if height == 0. {
                     continue;
