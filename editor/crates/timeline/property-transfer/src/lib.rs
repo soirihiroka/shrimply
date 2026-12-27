@@ -1,5 +1,8 @@
 pub mod presets;
-pub use presets::{EffectPreset, PresetPayload, apply_preset, encode_presets, load_presets};
+pub use presets::{
+    EffectPreset, PresetPayload, apply_preset, encode_presets, load_presets,
+    video_supports_transform,
+};
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -236,7 +239,7 @@ fn replace_video_properties(source: &VideoItem, target: &mut VideoItem) {
         );
     }
 
-    if supports_transform(source) && supports_transform(target) {
+    if video_supports_transform(source) && video_supports_transform(target) {
         target.transform = source.transform.clone();
     }
     if source.source_visual_kind() == VisualKind::Raster
@@ -289,13 +292,6 @@ fn supports_speed(item: &VideoItem) -> bool {
             | VideoItemContent::LayeredImage(_)
             | VideoItemContent::FoldedSequence(_)
     ) && !item.is_static_visual_media()
-}
-
-fn supports_transform(item: &VideoItem) -> bool {
-    !matches!(
-        item.content,
-        VideoItemContent::Obj(_) | VideoItemContent::Gaussian(_) | VideoItemContent::Manim(_)
-    )
 }
 
 fn adapt_source_properties(source: &VideoItem, target: &mut VideoItem) {

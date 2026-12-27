@@ -36,10 +36,7 @@ pub enum PresetPayload {
 pub fn video_supports_transform(item: &VideoItem) -> bool {
     !matches!(
         item.content,
-        VideoItemContent::Obj(_)
-            | VideoItemContent::Gaussian(_)
-            | VideoItemContent::Manim(_)
-            | VideoItemContent::Background(_)
+        VideoItemContent::Obj(_) | VideoItemContent::Gaussian(_) | VideoItemContent::Manim(_)
     )
 }
 

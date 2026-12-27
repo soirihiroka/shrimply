@@ -112,13 +112,7 @@ pub(crate) fn card(
     item: &VideoItem,
     runtime: InspectorRuntime,
 ) -> Option<InspectorItem> {
-    if matches!(
-        item.content,
-        VideoItemContent::Obj(_)
-            | VideoItemContent::Gaussian(_)
-            | VideoItemContent::Manim(_)
-            | VideoItemContent::Background(_)
-    ) {
+    if !shrimply_property_transfer::video_supports_transform(item) {
         return None;
     }
     let display = project

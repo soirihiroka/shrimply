@@ -690,8 +690,7 @@ impl Scene {
                     || vector.is_some()
                     || matches!(
                         item.content,
-                        VideoItemContent::Background(_)
-                            | VideoItemContent::Ebi(_)
+                        VideoItemContent::Ebi(_)
                             | VideoItemContent::Gaussian(_)
                             | VideoItemContent::Obj(_)
                     )
