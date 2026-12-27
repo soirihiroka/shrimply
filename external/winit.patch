@@ -163,6 +163,147 @@
  }
  
  impl ActiveEventLoop {
+--- a/src/platform_impl/linux/wayland/seat/keyboard/mod.rs
++++ b/src/platform_impl/linux/wayland/seat/keyboard/mod.rs
+@@ -2,5 +2,5 @@
+
+ use std::sync::Mutex;
+-use std::time::Duration;
++use std::time::{Duration, Instant};
+
+ use calloop::timer::{TimeoutAction, Timer};
+@@ -8,4 +8,5 @@
+ use tracing::warn;
+
++use sctk::reexports::client::protocol::wl_callback::WlCallback;
+ use sctk::reexports::client::protocol::wl_keyboard::{
+     Event as WlKeyboardEvent, KeyState as WlKeyState, KeymapFormat as WlKeymapFormat, WlKeyboard,
+@@ -28,6 +29,6 @@
+         event: <WlKeyboard as Proxy>::Event,
+         data: &KeyboardData,
+-        _: &Connection,
+-        _: &QueueHandle<WinitState>,
++        conn: &Connection,
++        qh: &QueueHandle<WinitState>,
+     ) {
+         let seat_state = match state.seats.get_mut(&data.seat.id()) {
+@@ -153,5 +154,5 @@
+                 }
+
+-                keyboard_state.current_repeat = Some(key);
++                keyboard_state.current_repeat = Some((key, None));
+
+                 // NOTE terminate ongoing timer and start a new timer.
+@@ -162,43 +163,28 @@
+
+                 let timer = Timer::from_duration(delay);
+                 let wl_keyboard = wl_keyboard.clone();
++                let display = conn.display();
++                let qh = qh.clone();
++                let seat = data.seat.id();
+                 keyboard_state.repeat_token = keyboard_state
+                     .loop_handle
+                     .insert_source(timer, move |_, _, state| {
+-                        // Required to handle the wakeups from the repeat sources.
+-                        state.dispatched_events = true;
+-
+-                        let data = wl_keyboard.data::<KeyboardData>().unwrap();
+-                        let seat_state = match state.seats.get_mut(&data.seat.id()) {
+-                            Some(seat_state) => seat_state,
+-                            None => return TimeoutAction::Drop,
++                        let Some(keyboard) = state.seats.get_mut(&seat)
++                            .and_then(|seat| seat.keyboard_state.as_mut())
++                        else {
++                            return TimeoutAction::Drop;
+                         };
+-
+-                        let keyboard_state = match seat_state.keyboard_state.as_mut() {
+-                            Some(keyboard_state) => keyboard_state,
+-                            None => return TimeoutAction::Drop,
++                        let (Some((_, pending)), RepeatInfo::Repeat { gap, .. }) =
++                            (&mut keyboard.current_repeat, keyboard.repeat_info)
++                        else {
++                            return TimeoutAction::Drop;
+                         };
+
+-                        // NOTE: The removed on event source is batched, but key change to `None`
+-                        // is instant.
+-                        let repeat_keycode = match keyboard_state.current_repeat {
+-                            Some(repeat_keycode) => repeat_keycode,
+-                            None => return TimeoutAction::Drop,
+-                        };
+-
+-                        key_input(
+-                            keyboard_state,
+-                            &mut state.events_sink,
+-                            data,
+-                            repeat_keycode,
+-                            ElementState::Pressed,
+-                            true,
+-                        );
+-
+-                        // NOTE: the gap could change dynamically while repeat is going.
+-                        match keyboard_state.repeat_info {
+-                            RepeatInfo::Repeat { gap, .. } => TimeoutAction::ToDuration(gap),
+-                            RepeatInfo::Disable => TimeoutAction::Drop,
++                        // Wayland repeats are local. A stalled compositor may still owe us a
++                        // key-up. Allow only one asynchronous sync in flight, never a backlog.
++                        if pending.is_none() {
++                            *pending = Some(display.sync(&qh, (wl_keyboard.clone(), Instant::now())));
+                         }
++                        TimeoutAction::ToDuration(gap)
+                     })
+                     .ok();
+@@ -218,5 +204,5 @@
+                 if keyboard_state.repeat_info != RepeatInfo::Disable
+                     && keyboard_state.xkb_context.keymap_mut().unwrap().key_repeats(key)
+-                    && Some(key) == keyboard_state.current_repeat
++                    && matches!(keyboard_state.current_repeat, Some((held, _)) if held == key)
+                 {
+                     keyboard_state.current_repeat = None;
+@@ -271,4 +257,33 @@
+ }
+
++impl Dispatch<WlCallback, (WlKeyboard, Instant)> for WinitState {
++    fn event(
++        state: &mut Self,
++        callback: &WlCallback,
++        _: <WlCallback as Proxy>::Event,
++        (wl_keyboard, sent): &(WlKeyboard, Instant),
++        _: &Connection,
++        _: &QueueHandle<Self>,
++    ) {
++        let data = wl_keyboard.data::<KeyboardData>().unwrap();
++        let Some(keyboard) = state.seats.get_mut(&data.seat.id())
++            .and_then(|s| s.keyboard_state.as_mut()) else {
++            return;
++        };
++        let Some((key, pending)) = &mut keyboard.current_repeat else { return };
++        // A release, focus change or new press invalidates the old callback.
++        if pending.as_ref() != Some(callback) {
++            return;
++        }
++        *pending = None;
++        let RepeatInfo::Repeat { delay, gap } = keyboard.repeat_info else { return };
++        // Tolerate a slow frame, but discard a sync older than a whole hold gesture.
++        if sent.elapsed() < delay.max(gap) {
++            let key = *key;
++            key_input(keyboard, &mut state.events_sink, data, key, ElementState::Pressed, true);
++        }
++    }
++}
++
+ /// The state of the keyboard on the current seat.
+ #[derive(Debug)]
+@@ -289,6 +304,6 @@
+     pub repeat_token: Option<RegistrationToken>,
+
+-    /// The current repeat raw key.
+-    pub current_repeat: Option<u32>,
++    /// Raw key and outstanding compositor sync for the current press.
++    current_repeat: Option<(u32, Option<WlCallback>)>,
+ }
+
 --- a/src/platform_impl/linux/wayland/seat/pointer/mod.rs
 +++ b/src/platform_impl/linux/wayland/seat/pointer/mod.rs
 @@ -63,10 +63,10 @@
