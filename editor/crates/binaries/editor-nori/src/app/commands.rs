@@ -10,6 +10,7 @@ use project_menu::Action as Project;
 use shrimply_export_core::job::{Outcome, Update};
 use shrimply_inspector_core::InspectorTarget;
 use shrimply_keyframe_graph_nori::FrameGraphKey as Graph;
+use shrimply_preview_render_core::playback::toolbar::STEP_REPEAT_TICK;
 use shrimply_project_document::project::BinItem;
 use shrimply_timeline_nori::{
     self as timeline, ContextMenuAction as Clip, ContextMenuRequest, TrackAddMenuEntry,
@@ -716,6 +717,10 @@ impl App {
                 if action == Action::Play(player) {
                     player_state::toggle_playing(state, range);
                 } else {
+                    // An OS repeat can arrive after a click or focus change canceled the hold.
+                    if matches!(self.ui.dispatching_key, Some((_, true))) {
+                        return Ok(());
+                    }
                     player_state::step_frames(
                         state,
                         if action == Action::Next(player) {
@@ -725,6 +730,15 @@ impl App {
                         },
                         range,
                     );
+                    let key = match self.ui.gesture {
+                        Gesture::StepRepeat(_, _, key) => key,
+                        Gesture::None => self.ui.dispatching_key.map(|(key, _)| key),
+                        _ => return Ok(()),
+                    };
+                    if key.is_some() || self.ui.controls.captured() == Some(action) {
+                        self.ui.gesture =
+                            Gesture::StepRepeat(action, Instant::now() + STEP_REPEAT_TICK, key);
+                    }
                 }
             }
             Action::Inspector | Action::Timeline => {

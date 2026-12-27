@@ -81,6 +81,7 @@ use winit::{
     application::ApplicationHandler,
     event::{ElementState, WindowEvent},
     event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy},
+    keyboard::PhysicalKey,
     window::{Theme, Window, WindowId},
 };
 
@@ -824,7 +825,7 @@ pub(crate) enum Gesture {
         anchor: Vec2,
     },
     Seek(crate::editor::inspect::SeekDrag),
-    StepRepeat(Action, Instant),
+    StepRepeat(Action, Instant, Option<PhysicalKey>),
     Scrub {
         scrub: Box<property::Scrub>,
         lock: Option<nori_winit::PointerLock>,
@@ -875,7 +876,7 @@ impl Gesture {
 
     fn step_deadline(&self) -> Option<Instant> {
         match *self {
-            Self::StepRepeat(_, at) => Some(at),
+            Self::StepRepeat(_, at, _) => Some(at),
             _ => None,
         }
     }
@@ -916,6 +917,7 @@ pub(crate) struct WindowState {
     pub(crate) presenter: Option<ika::gpu::scene::SurfacePresenter>,
     closed: bool,
     pub(crate) gesture: Gesture,
+    dispatching_key: Option<(PhysicalKey, bool)>,
     #[cfg(not(target_arch = "wasm32"))]
     access_adapter: Option<access::Adapter>,
     #[cfg(not(target_arch = "wasm32"))]
@@ -3171,6 +3173,18 @@ impl App {
                 }
             }
             WindowEvent::KeyboardInput { event, .. } => {
+                // The step timer owns repeats. Discard OS repeats before they
+                // can queue more commands or request redraws.
+                if let Gesture::StepRepeat(_, _, Some(key)) = self.ui.gesture {
+                    if event.repeat && event.physical_key == key {
+                        return;
+                    }
+                    if event.physical_key == key
+                        || !event.repeat && event.state == ElementState::Pressed
+                    {
+                        self.end_transport();
+                    }
+                }
                 let mut keyboard = nori_winit::keyboard_event(
                     &event.logical_key,
                     event.state == ElementState::Pressed,
@@ -3179,7 +3193,9 @@ impl App {
                 );
                 keyboard.physical_digit = nori_winit::physical_digit(event.physical_key);
                 if keyboard.state == nori::input::KeyState::Pressed {
+                    self.ui.dispatching_key = Some((event.physical_key, event.repeat));
                     self.key(event_loop, keyboard, event.text.as_deref());
+                    self.ui.dispatching_key = None;
                 } else if self.ui.presenter.is_some() || !self.preview_key(keyboard) {
                     return;
                 }
