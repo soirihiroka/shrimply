@@ -191,10 +191,10 @@
                  }
  
 -                keyboard_state.current_repeat = Some(key);
-+                keyboard_state.current_repeat = Some((key, None));
++                keyboard_state.current_repeat = Some(KeyRepeat { key, pending: None, late: false });
  
                  // NOTE terminate ongoing timer and start a new timer.
-@@ -162,43 +163,28 @@
+@@ -162,43 +163,29 @@
  
                  let timer = Timer::from_duration(delay);
                  let wl_keyboard = wl_keyboard.clone();
@@ -220,7 +220,7 @@
 -                        let keyboard_state = match seat_state.keyboard_state.as_mut() {
 -                            Some(keyboard_state) => keyboard_state,
 -                            None => return TimeoutAction::Drop,
-+                        let (Some((_, pending)), RepeatInfo::Repeat { gap, .. }) =
++                        let (Some(repeat), RepeatInfo::Repeat { gap, .. }) =
 +                            (&mut keyboard.current_repeat, keyboard.repeat_info)
 +                        else {
 +                            return TimeoutAction::Drop;
@@ -248,22 +248,30 @@
 -                            RepeatInfo::Disable => TimeoutAction::Drop,
 +                        // Wayland repeats are local. A stalled compositor may still owe us a
 +                        // key-up. Allow only one asynchronous sync in flight, never a backlog.
-+                        if pending.is_none() {
-+                            *pending = Some(display.sync(&qh, (wl_keyboard.clone(), Instant::now())));
++                        if repeat.pending.is_none() {
++                            let data = (wl_keyboard.clone(), Instant::now());
++                            repeat.pending = Some(display.sync(&qh, data));
                          }
 +                        TimeoutAction::ToDuration(gap)
                      })
                      .ok();
-@@ -218,5 +204,5 @@
+@@ -218,5 +205,5 @@
                  if keyboard_state.repeat_info != RepeatInfo::Disable
                      && keyboard_state.xkb_context.keymap_mut().unwrap().key_repeats(key)
 -                    && Some(key) == keyboard_state.current_repeat
-+                    && matches!(keyboard_state.current_repeat, Some((held, _)) if held == key)
++                    && keyboard_state.current_repeat.as_ref().is_some_and(|r| r.key == key)
                  {
                      keyboard_state.current_repeat = None;
-@@ -271,4 +257,33 @@
+@@ -271,4 +258,44 @@
  }
  
++#[derive(Debug)]
++struct KeyRepeat {
++    key: u32,
++    pending: Option<WlCallback>,
++    late: bool,
++}
++
 +impl Dispatch<WlCallback, (WlKeyboard, Instant)> for WinitState {
 +    fn event(
 +        state: &mut Self,
@@ -278,16 +286,20 @@
 +            .and_then(|s| s.keyboard_state.as_mut()) else {
 +            return;
 +        };
-+        let Some((key, pending)) = &mut keyboard.current_repeat else { return };
++        let Some(repeat) = &mut keyboard.current_repeat else { return };
 +        // A release, focus change or new press invalidates the old callback.
-+        if pending.as_ref() != Some(callback) {
++        if repeat.pending.as_ref() != Some(callback) {
 +            return;
 +        }
-+        *pending = None;
-+        let RepeatInfo::Repeat { delay, gap } = keyboard.repeat_info else { return };
-+        // Tolerate a slow frame, but discard a sync older than a whole hold gesture.
-+        if sent.elapsed() < delay.max(gap) {
-+            let key = *key;
++        repeat.pending = None;
++        let RepeatInfo::Repeat { gap, .. } = keyboard.repeat_info else { return };
++        // A late sync can beat the queued key-up by a few milliseconds. Skip that tick,
++        // but allow a sustained hold even when every round trip takes more than a tick.
++        let late = sent.elapsed() >= gap;
++        let first_late = late && !repeat.late;
++        repeat.late = late;
++        if !first_late {
++            let key = repeat.key;
 +            key_input(keyboard, &mut state.events_sink, data, key, ElementState::Pressed, true);
 +        }
 +    }
@@ -295,13 +307,12 @@
 +
  /// The state of the keyboard on the current seat.
  #[derive(Debug)]
-@@ -289,6 +304,6 @@
+@@ -289,6 +316,5 @@
      pub repeat_token: Option<RegistrationToken>,
  
 -    /// The current repeat raw key.
 -    pub current_repeat: Option<u32>,
-+    /// Raw key and outstanding compositor sync for the current press.
-+    current_repeat: Option<(u32, Option<WlCallback>)>,
++    current_repeat: Option<KeyRepeat>,
  }
  
 --- a/src/platform_impl/linux/wayland/seat/pointer/mod.rs
