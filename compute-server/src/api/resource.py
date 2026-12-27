@@ -1,26 +1,26 @@
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from concurrent.futures import Future, ThreadPoolExecutor
+import ctypes
+from dataclasses import dataclass, field, replace
 import importlib
 import logging
-import multiprocessing
-from multiprocessing.connection import Connection
-from multiprocessing.process import BaseProcess
 import os
 from pathlib import Path
+from queue import Queue, ShutDown
 import shutil
 import tempfile
 import threading
 from time import monotonic_ns
-from typing import Any, Literal, Protocol, TypeVar
+from typing import Any, Literal, TypeVar
 from uuid import UUID
 
 import env
 from pydantic import BaseModel, TypeAdapter
 
 from api import gpu
-from api.protocol import ErrorEvent, QueuedEvent, decode_event, encode_event
+from api.protocol import ErrorEvent, QueuedEvent
 
-type Service = Literal["3dtracking", "ocr", "pneuma", "sam2", "stt", "tts", "video_generation"]
+type Service = Literal["3dtracking", "mediapipe", "ocr", "pneuma", "sam2", "stt", "tts", "video_generation"]
 type WorkerState = Literal["reserved", "loading", "ready", "running", "decoding", "streaming", "stopped"]
 type CancelCode = Literal["cancelled", "heartbeat_expired"]
 
@@ -28,18 +28,15 @@ JOB_HEADER = "Shrimply-Job-ID"
 HEARTBEAT_TIMEOUT_SECONDS = 30
 NANOSECONDS_PER_SECOND = 1_000_000_000
 HEARTBEAT_TIMEOUT_NS = HEARTBEAT_TIMEOUT_SECONDS * NANOSECONDS_PER_SECOND
-WORKER_TERMINATION_GRACE_SECONDS = 5
-WORKER_POLL_SECONDS = 0.25
-TRANSFER_CHUNK_BYTES = 1024**2
 MAXIMUM_TEMPORARY_BYTES = 16 * 1024**3
 _TERMINAL_STATES = frozenset(("queued", "completed", "failed", "cancelled", "heartbeat_expired"))
 logger = logging.getLogger("shrimply.resource")
+_malloc_trim = getattr(ctypes.CDLL(None), "malloc_trim", None)
 CGROUP_MEMORY_MAX = Path("/sys/fs/cgroup/memory.max")
 CGROUP_MEMORY_CURRENT = Path("/sys/fs/cgroup/memory.current")
 CGROUP_MEMORY_STAT = Path("/sys/fs/cgroup/memory.stat")
 MEMINFO = Path("/proc/meminfo")
 ZFS_ARCSTATS = Path("/proc/spl/kstat/zfs/arcstats")
-spawn_context = multiprocessing.get_context("spawn")
 _EventT = TypeVar("_EventT")
 _StateT = TypeVar("_StateT")
 
@@ -58,24 +55,29 @@ class ResourceProfile:
     active_ram: int = 0
     active_vram: int = 0
     cpu_slots: int = 1
+    # Optional weights loaded during a request and kept until worker eviction.
+    lazy_vram: int = 0
 
     @property
     def total_ram(self) -> int: return self.resident_ram + self.active_ram
 
     @property
-    def total_vram(self) -> int: return self.resident_vram + self.active_vram
+    def retained_vram(self) -> int: return self.resident_vram + self.lazy_vram
+
+    @property
+    def total_vram(self) -> int: return self.retained_vram + self.active_vram
+
+    def reservation(self, loaded: "ResourceProfile | None") -> tuple[int, int]:
+        """Additional RAM and VRAM for a cold load or a matching warm worker."""
+        if loaded is None:
+            return self.total_ram, self.total_vram
+        return self.active_ram, self.active_vram + max(0, self.lazy_vram - loaded.lazy_vram)
+
+    def same_residency(self, other: "ResourceProfile") -> bool:
+        return self.resident_ram == other.resident_ram and self.resident_vram == other.resident_vram
 
     def for_device(self, device: str) -> "ResourceProfile":
-        return self if device.startswith("cuda:") else ResourceProfile(self.resident_ram + self.resident_vram, 0, self.active_ram + self.active_vram, 0, self.cpu_slots)
-
-
-class ComputeWorker(Protocol):
-    key: WorkerKey
-    profile: ResourceProfile
-    state: WorkerState
-    reusable: bool
-    def healthy(self) -> bool: ...
-    def force_stop(self) -> None: ...
+        return self if device.startswith("cuda:") else ResourceProfile(self.resident_ram + self.retained_vram, 0, self.active_ram + self.active_vram, 0, self.cpu_slots)
 
 
 class InvalidJobId(ValueError): ...
@@ -110,11 +112,74 @@ class ManagedJob:
 
 
 @dataclass(slots=True)
+class ModelWorker:
+    """One model owner per scheduler reservation. Each thread handles one job at a time."""
+    key: WorkerKey
+    profile: ResourceProfile
+    label: str
+    reusable: bool
+    state: WorkerState = "loading"
+    requests: Queue[Any] = field(default_factory=lambda: Queue(1))
+    events: Queue[BaseModel] = field(default_factory=lambda: Queue(8))
+    task: Future[None] = field(init=False)
+
+    @classmethod
+    def start(
+        cls, key: WorkerKey, profile: ResourceProfile, module_name: str, args: tuple[object, ...],
+        *, name: str, reusable: bool = True, label: str = "Compute",
+    ) -> "ModelWorker":
+        worker = cls(key, profile, label, reusable)
+        worker.task = scheduler.executor.submit(worker._run, name, module_name, args)
+        return worker
+
+    def _run(self, name: str, module_name: str, args: tuple[object, ...]) -> None:
+        try:
+            threading.current_thread().name = name
+            with gpu.model_scope():
+                with gpu.import_lock:
+                    module = importlib.import_module(module_name)
+                module.run(self, *args)
+        except ShutDown:
+            pass
+        except BaseException as exc:
+            # Avoid retaining exception frames (and potentially entire models) in a log record.
+            logger.error("%s worker stopped: %s", self.label, str(exc))
+        finally:
+            self.events.shutdown()
+
+    def healthy(self) -> bool:
+        return not self.task.done()
+
+    def receive(self, job: ManagedJob, validator: TypeAdapter[_EventT]) -> _EventT:
+        job.check_cancelled()
+        try:
+            event = self.events.get()
+        except ShutDown:
+            job.check_cancelled()
+            raise RuntimeError(f"{self.label} worker exited without a result") from None
+        job.check_cancelled()
+        return validator.validate_python(event)
+
+    def interrupt(self) -> None:
+        # Wake a blocked receiver or producer, including streams under backpressure.
+        self.requests.shutdown(immediate=True)
+        self.events.shutdown(immediate=True)
+
+    def join(self) -> None:
+        self.state = "stopped"
+        self.task.result()
+        gpu.clear_cuda_cache(collect=True)
+        # Return free pages from the loader's glibc arenas only on eviction.
+        if _malloc_trim is not None:
+            _malloc_trim(0)
+
+
+@dataclass(slots=True)
 class _WorkerRecord:
     id: int
     key: WorkerKey
     profile: ResourceProfile
-    worker: ComputeWorker | None
+    worker: ModelWorker | None
     busy_job: str | None
     cohort_cutoff: int
     pending_ram: int = 0
@@ -125,7 +190,7 @@ class _WorkerRecord:
 @dataclass(frozen=True, slots=True)
 class _RetiredWorker:
     record: _WorkerRecord
-    worker: ComputeWorker
+    worker: ModelWorker
     active: bool
 
 
@@ -134,7 +199,7 @@ class _JobRecord:
     job: ManagedJob
     key: WorkerKey
     profile: ResourceProfile
-    factory: Callable[[], ComputeWorker]
+    factory: Callable[[], ModelWorker]
     queued: Callable[[QueuedEvent], None]
     sequence: int
     bypassed: bool = False
@@ -151,7 +216,7 @@ class WorkerLease:
     record: _WorkerRecord
 
     @property
-    def worker(self) -> ComputeWorker:
+    def worker(self) -> ModelWorker:
         if self.record.worker is None:
             raise RuntimeError("Compute worker was not attached")
         return self.record.worker
@@ -176,6 +241,10 @@ def _raise_if(failure: BaseException | None) -> None:
 
 class Scheduler:
     def __init__(self) -> None:
+        # PyTorch deliberately leaves cuDNN plan caches behind when threads exit.
+        # Reuse a bounded set of threads while evicting each model independently.
+        self.slots = os.process_cpu_count() or 1
+        self.executor = ThreadPoolExecutor(max_workers=self.slots)
         self.lock = threading.RLock()
         self.changed = threading.Condition(self.lock)
         self.jobs: dict[str, ManagedJob] = {}
@@ -194,10 +263,14 @@ class Scheduler:
     def _prune_cancelled_locked(self, now: int) -> None:
         self.cancelled_ids = {j: dl for j, dl in self.cancelled_ids.items() if dl > now}
 
-    def _clear_pending_locked(self, w: _WorkerRecord) -> None:
-        self._pending_ram -= w.pending_ram
-        self._pending_vram -= w.pending_vram
-        w.pending_ram = w.pending_vram = 0
+    def _clear_pending_locked(self, w: _WorkerRecord, *, keep_workspace: bool = False) -> None:
+        # Keep workspace and any newly requested lazy weights pending until
+        # completion. A warm worker may already have those weights allocated.
+        ram = w.profile.active_ram if keep_workspace else 0
+        vram = min(w.pending_vram, w.profile.active_vram + w.profile.lazy_vram) if keep_workspace else 0
+        self._pending_ram -= w.pending_ram - ram
+        self._pending_vram -= w.pending_vram - vram
+        w.pending_ram, w.pending_vram = ram, vram
 
     @staticmethod
     def _cancel_timer(w: _WorkerRecord) -> None:
@@ -237,7 +310,6 @@ class Scheduler:
     def cancel(self, raw_id: str, code: CancelCode = "cancelled", heartbeat_deadline: int | None = None) -> bool:
         if (job_id := _parse_job_uuid(raw_id)) is None:
             return False
-        failure: BaseException | None = None
         with self.lock:
             now = monotonic_ns()
             self._prune_cancelled_locked(now)
@@ -258,11 +330,9 @@ class Scheduler:
                 elif record.assignment is not None:
                     job.state = code
                     record.admitted.set()
-                    if record.assignment.worker is not None:
-                        failure = self._stop_one_locked(record.assignment)
-                        self._reschedule_locked(clear_barriers=True)
+                    if (worker := record.assignment.worker) is not None:
+                        worker.interrupt()
             self.changed.notify_all()
-        _raise_if(failure)
         return True
 
     def unregister(self, job: ManagedJob) -> None:
@@ -288,7 +358,7 @@ class Scheduler:
 
     def acquire(
         self, job: ManagedJob, key: WorkerKey, profile: ResourceProfile,
-        factory: Callable[[], ComputeWorker], queued: Callable[[QueuedEvent], None],
+        factory: Callable[[], ModelWorker], queued: Callable[[QueuedEvent], None],
     ) -> WorkerLease:
         profile = profile.for_device(gpu.device)
         with self.lock:
@@ -360,7 +430,8 @@ class Scheduler:
                         self._reschedule_locked(clear_barriers=True)
                     _raise_if(failure)
                 else:
-                    worker.force_stop()
+                    worker.interrupt()
+                    worker.join()
                 record.job.check_cancelled()
                 raise RuntimeError("Compute worker does not match its reservation")
             finally:
@@ -416,7 +487,7 @@ class Scheduler:
                 return
             job.state = state
             if state not in {"reserved", "loading"}:
-                self._clear_pending_locked(record.assignment)
+                self._clear_pending_locked(record.assignment, keep_workspace=True)
             if record.assignment.worker is not None:
                 record.assignment.worker.state = state
 
@@ -480,7 +551,8 @@ class Scheduler:
         with self.changed:
             while self._factories_loading or self._workers_stopping or self._switching_device:
                 self.changed.wait()
-        self._watchdog.join(timeout=WORKER_TERMINATION_GRACE_SECONDS)
+        self._watchdog.join()
+        self.executor.shutdown()
         _raise_if(failure)
 
     def _reschedule_locked(self, *, clear_barriers: bool = False) -> None:
@@ -509,26 +581,24 @@ class Scheduler:
                 idle = next(
                     (
                         w for w in self.workers
-                        if w.busy_job is None and w.key == rec.key and w.profile == p
+                        if w.busy_job is None and w.key == rec.key and w.profile.same_residency(p)
                         and w.worker is not None and w.worker.healthy()
-                        and self._fits_delta_locked(p.active_ram, p.active_vram, p.cpu_slots)
+                        and self._fits_locked(p, w.profile)
                     ),
                     None,
                 )
                 if idle is not None:
                     idle.cohort_cutoff = self._cohort_cutoff_locked(rec.key, p, rec.sequence)
-                    self._assign_locked(rec, idle, new=False)
-                elif self._fits_delta_locked(p.total_ram, p.total_vram, p.cpu_slots):
+                    self._assign_locked(rec, idle)
+                elif self._fits_locked(p):
                     self._worker_id += 1
-                    w = _WorkerRecord(self._worker_id, rec.key, p, None, rec.job.id, self._cohort_cutoff_locked(rec.key, p, rec.sequence), p.total_ram, p.total_vram)
+                    w = _WorkerRecord(
+                        self._worker_id, rec.key, p, worker=None, busy_job=None,
+                        cohort_cutoff=self._cohort_cutoff_locked(rec.key, p, rec.sequence),
+                    )
                     self.workers.append(w)
-                    self._pending_ram += p.total_ram
-                    self._pending_vram += p.total_vram
-                    self._reserved_ram += p.total_ram
-                    self._reserved_vram += p.total_vram
-                    self._cpu_slots += p.cpu_slots
-                    self._assign_locked(rec, w, new=True)
-                elif self._cpu_slots + p.cpu_slots <= (os.process_cpu_count() or 1) and self._evict_idle_for_locked(p):
+                    self._assign_locked(rec, w)
+                elif self._cpu_slots + p.cpu_slots <= self.slots and self._evict_idle_for_locked(p):
                     pass
                 elif not self.workers and not self._factories_loading:
                     self.queue.remove(rec)
@@ -554,28 +624,36 @@ class Scheduler:
         self._notify_positions_locked()
 
     def _cohort_cutoff_locked(self, key: WorkerKey, profile: ResourceProfile, default: int) -> int:
-        return max((c.sequence for c in self.queue if c.key == key and c.profile == profile), default=default)
+        return max((c.sequence for c in self.queue if c.key == key and c.profile.same_residency(profile)), default=default)
 
     def _assign_cohort_locked(self, worker: _WorkerRecord) -> bool:
         if self._workers_stopping or worker.busy_job is not None:
             return False
-        cand = next((j for j in self.queue if j.key == worker.key and j.profile == worker.profile and j.sequence <= worker.cohort_cutoff), None)
-        if cand is None or not self._fits_delta_locked(worker.profile.active_ram, worker.profile.active_vram, worker.profile.cpu_slots):
+        cand = next((
+            j for j in self.queue
+            if j.key == worker.key and j.profile.same_residency(worker.profile) and j.sequence <= worker.cohort_cutoff
+        ), None)
+        if cand is None or not self._fits_locked(cand.profile, worker.profile):
             return False
-        self._assign_locked(cand, worker, new=False)
+        self._assign_locked(cand, worker)
         return True
 
-    def _assign_locked(self, job: _JobRecord, worker: _WorkerRecord, new: bool) -> None:
-        if not new:
+    def _assign_locked(self, job: _JobRecord, worker: _WorkerRecord) -> None:
+        p = job.profile
+        loaded = worker.profile if worker.worker is not None else None
+        ram, vram = p.reservation(loaded)
+        if loaded is not None:
             self._cancel_timer(worker)
-            if worker.busy_job is None and worker.worker is not None:
-                p = worker.profile
-                self._reserved_ram += p.active_ram
-                self._reserved_vram += p.active_vram
-                self._cpu_slots += p.cpu_slots
-                worker.pending_ram, worker.pending_vram = p.active_ram, p.active_vram
-                self._pending_ram += p.active_ram
-                self._pending_vram += p.active_vram
+            # Optional weights stay resident until eviction, even for a job that skips them.
+            if loaded.lazy_vram > p.lazy_vram:
+                p = replace(p, lazy_vram=loaded.lazy_vram)
+        worker.profile = p
+        worker.pending_ram, worker.pending_vram = ram, vram
+        self._pending_ram += ram
+        self._pending_vram += vram
+        self._reserved_ram += ram
+        self._reserved_vram += vram
+        self._cpu_slots += p.cpu_slots
         self.queue.remove(job)
         worker.busy_job, job.assignment = job.job.id, worker
         job.job.state = "loading" if worker.worker is None else "running"
@@ -583,7 +661,7 @@ class Scheduler:
         self._notify_positions_locked()
 
     def _sorted_idle_workers_locked(self) -> list[_WorkerRecord]:
-        return sorted((w for w in self.workers if w.busy_job is None), key=lambda w: w.profile.resident_ram + w.profile.resident_vram, reverse=True)
+        return sorted((w for w in self.workers if w.busy_job is None), key=lambda w: w.profile.resident_ram + w.profile.retained_vram, reverse=True)
 
     def _evict_idle_for_locked(self, p: ResourceProfile) -> bool:
         evicted = False
@@ -593,21 +671,26 @@ class Scheduler:
             _raise_if(self._stop_one_locked(cand))
             evicted = True
             self._clear_barriers_locked()
-            if self._fits_delta_locked(p.total_ram, p.total_vram, p.cpu_slots):
+            if self._fits_locked(p):
                 break
         return evicted
 
     def _capacity_error_locked(self, p: ResourceProfile) -> str | None:
-        if p.cpu_slots > (slots := os.process_cpu_count() or 1):
-            return f"Needs {p.cpu_slots} CPU slots, but the server has {slots}."
+        if p.cpu_slots > self.slots:
+            return f"Needs {p.cpu_slots} CPU slots, but the server has {self.slots}."
         if (limit := total_memory_limit()) is not None and p.total_ram > limit:
             return f"Needs {p.total_ram / 1024**3:.2f} GiB of RAM, but the server allows {limit / 1024**3:.2f} GiB."
         if gpu.device.startswith("cuda:") and p.total_vram > (vram := gpu.total_vram()):
             return f"Needs {p.total_vram / 1024**3:.2f} GiB of VRAM, but {gpu.device} has {vram / 1024**3:.2f} GiB."
         return None
 
-    def _fits_delta_locked(self, ram: int, vram: int, cpu: int) -> bool:
-        if self._cpu_slots + cpu > (os.process_cpu_count() or 1):
+    def _fits_locked(self, profile: ResourceProfile, loaded: ResourceProfile | None = None) -> bool:
+        # A resident model keeps a pool thread even while idle. Evict an idle
+        # model before assigning another slot so a new worker never waits in the executor.
+        if loaded is None and len(self.workers) >= self.slots:
+            return False
+        ram, vram = profile.reservation(loaded)
+        if self._cpu_slots + profile.cpu_slots > self.slots:
             return False
         if (limit := total_memory_limit()) is not None and self._reserved_ram + ram > limit:
             return False
@@ -619,7 +702,7 @@ class Scheduler:
         self._clear_pending_locked(w)
         if resident:
             self._reserved_ram -= w.profile.resident_ram
-            self._reserved_vram -= w.profile.resident_vram
+            self._reserved_vram -= w.profile.retained_vram
         if active:
             self._reserved_ram -= w.profile.active_ram
             self._reserved_vram -= w.profile.active_vram
@@ -662,9 +745,13 @@ class Scheduler:
         stopped, failed = [], []
         self.lock.release()
         try:
+            # Wake every producer before joining any one of them. A loader
+            # holding the setup lock may be blocked on a full event queue.
+            for retired in workers:
+                retired.worker.interrupt()
             for retired in workers:
                 try:
-                    retired.worker.force_stop()
+                    retired.worker.join()
                     stopped.append(retired)
                 except BaseException as exc:
                     failed.append(retired)
@@ -726,34 +813,6 @@ class Scheduler:
                 self.changed.wait(timeout=max(0, next_dl - monotonic_ns()) / NANOSECONDS_PER_SECOND)
 
 
-def force_stop_process(process: BaseProcess | None, connection: Connection | None = None) -> None:
-    failure: BaseException | None = None
-    if connection is not None:
-        try:
-            connection.close()
-        except BaseException as exc:
-            failure = exc
-    if process is None:
-        _raise_if(failure)
-        return
-    for action, timeout in (("terminate", WORKER_TERMINATION_GRACE_SECONDS), ("kill", None)):
-        try:
-            process.join(timeout=0)
-            if process.is_alive():
-                getattr(process, action)()
-                process.join(timeout=timeout)
-        except BaseException as exc:
-            failure = failure or exc
-    try:
-        alive = process.is_alive()
-    except BaseException as exc:
-        raise RuntimeError("Could not verify compute worker termination") from exc
-    if alive:
-        raise RuntimeError(f"Compute worker process {process.pid} did not stop") from failure
-    if failure is not None:
-        logger.warning("Compute worker pid=%s required termination fallback: %s", process.pid, failure)
-
-
 def _read_meminfo() -> dict[str, int]:
     try:
         return {k: int(v.strip()) * 1024 for ln in MEMINFO.read_text(encoding="utf-8").splitlines() for k, v in [ln.rstrip(" kB").split(":", maxsplit=1)]}
@@ -803,117 +862,20 @@ register_job, heartbeat, cancel, finish_job, shutdown_all = (
 )
 
 
-def run_module_worker(connection: Connection, module_name: str, *args: object) -> None:
-    importlib.import_module(module_name).run(connection, *args)
-
-
-def send_worker_event(connection: Connection, event: BaseModel) -> None:
-    connection.send_bytes(encode_event(event))
-
-
-def _spawn_process(module_name: str, args: tuple[object, ...], name: str) -> tuple[BaseProcess, Connection]:
-    parent, child = spawn_context.Pipe()
-    process = spawn_context.Process(target=run_module_worker, args=(child, module_name, *args), name=name)
-    try:
-        process.start()
-    except Exception:
-        parent.close()
-        raise
-    finally:
-        child.close()
-    return process, parent
-
-
-@dataclass(slots=True)
-class ManagedProcessWorker:
-    key: WorkerKey
-    profile: ResourceProfile
-    process: BaseProcess | None
-    connection: Connection | None
-    pid: int | None = None
-    state: WorkerState = "loading"
-    reusable: bool = True
-    label: str = "Compute"
-    graceful_on_ready: bool = False
-    stop_logger: logging.Logger | None = None
-    stopped: bool = False
-    lock: threading.Lock = field(default_factory=threading.Lock)
-
-    @classmethod
-    def spawn_module(
-        cls, key: WorkerKey, profile: ResourceProfile, module_name: str, args: tuple[object, ...],
-        *, name: str, reusable: bool = True, label: str = "Compute", graceful_on_ready: bool = False,
-        stop_logger: logging.Logger | None = None,
-    ) -> "ManagedProcessWorker":
-        process, connection = _spawn_process(module_name, args, name)
-        return cls(key, profile, process, connection, process.pid, "loading", reusable, label, graceful_on_ready, stop_logger)
-
-    def healthy(self) -> bool:
-        with self.lock:
-            return not self.stopped and self.process is not None and self.process.is_alive() and self.connection is not None and not self.connection.closed
-
-    def send_bytes(self, payload: bytes | bytearray) -> None:
-        with self.lock:
-            conn = self.connection
-        if conn is None:
-            raise RuntimeError(f"{self.label} worker connection is closed")
-        conn.send_bytes(payload)
-
-    def receive(self, job: ManagedJob, decode: Callable[[bytes], _EventT], *, exit_error: Callable[[], Exception] | None = None) -> _EventT:
-        while True:
-            job.check_cancelled()
-            with self.lock:
-                conn = self.connection
-            if conn is not None and conn.poll(WORKER_POLL_SECONDS):
-                return decode(conn.recv_bytes())
-            if conn is None or not self.healthy():
-                raise (exit_error() if exit_error is not None else RuntimeError(f"{self.label} worker stopped unexpectedly"))
-
-    def replace_process(self, module_name: str, args: tuple[object, ...], *, name: str) -> int | None:
-        with self.lock:
-            if self.stopped:
-                raise RuntimeError(f"{self.label} worker was cancelled")
-            proc, self.process, conn, self.connection = self.process, None, self.connection, None
-        force_stop_process(proc, conn)
-        proc, conn = _spawn_process(module_name, args, name)
-        with self.lock:
-            if not self.stopped:
-                self.process, self.connection, self.pid, self.state = proc, conn, proc.pid, "loading"
-                return proc.pid
-        force_stop_process(proc, conn)
-        raise RuntimeError(f"{self.label} worker was cancelled")
-
-    def force_stop(self) -> None:
-        with self.lock:
-            self.stopped, prev = True, self.state
-            proc, self.process, conn, self.connection, self.state = self.process, None, self.connection, None, "stopped"
-        if self.graceful_on_ready and prev == "ready" and conn is not None and proc is not None:
-            conn.close()
-            proc.join(timeout=WORKER_TERMINATION_GRACE_SECONDS)
-        force_stop_process(proc, conn)
-        if self.stop_logger is not None and proc is not None:
-            self.stop_logger.info("Stopped %s worker pid=%s exit_code=%s", self.label, proc.pid, proc.exitcode)
-
-
 def run_managed_job(
-    job: ManagedJob, key: WorkerKey, profile: ResourceProfile, factory: Callable[[], ManagedProcessWorker],
-    send_event: Callable[[Any], None], run_attempt: Callable[[WorkerLease, ManagedProcessWorker, bool], bool],
-    *, prepare: Callable[[], None] | None = None, retry_progress: Callable[[], BaseModel] | None = None,
+    job: ManagedJob, key: WorkerKey, profile: ResourceProfile, factory: Callable[[], ModelWorker],
+    send_event: Callable[[Any], None], run_attempt: Callable[[WorkerLease, ModelWorker, bool], bool],
+    *, retry_progress: Callable[[], BaseModel] | None = None,
 ) -> None:
     lease, retried = scheduler.acquire(job, key, profile, factory, send_event), False
     try:
-        if prepare is not None:
-            prepare()
         while True:
-            if not isinstance(worker := lease.worker, ManagedProcessWorker):
-                raise TypeError(f"Scheduler returned an invalid {key.service} worker")
-            if not run_attempt(lease, worker, not retried):
+            if not run_attempt(lease, lease.worker, not retried):
                 return
             retried, lease = True, lease.retry_after_oom()
             if retry_progress is not None:
                 send_event(retry_progress())
     except Exception:
-        lease.discard()
         job.check_cancelled()
         raise
     finally:
@@ -922,26 +884,27 @@ def run_managed_job(
 
 def run_worker_job(
     job: ManagedJob, key: WorkerKey, profile: ResourceProfile, module_name: str, worker_args: tuple[object, ...],
-    *, name: str, label: str, model_id: str, payload_fn: Callable[[], bytes | bytearray],
+    *, name: str, label: str, model_id: str, payload_fn: Callable[[], object],
     validator: TypeAdapter[Any], make_progress: Callable[[str, str], BaseModel],
     send_event: Callable[[Any], None], job_logger: logging.Logger,
-    wait_ready: bool = True, prepare: Callable[[], None] | None = None,
-    on_progress: Callable[[WorkerLease, Any, bool], bool] | None = None,
+    wait_ready: bool = True,
+    on_progress: Callable[[WorkerLease, Any], None] | None = None,
 ) -> None:
-    def spawn() -> ManagedProcessWorker:
-        worker = ManagedProcessWorker.spawn_module(
-            key, profile, module_name, worker_args, name=name, label=label, stop_logger=job_logger if wait_ready else None,
+    def spawn() -> ModelWorker:
+        worker = ModelWorker.start(
+            key, profile, module_name, worker_args, name=name, label=label,
         )
-        job_logger.info("Started %s worker pid=%s model=%s", label, worker.pid, model_id)
+        job_logger.info("Started %s worker model=%s", label, model_id)
         return worker
 
-    def attempt(lease: WorkerLease, worker: ManagedProcessWorker, can_retry_oom: bool) -> bool:
+    def attempt(lease: WorkerLease, worker: ModelWorker, can_retry_oom: bool) -> bool:
+        payload = payload_fn()
         starting, sent = worker.state == "loading", False
 
         def send_payload() -> None:
             nonlocal sent
             job.check_cancelled()
-            worker.send_bytes(payload_fn())
+            worker.requests.put(payload)
             if wait_ready and on_progress is None:
                 lease.set_state("running")
             sent = True
@@ -953,85 +916,84 @@ def run_worker_job(
             send_event(make_progress(f"Loading {model_id}..." if starting else f"Analyzing with loaded {label} model...", "loading" if starting else "running"))
         if not wait_ready or not starting:
             send_payload()
-        exit_err = (lambda: RuntimeError(f"{label} worker stopped unexpectedly")) if wait_ready else (lambda: EOFError(f"{label} worker exited without a result"))
         while True:
-            event = worker.receive(job, lambda b: decode_event(validator, b), exit_error=exit_err)
+            event = worker.receive(job, validator)
             kind = getattr(event, "kind", None)
             if kind == "result":
                 lease.complete()
                 send_event(event)
                 if wait_ready:
-                    job_logger.info("%s worker pid=%s model=%s completed request", label, worker.pid, model_id)
+                    job_logger.info("%s worker model=%s completed request", label, model_id)
                 return False
             if kind == "error":
-                if can_retry_oom and gpu.is_out_of_memory(event.message):
+                if can_retry_oom and event.code == gpu.OOM_CODE:
                     return True
                 send_event(event)
                 if wait_ready:
-                    job_logger.error("%s worker pid=%s model=%s failed: %s: %s", label, worker.pid, model_id, event.code, event.message)
+                    job_logger.error("%s worker model=%s failed: %s: %s", label, model_id, event.code, event.message)
                 return False
             if not wait_ready:
+                # Replaying a stream would send duplicate masks or camera frames.
+                if kind != "progress":
+                    can_retry_oom = False
                 lease.set_state("loading" if kind == "progress" and event.message.startswith("Loading ") else "running")
                 send_event(event)
             elif kind == "progress":
                 send_event(event)
                 if on_progress is not None:
-                    sent = on_progress(lease, event, sent)
+                    on_progress(lease, event)
                 else:
-                    job_logger.info("%s worker pid=%s model=%s: %s", label, worker.pid, model_id, event.message)
+                    job_logger.info("%s worker model=%s: %s", label, model_id, event.message)
                 if getattr(event, "state", None) == "ready" and not sent:
                     send_payload()
 
     run_managed_job(
-        job, key, profile, spawn, send_event, attempt, prepare=prepare,
+        job, key, profile, spawn, send_event, attempt,
         retry_progress=lambda: make_progress("Retrying after freeing GPU memory...", "loading"),
     )
 
 
 def run_worker_loop(
-    connection: Connection, device_name: str, *, worker_logger: logging.Logger, label: str,
+    worker: ModelWorker, device_name: str, *, worker_logger: logging.Logger, label: str,
     init: Callable[[Callable[[BaseModel], None]], _StateT],
-    handle: Callable[[bytes, _StateT, Callable[[BaseModel], None]], BaseModel | None],
-    error_code: str, exit_on_error: bool = False, sanitize_errors: bool = False,
+    handle: Callable[[Any, _StateT, Callable[[BaseModel], None]], BaseModel],
+    error_code: str, sanitize_errors: bool = False,
     init_oom_message: str | None = None,
 ) -> None:
     from api import log_failure, public_error_message
 
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
-    def send(event: BaseModel) -> None: send_worker_event(connection, event)
+    send = worker.events.put
 
     def report_error(prefix: str, code: str, exc: Exception, oom_override: str | None = None) -> None:
+        if gpu.is_out_of_memory(exc):
+            code = gpu.OOM_CODE
         if sanitize_errors:
             log_failure(worker_logger, prefix, exc)
-            msg = oom_override if oom_override and gpu.is_out_of_memory(exc) else public_error_message(exc)
+            msg = oom_override if oom_override and code == gpu.OOM_CODE else public_error_message(exc)
         else:
             worker_logger.exception("%s", prefix)
             msg = str(exc)
         send(ErrorEvent(code=code, message=msg))
 
-    with connection:
-        try:
+    try:
+        with gpu.import_lock:
             state = init(send)
+    except ShutDown:
+        raise
+    except Exception as exc:
+        report_error(f"{label} worker initialization failed", "worker_initialization_failed", exc, init_oom_message)
+        return
+    while True:
+        payload = worker.requests.get()
+        try:
+            result = handle(payload, state, send)
+        except ShutDown:
+            raise
         except Exception as exc:
-            report_error(f"{label} worker initialization failed", "worker_initialization_failed", exc, init_oom_message)
+            report_error(f"{label} failed", error_code, exc)
             return
-        while True:
-            try:
-                payload = connection.recv_bytes()
-            except EOFError:
-                break
-            try:
-                result = handle(payload, state, send)
-            except Exception as exc:
-                gpu.clear_cuda_cache(device_name, collect=True)
-                report_error(f"{label} failed", error_code, exc)
-                if exit_on_error:
-                    return
-                continue
-            finally:
-                del payload
-            gpu.clear_cuda_cache(device_name, collect=True)
-            if result is not None:
-                send(result)
-                del result
-        worker_logger.info("%s worker pid=%d shutting down", label, os.getpid())
+        finally:
+            del payload
+            gpu.clear_cuda_cache(device_name)
+        send(result)
+        del result

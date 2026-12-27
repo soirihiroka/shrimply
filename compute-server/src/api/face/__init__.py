@@ -1,20 +1,17 @@
 """Batch capture produces rig-independent channels in source frame order."""
 
 from collections.abc import Callable
-from io import BytesIO
-from itertools import batched, groupby
 from threading import Lock
 from typing import Literal
 
 from fastapi import Request
 from fastapi.responses import Response
-import numpy as np
+import env
 from pydantic import Field, TypeAdapter
 
-from api import handle_msgpack_job, resource
-from api.face.landmarker import Channels, reconstruct
-from api.media import load_image
-from api.protocol import ProtocolModel
+from api import gpu, handle_msgpack_job, resource
+from api.face.landmarker import Channels
+from api.protocol import ErrorEvent, ProtocolModel
 
 MAX_FRAMES = 16
 
@@ -28,31 +25,41 @@ class Result(ProtocolModel):
     frames: list[Channels | None]
 
 
+MODEL = "MediaPipe Face Landmarker"
+MIB = 1024**2
+PROFILE = resource.ResourceProfile(64 * MIB, 192 * MIB, 256 * MIB, 768 * MIB)
+WORKER_EVENT = TypeAdapter(Result | ErrorEvent)
+
 # Bound GPU memory to one batch across concurrent capture jobs.
 _inference = Lock()
 
 
 def run(capture: Capture, job: resource.ManagedJob, send: Callable[[Result], None]) -> None:
-    def decoded():
-        for encoded in capture.frames:
-            job.check_cancelled()
-            yield np.asarray(load_image(BytesIO(encoded), max_pixels=2048**2))
+    key = resource.WorkerKey("mediapipe", MODEL, (("backend", env.INFERENCE_BACKEND),))
 
-    frames: list[Channels | None] = []
-    # Consecutive frames normally have the same dimensions. Keep mixed requests in order.
+    def attempt(lease: resource.WorkerLease, worker: resource.ModelWorker, can_retry: bool) -> bool:
+        lease.set_state("running")
+        worker.requests.put((capture, job))
+        event = worker.receive(job, WORKER_EVENT)
+        if isinstance(event, ErrorEvent):
+            if can_retry and event.code == gpu.OOM_CODE:
+                return True
+            raise RuntimeError(event.message)
+        lease.complete()
+        send(event)
+        return False
+
+    # The capture protocol only accepts a final result or an error.
     with _inference:
-        for (height, width, _), group in groupby(decoded(), key=lambda image: image.shape):
-            # Keep a full batch of editor proxies together and split larger inputs.
-            count = min(MAX_FRAMES, MAX_FRAMES * 768**2 // (height * width))
-            for images in batched(group, count, strict=False):
-                job.check_cancelled()
-                frames.extend(reconstruct(images))
-    job.check_cancelled()
-    send(Result(frames=frames))
+        resource.run_managed_job(
+            job, key, PROFILE,
+            lambda: resource.ModelWorker.start(key, PROFILE, "api.face.worker", (gpu.device,), name="mediapipe-478", label=MODEL),
+            lambda _: None, attempt,
+        )
 
 
 async def handle_request(request: Request) -> Response:
     return await handle_msgpack_job(
-        request, operation="face capture", label="face capture", max_bytes=16 * 1024**2, max_label="16 MiB",
-        validator=TypeAdapter(Capture), thread_name="face-capture", run_job=run,
+        request, operation=MODEL, label=f"{MODEL} request", max_bytes=16 * 1024**2, max_label="16 MiB",
+        validator=TypeAdapter(Capture), thread_name="mediapipe-478", run_job=run,
     )

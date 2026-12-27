@@ -1,14 +1,13 @@
 from collections.abc import Callable
 from contextlib import AbstractContextManager, nullcontext
 from dataclasses import dataclass
-from functools import lru_cache
 import logging
 from pathlib import Path
 import re
 import tempfile
 from typing import Literal, TypeVar
 
-import env
+from api import gpu
 from pydantic import TypeAdapter
 from safetensors import safe_open
 from safetensors.torch import load_file, save_file
@@ -34,9 +33,9 @@ def model_cache_dir(name: str) -> Path: return MODEL_CACHE_DIR / name
 def hubert_output_layer(version: ModelVersion) -> int: return 9 if version in {"v3.2", "v3.3"} else 12
 
 
-@lru_cache(maxsize=1)
+@gpu.worker_cache()
 def get_device() -> torch.device:
-    device = torch.device(env.pneuma_device())
+    device = torch.device(gpu.device)
     if device.type == "cuda" and not torch.cuda.is_available():
         raise RuntimeError(f"Pneuma requested unavailable device {device}")
     return device
@@ -94,7 +93,7 @@ VERSION_CONFIGS: dict[ModelVersion, ModelConfig] = {
 }
 
 
-@lru_cache(maxsize=1)
+@gpu.worker_cache()
 def chunk_config() -> tuple[int, int, int, int]:
     dev = get_device()
     if dev.type == "cuda" and int(torch.cuda.get_device_properties(dev.index if dev.index is not None else torch.cuda.current_device()).total_memory / 1024**3) <= 4:

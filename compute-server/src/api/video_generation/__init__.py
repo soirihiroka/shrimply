@@ -5,12 +5,10 @@ import logging
 import os
 from pathlib import Path
 
-import env
 from fastapi import Request
 from fastapi.responses import Response
 
 from api import gpu, handle_msgpack_job, resource, respond_error
-from api.protocol import decode_event
 from api.video_generation.minimax_h3.inference import GenerationRequest as H3Request
 from api.video_generation.protocol import (
     ErrorEvent, GENERATION_REQUEST_VALIDATOR, GenerationRequest, ModelId,
@@ -67,7 +65,7 @@ def remove_transient_output(path: Path) -> None:
 
 
 def generate(
-    job: resource.ManagedJob, request: GenerationRequest, send_event: Callable[[PublicEvent | resource.QueuedEvent], None]
+    job: resource.ManagedJob, request: GenerationRequest, send_event: Callable[[PublicEvent], None]
 ) -> None:
     if not gpu.device.startswith("cuda:"):
         raise RuntimeError("Video generation requires a selected CUDA device")
@@ -77,30 +75,26 @@ def generate(
     transient = final_output.with_name(f".{final_output.stem}.{job.id}{final_output.suffix}")
     prepared = replace(prepared, output=transient) if isinstance(prepared, H3Request) else prepared.model_copy(update={"output": transient})
     profile, key = _profile(prepared), worker_key(request.model, prepared)
-    env.configure_video_generation_worker()
     stage: WorkerStage = "generation"
     committed = False
 
-    def spawn() -> resource.ManagedProcessWorker:
-        worker = resource.ManagedProcessWorker.spawn_module(
+    def spawn() -> resource.ModelWorker:
+        worker = resource.ModelWorker.start(
             key, profile, "api.video_generation.worker", (prepared, request.model, gpu.device, stage),
             name=f"video-generation:{stage}:{request.model}", reusable=False, label="Video-generation",
         )
-        logger.info("Started video-generation worker pid=%s model=%s stage=%s", worker.pid, request.model, stage)
+        logger.info("Started video-generation worker model=%s stage=%s", request.model, stage)
         return worker
 
-    def attempt(lease: resource.WorkerLease, worker: resource.ManagedProcessWorker, can_retry_oom: bool) -> bool:
+    def attempt(lease: resource.WorkerLease, worker: resource.ModelWorker, can_retry_oom: bool) -> bool:
         nonlocal stage, committed
         lease.set_state("loading")
         send_event(ProgressEvent(
-            message="Starting video-generation worker…" if stage == "generation" else "Starting isolated MiniMax H3 decode worker…",
+            message="Starting video-generation worker…" if stage == "generation" else "Preparing MiniMax H3 decoder…",
             model=request.model, state="loading",
         ))
         while True:
-            event: WorkerEvent = worker.receive(
-                job, lambda payload: decode_event(WORKER_EVENT_VALIDATOR, payload),
-                exit_error=lambda: EOFError("Video-generation worker exited without a result"),
-            )
+            event: WorkerEvent = worker.receive(job, WORKER_EVENT_VALIDATOR)
             match event:
                 case ProgressEvent():
                     lease.set_state(_STATE_MAP.get(event.state, "running"))
@@ -108,34 +102,28 @@ def generate(
                 case WorkerCheckpointEvent():
                     job.check_cancelled()
                     stage = "decode"
-                    pid = worker.replace_process(
-                        "api.video_generation.worker", (prepared, request.model, gpu.device, stage),
-                        name=f"video-generation:{stage}:{request.model}",
-                    )
-                    logger.info("Started video-generation worker pid=%s model=%s stage=%s", pid, request.model, stage)
                     lease.set_state("loading")
-                    send_event(ProgressEvent(message="Starting isolated MiniMax H3 decode worker…", model=request.model, state="loading"))
+                    send_event(ProgressEvent(message="Preparing MiniMax H3 decoder…", model=request.model, state="loading"))
                 case WorkerResultEvent():
                     job.check_cancelled()
                     if Path(event.output) != transient:
                         raise RuntimeError("Worker returned an unexpected output path")
                     os.replace(transient, final_output)
                     committed = True
-                    lease.set_state("streaming")
-                    send_event(ProgressEvent(message="Transferring generated video…", model=request.model, state="streaming"))
-                    size = final_output.stat().st_size
-                    if size <= 0:
-                        raise RuntimeError("Video generation produced an empty output")
-                    send_event(OutputStartEvent(bytes=size))
                     with final_output.open("rb") as out:
+                        size = os.fstat(out.fileno()).st_size
+                        if size <= 0:
+                            raise RuntimeError("Video generation produced an empty output")
+                        lease.complete()
+                        send_event(ProgressEvent(message="Transferring generated video…", model=request.model, state="streaming"))
+                        send_event(OutputStartEvent(bytes=size))
                         while chunk := out.read(OUTPUT_CHUNK_BYTES):
                             job.check_cancelled()
                             send_event(OutputChunkEvent(data=chunk))
-                    lease.complete()
                     send_event(ResultEvent(result=event.result))
                     return False
                 case ErrorEvent():
-                    if can_retry_oom and gpu.is_out_of_memory(event.message):
+                    if can_retry_oom and event.code == gpu.OOM_CODE:
                         return True
                     send_event(event)
                     return False

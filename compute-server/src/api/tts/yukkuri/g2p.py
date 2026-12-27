@@ -1,14 +1,14 @@
 import ctypes
 from dataclasses import dataclass
-from functools import lru_cache
 import re
 import threading
-from typing import Any, Literal
+from typing import Literal
 
 import espeakng_loader
 from phonemizer.backend import EspeakBackend
 from phonemizer.backend.espeak.wrapper import EspeakWrapper
 
+from api.gpu import worker_cache
 from api.tts.yukkuri.phonetics import PHONEMES
 
 type LanguageId = Literal["auto", "ja", "en", "zh", "es", "fr", "de", "it", "ko", "ru", "ipa"]
@@ -68,7 +68,7 @@ def _ensure_espeak() -> ctypes.CDLL:
     return _espeak_lib
 
 
-@lru_cache(maxsize=16)
+@worker_cache(16)
 def _backend(lang_code: str, with_stress: bool) -> EspeakBackend:
     _ensure_espeak()
     return EspeakBackend(lang_code, preserve_punctuation=True, with_stress=with_stress, language_switch="remove-flags")
@@ -363,7 +363,9 @@ def _is_pure_hanzi(s: str) -> bool:
     return bool(s) and all("\u3400" <= c <= "\u9fff" for c in s)
 
 
-def _g2p_japanese(text: str, tagger: Any) -> list[PhonemeEvent]:
+def _g2p_japanese(text: str) -> list[PhonemeEvent]:
+    from api.tts.japanese import words
+
     events: list[PhonemeEvent] = []
     chunks = re.split(r"([/、,，;；:：。．.!！?？\n]+)", text)
     downstep = 1.0
@@ -385,7 +387,7 @@ def _g2p_japanese(text: str, tagger: Any) -> list[PhonemeEvent]:
 
         # Tag whole chunk once so okurigana stems (帰る/描く/載せる/揃う) resolve with full Japanese readings,
         # then route contiguous pure-Hanzi node groups containing UniDic-OOV chars (Simplified Chinese) to Mandarin.
-        nodes = list(tagger(chunk))
+        nodes = words(chunk)
         zh_node_idx: set[int] = set()
         i = 0
         while i < len(nodes):
@@ -528,14 +530,14 @@ def _detect_latin_lang(segment: str) -> LanguageId:
     return "en"
 
 
-def text_to_phonemes(text: str, language: LanguageId, tagger: Any) -> list[PhonemeEvent]:
+def text_to_phonemes(text: str, language: LanguageId) -> list[PhonemeEvent]:
     text = text.strip()
     if not text:
         return []
     if language == "ipa":
         return _tokens_to_events(_parse_ipa_tokens(text, merge_diphthongs=False, space_as_pause=False))
     if language == "ja":
-        return _g2p_japanese(text, tagger)
+        return _g2p_japanese(text)
     if language == "zh":
         return _g2p_chinese(text)
     if language in _ESPEAK_LANG:
@@ -551,13 +553,13 @@ def text_to_phonemes(text: str, language: LanguageId, tagger: Any) -> list[Phone
         if s.startswith("/") and s.endswith("/") and len(s) > 2:
             events.extend(_tokens_to_events(_parse_ipa_tokens(s[1:-1], merge_diphthongs=False, space_as_pause=False)))
         elif re.search(r"[\u3040-\u30ff]", s):
-            events.extend(_g2p_japanese(s, tagger))
+            events.extend(_g2p_japanese(s))
         elif re.search(r"[\u3400-\u9fff]", s):
-            events.extend(_g2p_japanese(s, tagger) if has_kana else _g2p_chinese(s))
+            events.extend(_g2p_japanese(s) if has_kana else _g2p_chinese(s))
         elif re.search(r"[\uac00-\ud7a3\u1100-\u11ff]", s):
-            events.extend(text_to_phonemes(s, "ko", tagger))
+            events.extend(text_to_phonemes(s, "ko"))
         elif re.search(r"[\u0400-\u04ff]", s):
-            events.extend(text_to_phonemes(s, "ru", tagger))
+            events.extend(text_to_phonemes(s, "ru"))
         else:
-            events.extend(text_to_phonemes(s, _detect_latin_lang(s), tagger))
+            events.extend(text_to_phonemes(s, _detect_latin_lang(s)))
     return events

@@ -1,6 +1,6 @@
-"""Batched PyTorch inference for MediaPipe full-range detection, face mesh and blendshapes."""
+"""Batched inference for MediaPipe full-range detection, face mesh and blendshapes."""
 
-from functools import lru_cache
+from collections.abc import Callable
 from pathlib import Path
 
 import numpy as np
@@ -9,6 +9,7 @@ import torch
 from torch import Tensor
 import torch.nn.functional as F
 
+import env
 from api import gpu
 from api.protocol import ProtocolModel
 
@@ -28,6 +29,7 @@ EXPRESSION_POINTS = [
 # Rigid features for pose fitting. Exclude the mobile jaw and lips.
 POSE_POINTS = [10, 33, 133, 263, 362, 6, 168, 1, 4, 127, 356, 50, 280, 54, 284, 234, 454, 102, 331, 195, 197, 9]
 type Weights = dict[str, Tensor]
+type Native = Callable[[bytes, int, int], bytes]
 
 
 class Channels(ProtocolModel):
@@ -38,10 +40,12 @@ class Channels(ProtocolModel):
     mouth: tuple[float, float]
 
 
-@lru_cache(maxsize=1)
-def weights(device: str) -> Weights:
+def weights(device: str) -> Weights | Native:
     if not WEIGHTS.is_file():
         raise RuntimeError("Missing capture weights. Run make face-models before starting the server.")
+    if env.INFERENCE_BACKEND == "native":
+        load = gpu.native_factory("MediaPipeFaceLandmarker", device)
+        return load(weights=WEIGHTS, expression=EXPRESSION_POINTS, pose=POSE_POINTS).reconstruct
     w = load_file(str(WEIGHTS), device=device)
     w["expression_points"] = torch.tensor(EXPRESSION_POINTS, device=device)
     w["pose_points"] = torch.tensor(POSE_POINTS, device=device)
@@ -134,9 +138,7 @@ def blendshapes(w: Weights, points: Tensor) -> Tensor:
     return linear("head", x[:, 0]).sigmoid()
 
 
-def channels(w: Weights, points: Tensor, roll: Tensor) -> Tensor:
-    observed = points[:, w["pose_points"]]
-    covariance = w["neutral"].T @ (observed - observed.mean(1, keepdim=True))
+def channels(covariance: Tensor, roll: Tensor, b: Tensor, valid: Tensor) -> list[Channels | None]:
     u, _, vt = torch.linalg.svd(covariance)
     u[:, :, -1] *= torch.linalg.det(u @ vt).sign()[:, None]
     rotation = u @ vt
@@ -147,20 +149,30 @@ def channels(w: Weights, points: Tensor, roll: Tensor) -> Tensor:
 
     # MediaPipe blendshape pairs are ordered left, right. Convert opposing
     # expressions to the signed controls expected by the puppet.
-    b = blendshapes(w, points)
     blink = b[:, 9:11]
     gaze_x = (b[:, 15] + b[:, 14] - b[:, 13] - b[:, 16]) / 2
     gaze_y = (b[:, 17:19] - b[:, 11:13]).mean(1)
     brow = (b[:, 4:6] + b[:, 3:4]) / 2 - b[:, 1:3]
     wide = b[:, 44:48].sum(1) / 2 - b[:, 38] - b[:, 32]
     mouth = torch.stack((b[:, 25], wide), dim=1)
-    return torch.cat((head, blink, torch.stack((gaze_x, gaze_y), dim=1), brow, mouth), dim=1).clamp(-1, 1)
+    values = torch.cat((head, blink, torch.stack((gaze_x, gaze_y), dim=1), brow, mouth), dim=1).clamp(-1, 1)
+    valid &= values.isfinite().all(dim=1)
+    return [
+        Channels(head=(yaw, pitch, tilt), blink=(left, right), gaze=(x, y), brow=(bl, br), mouth=(jaw, wide)) if ok else None
+        for ok, yaw, pitch, tilt, left, right, x, y, bl, br, jaw, wide in torch.cat((valid[:, None], values), dim=1).tolist()
+    ]
 
 
 @torch.inference_mode()
-def reconstruct(images: tuple[np.ndarray, ...]) -> list[Channels | None]:
-    w = weights(gpu.device)
-    image = torch.from_numpy(np.stack(images)).to(gpu.device, dtype=torch.float32).permute(0, 3, 1, 2).div_(255)
+def reconstruct(images: tuple[np.ndarray, ...], w: Weights | Native) -> list[Channels | None]:
+    if callable(w):
+        height, width = images[0].shape[:2]
+        raw = w(b"".join(memoryview(np.ascontiguousarray(image)) for image in images), width, height)
+        # Only the 3×3 pose solve and channel mapping remain on the CPU.
+        out = torch.frombuffer(bytearray(raw), dtype=torch.float32).view(len(images), -1)
+        return channels(out[:, :9].reshape(-1, 3, 3), out[:, 9], out[:, 11:], out[:, 10].bool())
+
+    image = torch.from_numpy(np.stack(images)).to(w["grid"].device, dtype=torch.float32).permute(0, 3, 1, 2).div_(255)
     height, width = image.shape[-2:]
     aspect = image.new_tensor([max(height, width) / width, max(height, width) / height])
     grid = w["grid"] * 2 - 1
@@ -176,9 +188,7 @@ def reconstruct(images: tuple[np.ndarray, ...]) -> list[Channels | None]:
     crop = F.grid_sample(image, sample.view(-1, SIZE, SIZE, 2), padding_mode="border", align_corners=False)
     points, score = mesh(w, crop)
     valid = detected & (score >= 0) & points.isfinite().all(dim=(1, 2))
-    values = channels(w, torch.where(valid[:, None, None], points, 0), roll)
-    valid &= values.isfinite().all(dim=1)
-    return [
-        Channels(head=(yaw, pitch, tilt), blink=(left, right), gaze=(x, y), brow=(bl, br), mouth=(jaw, wide)) if ok else None
-        for ok, yaw, pitch, tilt, left, right, x, y, bl, br, jaw, wide in torch.cat((valid[:, None], values), dim=1).tolist()
-    ]
+    points = torch.where(valid[:, None, None], points, 0)
+    observed = points[:, w["pose_points"]]
+    covariance = w["neutral"].T @ (observed - observed.mean(1, keepdim=True))
+    return channels(covariance, roll, blendshapes(w, points), valid)

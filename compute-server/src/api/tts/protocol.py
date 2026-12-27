@@ -6,7 +6,7 @@ from api.gpu import Precision as Precision
 from api.media import AudioUpload
 from api.protocol import (
     AudioInput, ErrorEvent as ErrorEvent, ModelProgressEvent, ModelResultEvent, NumberInput, NumberValue,
-    ProtocolModel, QueuedEvent as QueuedEvent, Rational as Rational, SelectInput, SelectValue,
+    ProtocolModel, Rational as Rational, SelectInput, SelectValue,
     TableInput, TableValue, TextInput, TextValue, ToggleInput, ToggleValue, ratio, validate_model_inputs,
 )
 
@@ -85,6 +85,4 @@ class ResultEvent(ModelResultEvent[Speech]): ...
 
 
 type WorkerEvent = Annotated[ProgressEvent | ResultEvent | ErrorEvent, Field(discriminator="kind")]
-type StreamEvent = Annotated[QueuedEvent | ProgressEvent | ResultEvent | ErrorEvent, Field(discriminator="kind")]
-SYNTHESIS_REQUEST_VALIDATOR = TypeAdapter(SynthesisRequest)
 WORKER_EVENT_VALIDATOR = TypeAdapter(WorkerEvent)

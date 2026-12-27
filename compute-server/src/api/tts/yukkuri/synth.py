@@ -11,6 +11,7 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
+from api.nn import load_checkpoint
 from api.tts.yukkuri.g2p import PhonemeEvent
 from api.tts.yukkuri.phonetics import (
     ARTIC_FEATURES, CHARACTER_SAMPLE_RATES, CONSTRICTION_ZONES, N_TUBES, PHONEMES,
@@ -161,11 +162,7 @@ class ArticulatoryKLModel(nn.Module):
 
     @classmethod
     def load_default(cls) -> "ArticulatoryKLModel":
-        model = cls()
-        state = {k: v.float() if v.is_floating_point() else v for k, v in load_file(str(WEIGHTS_PATH)).items()}
-        model.load_state_dict(state)
-        model.eval()
-        return model
+        return load_checkpoint(cls, load_file(WEIGHTS_PATH), torch.device("cpu"), torch.float32)
 
     def encode_phonemes(self, ph_feat: torch.Tensor, spk_id: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
         b, n, _ = ph_feat.shape

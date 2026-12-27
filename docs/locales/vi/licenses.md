@@ -45,7 +45,7 @@ bilibili** (**bilibili Model Use License Agreement**). Hãy đọc thỏa thuậ
 khi tải xuống các mô hình:
 
 - [Giấy phép IndexTTS gốc](https://github.com/index-tts/index-tts/blob/main/LICENSE)
-- [Bản sao đi kèm trong Shrimply](https://github.com/soirihiroka/shrimply/blob/main/compute-server/src/api/tts/index_tts_2_0/LICENSE)
+- [Bản sao đi kèm trong Shrimply](https://github.com/soirihiroka/shrimply/blob/main/compute-server/src/api/tts/index_tts/LICENSE)
 
 ### VGGT-1B (VGGT-SLAM)
 

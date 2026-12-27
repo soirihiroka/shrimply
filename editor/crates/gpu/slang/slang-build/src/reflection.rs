@@ -588,6 +588,52 @@ fn screaming_snake(identifier: &str) -> String {
     output
 }
 
+fn thread_group_size(entry: &Value) -> [u32; 3] {
+    serde_json::from_value(required(entry, "threadGroupSize").clone())
+        .expect("invalid compute threadGroupSize")
+}
+
+/// Generate the native parameter ABI and launch metadata for CUDA compute kernels.
+pub fn generate_cuda_module(reflection: &Value, abi_reflection: &[u8]) -> String {
+    use std::fmt::Write;
+    let mut output = generate_abi(reflection, abi_reflection);
+    output.push_str(
+        "#[derive(Clone, Copy)]
+pub struct Kernel<P> {
+    pub name: &'static ::std::ffi::CStr,
+    pub block: [u32;3],
+    _params: ::std::marker::PhantomData<P>,
+}\n",
+    );
+    for entry in required(reflection, "entryPoints").as_array().unwrap() {
+        assert_eq!(required_string(entry, "stage"), "compute");
+        let name = rust_identifier(required_string(entry, "name"));
+        let mut uniforms = required(entry, "parameters")
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|p| p["binding"]["kind"] == "uniform");
+        let param = uniforms
+            .next()
+            .expect("CUDA kernel requires a uniform parameter struct");
+        assert!(
+            uniforms.next().is_none(),
+            "expected one parameter struct for {name}"
+        );
+        let ty = required(param, "type");
+        assert_eq!(required_string(ty, "kind"), "struct");
+        let params = rust_identifier(required_string(ty, "name"));
+        let constant = screaming_snake(name);
+        let block = thread_group_size(entry);
+        writeln!(
+            output,
+            "pub const {constant}: Kernel<{params}> = Kernel {{name:c{name:?}, block:{block:?}, _params: ::std::marker::PhantomData}};"
+        )
+        .unwrap();
+    }
+    output
+}
+
 /// Generate a complete typed Rust module for a WGSL shader:
 /// - `WGSL` source constant
 /// - `#[repr(C)]` enums and structs with exact WGSL layout assertions & `as_bytes()`
@@ -742,14 +788,7 @@ pub fn generate_wgpu_module_with_types(
         let stage = required_string(entry, "stage");
         writeln!(out, "    pub const {cname}_ENTRY: &str = {ename:?};").unwrap();
         if stage == "compute" {
-            let group = required(entry, "threadGroupSize")
-                .as_array()
-                .expect("WGSL compute entry missing threadGroupSize");
-            let [x, y, z] = [
-                group[0].as_u64().expect("wg x"),
-                group[1].as_u64().expect("wg y"),
-                group[2].as_u64().expect("wg z"),
-            ];
+            let [x, y, z] = thread_group_size(entry);
             writeln!(
                 out,
                 "    pub const {cname}_WORKGROUP: [u32; 3] = [{x}, {y}, {z}];"

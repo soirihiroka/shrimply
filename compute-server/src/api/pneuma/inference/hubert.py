@@ -1,4 +1,3 @@
-from functools import lru_cache
 import logging
 from pathlib import Path
 from typing import Literal
@@ -15,19 +14,6 @@ from api.pneuma.inference.runtime import (
 )
 
 
-def _disable_transformers_torchvision() -> None:
-    import transformers.utils as tu
-    import transformers.utils.import_utils as iu
-
-    for fn in (iu.is_torchvision_available, iu.is_torchvision_v2_available):
-        if callable(clear := getattr(fn, "cache_clear", None)):
-            clear()
-    for mod in (iu, tu):
-        setattr(mod, "is_torchvision_available", lambda: False)
-        setattr(mod, "is_torchvision_v2_available", lambda: False)
-
-
-_disable_transformers_torchvision()
 from transformers import HubertConfig, HubertForCTC, HubertModel
 
 logger = logging.getLogger("shrimply.pneuma")
@@ -62,10 +48,11 @@ class HubertModelWrapper(nn.Module):
 
 
 def convert_fairseq_to_hf(model_path: Path, safetensors_path: Path) -> None:
-    gpu.stub_module("fairseq", package=True)
-    gpu.stub_module("fairseq.data", package=True)
-    gpu.stub_module("fairseq.data.dictionary", Dictionary=type("DummyDict", (), {}))
-    fairseq_dict = torch.load(model_path, weights_only=False)["model"]
+    with gpu.temporary_modules() as stub:
+        stub("fairseq", package=True)
+        stub("fairseq.data", package=True)
+        stub("fairseq.data.dictionary", Dictionary=type("DummyDict", (), {}))
+        fairseq_dict = torch.load(model_path, weights_only=False)["model"]
     hf_dict, mapped = HubertModel(HubertConfig()).state_dict(), {}
     for name, value in fairseq_dict.items():
         if "conv_layers" in name:
@@ -90,7 +77,8 @@ def _finalize_hubert(hf_model: HubertModel, feature_dim: Literal[768, 1024], out
     return HubertModelWrapper(to_half_or_float(hf_model, use_half_precision(), label), feature_dim, output_layer).to(get_device()).eval()
 
 
-@lru_cache(maxsize=1)
+@gpu.worker_cache()
+@gpu.model_loader
 def get_hubert() -> HubertModelWrapper:
     path = resolve_safetensors_asset(
         safetensors_path=HUBERT_MODEL_DIR / "hubert_base.safetensors", convert_legacy=convert_fairseq_to_hf,
@@ -101,7 +89,8 @@ def get_hubert() -> HubertModelWrapper:
     return _finalize_hubert(hf_model, 768, 12, "HuBERT")
 
 
-@lru_cache(maxsize=2)
+@gpu.worker_cache(2)
+@gpu.model_loader
 def get_hubert_large(output_layer: int = 12) -> HubertModelWrapper:
     path = HUBERT_MODEL_DIR / f"hubert_large_layer{output_layer}.safetensors"
     if not path.exists():

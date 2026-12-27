@@ -22,6 +22,7 @@ static DLL_SEARCH_INITIALIZED: Once = Once::new();
 pub enum Target {
     Host,
     Wgsl,
+    Cuda,
 }
 
 #[repr(C)]
@@ -151,6 +152,7 @@ impl Compiler {
         let extension = match target {
             Target::Host => "cpp",
             Target::Wgsl => "wgsl",
+            Target::Cuda => "cu",
         };
         let filename = format!("{artifact_name}.{extension}");
         let code = self.output.join(&filename);

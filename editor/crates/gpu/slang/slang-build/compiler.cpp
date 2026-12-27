@@ -14,6 +14,7 @@ enum class Target
 {
     Host,
     Wgsl,
+    Cuda,
 };
 
 struct CompileRequest
@@ -251,6 +252,7 @@ static int compile(const CompileRequest& request)
     {
     case Target::Host: target.format = SLANG_CPP_SOURCE; break;
     case Target::Wgsl: target.format = SLANG_WGSL; break;
+    case Target::Cuda: target.format = SLANG_CUDA_SOURCE; break;
     }
     target.flags = SLANG_TARGET_FLAG_GENERATE_WHOLE_PROGRAM;
     target.compilerOptionEntries = options.data();

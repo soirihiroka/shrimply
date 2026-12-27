@@ -766,8 +766,20 @@ mod native {
             const UPCOMING_EBI_MAX: usize = 6;
             const UPCOMING_VIDEO_MAX: usize = 6;
             const UPCOMING_STILL_MAX: usize = 12;
-            let horizon = time.saturating_add(Time::from_seconds(LOOKAHEAD_SECONDS));
-            let far_horizon = time.saturating_add(Time::from_seconds(MAX_FAR_VIDEO_SECONDS));
+            // A paused step can go either way. Warm only the adjacent project
+            // frames across cuts, using the same exact sample policy as the step.
+            let stepping = self.requested_accuracy == CompositeAccuracy::LOCAL_FULLY_ACCURATE;
+            let (previous, horizon, far_horizon) = if stepping {
+                let step = project.frame_step();
+                let next = time.saturating_add(step);
+                (time.saturating_sub(step), next, next)
+            } else {
+                (
+                    time,
+                    time.saturating_add(Time::from_seconds(LOOKAHEAD_SECONDS)),
+                    time.saturating_add(Time::from_seconds(MAX_FAR_VIDEO_SECONDS)),
+                )
+            };
             let mut ebi_candidates = Vec::new();
             let mut candidates = Vec::new();
             let mut folded = Vec::new();
@@ -776,12 +788,20 @@ mod native {
                 if !track.enabled {
                     continue;
                 }
-                let first = track.items.partition_point(|item| item.start <= time);
+                let mut first = track.items.partition_point(|item| item.start <= previous);
+                if stepping {
+                    first = first.saturating_sub(1);
+                }
                 for (index, item) in track.items.iter().enumerate().skip(first) {
                     if item.start > far_horizon {
                         break;
                     }
                     if Some(item.id) == self.excluded_item_id {
+                        continue;
+                    }
+                    let adjacent = if item.end <= time { previous } else { horizon };
+                    let span = item.start..item.end;
+                    if stepping && (span.contains(&time) || !span.contains(&adjacent)) {
                         continue;
                     }
                     let within_horizon = item.start <= horizon;
@@ -791,10 +811,15 @@ mod native {
                         || (within_horizon
                             && matches!(item.content, VideoItemContent::FoldedSequence(_)))
                     {
-                        let start = crate::math::clip_entry(&track.items, index);
-                        if start <= time {
-                            continue;
-                        }
+                        let start = if stepping {
+                            adjacent
+                        } else {
+                            let entry = crate::math::clip_entry(&track.items, index);
+                            if entry <= time {
+                                continue;
+                            }
+                            entry
+                        };
                         let candidate = UpcomingMedia {
                             start,
                             position: start,
@@ -1211,7 +1236,8 @@ mod native {
                 return Ok(None);
             }
             let dependency_records = traversal.records;
-            let upcoming = if accuracy.continuous_playback()
+            let upcoming = if (accuracy.continuous_playback()
+                || accuracy == CompositeAccuracy::LOCAL_FULLY_ACCURATE)
                 && !self.strict_sources
                 && self.capture_target.is_none()
             {

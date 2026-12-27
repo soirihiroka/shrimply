@@ -2,7 +2,7 @@ from typing import Annotated, Literal, get_args
 
 from pydantic import Field, TypeAdapter, model_validator
 
-from api.protocol import ErrorEvent, FrameProgressEvent as ProgressEvent, ProtocolModel, QueuedEvent
+from api.protocol import ErrorEvent, FrameProgressEvent as ProgressEvent, ProtocolModel
 
 type ModelId = Literal[
     "facebook/sam2.1-hiera-tiny",
@@ -66,6 +66,5 @@ class ResultEvent(ProtocolModel):
 
 
 type WorkerEvent = Annotated[ProgressEvent | MaskEvent | ResultEvent | ErrorEvent, Field(discriminator="kind")]
-type PublicEvent = QueuedEvent | WorkerEvent
 ANALYSIS_REQUEST_VALIDATOR = TypeAdapter(AnalysisRequest)
 WORKER_EVENT_VALIDATOR = TypeAdapter(WorkerEvent)

@@ -1,5 +1,7 @@
+from array import array
 from collections.abc import Callable, Generator, Iterator
 from contextlib import ExitStack, contextmanager
+from dataclasses import dataclass
 from fractions import Fraction
 from io import BytesIO
 import os
@@ -17,6 +19,8 @@ import soundfile
 
 _T = TypeVar("_T")
 MAXIMUM_AUDIO_BYTES = 512 * 1024**2
+# Bound the queued frame index to 64 MiB of records (16 bytes per indexed frame).
+MAXIMUM_ARCHIVE_FRAMES = 4 * 1024**2
 FLOAT_BYTES = 4
 PCM_BLOCK_FRAMES = 4096
 NON_RASTER_FORMATS = frozenset(("EPS", "PDF", "PSD", "WMF"))
@@ -187,11 +191,24 @@ def read_exact(file: BinaryIO, length: int, label: str) -> bytes:
     return value
 
 
+@dataclass(frozen=True, slots=True)
+class FrameArchive[T]:
+    path: str
+    request: T
+    # Keep the index compact while waiting for a worker. Frames stay on disk.
+    offsets: array[int]
+    lengths: array[int]
+    indices: array[int]
+
+    def read_frame(self, file: BinaryIO, seq: int) -> bytes:
+        file.seek(self.offsets[seq])
+        return read_exact(file, self.lengths[seq], "frame")
+
+
 def scan_archive(
     path: str, *, magic: bytes, max_header: int, max_frame: int, validator: TypeAdapter[_T], label: str,
-    indexed: bool = False, check_cancelled: Callable[[], None] | None = None,
-    on_frame: Callable[[int, int, int, BinaryIO], None] | None = None,
-) -> _T:
+    indexed: bool, check_cancelled: Callable[[], None],
+) -> FrameArchive[_T]:
     with open(path, "rb") as file:
         if read_exact(file, len(magic), label) != magic:
             raise ValueError(f"Invalid {label} archive magic")
@@ -202,26 +219,34 @@ def scan_archive(
         except (msgspec.DecodeError, ValidationError) as exc:
             raise ValueError(f"Invalid {label} header: {exc}") from exc
         frame_count: int = getattr(req, "frame_count")
-        size, seen = os.path.getsize(path), set()
-        for seq in range(frame_count):
-            if check_cancelled is not None:
-                check_cancelled()
+        if frame_count > MAXIMUM_ARCHIVE_FRAMES:
+            raise ValueError(f"{label} archive exceeds {MAXIMUM_ARCHIVE_FRAMES} frames")
+        size = os.fstat(file.fileno()).st_size
+        # Every record has a length, plus an index or at least one byte of data.
+        if frame_count > (size - file.tell()) // (16 if indexed else 9):
+            raise ValueError(f"Impossible {label} frame count")
+        seen = bytearray(frame_count if indexed else 0)
+        offsets, lengths, indices = array("Q"), array("I"), array("I")
+        for _ in range(frame_count):
+            check_cancelled()
             if indexed:
                 rec = read_exact(file, 16, label)
                 idx, length = int.from_bytes(rec[:8], "little"), int.from_bytes(rec[8:], "little")
-                if idx >= frame_count or idx in seen:
+                if idx >= frame_count or seen[idx]:
                     raise ValueError(f"Invalid or duplicate {label} frame index")
-                seen.add(idx)
+                seen[idx] = 1
+                if not length:
+                    continue
+                indices.append(idx)
             else:
-                idx, length = seq, int.from_bytes(read_exact(file, 8, label), "little")
+                length = int.from_bytes(read_exact(file, 8, label), "little")
                 if length == 0:
                     raise ValueError(f"Invalid {label} frame length")
             if length > max_frame or length > size - file.tell():
                 raise ValueError(f"Invalid or truncated {label} frame")
-            offset = file.tell()
-            if on_frame is not None:
-                on_frame(idx, offset, length, file)
-            file.seek(offset + length)
+            offsets.append(file.tell())
+            lengths.append(length)
+            file.seek(length, os.SEEK_CUR)
         if file.tell() != size:
             raise ValueError(f"Unexpected trailing {label} archive data")
-        return req
+        return FrameArchive(path, req, offsets, lengths, indices)

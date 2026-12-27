@@ -7,6 +7,19 @@ from torch.nn import functional as F
 from torch.nn.utils.parametrize import remove_parametrizations
 
 
+def load_checkpoint[M: nn.Module](
+    factory: Callable[[], M], state: dict[str, Tensor], device: torch.device, dtype: torch.dtype,
+) -> M:
+    """Load a complete inference checkpoint without first allocating random weights.
+
+    Create nonpersistent buffers on a real device or register them as None until loaded.
+    """
+    with torch.device("meta"):
+        module = factory()
+    module.load_state_dict(state, assign=True)
+    return module.to(device=device, dtype=dtype).eval()
+
+
 def remove_weight_norm(module: nn.Module, name: str = "weight") -> nn.Module:
     remove_parametrizations(module, name, leave_parametrized=True)
     return module
@@ -50,7 +63,6 @@ class WeightNormLayer(nn.Module):
     weight_v: nn.Parameter
     weight_g: nn.Parameter
     bias: nn.Parameter | None
-    weight_precomputed: bool
 
     def _init_weight_norm(self, shape: tuple[int, ...], norm_dims: tuple[int, ...], out_f: int, fan_in: int, bias: bool) -> None:
         weight = nn.init.kaiming_uniform_(torch.empty(shape), a=math.sqrt(5))
@@ -61,10 +73,10 @@ class WeightNormLayer(nn.Module):
             self.bias = nn.Parameter(nn.init.uniform_(torch.empty(out_f), -bound, bound))
         else:
             self.register_parameter("bias", None)
-        self._norm_dims, self.weight_precomputed = norm_dims, False
+        self._norm_dims = norm_dims
 
     def _weight(self) -> Tensor:
-        return self.weight_v if self.weight_precomputed else self.weight_v * self.weight_g / torch.linalg.vector_norm(self.weight_v, dim=self._norm_dims, keepdim=True)
+        return self.weight_v * self.weight_g / torch.linalg.vector_norm(self.weight_v, dim=self._norm_dims, keepdim=True)
 
 
 class WeightNormLinear(WeightNormLayer):
@@ -147,12 +159,9 @@ class SnakeBeta(nn.Module):
         super().__init__()
         initial = torch.zeros(channels) if alpha_logscale else torch.ones(channels)
         self.alpha, self.beta = nn.Parameter(initial.clone()), nn.Parameter(initial)
-        self.alpha_logscale, self.use_triton = alpha_logscale, False
+        self.alpha_logscale = alpha_logscale
 
     def forward(self, x: Tensor) -> Tensor:
-        if self.use_triton:
-            from api.tts.index_triton import snake_beta
-            return snake_beta(x, self.alpha, self.beta, self.alpha_logscale)
         a, b = self.alpha[None, :, None], self.beta[None, :, None]
         if self.alpha_logscale:
             a, b = torch.exp(a), torch.exp(b)

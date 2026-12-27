@@ -29,7 +29,7 @@ Shrimply برنامج حر مرخص بموجب رخصة GNU General Public Licen
 يخضع IndexTTS 2 و2.5 لاتفاقية **bilibili Model Use License Agreement**. اقرأ الاتفاقية قبل تنزيل النماذج:
 
 - [ترخيص IndexTTS الأصلي](https://github.com/index-tts/index-tts/blob/main/LICENSE)
-- [النسخة المضمّنة في Shrimply](https://github.com/soirihiroka/shrimply/blob/main/compute-server/src/api/tts/index_tts_2_0/LICENSE)
+- [النسخة المضمّنة في Shrimply](https://github.com/soirihiroka/shrimply/blob/main/compute-server/src/api/tts/index_tts/LICENSE)
 
 ### VGGT-1B (VGGT-SLAM)
 

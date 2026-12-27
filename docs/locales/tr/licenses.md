@@ -44,7 +44,7 @@ IndexTTS 2 ve 2.5, **bilibili Model Use License Agreement** kapsamındadır.
 Modelleri indirmeden önce sözleşmeyi okuyun:
 
 - [Kaynak IndexTTS lisansı](https://github.com/index-tts/index-tts/blob/main/LICENSE)
-- [Shrimply içindeki kopya](https://github.com/soirihiroka/shrimply/blob/main/compute-server/src/api/tts/index_tts_2_0/LICENSE)
+- [Shrimply içindeki kopya](https://github.com/soirihiroka/shrimply/blob/main/compute-server/src/api/tts/index_tts/LICENSE)
 
 ### VGGT-1B (VGGT-SLAM)
 

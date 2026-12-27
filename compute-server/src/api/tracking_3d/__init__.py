@@ -4,6 +4,7 @@ import logging
 from fastapi import Request
 from fastapi.responses import Response
 
+import env
 from api import gpu, handle_archive_job, resource, respond_error
 from api.tracking_3d.protocol import (
     ANALYSIS_REQUEST_VALIDATOR, ARCHIVE_MAGIC, MAXIMUM_ARCHIVE_BYTES, MAXIMUM_HEADER_BYTES,
@@ -14,7 +15,7 @@ logger = logging.getLogger("shrimply.3dtracking")
 GIB = 1024**3
 PROFILES = {
     "colmap/colmap": resource.ResourceProfile(active_vram=2 * GIB),
-    "MIT-SPARK/VGGT-SLAM": resource.ResourceProfile(resident_vram=1_256_537_516 * 2, active_vram=4 * GIB),
+    "MIT-SPARK/VGGT-SLAM": resource.ResourceProfile(resident_vram=5 * GIB if env.INFERENCE_BACKEND == "native" else 1_256_537_516 * 2, active_vram=4 * GIB),
 }
 
 

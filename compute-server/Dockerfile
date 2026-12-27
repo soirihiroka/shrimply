@@ -1,7 +1,11 @@
 # syntax=docker/dockerfile:1
 ARG CUDA_VERSION=12.6
 
-FROM nvidia/cuda:13.0.2-devel-ubuntu24.04 AS pycolmap-cuda13
+FROM nvidia/cuda:12.6.3-devel-ubuntu24.04 AS toolkit-12.6
+FROM nvidia/cuda:13.0.2-devel-ubuntu24.04 AS toolkit-13.0
+FROM toolkit-${CUDA_VERSION} AS toolkit
+
+FROM toolkit-13.0 AS pycolmap-cuda13
 COPY --from=ghcr.io/astral-sh/uv:0.13.5 /uv /usr/local/bin/uv
 ENV DEBIAN_FRONTEND=noninteractive UV_PYTHON=3.14 UV_LINK_MODE=copy
 RUN apt-get update && apt-get install -y --no-install-recommends \
@@ -60,10 +64,32 @@ RUN uv run --no-project python /opt/cuda13.py
 RUN --mount=type=cache,target=/root/.cache/uv \
     uv lock && uv sync --locked --no-dev
 
+FROM rust:1-trixie AS native
+ARG CUDA_VERSION
+RUN apt-get update && apt-get install -y --no-install-recommends libfst-dev \
+    && rm -rf /var/lib/apt/lists/*
+COPY --from=toolkit /usr/local/cuda/targets/x86_64-linux/include /opt/cuda/include
+COPY --from=toolkit /usr/local/cuda/targets/x86_64-linux/lib/libnvrtc*.so* /opt/cuda/lib/
+ENV CUDA_HOME=/opt/cuda LD_LIBRARY_PATH=/opt/cuda/lib PYO3_NO_PYTHON=1
+WORKDIR /repo
+COPY --from=shrimply /Cargo.toml .
+COPY --from=shrimply /core/crates/panko/src/adw.toml core/crates/panko/src/
+COPY --from=shrimply /editor/crates/gpu/slang/slang-build editor/crates/gpu/slang/slang-build
+WORKDIR /repo/compute-server
+COPY Makefile ./
+COPY native ./native
+RUN --mount=type=cache,target=/usr/local/cargo/registry \
+    mkdir src /fst && make native native-test CUDA_VERSION="${CUDA_VERSION}" \
+    && cp -L "$(ldd src/_shrimply_inference.so | awk '/libfst\.so/{print $3}')" /fst/
+
 FROM cuda-${CUDA_VERSION} AS runtime
-ENV NVIDIA_DRIVER_CAPABILITIES=compute,utility,video
+ENV NVIDIA_DRIVER_CAPABILITIES=compute,utility,video MALLOC_ARENA_MAX=2 TOKENIZERS_PARALLELISM=false
 ARG SHRIMPLY_SERVER_GIT_HASH=""
 ENV SHRIMPLY_SERVER_GIT_HASH=${SHRIMPLY_SERVER_GIT_HASH}
+ENV LD_LIBRARY_PATH=/app/.venv/lib/python3.14/site-packages/nvidia/cublas/lib:/app/.venv/lib/python3.14/site-packages/nvidia/cu13/lib:/usr/local/nvidia/lib:/usr/local/nvidia/lib64
+COPY --from=native /fst/ /usr/lib64/
+COPY --from=native /repo/compute-server/src/_shrimply_inference.so ./src/
+RUN /app/.venv/bin/python -c "from src import _shrimply_inference"
 COPY src ./src
 COPY scripts ./scripts
 RUN /app/.venv/bin/python scripts/face_models.py

@@ -1,0 +1,22 @@
+[package]
+name = "shrimply-inference"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+anyhow.workspace = true
+serde.workspace = true
+sha2.workspace = true
+memmap2 = "0.9"
+safetensors = "0.7"
+cudarc = {workspace = true, features = ["driver", "cublas"]}
+bytemuck = "1"
+
+[features]
+cuda12 = ["cudarc/cuda-12060"]
+cuda13 = ["cudarc/cuda-13000"]
+
+[build-dependencies]
+shrimply-slang-build = {path = "../../../editor/crates/gpu/slang/slang-build"}
+serde_json.workspace = true
+cudarc = { workspace = true, features = ["nvrtc"] }

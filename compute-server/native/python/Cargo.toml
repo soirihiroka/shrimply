@@ -1,0 +1,24 @@
+[package]
+name = "shrimply-inference-python"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+anyhow.workspace = true
+shrimply-inference = {path = "../inference"}
+bytemuck = {version = "1", features = ["extern_crate_alloc"]}
+shrimply-indextts = {path = "../indextts"}
+shrimply-whisper = {path = "../whisper"}
+shrimply-mediapipe = {path = "../mediapipe"}
+shrimply-sam2 = {path = "../sam2"}
+shrimply-parakeet = {path = "../parakeet"}
+shrimply-qwen-asr = {path = "../qwen-asr"}
+shrimply-vggt = {path = "../vggt"}
+shrimply-qwen-tts = {path = "../qwen-tts"}
+shrimply-ocr = {path = "../ocr"}
+pyo3 = {version = "0.27", features = ["abi3-py313"]}
+serde_json.workspace = true
+
+[lib]
+name = "_shrimply_inference"
+crate-type = ["cdylib"]

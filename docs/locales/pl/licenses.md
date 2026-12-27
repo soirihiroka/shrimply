@@ -44,7 +44,7 @@ Modele IndexTTS 2 i 2.5 podlegają umowie **bilibili Model Use License Agreement
 Przeczytaj umowę przed pobraniem modeli:
 
 - [Źródłowa licencja IndexTTS](https://github.com/index-tts/index-tts/blob/main/LICENSE)
-- [Kopia dołączona do Shrimply](https://github.com/soirihiroka/shrimply/blob/main/compute-server/src/api/tts/index_tts_2_0/LICENSE)
+- [Kopia dołączona do Shrimply](https://github.com/soirihiroka/shrimply/blob/main/compute-server/src/api/tts/index_tts/LICENSE)
 
 ### VGGT-1B (VGGT-SLAM)
 

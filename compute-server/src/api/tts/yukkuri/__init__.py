@@ -1,6 +1,4 @@
 from fractions import Fraction
-from importlib import import_module
-from typing import Any
 
 import numpy as np
 from numpy.typing import NDArray
@@ -17,11 +15,10 @@ __all__ = [
 
 class OpenYukkuriSynthesizer:
     def __init__(self) -> None:
-        self._tagger: Any = import_module("fugashi").Tagger()
         self._model = ArticulatoryKLModel.load_default()
 
     def phonemize(self, text: str, language: LanguageId) -> list[PhonemeEvent]:
-        return text_to_phonemes(text, language, self._tagger)
+        return text_to_phonemes(text, language)
 
     def synthesize_events(self, events: list[PhonemeEvent], params: SynthesisParams) -> tuple[NDArray[np.float32], int, Fraction]:
         return synthesize_events(self._model, events, params)

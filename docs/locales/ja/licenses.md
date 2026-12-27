@@ -29,7 +29,7 @@ MiniMax H3 のビデオ生成モデルの重みは、**MiniMax H3 Community Lice
 IndexTTS 2 および 2.5 は、**bilibili Model Use License Agreement** によって規定されています。モデルをダウンロードする前に同意書をお読みください。
 
 - [アップストリームの IndexTTS ライセンス](https://github.com/index-tts/index-tts/blob/main/LICENSE)
-- [Shrimply 同梱のコピー](https://github.com/soirihiroka/shrimply/blob/main/compute-server/src/api/tts/index_tts_2_0/LICENSE)
+- [Shrimply 同梱のコピー](https://github.com/soirihiroka/shrimply/blob/main/compute-server/src/api/tts/index_tts/LICENSE)
 
 ### VGGT-1B (VGGT-SLAM)
 

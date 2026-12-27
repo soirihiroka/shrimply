@@ -1,6 +1,6 @@
 COMPONENT: IndexTTS 2 and 2.5 inference architecture and model weights
 SOURCE: https://github.com/index-tts/index-tts
-LICENSE: bilibili Model Use License Agreement (see src/api/tts/index_tts_2_0/LICENSE)
+LICENSE: bilibili Model Use License Agreement (see src/api/tts/index_tts/LICENSE)
 AUTHOR: bilibili
 
 Any modifications made to the original model in this Derivative Work are not endorsed, warranted, or guaranteed by the original right-holder of the original model, and the original right-holder disclaims all liability related to this Derivative Work.

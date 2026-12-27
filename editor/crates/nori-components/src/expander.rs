@@ -77,18 +77,19 @@ impl Expander {
                     Rect::from_xywh(left, y, end - left, Self::BUTTON),
                 );
             }
-            let header_h = self.header_height();
+            let body_top = bounds.top() + self.header_height();
             if self.suffix > 0. {
-                let top = bounds.top() + header_h - (Self::HEIGHT + Self::BUTTON) * 0.5;
+                let top = body_top - (Self::HEIGHT + Self::BUTTON) * 0.5;
                 suffix(
                     ui,
                     Rect::from_xywh(right - self.suffix, top, self.suffix, Self::BUTTON),
                 );
             }
-            if bounds.height() > header_h {
+            // Subtracting a fractional scroll origin can make a closed card taller than its header.
+            if bounds.bottom() > body_top {
                 let rect = Rect::from_min_size(
-                    vec2(bounds.left() + Self::INSET, bounds.top() + header_h),
-                    vec2(Self::body_width(bounds.width()), bounds.height() - header_h),
+                    vec2(bounds.left() + Self::INSET, body_top),
+                    vec2(Self::body_width(bounds.width()), bounds.bottom() - body_top),
                 );
                 ui.with_clip(rect, |ui| ui.with_input(expanded, |ui| body(ui, rect)));
             }

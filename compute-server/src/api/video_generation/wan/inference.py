@@ -58,11 +58,12 @@ def generate(request: GenerationRequest, progress: Callable[[str, WorkerState], 
 
     if not gpu.bf16_supported(device):
         raise RuntimeError("Wan requires a BF16-capable CUDA device")
-    if (vae := AutoencoderKLWan.from_pretrained(request.model, subfolder="vae", dtype=torch.float32)) is None:
-        raise RuntimeError(f"Could not load Wan VAE {request.model}")
-    pipe_cls: Any = WanImageToVideoPipeline if request.workflow == "i2v" else WanPipeline
-    if (pipe := pipe_cls.from_pretrained(request.model, vae=vae, dtype=torch.bfloat16)) is None:
-        raise RuntimeError(f"Could not load Wan pipeline {request.model}")
+    with gpu.import_lock:
+        if (vae := AutoencoderKLWan.from_pretrained(request.model, subfolder="vae", dtype=torch.float32)) is None:
+            raise RuntimeError(f"Could not load Wan VAE {request.model}")
+        pipe_cls: Any = WanImageToVideoPipeline if request.workflow == "i2v" else WanPipeline
+        if (pipe := pipe_cls.from_pretrained(request.model, vae=vae, dtype=torch.bfloat16)) is None:
+            raise RuntimeError(f"Could not load Wan pipeline {request.model}")
     pipe.vae.enable_tiling()
     pipe.enable_model_cpu_offload(device=device)
     pipe.set_progress_bar_config(disable=True)

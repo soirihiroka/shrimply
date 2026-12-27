@@ -2205,7 +2205,7 @@ requires-dist = [
     { name = "pytorch-lightning", specifier = ">=2.6,<3" },
     { name = "pytorch-metric-learning", specifier = ">=3,<4" },
     { name = "qwen-tts", git = "https://github.com/QwenLM/Qwen3-TTS.git?rev=022e286b98fbec7e1e916cb940cdf532cd9f488e" },
-    { name = "safetensors", specifier = ">=0.7,<1" },
+    { name = "safetensors", specifier = ">=0.8,<1" },
     { name = "salad", git = "https://github.com/Dominic101/salad.git" },
     { name = "scipy", specifier = ">=1.17,<2" },
     { name = "sentencepiece", specifier = ">=0.2.1,<1" },

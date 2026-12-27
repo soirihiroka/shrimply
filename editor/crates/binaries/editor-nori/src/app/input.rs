@@ -10,7 +10,6 @@ use nori::input::{
 };
 use nori::split::{Axis, Split};
 use nori_ui::{ControlEvent, Dispatch, ScrollAxes};
-use shrimply_preview_render_core::playback::toolbar::STEP_REPEAT_TICK;
 use winit::{
     event::{MouseButton, MouseScrollDelta, TouchPhase},
     window::CursorIcon,
@@ -551,6 +550,9 @@ impl App {
             return;
         }
         if press {
+            if matches!(self.ui.gesture, Gesture::StepRepeat(_, _, Some(_))) {
+                self.end_transport();
+            }
             #[cfg(target_arch = "wasm32")]
             {
                 self.ui.pointer_lock_granted = None;
@@ -1050,10 +1052,6 @@ impl App {
                                     }
                                 }
                                 Some(action @ (Action::Previous(_) | Action::Next(_))) => {
-                                    self.ui.gesture = Gesture::StepRepeat(
-                                        action,
-                                        Instant::now() + STEP_REPEAT_TICK,
-                                    );
                                     self.activate(action, event_loop);
                                 }
                                 Some(Action::Seek(player)) => {
@@ -2458,7 +2456,7 @@ impl App {
             return;
         }
         if let Some(Action::Seek(player)) = self.ui.controls.focused()
-            && self.seek_key(player, event)
+            && self.seek_key(player, event, event_loop)
         {
             return;
         }
@@ -2813,7 +2811,7 @@ impl App {
         })
     }
 
-    fn end_transport(&mut self) {
+    pub(super) fn end_transport(&mut self) {
         if matches!(self.ui.gesture, Gesture::Seek(_) | Gesture::StepRepeat(..))
             && let Gesture::Seek(mut seek) = std::mem::take(&mut self.ui.gesture)
         {
@@ -2822,18 +2820,20 @@ impl App {
     }
 
     pub(super) fn repeat_step(&mut self, event_loop: &ActiveEventLoop) -> bool {
-        let Gesture::StepRepeat(action, next) = self.ui.gesture else {
+        let Gesture::StepRepeat(action, next, key) = self.ui.gesture else {
             return false;
         };
-        if self.ui.controls.captured() != Some(action) {
+        if key.is_none() && self.ui.controls.captured() != Some(action) {
             self.ui.gesture = Gesture::None;
             return false;
         }
-        let now = Instant::now();
-        if now < next {
+        // A slow seek must finish before a held button can supersede it.
+        if Instant::now() < next
+            || matches!(action, Action::Previous(player) | Action::Next(player)
+                if self.transport(player).is_some_and(|t| player_state::preview_pending(t.state)))
+        {
             return false;
         }
-        self.ui.gesture = Gesture::StepRepeat(action, now + STEP_REPEAT_TICK);
         self.activate(action, event_loop);
         true
     }
@@ -2852,7 +2852,12 @@ impl App {
         seek.pending = Some((fraction * seek.end as f32).round() as u64);
     }
 
-    fn seek_key(&self, player: Player, event: KeyboardEvent) -> bool {
+    fn seek_key(
+        &mut self,
+        player: Player,
+        event: KeyboardEvent,
+        event_loop: &ActiveEventLoop,
+    ) -> bool {
         let Some(transport) = self.transport(player) else {
             return false;
         };
@@ -2860,7 +2865,15 @@ impl App {
         let next = match SliderMove::from_key(event, false) {
             Some(SliderMove::Start) => 0,
             Some(SliderMove::End) => end,
-            Some(SliderMove::Step(steps)) => frame.saturating_add_signed(steps.into()),
+            Some(SliderMove::Step(steps)) => {
+                let action = if steps < 0 {
+                    Action::Previous(player)
+                } else {
+                    Action::Next(player)
+                };
+                self.activate(action, event_loop);
+                return true;
+            }
             Some(SliderMove::Page(pages)) => {
                 frame.saturating_add_signed(i64::from(pages) * transport.page_frames() as i64)
             }
@@ -2892,7 +2905,7 @@ impl App {
             return;
         }
         if self.ui.controls.focused() == Some(Action::Seek(Player::Main))
-            && self.seek_key(Player::Main, event)
+            && self.seek_key(Player::Main, event, event_loop)
         {
             return;
         }
