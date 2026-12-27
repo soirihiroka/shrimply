@@ -8,6 +8,11 @@
   gnumake,
   lib,
   libglvnd,
+  libx11,
+  libxcb,
+  libxcursor,
+  libxi,
+  libxkbcommon,
   lld,
   llvmPackages,
   mkShell,
@@ -73,6 +78,11 @@ mkShell {
         shrimply-slang
         shrimply-oidn
         libglvnd
+        libx11
+        libxcb
+        libxcursor
+        libxi
+        libxkbcommon
         vulkan-loader
       ])
     }:/run/opengl-driver/lib''${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"

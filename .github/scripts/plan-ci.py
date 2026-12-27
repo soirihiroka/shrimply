@@ -48,7 +48,10 @@ def main() -> int:
         "nix develop .#default --accept-flake-config --command bash -euo pipefail -c '"
         "make fmt-check nori-check ebi-check manim-python-check project-server-check project-server-test && "
         'make test "ARGS=--workspace --exclude shrimply-editor-android --locked --no-fail-fast" && '
-        'make test "ARGS=--manifest-path core/Cargo.toml --workspace --no-fail-fast"\''
+        'make test "ARGS=--manifest-path core/Cargo.toml --workspace --no-fail-fast" && '
+        'make nori-build && timeout 180 xvfb-run -a -s "-screen 0 1920x1200x24" '
+        'env LD_LIBRARY_PATH="$SHRIMPLY_FFMPEG_PREFIX/lib:$LD_LIBRARY_PATH" '
+        'python3 .github/scripts/inspector.py "$CARGO_TARGET_DIR/debug/shrimply-nori"\''
     )
     macos_check = "make check"
     macos_full = (
