@@ -1,11 +1,10 @@
-"""Verified source snapshots for native dependency builds."""
+"""Prepare pinned sources before Cargo resolves manifests or native builds start."""
 import hashlib
 from pathlib import Path
 import shutil
 import subprocess
 import tarfile
 import tempfile
-import tomllib
 import urllib.request
 
 
@@ -15,6 +14,21 @@ REPO = Path(__file__).resolve().parents[1]
 EXTERNAL = REPO / "external"
 OGG = REPO / "vendor" / "ogg"
 FFMPEG = EXTERNAL / "ffmpeg"
+PATCH = REPO / "patch"
+RUST_PATCHES = {
+    "winit": PATCH / "winit/platform.patch",
+    "wgpu": PATCH / "wgpu/vulkan.patch",
+}
+FFMPEG_PATCHES = PATCH / "ffmpeg"
+NVENC_ALPHA = FFMPEG_PATCHES / "nvenc-alpha.patch"
+MACOS_HARDWARE = FFMPEG_PATCHES / "macos/hardware.patch"
+ANDROID_PATCHES = tuple(FFMPEG_PATCHES / "android" / f"{name}.patch"
+                        for name in ("hardware", "encoder", "qp", "capture"))
+WINDOWS_PATCHES = (
+    FFMPEG_PATCHES / "windows/prebuilt-bin2c.patch",
+    FFMPEG_PATCHES / "windows/libmp3lame-msvc.patch",
+    NVENC_ALPHA,
+)
 
 
 def source(cache, name, url, digest):
@@ -48,18 +62,17 @@ def verify_archive(archive, digest):
 
 
 def external_revision(directory):
-    repo = EXTERNAL.parent
     setup = f"Run git submodule update --init external/{directory.name}."
     if not directory.is_dir() or not any(directory.iterdir()):
         raise RuntimeError(f"Missing source in {directory}. {setup}")
     if (directory / ".git").exists():
         revision = subprocess.check_output(["git", "-C", directory, "rev-parse", "HEAD"], text=True).strip()
-        if (repo / ".git").exists():
-            pinned = subprocess.check_output(["git", "-C", repo, "rev-parse", f":external/{directory.name}"], text=True).strip()
+        if (REPO / ".git").exists():
+            pinned = subprocess.check_output(["git", "-C", REPO, "rev-parse", f":external/{directory.name}"], text=True).strip()
             if revision != pinned:
                 raise RuntimeError(f"{directory.name} checkout {revision} differs from the project gitlink {pinned}. {setup}")
         return revision
-    if (repo / ".git").exists():
+    if (REPO / ".git").exists():
         raise RuntimeError(f"{directory.name} submodule is not initialized. {setup}")
 
     # Exported source archives contain the submodule files without a Git database.
@@ -72,8 +85,7 @@ def directory_digest(directory):
         relative = file.relative_to(directory)
         if file.is_file() and "target" not in relative.parts:
             identity.update(relative.as_posix().encode() + b"\0")
-            with file.open("rb") as stream:
-                identity.update(hashlib.file_digest(stream, "sha256").digest())
+            identity.update(hashlib.sha256(file.read_bytes()).digest())
     return identity.hexdigest()
 
 
@@ -90,6 +102,8 @@ def encoder_identity(script, *extra):
 
 
 def build_ogg(prefix, target, archiver, workdir, *, rustflags=(), opt_level="3", debuginfo=False):
+    import tomllib
+
     prefix, workdir = Path(prefix), Path(workdir)
     workdir.mkdir(parents=True, exist_ok=True)
     lib_dir = prefix / "lib"
@@ -132,36 +146,76 @@ def build_ogg(prefix, target, archiver, workdir, *, rustflags=(), opt_level="3",
     )
 
 
+def patch_identity(revision, patches):
+    identity = hashlib.sha256(revision.encode())
+    for patch in patches:
+        identity.update(hashlib.sha256(patch.read_bytes()).digest())
+    return identity.hexdigest()
+
+
+def prepare_tree(source, revision, patches, destination, stamp=None):
+    with tempfile.TemporaryDirectory(prefix=f"{source.name}-", dir=destination.parent) as staging:
+        tree = Path(staging) / "source"
+        # Older system Python on macOS lacks tar extraction filters.
+        if (source / ".git").exists() and hasattr(tarfile, "data_filter"):
+            tree.mkdir()
+            with tempfile.TemporaryFile() as archive:
+                subprocess.run(["git", "-C", source, "archive", revision], stdout=archive, check=True)
+                archive.seek(0)
+                with tarfile.open(fileobj=archive) as tar:
+                    tar.extractall(tree, filter="data")
+        else:
+            shutil.copytree(source, tree, ignore=shutil.ignore_patterns(".git", "target"))
+        if source == FFMPEG:
+            # version.sh otherwise finds the enclosing editor checkout's tag.
+            shutil.copyfile(tree / "RELEASE", tree / "FF_VERSION")
+        for patch in patches:
+            if source != FFMPEG and shutil.which("git"):
+                subprocess.run(["git", "-C", REPO, "apply", "--directory", tree.relative_to(REPO).as_posix(),
+                                patch], check=True)
+            else:
+                subprocess.run(["patch", "-F", "0", "-s", "-f", "-p1", "-i", patch], cwd=tree, check=True)
+        if stamp is not None:
+            (tree / ".patched").write_text(stamp)
+            if destination.exists():
+                shutil.rmtree(destination)
+        tree.rename(destination)
+
+
 def ffmpeg_source(cache, *patches):
     import fcntl
 
     revision = ffmpeg_revision()
-    identity = hashlib.sha256(revision.encode())
-    for patch in patches:
-        identity.update(hashlib.sha256(patch.read_bytes()).digest())
-    directory = cache / f"ffmpeg-{identity.hexdigest()}"
+    directory = cache / f"ffmpeg-{patch_identity(revision, patches)}"
     with (cache / ".ffmpeg.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         if not directory.is_dir():
-            with tempfile.TemporaryDirectory(prefix="ffmpeg-", dir=cache) as staging:
-                extracted = Path(staging) / "source"
-                if (FFMPEG / ".git").exists():
-                    extracted.mkdir()
-                    with tempfile.TemporaryFile() as archive:
-                        subprocess.run(["git", "-C", FFMPEG, "archive", revision], stdout=archive, check=True)
-                        archive.seek(0)
-                        with tarfile.open(fileobj=archive) as tar:
-                            tar.extractall(extracted, filter="data")
-                else:
-                    shutil.copytree(FFMPEG, extracted)
-                # version.sh otherwise finds the enclosing editor checkout's tag.
-                shutil.copyfile(extracted / "RELEASE", extracted / "FF_VERSION")
-                for patch in patches:
-                    subprocess.run(["patch", "-F", "0", "-s", "-f", "-p1", "-i", str(patch.resolve())],
-                                   cwd=extracted, check=True)
-                extracted.rename(directory)
+            prepare_tree(FFMPEG, revision, patches, directory)
     return directory
+
+
+def prepare_rust_source(name):
+    source = EXTERNAL / name
+    if not (source / "Cargo.toml").is_file():
+        subprocess.run(["git", "-C", REPO, "submodule", "update", "--init", f"external/{name}"], check=True)
+    revision = external_revision(source)
+    patches = (RUST_PATCHES[name],)
+    version = patch_identity(revision, patches)
+    destination = REPO / "target" / name
+    stamp = destination / ".patched"
+    if not stamp.is_file() or stamp.read_text() != version:
+        destination.parent.mkdir(exist_ok=True)
+        prepare_tree(source, revision, patches, destination, version)
 
 
 def lame_source(sources):
     return source(sources, f"lame-{LAME_VERSION}", f"https://deb.debian.org/debian/pool/main/l/lame/lame_{LAME_VERSION}.orig.tar.gz", LAME_SHA256)
+
+
+if __name__ == "__main__":
+    import argparse
+
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("crates", nargs="+", choices=RUST_PATCHES)
+    for name in parser.parse_args().crates:
+        prepare_rust_source(name)

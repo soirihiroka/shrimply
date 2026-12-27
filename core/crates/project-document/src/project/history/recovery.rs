@@ -12,7 +12,7 @@ const MAGIC: &[u8] = b"SHRIMPLY-RECOVERY\0\x01";
 const HEADER_LEN: usize = MAGIC.len() + HEX_DIGEST_BYTES;
 
 pub(super) fn path(project: &Path) -> PathBuf {
-    shrimply_path_core::config_directory()
+    shrimply_paths::config_directory()
         .join("session-recovery")
         .join(super::project_config_key(project))
 }

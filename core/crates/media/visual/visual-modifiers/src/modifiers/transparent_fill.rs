@@ -1,7 +1,7 @@
 use panko::Vec2;
 use serde::{Deserialize, Serialize};
 #[cfg(feature = "preview")]
-use shrimply_preview_provider_nori::{
+use shrimply_preview_provider::{
     Color, DragProvider, Gesture, PreviewBuilder, PreviewProvider, PreviewTarget,
 };
 use shrimply_property_model::timeline_value::{

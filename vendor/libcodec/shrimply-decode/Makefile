@@ -13,7 +13,7 @@ BINDGEN ?= $(or $(wildcard $(OUT)/wasm-bindgen),wasm-bindgen)
 .PHONY: all native wasm check prepare-wgpu
 PYTHON ?= $(if $(filter Windows_NT,$(OS)),python,python3)
 prepare-wgpu:
-	@$(PYTHON) $(ROOT)/packaging/winit.py wgpu
+	@$(PYTHON) $(ROOT)/packaging/native_sources.py wgpu
 all: native wasm
 
 # Seed versions from the editor lockfile before resolving the standalone subset.

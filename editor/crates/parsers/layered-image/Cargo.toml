@@ -1,0 +1,12 @@
+[package]
+name = "shrimply-layered-image-parser"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+ika = { workspace = true, features = ["svg", "compositing"] }
+hashbrown.workspace = true
+shrimply-asset = { workspace = true }
+kra-parser = { package = "shrimply-kra-parser", path = "crates/kra" }
+psd-parser = { package = "shrimply-psd-parser", path = "crates/psd" }
+shrimply-render = { workspace = true }

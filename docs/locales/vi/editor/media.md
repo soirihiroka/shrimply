@@ -13,19 +13,13 @@ Trên máy tính, dán liên kết vào dòng thời gian rồi chọn **Dán v�
 
 ### Đóng gói lại (remux) MKV và WebM
 
-Khi mở tệp `.mkv` hoặc `.webm`, ứng dụng sẽ hỏi xác nhận trước khi sao chép
-không mất dữ liệu các luồng của tệp sang một tệp `.mp4` mới trong cùng thư mục
-(các tệp `.mp4` hiện có không bao giờ bị ghi đè). Sau khi chèn, hộp thoại sẽ hỏi
-bạn muốn giữ hay xóa tệp gốc; giữ lại là mặc định, và việc hủy hoặc lỗi không
-bao giờ xóa tệp gốc. Các tệp có codec không tương thích, tệp đính kèm hoặc gói
-alpha VP9 không thể đóng gói lại.
+Bạn có thể thêm MKV và WebM trực tiếp vào dòng thời gian. Khi nhập dòng thời gian, Shrimply giữ nguyên tệp gốc và dừng nhập nếu có nguy cơ mất rãnh, kênh alpha hoặc dữ liệu bổ sung của gói.
 
 ### Định dạng hỗ trợ
 
 | Danh mục | Định dạng |
 | --- | --- |
-| Định dạng chứa video trên dòng thời gian | MP4 và MOV |
-| Video đầu vào được đóng gói lại | MKV và WebM (sao chép không mất dữ liệu sang MP4 khi nhập) |
+| Định dạng chứa video trên dòng thời gian | MP4, MOV, MKV, WebM |
 | Codec video | H.264/AVC, H.265/HEVC, AV1, VP8, VP9 và các codec được bộ giải mã phần cứng FFmpeg của backend GPU hỗ trợ |
 | Camera RAW (tiện ích bổ sung trên máy tính) | RED R3D (`.r3d`) và Blackmagic RAW (`.braw`) thông qua [Codec không tự do](integrations/nonfree-codecs.md) |
 | Hình ảnh và tài liệu | JPEG, JPEG XL, PNG, WebP, HEIC/HEIF, AVIF, TIFF, BMP, GIF, SVG và PDF |

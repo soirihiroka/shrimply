@@ -23,11 +23,11 @@ inside it.
 
 Keep referenced media at the paths recorded in the source timeline (or in the
 same relative folders when moving a project between machines). Saving the
-converted project losslessly remuxes referenced MKV and WebM sources to MP4 next
-to the new `.shrimplydb` file, sharing one MP4 across clips that reference the same
-source. Relink missing MKV or WebM files in the original editor before
-converting; other offline files keep their saved paths so you can relink them in
-Shrimply.
+converted project copies the streams from each referenced MKV or WebM file
+without re-encoding them. Shrimply uses MP4 when it can preserve all tracks
+and MKV for VP8 or other streams that need Matroska. Clips that share a source
+use one copy next to the new `.shrimplydb` file. You can relink missing media
+in Shrimply.
 
 To render an imported timeline from the terminal, open and save it as `.shrimplydb`
 in the editor first; see [CLI](cli.md#render-a-project).

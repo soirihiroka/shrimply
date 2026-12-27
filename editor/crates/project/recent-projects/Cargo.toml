@@ -1,0 +1,11 @@
+[package]
+name = "shrimply-recent-projects"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+shrimply-rpc = { workspace = true, features = ["db"] }
+serde = { workspace = true, features = ["derive"] }
+serde_json.workspace = true
+shrimply-paths.workspace = true
+tracing.workspace = true

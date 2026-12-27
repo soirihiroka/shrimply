@@ -209,7 +209,7 @@ impl Clip {
                     key = fingerprint::digest(format!("{key}:{}", source.cache_key()).as_bytes());
                 }
             }
-            shrimply_path_core::project_cache_directory()
+            shrimply_paths::project_cache_directory()
                 .join("waveforms")
                 .join(key)
         })

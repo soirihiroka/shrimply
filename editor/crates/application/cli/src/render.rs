@@ -3,18 +3,18 @@ use panko_core::fraction_new;
 use serde_json::{Value, json};
 use shrimply_editing_api::preview;
 use shrimply_editing_api::protocol::{PlayerBenchmarkRequest, RenderProjectRequest};
-use shrimply_export_core::video::settings::{
+use shrimply_export::desktop::{self, RenderResourceConfig, settings_backend};
+use shrimply_export::video::settings::{
     Configuration, DEFAULT_AUDIO_BITRATE_KBPS, DEFAULT_AUDIO_SAMPLE_RATE, DEFAULT_CONSTANT_QP,
     DEFAULT_VIDEO_BITRATE_KBPS, VideoEncoder, parse_configuration,
 };
-use shrimply_export_core::video::{
+use shrimply_export::video::{
     ExportAudioEncoder, ExportContainer, ExportProgress, ExportRateControl, ExportSettings,
     ExportVideoCodec, extension_for_container, video_frame_rate, video_time_base,
 };
-use shrimply_export_core::vulkan::{self, RenderResourceConfig, settings_backend};
-use shrimply_preferences_core as preferences;
-use shrimply_preview_render_core::benchmark;
+use shrimply_preview_render::benchmark;
 use shrimply_project_document::project;
+use shrimply_settings as app_settings;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -36,14 +36,14 @@ fn check_revision(project: &project::Project, expected: Option<&str>) -> Result<
     Ok(())
 }
 
-fn configure_vulkan(
+fn configure_export(
     config: Configuration,
-    prefs: &preferences::PreferencesSnapshot,
-) -> vulkan::ExportSettings {
-    vulkan::configure(config, render_resources(prefs))
+    prefs: &app_settings::SettingsSnapshot,
+) -> desktop::ExportSettings {
+    desktop::configure(config, render_resources(prefs))
 }
 
-fn render_resources(prefs: &preferences::PreferencesSnapshot) -> RenderResourceConfig {
+fn render_resources(prefs: &app_settings::SettingsSnapshot) -> RenderResourceConfig {
     RenderResourceConfig {
         maximum_temporal_decoders: prefs.temporal_decoder_pool_size as usize,
         gpu_host_memory_gib: prefs.gpu_host_memory_gib,
@@ -93,10 +93,10 @@ pub fn export_ebi(job: ebi_cli::VideoExport<'_>) -> Result<String, String> {
         encoders,
     )?;
     (config.common.overwrite, config.common.benchmark) = (true, false);
-    let prefs = preferences::snapshot(&preferences::open_with_defaults());
-    vulkan::export_project(
+    let prefs = app_settings::snapshot(&app_settings::open_with_defaults());
+    desktop::export_project(
         project,
-        configure_vulkan(config, &prefs),
+        configure_export(config, &prefs),
         Default::default(),
         |_| {},
     )?;
@@ -223,14 +223,14 @@ pub fn execute(
         json!({"success":true,"dry_run":true,"validation":"partial","execution_mode":"headless","project":path,"output":output,"codec":format!("{codec:?}"),"container":format!("{container:?}"),"base_revision":preview::revision(&project)?,"deferred":["GPU setup, source execution, media decoding, encoding, and output creation were not performed"]})
     } else {
         for source in project.executable_sources() {
-            shrimply_trust_core::require(&source)?;
+            shrimply_trust::require(&source)?;
         }
         project::set_active_project_path(&path);
-        let prefs = preferences::snapshot(&preferences::open_with_defaults());
-        shrimply_blender_core::set_binary(prefs.blender_binary.clone());
-        shrimply_browser_core::set_binary(prefs.chrome_binary.clone());
+        let prefs = app_settings::snapshot(&app_settings::open_with_defaults());
+        shrimply_blender::set_binary(prefs.blender_binary.clone());
+        shrimply_browser::set_binary(prefs.chrome_binary.clone());
         shrimply_audio_engine::pneuma::set_server_urls(&prefs.compute_server_urls);
-        shrimply_visual_core::inochi::set_server_urls(&prefs.compute_server_urls);
+        shrimply_visual::inochi::set_server_urls(&prefs.compute_server_urls);
         let encoder = settings_backend()
             .resolve(&format)
             .ok_or_else(|| format!("Video format {format} is unavailable"))?;
@@ -269,9 +269,9 @@ pub fn execute(
         };
         let mut last_progress = Instant::now();
         let mut last_status = Vec::new();
-        vulkan::export_project(
+        desktop::export_project(
             project,
-            configure_vulkan(config, &prefs),
+            configure_export(config, &prefs),
             Default::default(),
             |event| {
                 let immediate = match &event {
@@ -291,7 +291,7 @@ pub fn execute(
                     return;
                 }
                 last_progress = Instant::now();
-                let text: Vec<_> = shrimply_export_core::video::progress::rows(event)
+                let text: Vec<_> = shrimply_export::video::progress::rows(event)
                     .into_iter()
                     .map(|r| r.text)
                     .collect();
@@ -362,14 +362,14 @@ pub fn benchmark(
             .map_err(|error| format!("Invalid editor benchmark result: {error}"))?
     } else {
         shrimply_process_reporting::diagnostics::init();
-        let prefs = preferences::snapshot(&preferences::open_with_defaults());
+        let prefs = app_settings::snapshot(&app_settings::open_with_defaults());
         let report = benchmark::run(
             project,
             frames,
             request.replays,
             request.preview_extent,
             |project, observer| {
-                shrimply_preview_render_vulkan::worker::spawn_worker(
+                shrimply_compositor::worker::spawn_worker(
                     project,
                     render_resources(&prefs),
                     Some(observer),
@@ -416,9 +416,9 @@ fn load(
         if resolved == project::database_path(&path).unwrap_or(&path) {
             return Err("Export destination would replace the input project".into());
         }
-        shrimply_export_core::ensure_output_is_not_an_asset(&project, dest)?;
+        shrimply_export::ensure_output_is_not_an_asset(&project, dest)?;
     }
-    if shrimply_export_core::video::export_duration(&project) <= project::Time::ZERO {
+    if shrimply_export::video::export_duration(&project) <= project::Time::ZERO {
         return Err("Project has no video or audio duration to render".into());
     }
     check_revision(&project, if_revision)?;

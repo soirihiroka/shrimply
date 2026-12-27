@@ -117,7 +117,7 @@ pub use shrimply_paint_model::{
     PaintTransform, ResolvedPaintFillOptions, ResolvedPaintStrokeEndOptions,
     ResolvedPaintStrokeOptions, ResolvedPaintTextureOptions,
 };
-pub use shrimply_path_core::{
+pub use shrimply_paths::{
     active_project_path, project_directory, project_directory_for, recording_directory,
     set_active_project_path,
 };

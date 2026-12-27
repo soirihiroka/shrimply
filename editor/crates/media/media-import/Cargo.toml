@@ -19,11 +19,11 @@ ika = { workspace = true, features = ["compositing", "media", "video", "asciinem
 shrimply-video-decoder.workspace = true
 shrimply-media-info.workspace = true
 ebi-lang = { workspace = true, features = ["native-text", "media"] }
-shrimply-trust-core.workspace = true
+shrimply-trust.workspace = true
 ffmpeg-next.workspace = true
 hashbrown.workspace = true
-shrimply-3dgs-core = { workspace = true }
-shrimply-blender-core.workspace = true
+shrimply-3dgs = { workspace = true }
+shrimply-blender.workspace = true
 percent-encoding = "2"
 roxmltree.workspace = true
 serde_json.workspace = true
@@ -31,7 +31,7 @@ shrimply-pdf.workspace = true
 shrimply-dependency-queue.workspace = true
 shrimply-resource-pipeline = { workspace = true }
 ika-3d.workspace = true
-shrimply-layered-image-loader.workspace = true
+shrimply-layered-image-parser.workspace = true
 url.workspace = true
 tracing.workspace = true
 

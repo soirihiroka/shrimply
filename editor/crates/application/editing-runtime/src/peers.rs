@@ -10,7 +10,7 @@ use shrimply_editing_api::protocol::{Presence, ScopeRef};
 use tokio::sync::oneshot;
 use uuid::Uuid;
 
-use super::{Project, SharedPlayerState, SharedSelectionState, player_state, selection_state};
+use super::{Project, SharedPlaybackState, SharedSelectionState, playback_state, selection_state};
 
 const PEER_TTL: Duration = Duration::from_secs(3);
 
@@ -25,11 +25,11 @@ pub(super) fn local_name() -> String {
 pub(super) fn capture(
     id: Uuid,
     name: &str,
-    player: &SharedPlayerState,
+    player: &SharedPlaybackState,
     selection: &SharedSelectionState,
     project: &Project,
 ) -> Presence {
-    let player = player_state::snapshot(player);
+    let player = playback_state::snapshot(player);
     let scope = selection_state::active_scope(selection);
     let frame = panko_core::frame_index(player.position, project.fps);
     Presence {

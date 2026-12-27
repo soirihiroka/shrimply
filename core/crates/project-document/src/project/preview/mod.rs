@@ -1,14 +1,14 @@
 use std::any::Any;
 
 use panko::{Mat3, Vec2, Vec3};
-pub use shrimply_paint_edit_nori::{PAINT_PREVIEW_FACET, PaintPreviewState};
-use shrimply_paint_edit_nori::{
+pub use shrimply_paint_edit::{PAINT_PREVIEW_FACET, PaintPreviewState};
+use shrimply_paint_edit::{
     PaintOnionFrame, PaintPreviewRender, ResolvedPathOffset, ResolvedShakyPath,
     preview_provider as paint_preview_provider, resolve_onion_frame,
 };
-use shrimply_preview_provider_nori::drawing::CanvasOperation;
-use shrimply_preview_provider_nori::math::{angle_delta_degrees, inverse_point};
-use shrimply_preview_provider_nori::{
+use shrimply_preview_provider::drawing::CanvasOperation;
+use shrimply_preview_provider::math::{angle_delta_degrees, inverse_point};
+use shrimply_preview_provider::{
     Color, DragPreview, DragProvider, PreviewBuilder, PreviewCanvas, PreviewContext,
     PreviewItemGeometry, PreviewProvider, PreviewTarget, PreviewViewport, Rect, SnapProvider2d,
     SnapScene, SnapTarget2d, draw_control_line, draw_control_rect, draw_keypoint, editable,
@@ -125,7 +125,7 @@ impl AppearanceControls {
                 min: content_bounds.min - pad,
                 max: content_bounds.max + pad,
             },
-            shrimply_preview_provider_nori::selection_color(),
+            shrimply_preview_provider::selection_color(),
         );
         let offset = self.shadow_offset(rotation_degrees);
         let footprint = self.shadow_width + self.shadow_blur;
@@ -239,7 +239,7 @@ pub use alpha_mask::{
 pub use scene_3d::TrackedCameraPreview;
 
 pub struct PreviewInputs<'a> {
-    pub paint: Option<&'a shrimply_paint_edit_nori::PaintTools>,
+    pub paint: Option<&'a shrimply_paint_edit::PaintTools>,
     pub tracked_camera: Option<TrackedCameraPreview>,
 }
 pub use shape::{

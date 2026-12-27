@@ -26,7 +26,7 @@ fn main() {
 
     let manifest = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"));
     let output = PathBuf::from(env::var_os("OUT_DIR").expect("OUT_DIR"));
-    let render_shaders = manifest.join("../../../render/render-core/shaders");
+    let render_shaders = manifest.join("../../../render/shaders");
     let shared_modules = manifest.join("../ika-compositing/shaders/modules");
     let vision_shaders = manifest.join("../../../../../vendor/vision/shaders");
 
@@ -35,7 +35,7 @@ fn main() {
     println!("cargo:rerun-if-changed={}", vision_shaders.display());
 
     let mut module_names: Vec<String> = fs::read_to_string(&kernels_list)
-        .expect("read render-core/shaders/kernels.txt")
+        .expect("read render/shaders/kernels.txt")
         .lines()
         .map(str::trim)
         .filter(|l| !l.is_empty() && !l.starts_with('#'))

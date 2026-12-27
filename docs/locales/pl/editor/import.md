@@ -23,12 +23,7 @@ znajdujący się w nim plik `Info.fcpxml`.
 
 Utrzymuj powiązane media pod ścieżkami zapisanymi w źródłowej osi czasu (lub
 w tych samych folderach względnych podczas przenoszenia projektu między
-komputerami). Zapisanie przekonwertowanego projektu bezstratnie przemuksuje
-powiązane źródła MKV i WebM do formatu MP4 obok nowego pliku `.shrimp`,
-współdzieląc jeden plik MP4 między klipami odwołującymi się do tego samego
-źródła. Przed konwersją połącz ponownie brakujące pliki MKV lub WebM w
-oryginalnym edytorze; pozostałe pliki offline zachowują swoje zapisane ścieżki,
-dzięki czemu możesz ponownie połączyć je w Shrimply.
+komputerami). Przy zapisie Shrimply kopiuje strumienie każdego źródła MKV lub WebM tylko raz do folderu projektu bez ponownego kodowania. Gdy to możliwe, używa MP4, a dla VP8 i w razie potrzeby MKV. Brakujące media można ponownie połączyć później.
 
 Aby wyrenderować zaimportowaną oś czasu z poziomu terminala, najpierw otwórz ją
 i zapisz jako `.shrimp` w edytorze; zobacz [CLI](cli.md#render-a-project).

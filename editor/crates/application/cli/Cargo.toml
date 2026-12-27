@@ -18,15 +18,15 @@ base64.workspace = true
 shrimply-editing-api = { workspace = true, features = ["local"] }
 shrimply-editing-runtime.workspace = true
 shrimply-audio-engine.workspace = true
-shrimply-blender-core.workspace = true
-shrimply-browser-core.workspace = true
-shrimply-export-core.workspace = true
-shrimply-visual-core.workspace = true
+shrimply-blender.workspace = true
+shrimply-browser.workspace = true
+shrimply-export.workspace = true
+shrimply-visual.workspace = true
 panko-core.workspace = true
-shrimply-preferences-core.workspace = true
-shrimply-preview-render-core.workspace = true
+shrimply-settings.workspace = true
+shrimply-preview-render.workspace = true
 shrimply-process-reporting.workspace = true
 shrimply-project-service.workspace = true
 shrimply-project-document = { workspace = true, features = ["editor", "preview"] }
-shrimply-trust-core.workspace = true
-shrimply-preview-render-vulkan.workspace = true
+shrimply-trust.workspace = true
+shrimply-compositor.workspace = true

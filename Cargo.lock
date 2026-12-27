@@ -4144,11 +4144,11 @@ dependencies = [
  "panko-geometry",
  "pollster",
  "rayon",
- "shrimply-3dgs-core",
+ "shrimply-3dgs",
  "shrimply-3dgs-shaders",
  "shrimply-asset",
  "shrimply-profiling",
- "shrimply-render-core",
+ "shrimply-render",
  "shrimply-scene-3d",
  "shrimply-slang-build",
  "shrimply-visual-frame",
@@ -8455,7 +8455,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f8fadd59c855ef2080decdef8ff161eb6661b86933c9d82e5ba29dc602a55aba"
 
 [[package]]
-name = "shrimply-3d-control-core"
+name = "shrimply-3d-control"
 version = "0.1.0"
 dependencies = [
  "panko",
@@ -8464,13 +8464,13 @@ dependencies = [
 ]
 
 [[package]]
-name = "shrimply-3dgs-core"
+name = "shrimply-3dgs"
 version = "0.1.0"
 dependencies = [
  "panko",
  "rayon",
  "serde",
- "shrimply-3d-control-core",
+ "shrimply-3d-control",
  "shrimply-asset",
  "shrimply-property-model",
  "shrimply-transform-3d",
@@ -8481,7 +8481,7 @@ name = "shrimply-3dgs-shaders"
 version = "0.1.0"
 dependencies = [
  "panko",
- "shrimply-3dgs-core",
+ "shrimply-3dgs",
  "shrimply-slang-build",
 ]
 
@@ -8560,7 +8560,7 @@ dependencies = [
  "shrimply-dependency-queue",
  "shrimply-lip-sync",
  "shrimply-media-info",
- "shrimply-path-core",
+ "shrimply-paths",
  "shrimply-profiling",
  "shrimply-project-document",
  "shrimply-project-types",
@@ -8600,7 +8600,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "shrimply-blender-core"
+name = "shrimply-blender"
 version = "0.1.0"
 dependencies = [
  "panko-core",
@@ -8608,7 +8608,7 @@ dependencies = [
  "serde_json",
  "shrimply-i18n",
  "shrimply-local-ipc",
- "shrimply-trust-core",
+ "shrimply-trust",
  "tempfile",
 ]
 
@@ -8621,7 +8621,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "shrimply-browser-core"
+name = "shrimply-browser"
 version = "0.3.5"
 dependencies = [
  "base64 0.23.1",
@@ -8629,7 +8629,7 @@ dependencies = [
  "serde",
  "serde_json",
  "shrimply-i18n",
- "shrimply-trust-core",
+ "shrimply-trust",
  "tempfile",
  "windows 0.101.0",
 ]
@@ -8650,19 +8650,19 @@ dependencies = [
  "serde",
  "serde_json",
  "shrimply-audio-engine",
- "shrimply-blender-core",
- "shrimply-browser-core",
+ "shrimply-blender",
+ "shrimply-browser",
+ "shrimply-compositor",
  "shrimply-editing-api",
  "shrimply-editing-runtime",
- "shrimply-export-core",
- "shrimply-preferences-core",
- "shrimply-preview-render-core",
- "shrimply-preview-render-vulkan",
+ "shrimply-export",
+ "shrimply-preview-render",
  "shrimply-process-reporting",
  "shrimply-project-document",
  "shrimply-project-service",
- "shrimply-trust-core",
- "shrimply-visual-core",
+ "shrimply-settings",
+ "shrimply-trust",
+ "shrimply-visual",
  "uuid",
 ]
 
@@ -8674,31 +8674,26 @@ dependencies = [
 ]
 
 [[package]]
-name = "shrimply-components-nori"
+name = "shrimply-compositor"
 version = "0.1.0"
 dependencies = [
- "async-channel",
- "cached",
- "ebi-lsp",
- "hashbrown 0.17.2",
  "ika",
- "ika-fonts",
- "nori",
- "nori-theme",
- "nori-ui",
- "panko",
+ "ika-video-render",
  "panko-core",
  "panko-geometry",
- "serde",
- "serde_json",
- "shrimply-i18n",
+ "panko-media",
+ "shrimply-3dgs",
+ "shrimply-dependency-queue",
+ "shrimply-manim-state",
+ "shrimply-manim-wgpu",
+ "shrimply-preview-render",
  "shrimply-profiling",
- "shrimply-project-types",
- "shrimply-rpc",
- "tempfile",
- "wasm-bindgen-futures",
- "web-time",
- "windows 0.101.0",
+ "shrimply-project-document",
+ "shrimply-render",
+ "shrimply-resource-pipeline",
+ "shrimply-visual",
+ "shrimply-visual-frame",
+ "uuid",
 ]
 
 [[package]]
@@ -8747,7 +8742,7 @@ dependencies = [
  "shrimply-local-ipc",
  "shrimply-media-import",
  "shrimply-media-info",
- "shrimply-path-core",
+ "shrimply-paths",
  "shrimply-project-document",
  "shrimply-project-protocol",
  "shrimply-property-model",
@@ -8778,16 +8773,16 @@ dependencies = [
  "serde_json",
  "shrimply-asset",
  "shrimply-audio-engine",
- "shrimply-blender-core",
- "shrimply-browser-core",
+ "shrimply-blender",
+ "shrimply-browser",
+ "shrimply-compositor",
  "shrimply-compute-client",
  "shrimply-dependency-queue",
  "shrimply-editing-api",
  "shrimply-editor-state",
  "shrimply-local-ipc",
  "shrimply-manim-bridge",
- "shrimply-path-core",
- "shrimply-preview-render-vulkan",
+ "shrimply-paths",
  "shrimply-profiling",
  "shrimply-project-document",
  "shrimply-project-evaluation",
@@ -8800,7 +8795,7 @@ dependencies = [
  "shrimply-transcription",
  "shrimply-tts",
  "shrimply-video-recording",
- "shrimply-visual-core",
+ "shrimply-visual",
  "shrimply-visual-modifiers",
  "tempfile",
  "tokio",
@@ -8811,23 +8806,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "shrimply-editor-android"
-version = "0.3.5"
-dependencies = [
- "ika-fonts",
- "ika-video-render",
- "jni",
- "rustls-platform-verifier",
- "serde_json",
- "shrimply-asset",
- "shrimply-editor-nori",
- "shrimply-export-core",
- "shrimply-path-core",
- "shrimply-video-decoder",
-]
-
-[[package]]
-name = "shrimply-editor-nori"
+name = "shrimply-editor"
 version = "0.3.5"
 dependencies = [
  "async-channel",
@@ -8856,37 +8835,31 @@ dependencies = [
  "panko-interpolation",
  "panko-media",
  "pollster",
- "roxmltree 0.21.2",
  "serde",
  "serde_json",
  "shrimply-asset",
  "shrimply-audio-engine",
  "shrimply-background",
- "shrimply-blender-core",
- "shrimply-browser-core",
+ "shrimply-blender",
+ "shrimply-browser",
  "shrimply-cli",
- "shrimply-components-nori",
+ "shrimply-compositor",
  "shrimply-editing-api",
  "shrimply-editing-runtime",
  "shrimply-editor-state",
- "shrimply-export-core",
- "shrimply-fcpxml-parser",
+ "shrimply-export",
  "shrimply-i18n",
- "shrimply-inspector-core",
- "shrimply-kdenlive-parser",
- "shrimply-keyframe-graph-nori",
+ "shrimply-inspector",
+ "shrimply-keyframe-graph",
  "shrimply-local-ipc",
  "shrimply-media-import",
- "shrimply-otio-parser",
- "shrimply-path-core",
+ "shrimply-nori-components",
+ "shrimply-paths",
+ "shrimply-playback",
  "shrimply-playback-performance",
- "shrimply-player-core",
- "shrimply-preferences-core",
- "shrimply-premiere-parser",
- "shrimply-preview-interaction-nori",
- "shrimply-preview-provider-nori",
- "shrimply-preview-render-core",
- "shrimply-preview-render-vulkan",
+ "shrimply-preview-interaction",
+ "shrimply-preview-provider",
+ "shrimply-preview-render",
  "shrimply-process-reporting",
  "shrimply-profiling",
  "shrimply-project-document",
@@ -8894,15 +8867,15 @@ dependencies = [
  "shrimply-project-service",
  "shrimply-project-types",
  "shrimply-property-transfer",
- "shrimply-resolve-parser",
  "shrimply-resource-pipeline",
  "shrimply-rpc",
+ "shrimply-settings",
+ "shrimply-timeline",
  "shrimply-timeline-edit",
- "shrimply-timeline-nori",
- "shrimply-trust-core",
+ "shrimply-timeline-parser",
+ "shrimply-trust",
  "shrimply-tts",
- "shrimply-vegas-parser",
- "shrimply-visual-core",
+ "shrimply-visual",
  "shrimply-visual-modifiers",
  "tempfile",
  "tokio",
@@ -8921,26 +8894,42 @@ dependencies = [
 ]
 
 [[package]]
+name = "shrimply-editor-android"
+version = "0.3.5"
+dependencies = [
+ "ika-fonts",
+ "ika-video-render",
+ "jni",
+ "rustls-platform-verifier",
+ "serde_json",
+ "shrimply-asset",
+ "shrimply-editor",
+ "shrimply-export",
+ "shrimply-paths",
+ "shrimply-video-decoder",
+]
+
+[[package]]
 name = "shrimply-editor-state"
 version = "0.1.0"
 dependencies = [
  "hashbrown 0.17.2",
  "panko-core",
  "shrimply-manim-state",
- "shrimply-player-core",
- "shrimply-preferences-core",
- "shrimply-preview-provider-nori",
+ "shrimply-playback",
+ "shrimply-preview-provider",
  "shrimply-process-reporting",
  "shrimply-profiling",
  "shrimply-project-document",
  "shrimply-project-types",
+ "shrimply-settings",
  "shrimply-timeline-edit",
  "tracing",
  "uuid",
 ]
 
 [[package]]
-name = "shrimply-export-core"
+name = "shrimply-export"
 version = "0.1.0"
 dependencies = [
  "fastrand",
@@ -8958,13 +8947,13 @@ dependencies = [
  "serde_json",
  "shrimply-aac",
  "shrimply-audio-engine",
+ "shrimply-compositor",
  "shrimply-dependency-queue",
  "shrimply-i18n",
- "shrimply-preview-render-core",
- "shrimply-preview-render-vulkan",
+ "shrimply-preview-render",
  "shrimply-project-document",
  "shrimply-rpc",
- "shrimply-visual-core",
+ "shrimply-visual",
  "shrimply-visual-frame",
  "strum 0.28.0",
  "tempfile",
@@ -8993,7 +8982,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "shrimply-inspector-core"
+name = "shrimply-inspector"
 version = "0.1.0"
 dependencies = [
  "async-channel",
@@ -9010,27 +8999,27 @@ dependencies = [
  "reqwest",
  "serde",
  "serde_json",
- "shrimply-3dgs-core",
+ "shrimply-3dgs",
  "shrimply-asset",
  "shrimply-audio-engine",
  "shrimply-audio-modifiers",
- "shrimply-blender-core",
- "shrimply-browser-core",
- "shrimply-components-nori",
+ "shrimply-blender",
+ "shrimply-browser",
+ "shrimply-compositor",
  "shrimply-compute-client",
  "shrimply-dependency-queue",
  "shrimply-editing-api",
  "shrimply-editor-state",
  "shrimply-i18n",
- "shrimply-keyframe-graph-nori",
+ "shrimply-keyframe-graph",
  "shrimply-manim-bridge",
  "shrimply-media-import",
  "shrimply-media-info",
- "shrimply-path-core",
+ "shrimply-nori-components",
+ "shrimply-paths",
  "shrimply-pdf",
- "shrimply-preview-provider-nori",
- "shrimply-preview-render-core",
- "shrimply-preview-render-vulkan",
+ "shrimply-preview-provider",
+ "shrimply-preview-render",
  "shrimply-project-document",
  "shrimply-project-evaluation",
  "shrimply-project-service",
@@ -9043,10 +9032,10 @@ dependencies = [
  "shrimply-shape-3d",
  "shrimply-text-3d",
  "shrimply-timeline-edit",
- "shrimply-trust-core",
+ "shrimply-trust",
  "shrimply-tts",
  "shrimply-video-generation",
- "shrimply-visual-core",
+ "shrimply-visual",
  "shrimply-visual-modifiers",
  "strum 0.28.0",
  "tempfile",
@@ -9081,7 +9070,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "shrimply-keyframe-graph-nori"
+name = "shrimply-keyframe-graph"
 version = "0.1.0"
 dependencies = [
  "ika",
@@ -9093,8 +9082,8 @@ dependencies = [
  "panko-core",
  "panko-geometry",
  "panko-interpolation",
- "shrimply-components-nori",
  "shrimply-i18n",
+ "shrimply-nori-components",
  "uuid",
  "web-time",
 ]
@@ -9116,7 +9105,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "shrimply-layered-image-loader"
+name = "shrimply-layered-image-parser"
 version = "0.1.0"
 dependencies = [
  "hashbrown 0.17.2",
@@ -9124,7 +9113,7 @@ dependencies = [
  "shrimply-asset",
  "shrimply-kra-parser",
  "shrimply-psd-parser",
- "shrimply-render-core",
+ "shrimply-render",
 ]
 
 [[package]]
@@ -9172,10 +9161,10 @@ dependencies = [
  "shrimply-dependency-queue",
  "shrimply-local-ipc",
  "shrimply-manim-ir",
- "shrimply-path-core",
+ "shrimply-paths",
  "shrimply-project-document",
  "shrimply-resource-pipeline",
- "shrimply-trust-core",
+ "shrimply-trust",
  "tempfile",
  "tracing",
  "zip",
@@ -9239,17 +9228,17 @@ dependencies = [
  "percent-encoding",
  "roxmltree 0.21.2",
  "serde_json",
- "shrimply-3dgs-core",
- "shrimply-blender-core",
+ "shrimply-3dgs",
+ "shrimply-blender",
  "shrimply-dependency-queue",
- "shrimply-layered-image-loader",
+ "shrimply-layered-image-parser",
  "shrimply-media-info",
  "shrimply-pdf",
  "shrimply-project-document",
  "shrimply-property-model",
  "shrimply-resource-pipeline",
  "shrimply-timeline-edit",
- "shrimply-trust-core",
+ "shrimply-trust",
  "shrimply-video-decoder",
  "shrimply-visual-modifiers",
  "tempfile",
@@ -9294,6 +9283,34 @@ dependencies = [
 ]
 
 [[package]]
+name = "shrimply-nori-components"
+version = "0.1.0"
+dependencies = [
+ "async-channel",
+ "cached",
+ "ebi-lsp",
+ "hashbrown 0.17.2",
+ "ika",
+ "ika-fonts",
+ "nori",
+ "nori-theme",
+ "nori-ui",
+ "panko",
+ "panko-core",
+ "panko-geometry",
+ "serde",
+ "serde_json",
+ "shrimply-i18n",
+ "shrimply-profiling",
+ "shrimply-project-types",
+ "shrimply-rpc",
+ "tempfile",
+ "wasm-bindgen-futures",
+ "web-time",
+ "windows 0.101.0",
+]
+
+[[package]]
 name = "shrimply-npm"
 version = "0.1.0"
 dependencies = [
@@ -9317,7 +9334,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "shrimply-paint-edit-nori"
+name = "shrimply-paint-edit"
 version = "0.1.0"
 dependencies = [
  "nori-signals",
@@ -9327,7 +9344,7 @@ dependencies = [
  "shrimply-paint-geometry",
  "shrimply-paint-model",
  "shrimply-paint-render",
- "shrimply-preview-provider-nori",
+ "shrimply-preview-provider",
  "shrimply-timeline-value",
  "uuid",
 ]
@@ -9395,7 +9412,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "shrimply-path-core"
+name = "shrimply-paths"
 version = "0.1.0"
 dependencies = [
  "cached",
@@ -9417,6 +9434,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "shrimply-playback"
+version = "0.1.0"
+dependencies = [
+ "panko-core",
+ "shrimply-audio-engine",
+ "shrimply-process-reporting",
+ "shrimply-profiling",
+ "shrimply-project-document",
+ "tracing",
+ "web-time",
+]
+
+[[package]]
 name = "shrimply-playback-performance"
 version = "0.1.0"
 dependencies = [
@@ -9432,60 +9462,12 @@ dependencies = [
 ]
 
 [[package]]
-name = "shrimply-player-core"
-version = "0.1.0"
-dependencies = [
- "panko-core",
- "shrimply-audio-engine",
- "shrimply-process-reporting",
- "shrimply-profiling",
- "shrimply-project-document",
- "tracing",
- "web-time",
-]
-
-[[package]]
 name = "shrimply-pocketsphinx"
 version = "0.1.0"
 dependencies = [
  "realfft",
  "reqwest",
  "sha2",
-]
-
-[[package]]
-name = "shrimply-preferences-core"
-version = "0.1.0"
-dependencies = [
- "async-channel",
- "libc",
- "panko",
- "panko-core",
- "reqwest",
- "serde",
- "serde_json",
- "sha2",
- "shrimply-asset",
- "shrimply-blender-core",
- "shrimply-browser-core",
- "shrimply-codec-ipc",
- "shrimply-components-nori",
- "shrimply-compute-client",
- "shrimply-i18n",
- "shrimply-npm",
- "shrimply-path-core",
- "shrimply-project-document",
- "shrimply-recent-projects",
- "shrimply-rpc",
- "shrimply-trust-core",
- "tempfile",
- "tokio",
- "tracing",
- "uuid",
- "wasm-bindgen-futures",
- "web-sys",
- "windows 0.101.0",
- "zip",
 ]
 
 [[package]]
@@ -9500,7 +9482,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "shrimply-preview-interaction-nori"
+name = "shrimply-preview-interaction"
 version = "0.1.0"
 dependencies = [
  "ika",
@@ -9510,24 +9492,24 @@ dependencies = [
  "panko",
  "panko-geometry",
  "parley",
- "shrimply-3dgs-core",
- "shrimply-components-nori",
+ "shrimply-3dgs",
  "shrimply-compute-client",
- "shrimply-paint-edit-nori",
- "shrimply-preferences-core",
- "shrimply-preview-provider-nori",
+ "shrimply-nori-components",
+ "shrimply-paint-edit",
+ "shrimply-preview-provider",
  "shrimply-process-reporting",
  "shrimply-project-document",
  "shrimply-project-evaluation",
  "shrimply-property-model",
+ "shrimply-settings",
  "shrimply-timeline-edit",
  "shrimply-video-recording",
- "shrimply-visual-core",
+ "shrimply-visual",
  "uuid",
 ]
 
 [[package]]
-name = "shrimply-preview-provider-nori"
+name = "shrimply-preview-provider"
 version = "0.1.0"
 dependencies = [
  "ika",
@@ -9543,7 +9525,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "shrimply-preview-render-core"
+name = "shrimply-preview-render"
 version = "0.1.0"
 dependencies = [
  "ffmpeg-next",
@@ -9558,59 +9540,36 @@ dependencies = [
  "shrimply-asset",
  "shrimply-audio-engine",
  "shrimply-background",
- "shrimply-components-nori",
  "shrimply-compute-client",
  "shrimply-dependency-queue",
  "shrimply-editor-state",
  "shrimply-i18n",
- "shrimply-layered-image-loader",
+ "shrimply-layered-image-parser",
  "shrimply-manim-state",
  "shrimply-manim-wgpu",
+ "shrimply-nori-components",
  "shrimply-paint-render",
  "shrimply-pdf",
  "shrimply-playback-performance",
- "shrimply-preferences-core",
- "shrimply-preview-interaction-nori",
- "shrimply-preview-provider-nori",
+ "shrimply-preview-interaction",
+ "shrimply-preview-provider",
  "shrimply-profiling",
  "shrimply-project-document",
  "shrimply-project-evaluation",
  "shrimply-property-model",
- "shrimply-render-core",
+ "shrimply-render",
  "shrimply-resource-pipeline",
  "shrimply-rpc",
  "shrimply-scene-3d",
+ "shrimply-settings",
  "shrimply-timeline-edit",
  "shrimply-video-decoder",
  "shrimply-video-recording",
- "shrimply-visual-core",
+ "shrimply-visual",
  "shrimply-visual-frame",
  "shrimply-visual-modifiers",
  "tokio",
  "tracing",
- "uuid",
-]
-
-[[package]]
-name = "shrimply-preview-render-vulkan"
-version = "0.1.0"
-dependencies = [
- "ika",
- "ika-video-render",
- "panko-core",
- "panko-geometry",
- "panko-media",
- "shrimply-3dgs-core",
- "shrimply-dependency-queue",
- "shrimply-manim-state",
- "shrimply-manim-wgpu",
- "shrimply-preview-render-core",
- "shrimply-profiling",
- "shrimply-project-document",
- "shrimply-render-core",
- "shrimply-resource-pipeline",
- "shrimply-visual-core",
- "shrimply-visual-frame",
  "uuid",
 ]
 
@@ -9656,21 +9615,21 @@ dependencies = [
  "serde",
  "serde-value",
  "serde_json",
- "shrimply-3d-control-core",
- "shrimply-3dgs-core",
+ "shrimply-3d-control",
+ "shrimply-3dgs",
  "shrimply-asset",
  "shrimply-audio-modifiers",
  "shrimply-background",
- "shrimply-paint-edit-nori",
+ "shrimply-paint-edit",
  "shrimply-paint-model",
- "shrimply-path-core",
- "shrimply-preview-provider-nori",
+ "shrimply-paths",
+ "shrimply-preview-provider",
  "shrimply-project-types",
  "shrimply-property-model",
  "shrimply-resource-pipeline",
  "shrimply-scene-3d",
  "shrimply-transform-3d",
- "shrimply-trust-core",
+ "shrimply-trust",
  "shrimply-tts",
  "shrimply-video-generation",
  "shrimply-visual-modifiers",
@@ -9694,7 +9653,7 @@ dependencies = [
  "panko-core",
  "panko-media",
  "serde_json",
- "shrimply-3dgs-core",
+ "shrimply-3dgs",
  "shrimply-lip-sync",
  "shrimply-media-import",
  "shrimply-paint-geometry",
@@ -9739,14 +9698,14 @@ dependencies = [
  "shrimply-dependency-queue",
  "shrimply-editing-api",
  "shrimply-media-info",
- "shrimply-path-core",
- "shrimply-preferences-core",
+ "shrimply-paths",
  "shrimply-project-document",
  "shrimply-project-protocol",
  "shrimply-project-types",
  "shrimply-recent-projects",
  "shrimply-resource-pipeline",
  "shrimply-rpc",
+ "shrimply-settings",
  "tempfile",
  "tokio",
  "tonic",
@@ -9816,13 +9775,13 @@ version = "0.1.0"
 dependencies = [
  "serde",
  "serde_json",
- "shrimply-path-core",
+ "shrimply-paths",
  "shrimply-rpc",
  "tracing",
 ]
 
 [[package]]
-name = "shrimply-render-core"
+name = "shrimply-render"
 version = "0.1.0"
 dependencies = [
  "ika-compositing",
@@ -9892,7 +9851,7 @@ version = "0.2.1"
 dependencies = [
  "panko",
  "serde",
- "shrimply-3d-control-core",
+ "shrimply-3d-control",
  "shrimply-asset",
  "shrimply-property-model",
  "shrimply-transform-3d",
@@ -9913,6 +9872,41 @@ dependencies = [
  "shrimply-shape-3d",
  "shrimply-text-3d",
  "uuid",
+]
+
+[[package]]
+name = "shrimply-settings"
+version = "0.1.0"
+dependencies = [
+ "async-channel",
+ "libc",
+ "panko",
+ "panko-core",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "sha2",
+ "shrimply-asset",
+ "shrimply-blender",
+ "shrimply-browser",
+ "shrimply-codec-ipc",
+ "shrimply-compute-client",
+ "shrimply-i18n",
+ "shrimply-nori-components",
+ "shrimply-npm",
+ "shrimply-paths",
+ "shrimply-project-document",
+ "shrimply-recent-projects",
+ "shrimply-rpc",
+ "shrimply-trust",
+ "tempfile",
+ "tokio",
+ "tracing",
+ "uuid",
+ "wasm-bindgen-futures",
+ "web-sys",
+ "windows 0.101.0",
+ "zip",
 ]
 
 [[package]]
@@ -9955,22 +9949,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "shrimply-timeline-edit"
-version = "0.1.0"
-dependencies = [
- "panko-core",
- "schemars",
- "serde",
- "serde_json",
- "shrimply-i18n",
- "shrimply-process-reporting",
- "shrimply-project-document",
- "shrimply-property-model",
- "uuid",
-]
-
-[[package]]
-name = "shrimply-timeline-nori"
+name = "shrimply-timeline"
 version = "0.1.0"
 dependencies = [
  "async-channel",
@@ -9987,16 +9966,15 @@ dependencies = [
  "serde_json",
  "shrimply-asset",
  "shrimply-audio-engine",
- "shrimply-components-nori",
  "shrimply-compute-client",
  "shrimply-dependency-queue",
  "shrimply-editing-api",
  "shrimply-editor-state",
  "shrimply-i18n",
  "shrimply-media-import",
+ "shrimply-nori-components",
+ "shrimply-playback",
  "shrimply-playback-performance",
- "shrimply-player-core",
- "shrimply-preferences-core",
  "shrimply-process-reporting",
  "shrimply-project-document",
  "shrimply-project-service",
@@ -10004,10 +9982,11 @@ dependencies = [
  "shrimply-property-transfer",
  "shrimply-resource-pipeline",
  "shrimply-rpc",
+ "shrimply-settings",
  "shrimply-timeline-edit",
  "shrimply-timeline-snap",
  "shrimply-transcription",
- "shrimply-trust-core",
+ "shrimply-trust",
  "shrimply-tts",
  "shrimply-video-recording",
  "shrimply-visual-modifiers",
@@ -10018,6 +9997,36 @@ dependencies = [
  "url",
  "uuid",
  "wasm-bindgen-futures",
+]
+
+[[package]]
+name = "shrimply-timeline-edit"
+version = "0.1.0"
+dependencies = [
+ "panko-core",
+ "schemars",
+ "serde",
+ "serde_json",
+ "shrimply-i18n",
+ "shrimply-process-reporting",
+ "shrimply-project-document",
+ "shrimply-property-model",
+ "uuid",
+]
+
+[[package]]
+name = "shrimply-timeline-parser"
+version = "0.1.0"
+dependencies = [
+ "panko-core",
+ "shrimply-fcpxml-parser",
+ "shrimply-kdenlive-parser",
+ "shrimply-media-import",
+ "shrimply-otio-parser",
+ "shrimply-premiere-parser",
+ "shrimply-project-document",
+ "shrimply-resolve-parser",
+ "shrimply-vegas-parser",
 ]
 
 [[package]]
@@ -10069,12 +10078,12 @@ dependencies = [
 ]
 
 [[package]]
-name = "shrimply-trust-core"
+name = "shrimply-trust"
 version = "0.1.0"
 dependencies = [
  "libc",
  "shrimply-i18n",
- "shrimply-path-core",
+ "shrimply-paths",
  "shrimply-rpc",
  "tokio",
  "windows 0.101.0",
@@ -10161,7 +10170,7 @@ dependencies = [
  "shrimply-asset",
  "shrimply-local-ipc",
  "shrimply-media-info",
- "shrimply-path-core",
+ "shrimply-paths",
  "shrimply-project-types",
  "shrimply-rpc",
  "tokio",
@@ -10177,7 +10186,7 @@ name = "shrimply-vision"
 version = "0.1.0"
 
 [[package]]
-name = "shrimply-visual-core"
+name = "shrimply-visual"
 version = "0.1.0"
 dependencies = [
  "cached",
@@ -10196,23 +10205,23 @@ dependencies = [
  "png",
  "serde",
  "serde_json",
- "shrimply-3dgs-core",
+ "shrimply-3dgs",
  "shrimply-affine-l1-stabilization",
  "shrimply-asset",
  "shrimply-background",
- "shrimply-blender-core",
- "shrimply-browser-core",
+ "shrimply-blender",
+ "shrimply-browser",
  "shrimply-compute-client",
  "shrimply-dependency-queue",
  "shrimply-i18n",
- "shrimply-layered-image-loader",
+ "shrimply-layered-image-parser",
  "shrimply-mesh-flow-stabilization",
  "shrimply-paint-render",
- "shrimply-path-core",
+ "shrimply-paths",
  "shrimply-project-document",
  "shrimply-project-evaluation",
  "shrimply-property-model",
- "shrimply-render-core",
+ "shrimply-render",
  "shrimply-resource-pipeline",
  "shrimply-rpc",
  "shrimply-scene-3d",
@@ -10246,7 +10255,7 @@ dependencies = [
  "serde",
  "serde_json",
  "shrimply-asset",
- "shrimply-preview-provider-nori",
+ "shrimply-preview-provider",
  "shrimply-project-types",
  "shrimply-property-model",
  "shrimply-scene-3d-modifiers",

@@ -388,21 +388,20 @@ impl Project {
             let VideoItemContent::Obj(scene) = std::mem::take(&mut item.content) else {
                 unreachable!();
             };
-            item.content =
-                VideoItemContent::Gaussian(Box::new(shrimply_3dgs_core::GaussianScene {
-                    model: scene.model,
-                    camera: shrimply_3dgs_core::Camera3d {
-                        source: scene.camera.source,
-                        projection: scene.camera.projection,
-                        position: scene.camera.position,
-                        rotation_degrees: scene.camera.rotation_degrees,
-                        vertical_fov_degrees: scene.camera.vertical_fov_degrees,
-                        orthographic_height: scene.camera.orthographic_height,
-                        focus_distance: scene.camera.focus_distance,
-                        f_stop: scene.camera.f_stop,
-                        exposure_ev: scene.camera.exposure_ev,
-                    },
-                }));
+            item.content = VideoItemContent::Gaussian(Box::new(shrimply_3dgs::GaussianScene {
+                model: scene.model,
+                camera: shrimply_3dgs::Camera3d {
+                    source: scene.camera.source,
+                    projection: scene.camera.projection,
+                    position: scene.camera.position,
+                    rotation_degrees: scene.camera.rotation_degrees,
+                    vertical_fov_degrees: scene.camera.vertical_fov_degrees,
+                    orthographic_height: scene.camera.orthographic_height,
+                    focus_distance: scene.camera.focus_distance,
+                    f_stop: scene.camera.f_stop,
+                    exposure_ev: scene.camera.exposure_ev,
+                },
+            }));
         }
     }
 

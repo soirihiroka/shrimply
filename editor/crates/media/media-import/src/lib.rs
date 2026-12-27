@@ -5,17 +5,21 @@ mod av;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod interchange;
 #[cfg(not(target_arch = "wasm32"))]
+mod remux;
+#[cfg(not(target_arch = "wasm32"))]
 mod staging;
 #[cfg(not(target_arch = "wasm32"))]
-pub use staging::{StagedSource, stage_source, stage_source_in};
+pub use staging::{StagedSource, stage_source};
 #[cfg(test)]
 mod ebi_tests;
 #[cfg(test)]
 mod portable_tests;
 #[cfg(not(target_arch = "wasm32"))]
-pub use av::{remux_to_mp4, video_dimensions};
+pub use av::video_dimensions;
 #[cfg(not(target_arch = "wasm32"))]
 pub use interchange::{image_kind, image_reference, interchange_path, save_interchange_project};
+#[cfg(not(target_arch = "wasm32"))]
+pub use remux::remux;
 #[cfg(not(target_arch = "wasm32"))]
 use std::fs;
 use std::path::Path;
@@ -56,7 +60,6 @@ struct InspectionKey {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum FileKind {
-    RemuxToMp4,
     Visual(VisualMediaKind),
     Audio,
     Vtt,
@@ -156,7 +159,7 @@ pub fn approve_inspection(path: &Path) -> Result<(), String> {
             VisualMediaKind::Manim | VisualMediaKind::Blender
         ))
     ) {
-        shrimply_trust_core::approve_import(vec![path.to_owned()])?;
+        shrimply_trust::approve_import(vec![path.to_owned()])?;
     }
     Ok(())
 }
@@ -247,12 +250,8 @@ fn media_extension(path: &Path) -> Option<&str> {
 }
 
 pub fn bin_file_accepts_source(previous: &Path, source: &Path) -> bool {
-    let kind = |path: &Path| match file_kind(path) {
-        Some(FileKind::RemuxToMp4) => Some(FileKind::Visual(VisualMediaKind::Video)),
-        kind => kind,
-    };
-    match kind(previous) {
-        Some(previous) => Some(previous) == kind(source),
+    match file_kind(previous) {
+        Some(previous) => Some(previous) == file_kind(source),
         None => match (previous.extension(), source.extension()) {
             (Some(previous), Some(source)) => previous.eq_ignore_ascii_case(source),
             (None, None) => true,
@@ -293,7 +292,7 @@ pub fn file_kind(path: &Path) -> Option<FileKind> {
         "pdf" => FileKind::Visual(Pdf),
         "py" => FileKind::Visual(Manim),
         #[cfg(not(target_arch = "wasm32"))]
-        "blend" if shrimply_blender_core::SUPPORTED => FileKind::Visual(Blender),
+        "blend" if shrimply_blender::SUPPORTED => FileKind::Visual(Blender),
         "psd" | "kra" => FileKind::Visual(LayeredImage),
         "obj" | "glb" | "gltf" | "vrm" | "fbx" | "usd" | "usda" | "usdc" | "usdz" => {
             FileKind::Visual(Obj)
@@ -586,10 +585,10 @@ pub fn inspect_asset(
             Ok(info)
         }
         FileKind::Visual(kind @ (VisualMediaKind::Manim | VisualMediaKind::Blender)) => {
-            shrimply_trust_core::require(path)?;
+            shrimply_trust::require(path)?;
             let duration = match kind {
                 VisualMediaKind::Blender => Time {
-                    seconds: shrimply_blender_core::file_duration(path)?,
+                    seconds: shrimply_blender::file_duration(path)?,
                 },
                 _ => default_visual_duration,
             };
@@ -688,7 +687,7 @@ pub fn inspect_asset(
             ))
         }
         FileKind::Visual(VisualMediaKind::LayeredImage) => {
-            let image = shrimply_layered_image_loader::load(&snapshot)?;
+            let image = shrimply_layered_image_parser::load(&snapshot)?;
             let mut info = MediaInfo::single_visual(
                 source,
                 snapshot,
@@ -714,7 +713,7 @@ pub fn inspect_asset(
         }
         FileKind::Visual(kind @ (VisualMediaKind::Obj | VisualMediaKind::Gaussian)) => {
             if kind == VisualMediaKind::Gaussian {
-                shrimply_3dgs_core::RenderSession::load(&source)
+                shrimply_3dgs::RenderSession::load(&source)
                     .map_err(|error| format!("could not parse {}: {error}", path.display()))?;
                 snapshot.verify_current()?;
             } else {

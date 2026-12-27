@@ -17,6 +17,6 @@ Jika pemilih berkas Anda membuka bundel `.fcpxmld` sebagai folder, pilih `Info.f
 
 ## Penanganan media saat impor
 
-Simpan media yang dirujuk pada jalur yang tercatat di linimasa sumber (atau dalam folder relatif yang sama saat memindahkan proyek antar-komputer). Menyimpan proyek hasil konversi akan melakukan remux sumber MKV dan WebM yang dirujuk secara lossless ke MP4 di sebelah berkas `.shrimp` baru, berbagi satu MP4 di seluruh klip yang merujuk sumber yang sama. Tautkan ulang berkas MKV atau WebM yang hilang di editor aslinya sebelum mengonversi; berkas luring lainnya mempertahankan jalur tersimpannya agar Anda dapat menautkannya ulang di Shrimply.
+Simpan media yang dirujuk pada jalur yang tercatat di linimasa sumber (atau dalam folder relatif yang sama saat memindahkan proyek antar-komputer). Saat menyimpan, Shrimply menyalin aliran dari setiap sumber MKV atau WebM sekali ke folder proyek tanpa pengodean ulang. Shrimply menggunakan MP4 jika memungkinkan dan MKV untuk VP8 atau bila diperlukan. Anda dapat menautkan ulang media yang hilang nanti.
 
 Untuk merender linimasa yang diimpor dari terminal, buka dan simpan sebagai `.shrimp` di editor terlebih dahulu; lihat [CLI](cli.md#render-a-project).

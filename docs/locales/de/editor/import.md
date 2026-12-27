@@ -24,12 +24,7 @@ Wenn dein Dateiauswahldialog ein `.fcpxmld`-Paket als Ordner öffnet, wähle
 
 Belasse referenzierte Medien unter den in der Quell-Zeitleiste gespeicherten
 Pfaden (oder in denselben relativen Ordnern, wenn du ein Projekt zwischen
-Rechnern verschiebst). Beim Speichern des konvertierten Projekts werden
-referenzierte MKV- und WebM-Quellen verlustfrei als MP4 neben der neuen
-`.shrimp`-Datei neu gemuxed, wobei Clips mit derselben Quelle eine einzige
-MP4-Datei teilen. Verknüpfe fehlende MKV- oder WebM-Dateien vor dem Konvertieren
-im ursprünglichen Editor neu; andere Offline-Dateien behalten ihre gespeicherten
-Pfade, sodass du sie in Shrimply neu verknüpfen kannst.
+Rechnern verschiebst). Beim Speichern kopiert Shrimply die Streams jeder MKV- oder WebM-Quelle einmal ohne Neukodierung in den Projektordner. Wenn möglich wird MP4 verwendet, für VP8 und bei Bedarf MKV. Fehlende Medien kannst du später neu verknüpfen.
 
 Um eine importierte Zeitleiste über das Terminal zu rendern, öffne und speichere
 sie zuerst als `.shrimp` im Editor; siehe [CLI](cli.md#render-a-project).

@@ -138,7 +138,7 @@ modules:
         path: '@SHRIMPLY_FFMPEG@'
         strip-components: 0
       - type: patch
-        path: packaging/ffmpeg-nvenc-alpha.patch
+        path: patch/ffmpeg/nvenc-alpha.patch
       - type: shell
         commands:
           - cp RELEASE FF_VERSION
@@ -202,7 +202,7 @@ modules:
         find . -exec touch -h -d "@$SHRIMPLY_SOURCE_MTIME" {} +
         # Keep dependency builds on a fixed, ZIP-compatible epoch (1980-01-01 UTC).
         # The source archive already contains the patched winit and wgpu trees.
-        SOURCE_DATE_EPOCH=315532800 make -o prepare-winit install PREFIX=/app APP_ID='@SHRIMPLY_FLATPAK_APP_ID@' APP_NAME='@SHRIMPLY_APP_NAME@' CARGO='cargo --locked'
+        SOURCE_DATE_EPOCH=315532800 make -o prepare-rust-sources install PREFIX=/app APP_ID='@SHRIMPLY_FLATPAK_APP_ID@' APP_NAME='@SHRIMPLY_APP_NAME@' CARGO='cargo --locked'
         SOURCE_DATE_EPOCH=315532800 make -C vendor/nonfree-codec worker WORKER_TARGET_DIR="$CARGO_TARGET_DIR"
         install -Dm755 -t /app/libexec/shrimply/codecs \
           target/nonfree-codec/shrimply-red-worker target/nonfree-codec/shrimply-braw-worker

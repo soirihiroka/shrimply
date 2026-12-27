@@ -23,12 +23,7 @@ selecciona `Info.fcpxml` dentro de él.
 
 Mantén los medios referenciados en las rutas registradas en la línea de tiempo
 de origen (o en las mismas carpetas relativas al mover un proyecto entre
-equipos). Al guardar el proyecto convertido, las fuentes MKV y WebM
-referenciadas se remultiplexan sin pérdida a MP4 junto al nuevo archivo
-`.shrimp`, compartiendo un mismo MP4 entre los clips que referencian la misma
-fuente. Vuelve a vincular los archivos MKV o WebM faltantes en el editor
-original antes de convertir; el resto de archivos sin conexión conservan sus
-rutas guardadas para que puedas volver a vincularlos en Shrimply.
+equipos). Al guardar, Shrimply copia los flujos de cada fuente MKV o WebM una sola vez junto al proyecto, sin recodificarlos. Usa MP4 cuando es posible y MKV para VP8 y otros formatos que lo necesitan. Puedes volver a vincular los medios que falten más tarde.
 
 Para renderizar una línea de tiempo importada desde el terminal, ábrela y
 guárdala primero como `.shrimp` en el editor; consulta la

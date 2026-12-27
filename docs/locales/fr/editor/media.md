@@ -14,20 +14,13 @@ Sur ordinateur, collez un lien dans la timeline et choisissez **Coller le texte*
 
 ### Remultiplexage MKV et WebM
 
-L’ouverture d’un fichier `.mkv` ou `.webm` demande confirmation avant de copier
-sans perte ses flux dans un nouveau fichier `.mp4` dans le même dossier (les
-fichiers `.mp4` existants ne sont jamais écrasés). Après l’insertion, une boîte
-de dialogue propose de conserver ou de supprimer le fichier d’origine ; le
-conserver est le choix par défaut, et une annulation ou un échec ne le supprime
-jamais. Les fichiers contenant des codecs incompatibles, des pièces jointes ou
-des paquets alpha VP9 ne peuvent pas être remultiplexés.
+Vous pouvez ajouter des fichiers MKV et WebM directement à la timeline. L’importation d’une timeline conserve l’original et s’arrête en cas de risque de perte de pistes, du canal alpha ou de données supplémentaires des paquets.
 
 ### Formats pris en charge
 
 | Catégorie | Formats |
 | --- | --- |
-| Conteneurs vidéo de la timeline | MP4 et MOV |
-| Entrées vidéo remultiplexées | MKV et WebM (copiés sans perte en MP4 à l’importation) |
+| Conteneurs vidéo de la timeline | MP4, MOV, MKV, WebM |
 | Codecs vidéo | H.264/AVC, H.265/HEVC, AV1, VP8, VP9 et codecs pris en charge par le décodeur matériel FFmpeg de votre backend GPU |
 | RAW caméra (extension bureau) | RED R3D (`.r3d`) et Blackmagic RAW (`.braw`) via [Codecs non libres](integrations/nonfree-codecs.md) |
 | Images et documents | JPEG, JPEG XL, PNG, WebP, HEIC/HEIF, AVIF, TIFF, BMP, GIF, SVG et PDF |

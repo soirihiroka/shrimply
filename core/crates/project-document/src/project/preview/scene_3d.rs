@@ -1,9 +1,9 @@
 use panko::{Quat, Vec2, Vec3};
-use shrimply_3d_control_core::{
+use shrimply_3d_control::{
     Axis, CameraDrag, Control, ControlInput, DragOptions, Edit, Handle, Plane, ResolvedTransform3D,
 };
-use shrimply_preview_provider_nori::drawing;
-use shrimply_preview_provider_nori::{
+use shrimply_preview_provider::drawing;
+use shrimply_preview_provider::{
     Color, Cursor, CursorUpdate, Modifiers, Paint, PointerButton, PointerDrag, PointerInput,
     PreviewBuilder, PreviewCanvas, PreviewContext, PreviewEditSink, PreviewProvider, PreviewTarget,
     PreviewViewport, Stroke, selection_color,
@@ -31,7 +31,7 @@ const WORLD_RADIUS: f32 = 40.0;
 pub struct TrackedCameraPreview {
     pub position: Vec3,
     pub rotation: Quat,
-    pub projection: shrimply_3d_control_core::Projection,
+    pub projection: shrimply_3d_control::Projection,
     pub vertical_fov_degrees: f32,
 }
 
@@ -192,7 +192,7 @@ pub(super) fn provider(
 
 #[derive(Clone, Copy)]
 struct Camera {
-    projection: shrimply_3d_control_core::Projection,
+    projection: shrimply_3d_control::Projection,
     position: Vec3,
     rotation: Vec3,
     vertical_fov: f32,
@@ -340,7 +340,7 @@ impl SceneHandler {
 
     fn apply_camera(
         &mut self,
-        edit: shrimply_3d_control_core::CameraEdit,
+        edit: shrimply_3d_control::CameraEdit,
         item_target: PreviewTarget,
         edits: &mut dyn PreviewEditSink,
     ) -> bool {

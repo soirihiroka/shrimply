@@ -9,7 +9,7 @@ members = [
     "crates/media-info",
     "crates/media/audio/audio-modifiers",
     "crates/media/audio/tts",
-    "crates/media/visual/3d/3dgs/3dgs-core",
+    "crates/media/visual/3d/3dgs",
     "crates/media/visual/3d/scene-3d",
     "crates/media/visual/3d/scene-3d-modifiers",
     "crates/media/visual/3d/shape-3d",
@@ -26,7 +26,7 @@ members = [
     "crates/panko/crates/panko-geometry",
     "crates/panko/crates/panko-interpolation",
     "crates/panko/crates/panko-media",
-    "crates/path-core",
+    "crates/paths",
     "crates/project-document",
     "crates/project-protocol",
     "crates/project-types",
@@ -34,8 +34,8 @@ members = [
     "crates/resource-pipeline",
     "crates/rpc",
     "crates/timeline-value",
-    "crates/trust-core",
-    "crates/ui/3d/3d-control-core",
+    "crates/trust",
+    "crates/ui/3d/3d-control",
 ]
 
 [workspace.package]
@@ -88,19 +88,19 @@ serde-value = "0.7"
 serde_bytes = "0.11"
 serde_json = "1"
 sha2 = "0.11"
-shrimply-3d-control-core = { path = "crates/ui/3d/3d-control-core" }
-shrimply-3dgs-core = { path = "crates/media/visual/3d/3dgs/3dgs-core" }
+shrimply-3d-control = { path = "crates/ui/3d/3d-control" }
+shrimply-3dgs = { path = "crates/media/visual/3d/3dgs" }
 shrimply-asset = { path = "crates/asset" }
 shrimply-audio-modifiers = { path = "crates/media/audio/audio-modifiers" }
 shrimply-background = { path = "crates/media/visual/background" }
 shrimply-compute-client = { path = "crates/integrations/compute-client" }
 shrimply-i18n = { path = "crates/i18n" }
 shrimply-model-macros = { path = "crates/model-macros" }
-shrimply-paint-edit-nori = { path = "../editor/crates/ui/paint/paint-edit-nori" }
+shrimply-paint-edit = { path = "../editor/crates/ui/paint-edit" }
 shrimply-paint-interpolation = { path = "crates/paint-interpolation" }
 shrimply-paint-model = { path = "crates/paint-model" }
-shrimply-path-core = { path = "crates/path-core" }
-shrimply-preview-provider-nori = { path = "../editor/crates/ui/preview/preview-provider-nori" }
+shrimply-paths = { path = "crates/paths" }
+shrimply-preview-provider = { path = "../editor/crates/ui/preview/provider" }
 shrimply-project-types = { path = "crates/project-types" }
 shrimply-property-model = { path = "crates/property-model" }
 shrimply-dependency-queue = { path = "crates/dependency-queue" }
@@ -112,7 +112,7 @@ shrimply-shape-3d = { path = "crates/media/visual/3d/shape-3d" }
 shrimply-text-3d = { path = "crates/media/visual/3d/text-3d", default-features = false }
 shrimply-timeline-value = { path = "crates/timeline-value" }
 shrimply-transform-3d = { path = "crates/media/visual/3d/transform-3d" }
-shrimply-trust-core = { path = "crates/trust-core" }
+shrimply-trust = { path = "crates/trust" }
 shrimply-tts = { path = "crates/media/audio/tts" }
 shrimply-video-generation = { path = "crates/media/visual/video/video-generation" }
 shrimply-visual-modifiers = { path = "crates/media/visual/visual-modifiers", default-features = false }

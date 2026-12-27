@@ -1,5 +1,5 @@
 #[cfg(feature = "preview")]
-use shrimply_preview_provider_nori::{
+use shrimply_preview_provider::{
     Cursor, DragPreview, DragProvider, Modifiers, PointerDrag, PointerInput, PreviewBuilder,
     PreviewCanvas, PreviewContext, PreviewEditSink, PreviewProvider, PreviewTarget, target_mut,
 };

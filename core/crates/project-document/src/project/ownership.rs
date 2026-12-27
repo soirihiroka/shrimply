@@ -139,7 +139,7 @@ fn acquire_disk_lock(path: &Path) -> Result<(), ProjectLockError> {
     let lock_path = project_lock_path(path);
     // Serialize inspection and removal of stale owner records across processes.
     // Keep the gate in app data so it is outside project folders and mirrors.
-    let directory = shrimply_path_core::config_directory();
+    let directory = shrimply_paths::config_directory();
     fs::create_dir_all(&directory)
         .map_err(|error| ProjectLockError::CouldNotCreate(error.to_string()))?;
     let gate = OpenOptions::new()

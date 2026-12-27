@@ -13,20 +13,13 @@ Füge auf dem Desktop einen Link in die Zeitleiste ein und wähle **Text einfüg
 
 ### MKV- und WebM-Remuxing
 
-Beim Öffnen einer `.mkv`- oder `.webm`-Datei wirst du vor dem verlustfreien
-Kopieren der Streams in eine neue `.mp4`-Datei im selben Ordner um Bestätigung
-gebeten (vorhandene `.mp4`-Dateien werden niemals überschrieben). Nach dem
-Einfügen bietet ein Dialog an, die Originaldatei zu behalten oder zu löschen;
-Behalten ist die Standardeinstellung, und bei Abbruch oder Fehler wird sie
-niemals gelöscht. Dateien mit inkompatiblen Codecs, Anhängen oder
-VP9-Alpha-Paketen können nicht remuxt werden.
+Du kannst MKV und WebM direkt in die Zeitleiste einfügen. Beim Import einer Zeitleiste bleibt das Original erhalten. Der Import stoppt, wenn Spuren, der Alphakanal oder zusätzliche Paketdaten verloren gingen.
 
 ### Unterstützte Formate
 
 | Kategorie | Formate |
 | --- | --- |
-| Videocontainer für die Zeitleiste | MP4 und MOV |
-| Remuxte Videoeingaben | MKV und WebM (beim Import verlustfrei in MP4 kopiert) |
+| Videocontainer für die Zeitleiste | MP4, MOV, MKV, WebM |
 | Video-Codecs | H.264/AVC, H.265/HEVC, AV1, VP8, VP9 und Codecs, die vom FFmpeg-Hardware-Decoder deines GPU-Backends unterstützt werden |
 | Kamera-RAW (Desktop-Add-on) | RED R3D (`.r3d`) und Blackmagic RAW (`.braw`) über [Unfreie Codecs](integrations/nonfree-codecs.md) |
 | Bilder und Dokumente | JPEG, JPEG XL, PNG, WebP, HEIC/HEIF, AVIF, TIFF, BMP, GIF, SVG und PDF |

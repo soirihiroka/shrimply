@@ -10,14 +10,13 @@
 
 ### MKV 与 WebM 重封装
 
-打开 `.mkv` 或 `.webm` 文件时，在将其媒体流无损复制到同一文件夹下的新 `.mp4` 文件之前会提示确认（绝不会覆盖现有 `.mp4` 文件）。插入后，对话框会询问保留还是删除原文件；默认保留，取消或失败绝不会删除原文件。包含不兼容编解码器、附件或 VP9 透明数据包的文件无法重封装。
+你可以将 MKV 和 WebM 文件直接添加到时间轴。导入时间轴时，Shrimply 会保留原文件。如果复制会丢失轨道、Alpha 通道或数据包的附加数据，导入将停止。
 
 ### 支持的格式
 
 | 类别 | 格式 |
 | --- | --- |
-| 时间轴视频容器 | MP4 和 MOV |
-| 重封装视频输入 | MKV 和 WebM（导入时无损复制为 MP4） |
+| 时间轴视频容器 | MP4、MOV、MKV、WebM |
 | 视频编解码器 | H.264/AVC、H.265/HEVC、AV1、VP8、VP9 以及你的 GPU 后端 FFmpeg 硬件解码器支持的编解码器 |
 | 相机 RAW（桌面端附加组件） | 通过[非自由编解码器](integrations/nonfree-codecs.md)支持的 RED R3D（`.r3d`）和 Blackmagic RAW（`.braw`） |
 | 图像与文档 | JPEG、JPEG XL、PNG、WebP、HEIC/HEIF、AVIF、TIFF、BMP、GIF、SVG 和 PDF |

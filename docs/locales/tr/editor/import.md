@@ -22,13 +22,7 @@ Dosya seçiciniz bir `.fcpxmld` paketini klasör olarak açıyorsa içindeki
 ## İçe aktarımda medya işleme
 
 Referans verilen medyayı kaynak zaman çizelgesinde kayıtlı yollarda (veya bir
-projeyi bilgisayarlar arasında taşırken aynı göreli klasörlerde) tutun.
-Dönüştürülen projeyi kaydetmek, referans verilen MKV ve WebM kaynaklarını yeni
-`.shrimp` dosyasının yanına kayıpsız olarak MP4 biçiminde yeniden çoklar ve aynı
-kaynağa başvuran klipler tek bir MP4 dosyasını paylaşır. Dönüştürmeden önce
-eksik MKV veya WebM dosyalarını özgün düzenleyicide yeniden bağlayın; diğer
-çevrimdışı dosyalar Shrimply'de yeniden bağlayabilmeniz için kayıtlı yollarını
-korur.
+projeyi bilgisayarlar arasında taşırken aynı göreli klasörlerde) tutun. Kaydederken Shrimply her MKV veya WebM kaynağının akışlarını yeniden kodlamadan proje klasörüne bir kez kopyalar. Mümkünse MP4, VP8 ve gerekli diğer durumlarda MKV kullanılır. Eksik medyayı daha sonra yeniden bağlayabilirsiniz.
 
 İçe aktarılan bir zaman çizelgesini terminalden işlemek için önce düzenleyicide
 açın ve `.shrimp` olarak kaydedin; bkz. [CLI](cli.md#render-a-project).

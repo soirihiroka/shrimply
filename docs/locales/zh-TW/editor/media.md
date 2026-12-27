@@ -10,14 +10,13 @@
 
 ### MKV 與 WebM 重新封裝
 
-開啟 `.mkv` 或 `.webm` 檔案時，會先詢問確認，再將其串流無損複製到同一資料夾中的新 `.mp4` 檔案（絕不覆寫現有的 `.mp4` 檔案）。插入後，對話方塊會詢問要保留還是刪除原始檔案；預設為保留，取消或失敗絕不會刪除原檔。包含不相容編解碼器、附件或 VP9 Alpha 封包的檔案無法重新封裝。
+你可以將 MKV 和 WebM 檔案直接新增至時間軸。匯入時間軸時，Shrimply 會保留原始檔案。如果複製會遺失軌道、Alpha 色版或封包的附加資料，匯入就會停止。
 
 ### 支援格式
 
 | 類別 | 格式 |
 | --- | --- |
-| 時間軸影片容器 | MP4 與 MOV |
-| 重新封裝影片輸入 | MKV 與 WebM（匯入時無損複製為 MP4） |
+| 時間軸影片容器 | MP4、MOV、MKV、WebM |
 | 影片編解碼器 | H.264/AVC、H.265/HEVC、AV1、VP8、VP9 以及您的 GPU 後端 FFmpeg 硬體解碼器支援的編解碼器 |
 | 相機 RAW（桌面版附加元件） | 透過[非自由編解碼器](integrations/nonfree-codecs.md)支援的 RED R3D（`.r3d`）與 Blackmagic RAW（`.braw`） |
 | 圖片與文件 | JPEG、JPEG XL、PNG、WebP、HEIC/HEIF、AVIF、TIFF、BMP、GIF、SVG 與 PDF |

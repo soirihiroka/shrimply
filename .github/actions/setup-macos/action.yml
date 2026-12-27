@@ -151,7 +151,7 @@ runs:
       with:
         scope: macos-ffmpeg-${{ runner.arch }}
         paths: target/macos-ffmpeg
-        key: ${{ steps.abi.outputs.native }}-${{ hashFiles('packaging/native_sources.py', 'packaging/macos-ffmpeg.py', 'packaging/macos/ffmpeg-hardware.patch') }}
+        key: ${{ steps.abi.outputs.native }}-${{ hashFiles('packaging/native_sources.py', 'packaging/macos-ffmpeg.py', 'patch/ffmpeg/macos/*.patch') }}
 
     - name: Cache PocketSphinx resources
       uses: ./.github/actions/release-cache

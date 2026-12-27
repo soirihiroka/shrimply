@@ -1,0 +1,15 @@
+[package]
+name = "shrimply-timeline-parser"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+panko-core.workspace = true
+shrimply-media-import.workspace = true
+shrimply-project-document.workspace = true
+shrimply-fcpxml-parser = { path = "crates/fcpxml" }
+shrimply-kdenlive-parser = { path = "crates/kdenlive" }
+shrimply-otio-parser = { path = "crates/otio" }
+shrimply-premiere-parser = { path = "crates/premiere" }
+shrimply-resolve-parser = { path = "crates/resolve" }
+shrimply-vegas-parser = { path = "crates/vegas" }

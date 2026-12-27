@@ -23,11 +23,7 @@ Nếu hộp thoại chọn tệp của bạn mở gói `.fcpxmld` như một th�
 
 Giữ các tệp phương tiện được tham chiếu tại đúng đường dẫn ghi trong dòng thời
 gian nguồn (hoặc trong cùng các thư mục tương đối khi chuyển dự án giữa các máy
-tính). Lưu dự án đã chuyển đổi sẽ đóng gói lại (remux) không suy hao các nguồn
-MKV và WebM được tham chiếu sang MP4 đặt cạnh tệp `.shrimp` mới, dùng chung một
-tệp MP4 cho các clip cùng tham chiếu tới một nguồn. Hãy liên kết lại các tệp MKV
-hoặc WebM bị thiếu trong trình dựng gốc trước khi chuyển đổi; các tệp ngoại
-tuyến khác vẫn giữ nguyên đường dẫn đã lưu để bạn liên kết lại trong Shrimply.
+tính). Khi lưu, Shrimply sao chép các luồng của mỗi nguồn MKV hoặc WebM một lần vào thư mục dự án mà không mã hóa lại. Shrimply dùng MP4 khi có thể và MKV cho VP8 hoặc khi cần. Bạn có thể liên kết lại các tệp bị thiếu sau.
 
 Để kết xuất dòng thời gian đã nhập từ dòng lệnh, trước tiên hãy mở và lưu nó
 thành `.shrimp` trong trình dựng; xem [CLI](cli.md#render-a-project).

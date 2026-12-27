@@ -81,7 +81,7 @@ pub(super) async fn analyze_transparent_fill(
         address: request.address,
         modifier_id: request.modifier_id,
         analysis_generation: generation,
-        revision: player_state::snapshot(context.player).revision,
+        revision: playback_state::snapshot(context.player).revision,
     })
 }
 
@@ -95,7 +95,7 @@ pub(super) async fn view_frame(
         time_from_frame(frame, project.fps).ok_or("frame exceeds the supported exact range")?;
     let (fps, canvas, render_canceled) = (project.fps, project.canvas_size, canceled.clone());
     let pixels = run_cancellable("frame render", &canceled, move || {
-        shrimply_preview_render_vulkan::Compositor::new()
+        shrimply_compositor::Compositor::new()
             .and_then(|mut c| c.render_rgba(&project, position, None, render_canceled.flag()))
             .map(|frame| frame.pixels)
     })

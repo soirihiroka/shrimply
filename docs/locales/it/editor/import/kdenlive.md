@@ -104,7 +104,3 @@ effetto supportato o un file allegato necessario è danneggiato. Ciò include un
 file di progetto corrotto, una frequenza fotogrammi o una sequenza mancante,
 valori non validi in un effetto supportato e un PDF, un'immagine a livelli, un
 file di sottotitoli o un file generatore illeggibile.
-
-Le sorgenti MKV e WebM mancanti interrompono l'importazione. Gli altri file
-multimediali mancanti possono rimanere offline durante l'importazione e
-appariranno come mancanti durante la riproduzione.

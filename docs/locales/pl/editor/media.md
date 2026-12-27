@@ -13,20 +13,13 @@ W wersji komputerowej wklej link na osi czasu i wybierz **Wklej tekst** lub **Wk
 
 ### Remuksowanie MKV i WebM
 
-Otwarcie pliku `.mkv` lub `.webm` wyświetla prośbę o potwierdzenie przed
-bezstratnym skopiowaniem jego strumieni do nowego pliku `.mp4` w tym samym
-folderze (istniejące pliki `.mp4` nigdy nie są nadpisywane). Po wstawieniu
-okno dialogowe pozwala zachować lub usunąć oryginalny plik; domyślnym wyborem
-jest zachowanie, a anulowanie lub błąd nigdy nie usuwa oryginału. Plików z
-niezgodnymi kodekami, załącznikami lub pakietami kanału alfa VP9 nie można
-remuksować.
+Pliki MKV i WebM można dodawać bezpośrednio do osi czasu. Import osi czasu zachowuje oryginał i zatrzymuje się, jeśli grozi utratą ścieżki, kanału alfa lub dodatkowych danych pakietu.
 
 ### Obsługiwane formaty
 
 | Kategoria | Formaty |
 | --- | --- |
-| Kontenery wideo na osi czasu | MP4 i MOV |
-| Remuksowane wejścia wideo | MKV i WebM (kopiowane bezstratnie do MP4 podczas importu) |
+| Kontenery wideo na osi czasu | MP4, MOV, MKV, WebM |
 | Kodeki wideo | H.264/AVC, H.265/HEVC, AV1, VP8, VP9 oraz kodeki obsługiwane przez sprzętowy dekoder FFmpeg aktywnego backendu GPU |
 | Kamera RAW (dodatek desktopowy) | RED R3D (`.r3d`) i Blackmagic RAW (`.braw`) przez [Niewolne kodeki](integrations/nonfree-codecs.md) |
 | Obrazy i dokumenty | JPEG, JPEG XL, PNG, WebP, HEIC/HEIF, AVIF, TIFF, BMP, GIF, SVG i PDF |

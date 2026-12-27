@@ -91,5 +91,3 @@ Importowane są wyłącznie włączone efekty na klipie na osi czasu. Efekty na 
 ## Kiedy import się zatrzymuje
 
 Import nic nie zapisuje, jeśli struktura projektu jest nieprawidłowa albo jeśli obsługiwany efekt lub wymagany przez niego dołączony plik są uszkodzone. Dotyczy to uszkodzonego pliku projektu, braku liczby klatek na sekundę lub osi czasu, błędnych wartości w obsługiwanym efekcie oraz nieczytelnego pliku PDF, obrazu warstwowego, pliku napisów lub pliku generatora.
-
-Brakujące źródła MKV i WebM zatrzymują import. Inne brakujące media mogą pozostać w trybie offline podczas importu i będą wyświetlane jako brakujące podczas odtwarzania.

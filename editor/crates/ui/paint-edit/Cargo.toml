@@ -1,0 +1,16 @@
+[package]
+name = "shrimply-paint-edit"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+nori-signals.workspace = true
+shrimply-i18n.workspace = true
+panko.workspace = true
+shrimply-paint-geometry = { workspace = true }
+shrimply-paint-model = { workspace = true }
+shrimply-paint-render = { workspace = true }
+shrimply-preview-provider = { workspace = true }
+shrimply-timeline-value = { workspace = true }
+panko-geometry.workspace = true
+uuid.workspace = true

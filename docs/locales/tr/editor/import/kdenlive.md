@@ -103,7 +103,3 @@ dosya bozuksa içe aktarma hiçbir şey yazmaz. Buna bozuk bir proje dosyası,
 eksik kare hızı veya zaman çizelgesi, desteklenen bir efektten gelen hatalı
 değerler ve okunamayan bir PDF, katmanlı görüntü, altyazı dosyası veya
 oluşturucu dosyası dahildir.
-
-Eksik MKV ve WebM kaynakları içe aktarmayı durdurur. Diğer eksik medyalar içe
-aktarma sırasında çevrimdışı kalabilir ve oynatma sırasında eksik olarak
-görünür.

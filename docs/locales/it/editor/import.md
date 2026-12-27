@@ -23,12 +23,7 @@ Se il selettore di file apre un pacchetto `.fcpxmld` come cartella, seleziona
 
 Mantieni i media referenziati ai percorsi registrati nella sequenza di origine
 (o nelle stesse cartelle relative quando sposti un progetto tra computer
-diversi). Il salvataggio del progetto convertito esegue il remux senza perdita
-delle sorgenti MKV e WebM referenziate in MP4 accanto al nuovo file `.shrimp`,
-condividendo un unico MP4 tra le clip che fanno riferimento alla stessa
-sorgente. Ricollega i file MKV o WebM mancanti nell'editor originale prima della
-conversione; gli altri file offline mantengono i percorsi salvati in modo da
-poterli ricollegare in Shrimply.
+diversi). Al salvataggio Shrimply copia i flussi di ogni sorgente MKV o WebM una sola volta nella cartella del progetto, senza ricodificarli. Usa MP4 quando possibile e MKV per VP8 e gli altri formati che lo richiedono. Puoi ricollegare i file mancanti in seguito.
 
 Per eseguire il rendering di una sequenza importata dal terminale, aprila prima
 nell'editor e salvala come `.shrimp`; consulta la

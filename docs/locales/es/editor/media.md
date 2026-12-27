@@ -13,19 +13,13 @@ En el escritorio, pega un enlace en la línea de tiempo y elige **Pegar texto** 
 
 ### Remultiplexado de MKV y WebM
 
-Al abrir un archivo `.mkv` o `.webm`, se solicita confirmación antes de copiar
-sus flujos sin pérdida a un nuevo `.mp4` en la misma carpeta (nunca se
-sobrescriben archivos `.mp4` existentes). Tras la inserción, un cuadro de diálogo
-permite conservar o eliminar el archivo original; conservar es la opción
-predeterminada, y cancelar o fallar nunca lo elimina. Los archivos con códecs
-incompatibles, adjuntos o paquetes alfa de VP9 no pueden remultiplexarse.
+Puedes añadir MKV y WebM directamente a la línea de tiempo. Al importar una línea de tiempo se conserva el original. La importación se detiene si se perderían pistas, el canal alfa o datos adicionales de los paquetes.
 
 ### Formatos compatibles
 
 | Categoría | Formatos |
 | --- | --- |
-| Contenedores de vídeo en la línea de tiempo | MP4 y MOV |
-| Entradas de vídeo remultiplexadas | MKV y WebM (copiados sin pérdida a MP4 al importar) |
+| Contenedores de vídeo en la línea de tiempo | MP4, MOV, MKV, WebM |
 | Códecs de vídeo | H.264/AVC, H.265/HEVC, AV1, VP8, VP9 y códecs compatibles con el decodificador por hardware FFmpeg de tu backend de GPU |
 | RAW de cámara (complemento de escritorio) | RED R3D (`.r3d`) y Blackmagic RAW (`.braw`) mediante [Códecs no libres](integrations/nonfree-codecs.md) |
 | Imágenes y documentos | JPEG, JPEG XL, PNG, WebP, HEIC/HEIF, AVIF, TIFF, BMP, GIF, SVG y PDF |

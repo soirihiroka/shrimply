@@ -8,7 +8,10 @@ on:
     paths:
       - ".github/workflows/nix.yml"
       - "external/**"
-      - "packaging/winit.py"
+      - "packaging/native_sources.py"
+      - "patch/winit/**"
+      - "patch/wgpu/**"
+      - "patch/ffmpeg/nvenc-alpha.patch"
       - "flake.nix"
       - "flake.lock"
       - "pkgs/**"

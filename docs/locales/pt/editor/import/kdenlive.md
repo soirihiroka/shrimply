@@ -102,7 +102,3 @@ efeito compatível ou um arquivo anexado necessário estiver malformado. Isso in
 um arquivo de projeto corrompido, taxa de quadros ou linha do tempo ausente,
 valores inválidos em um efeito compatível e um PDF, imagem em camadas, arquivo
 de legenda ou arquivo de gerador ilegível.
-
-Fontes MKV e WebM ausentes interrompem a importação. Outras mídias ausentes
-podem permanecer offline durante a importação e aparecerão como ausentes
-durante a reprodução.

@@ -5,7 +5,7 @@ edition = "2024"
 
 [dependencies]
 panko.workspace = true
-shrimply-3dgs-core.workspace = true
+shrimply-3dgs.workspace = true
 
 [build-dependencies]
 shrimply-slang-build.workspace = true

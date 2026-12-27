@@ -24,7 +24,7 @@ use shrimply_timeline_edit::{TrackKind, edit as timeline_edit};
 use uuid::Uuid;
 
 use shrimply_media_import as native;
-pub use shrimply_media_import::{inspect_project_ebi, remux_to_mp4};
+pub use shrimply_media_import::{inspect_project_ebi, remux};
 
 pub struct PreparedEdit {
     pub project: Project,
@@ -134,7 +134,7 @@ pub fn validate_shared_source_as(
     display: &Path,
     project_path: &Path,
 ) -> Result<(), String> {
-    if is_local_only_source(source) && shrimply_path_core::is_remote_session_path(project_path) {
+    if is_local_only_source(source) && shrimply_paths::is_remote_session_path(project_path) {
         return Err(format!(
             "Shared projects do not support Blender or Manim scenes. Render {} to a media file before importing it.",
             display.display()
@@ -210,7 +210,6 @@ pub fn prepare(
                     vec![ImportSource::Registered(Box::new(info))],
                     req.frame.unwrap_or(anchor),
                     &scope,
-                    false,
                     req.collision,
                     default_visual_duration,
                 )
@@ -495,7 +494,7 @@ fn import_bin_files(
                 if !cfg!(target_os = "android") {
                     prepared
                         .project
-                        .set_asset_import_source(&path, source.original, None);
+                        .set_asset_import_source(&path, source.original);
                 }
                 Ok(path)
             }
@@ -554,12 +553,10 @@ fn prepare_import_sources(
 fn inspect_staged_file(
     project: &mut Project,
     linked_sources: &mut Vec<AssetSnapshot>,
-    mut source: SourcePaths,
-    link: bool,
+    source: SourcePaths,
     register_asset: bool,
     default_duration: Time,
 ) -> Result<native::MediaInfo, String> {
-    prepare_import_source(&mut source, link)?;
     let linked = source.inspect == source.stored;
     let mut info = native::inspect(source.inspect, project.canvas_size, default_duration)?;
     if linked {
@@ -568,11 +565,7 @@ fn inspect_staged_file(
     let backing = Asset::new(source.stored);
     info.source = if register_asset && info.caption_cues.is_empty() {
         let path = project.register_asset(backing.clone())?;
-        project.set_asset_import_source(
-            &path,
-            source.original,
-            source.original_backing.map(Asset::new),
-        );
+        project.set_asset_import_source(&path, source.original);
         backing.with_project_path(path)
     } else {
         backing
@@ -756,20 +749,17 @@ fn apply_import(
         sources,
         request.frame.unwrap_or(script_anchor),
         &scope,
-        request.link,
         request.collision,
         default_visual_duration,
     )
 }
 
-#[allow(clippy::too_many_arguments)]
 fn insert_resolved_entries(
     prepared: &mut PreparedEdit,
     entries: &[ImportEntry],
     sources: Vec<ImportSource>,
     anchor: u64,
     scope: &ResolvedScope,
-    link: bool,
     collision: CollisionBehavior,
     default_visual_duration: Time,
 ) -> Result<MutationResult, String> {
@@ -806,7 +796,6 @@ fn insert_resolved_entries(
                         project,
                         linked_sources,
                         source,
-                        link,
                         true,
                         default_visual_duration,
                     )?,
@@ -836,26 +825,6 @@ fn insert_resolved_entries(
             Ok((changed, overwritten))
         },
     )
-}
-
-fn prepare_import_source(source: &mut SourcePaths, link: bool) -> Result<native::FileKind, String> {
-    let kind = native::file_kind(&source.inspect)
-        .ok_or_else(|| format!("unsupported file type: {}", source.inspect.display()))?;
-    if kind == native::FileKind::RemuxToMp4 {
-        if link {
-            return Err("MKV/WebM requires an MP4 derivative and cannot be linked".into());
-        }
-        let file = native::remux_to_mp4(&source.inspect, Default::default())?;
-        source.inspect = file.path().to_path_buf();
-        let name = source
-            .inspect
-            .file_name()
-            .ok_or("remux output has no file name")?;
-        source.original_backing = Some(source.stored.clone());
-        source.stored.set_file_name(name);
-        file.keep();
-    }
-    Ok(kind)
 }
 
 fn apply_media(
@@ -1201,7 +1170,6 @@ struct SourcePaths {
     inspect: PathBuf,
     stored: PathBuf,
     original: PathBuf,
-    original_backing: Option<PathBuf>,
 }
 
 impl SourcePaths {
@@ -1210,7 +1178,6 @@ impl SourcePaths {
             inspect: source.clone(),
             original: source.clone(),
             stored: source,
-            original_backing: None,
         }
     }
 }
@@ -1300,7 +1267,6 @@ fn stage_sources(
                     inspect: staging.join(rel),
                     stored: final_path.join(rel),
                     original: source,
-                    original_backing: None,
                 }
             })
             .collect();
@@ -1343,7 +1309,6 @@ fn stage_sources(
                 inspect,
                 stored: final_path.join(name),
                 original: source,
-                original_backing: None,
             })
         })
         .collect::<Result<Vec<_>, String>>()?;
@@ -1351,7 +1316,7 @@ fn stage_sources(
 }
 
 fn stage_imported(project_path: &Path) -> Result<StagedDirectory, String> {
-    let parent = shrimply_path_core::project_directory_for(project_path).join("media/imported");
+    let parent = shrimply_paths::project_directory_for(project_path).join("media/imported");
     fs::create_dir_all(&parent)
         .map_err(|e| format!("could not create {}: {e}", parent.display()))?;
     let parent = canonicalize(&parent, &format!("could not resolve {}", parent.display()))?;

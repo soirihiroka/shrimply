@@ -13,19 +13,13 @@ Masaüstünde zaman çizelgesine bir bağlantı yapıştırıp **Metni yapışt�
 
 ### MKV ve WebM yeniden paketleme (remuxing)
 
-Bir `.mkv` veya `.webm` dosyasını açtığınızda, akışları aynı klasörde yeni bir
-`.mp4` dosyasına kayıpsız kopyalamadan önce onay istenir (mevcut `.mp4`
-dosyalarının üzerine asla yazılmaz). Ekleme sonrasında bir iletişim kutusu
-orijinal dosyayı saklamayı veya silmeyi önerir; saklamak varsayılandır ve iptal
-ya da hata durumunda dosya asla silinmez. Uyumsuz kodek, ek dosya veya VP9 alfa
-paketi içeren dosyalar yeniden paketlenemez.
+MKV ve WebM dosyalarını doğrudan zaman çizelgesine ekleyebilirsiniz. Zaman çizelgesi içe aktarılırken özgün dosya korunur. Bir iz, alfa kanalı veya ek paket verisi kaybolacaksa işlem durur.
 
 ### Desteklenen biçimler
 
 | Kategori | Biçimler |
 | --- | --- |
-| Zaman çizelgesi video kapsayıcıları | MP4 ve MOV |
-| Yeniden paketlenen video girdileri | MKV ve WebM (içe aktarırken kayıpsız olarak MP4'e kopyalanır) |
+| Zaman çizelgesi video kapsayıcıları | MP4, MOV, MKV, WebM |
 | Video kodekleri | H.264/AVC, H.265/HEVC, AV1, VP8, VP9 ve GPU arka ucunuzun FFmpeg donanım kod çözücüsü tarafından desteklenen kodekler |
 | Kamera RAW (masaüstü eklentisi) | [Özgür Olmayan Kodekler](integrations/nonfree-codecs.md) aracılığıyla RED R3D (`.r3d`) ve Blackmagic RAW (`.braw`) |
 | Görseller ve belgeler | JPEG, JPEG XL, PNG, WebP, HEIC/HEIF, AVIF, TIFF, BMP, GIF, SVG ve PDF |

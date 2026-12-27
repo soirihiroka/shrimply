@@ -13,20 +13,13 @@ Sul desktop, incolla un link nella timeline e scegli **Incolla testo** o **Incol
 
 ### Remuxing di MKV e WebM
 
-L'apertura di un file `.mkv` o `.webm` richiede conferma prima di copiarne i
-flussi senza perdita di qualità in un nuovo `.mp4` nella stessa cartella (i file
-`.mp4` esistenti non vengono mai sovrascritti). Dopo l'inserimento, una finestra
-di dialogo propone di mantenere o eliminare il file originale; mantenere è
-l'opzione predefinita e annullare o un errore non lo elimina mai. I file con
-codec incompatibili, allegati o pacchetti alfa VP9 non possono essere sottoposti
-a remuxing.
+Puoi aggiungere MKV e WebM direttamente alla sequenza. L’importazione di una sequenza conserva l’originale e si interrompe se rischia di perdere tracce, il canale alfa o dati aggiuntivi dei pacchetti.
 
 ### Formati supportati
 
 | Categoria | Formati |
 | --- | --- |
-| Contenitori video della sequenza | MP4 e MOV |
-| Input video con remuxing | MKV e WebM (copiati senza perdita in MP4 all'importazione) |
+| Contenitori video della sequenza | MP4, MOV, MKV, WebM |
 | Codec video | H.264/AVC, H.265/HEVC, AV1, VP8, VP9 e codec supportati dal decoder hardware FFmpeg del tuo backend GPU |
 | RAW fotocamera (componente aggiuntivo desktop) | RED R3D (`.r3d`) e Blackmagic RAW (`.braw`) tramite [Codec non liberi](integrations/nonfree-codecs.md) |
 | Immagini e documenti | JPEG, JPEG XL, PNG, WebP, HEIC/HEIF, AVIF, TIFF, BMP, GIF, SVG e PDF |

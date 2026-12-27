@@ -8,7 +8,7 @@ use shrimply_audio_modifiers::{
     AudioModifier, AudioModifierEffect, PNEUMA_MAX_PITCH_OFFSET, PNEUMA_MAX_SPEED,
     PNEUMA_MIN_PITCH_OFFSET, PNEUMA_MIN_SPEED, VoiceChangeModifier,
 };
-use shrimply_path_core::project_cache_directory;
+use shrimply_paths::project_cache_directory;
 use shrimply_project_document::project::AudioItem;
 
 const CACHE_VERSION: u32 = 1;
@@ -51,7 +51,7 @@ async fn resolve_server_and_model(
     let fallback = configured
         .first()
         .cloned()
-        .ok_or("Configure an Inference Server in Preferences")?;
+        .ok_or("Configure an Inference Server in Settings")?;
     Ok((fallback, model.to_owned()))
 }
 

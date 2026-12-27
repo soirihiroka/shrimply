@@ -3724,7 +3724,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f8fadd59c855ef2080decdef8ff161eb6661b86933c9d82e5ba29dc602a55aba"
 
 [[package]]
-name = "shrimply-3d-control-core"
+name = "shrimply-3d-control"
 version = "0.1.0"
 dependencies = [
  "panko",
@@ -3733,13 +3733,13 @@ dependencies = [
 ]
 
 [[package]]
-name = "shrimply-3dgs-core"
+name = "shrimply-3dgs"
 version = "0.1.0"
 dependencies = [
  "panko",
  "rayon",
  "serde",
- "shrimply-3d-control-core",
+ "shrimply-3d-control",
  "shrimply-asset",
  "shrimply-property-model",
  "shrimply-transform-3d",
@@ -3874,7 +3874,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "shrimply-path-core"
+name = "shrimply-paths"
 version = "0.1.0"
 dependencies = [
  "cached",
@@ -3902,19 +3902,19 @@ dependencies = [
  "serde",
  "serde-value",
  "serde_json",
- "shrimply-3d-control-core",
- "shrimply-3dgs-core",
+ "shrimply-3d-control",
+ "shrimply-3dgs",
  "shrimply-asset",
  "shrimply-audio-modifiers",
  "shrimply-background",
  "shrimply-paint-model",
- "shrimply-path-core",
+ "shrimply-paths",
  "shrimply-project-types",
  "shrimply-property-model",
  "shrimply-resource-pipeline",
  "shrimply-scene-3d",
  "shrimply-transform-3d",
- "shrimply-trust-core",
+ "shrimply-trust",
  "shrimply-tts",
  "shrimply-video-generation",
  "shrimply-visual-modifiers",
@@ -4034,7 +4034,7 @@ version = "0.2.1"
 dependencies = [
  "panko",
  "serde",
- "shrimply-3d-control-core",
+ "shrimply-3d-control",
  "shrimply-asset",
  "shrimply-property-model",
  "shrimply-transform-3d",
@@ -4113,12 +4113,12 @@ dependencies = [
 ]
 
 [[package]]
-name = "shrimply-trust-core"
+name = "shrimply-trust"
 version = "0.1.0"
 dependencies = [
  "libc",
  "shrimply-i18n",
- "shrimply-path-core",
+ "shrimply-paths",
  "shrimply-rpc",
  "tokio",
  "windows",

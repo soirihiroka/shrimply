@@ -486,8 +486,7 @@ impl LiveMicSession {
                 .map_err(|_| "Recorded audio is too long".to_string())?,
         )
         .expect("non-negative frame count");
-        let path =
-            shrimply_path_core::recording_directory()?.join(format!("{}.opus", Uuid::new_v4()));
+        let path = shrimply_paths::recording_directory()?.join(format!("{}.opus", Uuid::new_v4()));
         codec::stage_opus_file(&path, true, |staged| {
             codec::encode_audio(
                 staged,

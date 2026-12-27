@@ -109,7 +109,6 @@ pub(super) fn apply(
             &mut prepared.project,
             &mut prepared.linked_sources,
             source,
-            request.link,
             false,
             default_duration,
         )?,

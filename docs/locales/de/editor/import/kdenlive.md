@@ -104,7 +104,3 @@ unterstützter Effekt oder eine benötigte angehängte Datei fehlerhaft ist. Daz
 gehören eine beschädigte Projektdatei, eine fehlende Bildrate oder Zeitleiste,
 ungültige Werte in einem unterstützten Effekt sowie eine unlesbare PDF-,
 Ebenenbild-, Untertitel- oder Generatordatei.
-
-Fehlende MKV- und WebM-Quellen stoppen den Import. Andere fehlende Medien können
-während des Imports offline bleiben und erscheinen bei der Wiedergabe als
-fehlend.

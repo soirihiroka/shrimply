@@ -22,12 +22,7 @@ Se o seletor de arquivos abrir um pacote `.fcpxmld` como uma pasta, selecione
 ## Tratamento de mídia na importação
 
 Mantenha as mídias referenciadas nos caminhos registrados na linha do tempo de
-origem (ou nas mesmas pastas relativas ao mover um projeto entre máquinas).
-Salvar o projeto convertido faz o remux sem perdas das fontes MKV e WebM
-referenciadas para MP4 ao lado do novo arquivo `.shrimp`, compartilhando um
-único MP4 entre clipes que referenciam a mesma fonte. Revincule arquivos MKV ou
-WebM ausentes no editor original antes de converter; outros arquivos offline
-mantêm seus caminhos salvos para que você possa revinculá-los no Shrimply.
+origem (ou nas mesmas pastas relativas ao mover um projeto entre máquinas). Ao salvar, o Shrimply copia os fluxos de cada fonte MKV ou WebM uma única vez para a pasta do projeto, sem recodificação. Usa MP4 quando possível e MKV para VP8 e outros formatos que exigem esse contêiner. Você pode revincular os arquivos ausentes depois.
 
 Para renderizar uma linha do tempo importada pelo terminal, abra-a e salve-a
 como `.shrimp` no editor primeiro; consulte a [CLI](cli.md#render-a-project).

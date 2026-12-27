@@ -101,6 +101,3 @@ effect or an attached file it needs is malformed. That includes a broken
 project file, a missing frame rate or timeline, bad values in a supported
 effect, and an unreadable PDF, layered image, subtitle file, or generator
 file.
-
-Missing MKV and WebM sources stop the import. Other missing media can stay
-offline during import and will appear as missing during playback.

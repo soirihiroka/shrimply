@@ -135,17 +135,9 @@ impl Project {
         Arc::make_mut(&mut self.asset_originals).insert(path.to_owned(), original);
     }
 
-    pub fn set_asset_import_source(
-        &mut self,
-        path: &str,
-        source: std::path::PathBuf,
-        original: Option<Asset>,
-    ) {
+    pub fn set_asset_import_source(&mut self, path: &str, source: std::path::PathBuf) {
         self.asset_import_sources
             .insert(self.asset_id(path), source);
-        if let Some(original) = original {
-            self.set_asset_original(path, original);
-        }
     }
 
     pub fn insert_asset(&mut self, path: String, asset: Asset) -> Result<(), String> {

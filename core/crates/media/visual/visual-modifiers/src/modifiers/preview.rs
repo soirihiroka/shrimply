@@ -1,17 +1,17 @@
 use panko::{Mat3, Vec2};
-pub use shrimply_preview_provider_nori::{
+pub use shrimply_preview_provider::{
     BoundsHandle as Handle, bounds_handle_cursor as resize_cursor,
     bounds_handle_position as handle_point, draw_anchor, draw_bounds_handles,
     draw_control_line as draw_line, draw_control_polyline as draw_polyline,
     draw_control_rect as draw_rect, draw_keypoint as draw_handle, draw_rotation_handle, editable,
     hit_keypoint as hit, rotation_handle_segment, selection_color,
 };
-use shrimply_preview_provider_nori::{
+use shrimply_preview_provider::{
     Color, Cursor, DragPreview, DragProvider, Modifiers, PointerDrag, PointerInput, PreviewBuilder,
     PreviewCanvas, PreviewContext, PreviewEditSink, PreviewFacetKey, PreviewProvider,
     PreviewTarget, Rect, math::inverse_point, target_mut,
 };
-use shrimply_preview_provider_nori::{Gesture, Overlay, Resizable};
+use shrimply_preview_provider::{Gesture, Overlay, Resizable};
 use shrimply_property_model::timeline_value::{
     CurveEditPolicy, CurveKeyframeInsert, Time, TimelineCurveKeyframe, TimelineValue,
     TimelineValueType, edit_curve_value,

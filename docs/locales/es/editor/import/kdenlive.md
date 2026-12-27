@@ -101,6 +101,3 @@ compatible o un archivo adjunto que necesita está malformado. Esto incluye un a
 de proyecto dañado, una frecuencia de fotogramas o línea de tiempo faltantes, valores incorrectos en un efecto
 compatible y un PDF, imagen por capas, archivo de subtítulos o archivo de generador
 ilegible.
-
-Los archivos de origen MKV y WebM faltantes detienen la importación. Otros archivos multimedia faltantes pueden permanecer
-sin conexión durante la importación y aparecerán como faltantes durante la reproducción.

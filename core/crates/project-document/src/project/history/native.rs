@@ -106,7 +106,7 @@ pub fn activate_attached_project(
 ) {
     set_active_project_path(path);
     let project = Arc::new(project.clone());
-    let recovery = shrimply_path_core::config_directory()
+    let recovery = shrimply_paths::config_directory()
         .join("attached-recovery")
         .join(project_config_key(path))
         .join(format!("{}.shrimp", Uuid::new_v4()));

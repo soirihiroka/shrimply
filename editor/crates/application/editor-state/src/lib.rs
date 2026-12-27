@@ -1,6 +1,6 @@
 pub mod live_state;
-pub use shrimply_player_core as player_state;
-pub use shrimply_preferences_core as preferences;
+pub use shrimply_playback as playback_state;
+pub use shrimply_settings as app_settings;
 
 use std::{cell::RefCell, rc::Rc};
 
@@ -10,14 +10,14 @@ pub mod manim_status {
 
     pub fn apply(
         project: &Rc<RefCell<shrimply_project_document::project::Project>>,
-        player: &crate::player_state::SharedPlayerState,
+        player: &crate::playback_state::SharedPlaybackState,
         update: Update,
     ) {
         let result = shrimply_manim_state::apply(&mut project.borrow_mut(), update);
         if let Some(result) = result {
-            crate::player_state::refresh_project(
+            crate::playback_state::refresh_project(
                 player,
-                crate::player_state::ProjectChange {
+                crate::playback_state::ProjectChange {
                     duration: result.duration,
                     video: result.video,
                     inspector: result.inspector,
@@ -31,7 +31,7 @@ pub mod manim_status {
 pub mod preview_focus {
     use super::{Rc, RefCell};
 
-    pub use shrimply_preview_provider_nori::{PreviewFacetKey, PreviewTarget};
+    pub use shrimply_preview_provider::{PreviewFacetKey, PreviewTarget};
     use shrimply_project_document::project::ItemAddress;
 
     #[derive(Clone, Debug, Eq, PartialEq)]
@@ -67,11 +67,11 @@ pub mod preview_focus {
 /// notifying the inspector, preview, or timeline of the history change.
 pub fn change_history(
     project: &Rc<RefCell<shrimply_project_document::project::Project>>,
-    player: &player_state::SharedPlayerState,
+    player: &playback_state::SharedPlaybackState,
     selection: &shrimply_timeline_edit::selection_state::SharedSelectionState,
     redo: bool,
 ) {
-    use player_state::{ProjectChange, refresh_project};
+    use playback_state::{ProjectChange, refresh_project};
     use shrimply_project_document::project::{redo as redo_edit, undo};
     use shrimply_timeline_edit::selection_state::EditorSelection;
     let active = project.borrow().active_sequence();
@@ -105,6 +105,6 @@ pub fn change_history(
         },
     );
     if let Some(cursor) = cursor {
-        player_state::seek_time(player, cursor);
+        playback_state::seek_time(player, cursor);
     }
 }

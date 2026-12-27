@@ -105,7 +105,3 @@ inclut un fichier de projet endommagé, une fréquence d’images ou une timelin
 manquante, des valeurs incorrectes dans un effet pris en charge, ainsi qu’un
 fichier PDF, une image multicouche, un fichier de sous-titres ou un fichier
 générateur illisible.
-
-Les sources MKV et WebM manquantes arrêtent l’importation. Les autres médias
-manquants peuvent rester hors ligne pendant l’importation et apparaîtront comme
-manquants lors de la lecture.

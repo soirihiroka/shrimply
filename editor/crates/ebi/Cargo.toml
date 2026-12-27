@@ -10,7 +10,7 @@ license = "GPL-3.0-or-later"
 [workspace.dependencies]
 ika = { path = "../ika" }
 nori = { path = "../nori" }
-nori-input = { path = "../nori-input", default-features = false }
+nori-input = { path = "../nori/crates/nori-input", default-features = false }
 ika-fonts = { path = "../../../core/crates/ika-fonts" }
 shrimply-dependency-queue = { path = "../../../core/crates/dependency-queue" }
 shrimply-resource-pipeline = { path = "../../../core/crates/resource-pipeline" }
@@ -25,7 +25,7 @@ ebi-editor = { path = "crates/ebi-editor" }
 ebi-lang = { path = "crates/ebi-lang", default-features = false }
 ebi-render = { path = "crates/ebi-render" }
 ebi-runtime = { path = "crates/ebi-runtime" }
-nori-theme = { path = "../nori-theme" }
+nori-theme = { path = "../nori/crates/nori-theme" }
 wgpu = { version = "31", default-features = false, features = ["std", "wgsl"] }
 pollster = "1"
 lyon_path = "1"

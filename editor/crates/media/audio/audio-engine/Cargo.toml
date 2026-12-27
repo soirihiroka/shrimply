@@ -25,7 +25,7 @@ shrimply-profiling = { workspace = true }
 shrimply-property-model = { workspace = true }
 panko-media = { workspace = true }
 panko-core = { workspace = true }
-shrimply-path-core.workspace = true
+shrimply-paths.workspace = true
 shrimply-project-document = { workspace = true, features = ["editor"] }
 shrimply-project-types = { workspace = true }
 shrimply-resource-pipeline = { workspace = true }

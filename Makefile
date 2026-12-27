@@ -52,7 +52,7 @@ DEV_BUILD_ENV = $(BUILD_ENV) RUSTFLAGS="$(strip $(FFMPEG_LINK_FLAG) $(DEV_RUSTFL
 
 APP_NAME := Shrimply
 BIN_NAME := shrimply
-NORI_PACKAGE := shrimply-editor-nori
+NORI_PACKAGE := shrimply-editor
 NORI_BIN := shrimply-nori
 BINARY_PACKAGES := $(NORI_PACKAGE)
 RUST_LOG ?= info,shrimply=debug,shrimply_editor=debug,shrimply_launcher=debug,shrimply_nori=debug
@@ -236,7 +236,7 @@ nori-dev: dev-nori
 # make nori-slice ARGS="search adwaita dark focus 232x34 target/search.png"
 SLICE ?= slice
 .PHONY: nori-slice nori-demo
-nori-slice: prepare-winit
+nori-slice: prepare-rust-sources
 	@$(NORI_ENV) $(CARGO) run --locked -p nori-components --example $(SLICE) -- $(ARGS)
 
 # CODE=0 omits the Ebi-backed code editor and its native media dependencies.
@@ -244,7 +244,7 @@ ifneq ($(CODE),0)
 nori-demo: $(if $(filter Linux,$(HOST_OS)),linux-ffmpeg,$(NORI_DEPS))
 nori-demo: DEMO_FEATURES := --features lsp
 endif
-nori-demo: prepare-winit
+nori-demo: prepare-rust-sources
 	@$(NORI_ENV) $(CARGO) build --locked -p nori-components $(DEMO_FEATURES) --example demo $(ARGS)
 
 -include editor/crates/ebi/web/wasm.mk
@@ -256,15 +256,15 @@ NORI_BINDGEN_VERSION = $(shell awk '/^name = "wasm-bindgen"$$/{getline; gsub(/"/
 WASM_BINDGEN ?= $(or $(wildcard editor/crates/ebi/target/web-tools/$(NORI_BINDGEN_VERSION)/wasm-bindgen),wasm-bindgen)
 NORI_WEB_ARGS = --locked -p $(NORI_PACKAGE) --target-dir "$(NORI_WEB_DIR)"
 
-NORI_BROWSER := editor/crates/binaries/editor-nori/web
+NORI_BROWSER := editor/crates/binaries/editor/web
 .PHONY: nori-web nori-web-check nori-browser-check dev-nori-web
 nori-browser-check:
 	cd $(NORI_BROWSER) && bun install --frozen-lockfile && bun run check
 
-nori-web-check: nori-browser-check | prepare-winit
+nori-web-check: nori-browser-check | prepare-rust-sources
 	$(call wasm_cargo,check $(NORI_WEB_ARGS))
 
-nori-web: | prepare-winit
+nori-web: | prepare-rust-sources
 	$(call wasm_cargo,build $(NORI_WEB_ARGS) --config profile.dev.debug=0 --profile "$(WEB_PROFILE)")
 	"$(WASM_BINDGEN)" --target web --remove-name-section --out-dir "$(NORI_WEB_OUT)" "$(NORI_WEB_DIR)/$(NORI_WEB_TARGET)/$(if $(filter dev,$(WEB_PROFILE)),debug,$(WEB_PROFILE))/$(NORI_BIN).wasm"
 	$(MAKE) -C editor/crates/ika/crates/ika-video web BUILD="$(abspath $(NORI_WEB_DIR))/decode" OUTPUT="$(abspath $(NORI_WEB_OUT))"
@@ -379,7 +379,7 @@ manim:
 	uv run --directory editor/crates/media/visual/manim/manim-bridge/python --python 3.14 python -m shrimply_manim $(ARGS)
 
 manim-python-check:
-	uv run --python 3.14 --project editor/crates/media/visual/manim/manim-bridge/python ruff check editor/crates/media/visual/manim/manim-bridge/python/shrimply_manim packaging editor/crates/media/visual/blender/blender-core/src/worker.py editor/crates/ebi/editors/zed editor/crates/ika-icons/catalogs/import.py
+	uv run --python 3.14 --project editor/crates/media/visual/manim/manim-bridge/python ruff check editor/crates/media/visual/manim/manim-bridge/python/shrimply_manim packaging editor/crates/media/visual/blender/src/worker.py editor/crates/ebi/editors/zed editor/crates/ika-icons/catalogs/import.py
 	uv run --python 3.14 --project editor/crates/media/visual/manim/manim-bridge/python pyrefly check --python-version 3.14 --search-path external/manim editor/crates/media/visual/manim/manim-bridge/python/shrimply_manim
 
 fmt fmt-check:
@@ -413,8 +413,7 @@ deps-fedora:
 
 ifeq ($(HOST_OS),Linux)
 .PHONY: flatpak-fetch
-flatpak-fetch:
-	python3 packaging/winit.py winit wgpu
+flatpak-fetch: | prepare-rust-sources
 	$(CARGO) fetch --locked --target "$(WORKER_PLATFORM)"
 	$(MAKE) -C vendor/nonfree-codec fetch
 
@@ -500,7 +499,7 @@ android-deps: android-toolchain
 # Additional Android demo kernels beyond the workspace dev overrides.
 NORI_DEMO_KERNELS := ika ika-fonts fontique ab_glyph_rasterizer
 .PHONY: nori-demo-android nori-demo-install
-nori-demo-android: android-toolchain prepare-winit
+nori-demo-android: android-toolchain prepare-rust-sources
 	$(ANDROID_ENV) $(CARGO) build --locked -p nori-components --example nori_demo --target $(ANDROID_TARGET) $(if $(filter release,$(ANDROID_PROFILE)),--release,$(foreach pkg,$(NORI_DEMO_KERNELS),--config profile.dev.package.$(pkg).opt-level=2))
 	install -Dm755 $(CARGO_TARGET_DIR)/$(ANDROID_TARGET)/$(ANDROID_PROFILE)/examples/libnori_demo.so packaging/android/nori-demo/build/native/$(ANDROID_ABI)/libnori_demo.so
 	ANDROID_HOME="$(ANDROID_SDK_ROOT)" "$(ANDROID_GRADLE)" -p packaging/android -PnativeAbi=$(ANDROID_ABI) :nori-demo:assembleDebug
@@ -508,7 +507,7 @@ nori-demo-android: android-toolchain prepare-winit
 nori-demo-install: android-device-check nori-demo-android
 	$(ANDROID_ADB) install -r packaging/android/nori-demo/build/outputs/apk/debug/nori-demo-debug.apk
 
-android-native: android-deps | prepare-winit
+android-native: android-deps | prepare-rust-sources
 	$(ANDROID_ENV) $(ANDROID_MEDIA_ENV) PKG_CONFIG_ALL_STATIC=1 $(CARGO) build -p shrimply-editor-android --target $(ANDROID_TARGET) $(if $(filter release,$(ANDROID_PROFILE)),--release)
 	mkdir -p packaging/android/app/src/main/jniLibs/$(ANDROID_ABI)
 	cp $(CARGO_TARGET_DIR)/$(ANDROID_TARGET)/$(ANDROID_PROFILE)/libshrimply_android.so packaging/android/app/src/main/jniLibs/$(ANDROID_ABI)/
@@ -550,12 +549,12 @@ ANDROID_MEDIA_ENV = SYSTEM_DEPS_LINK=static PKG_CONFIG_ALLOW_CROSS=1 PKG_CONFIG_
 
 .PHONY: nori-build nori-release nori-check dev-nori nori-dev
 
-# The root workspace resolves the patched dependency even for metadata and fmt.
-.PHONY: prepare-winit
-prepare-winit:
-	@$(PYTHON) packaging/winit.py winit wgpu
+# The root workspace resolves patched manifests even for metadata and fmt.
+.PHONY: prepare-rust-sources
+prepare-rust-sources:
+	@$(PYTHON) packaging/native_sources.py winit wgpu
 
-build release fmt fmt-check lint test clean macos-release windows-package nori-check nori-build nori-release ebi-check android-check android-dependency-check: | prepare-winit
+build release fmt fmt-check lint test clean macos-release windows-package nori-check nori-build nori-release ebi-check android-check android-dependency-check: | prepare-rust-sources
 
 .PHONY: project-server-verify
 VERUS ?= verus

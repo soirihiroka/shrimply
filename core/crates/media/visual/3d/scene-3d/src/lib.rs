@@ -392,8 +392,8 @@ impl ResolvedObjScene {
     pub fn preview_control(
         &self,
         canvas_size: panko::Vec2,
-    ) -> Option<shrimply_3d_control_core::Control> {
-        shrimply_3d_control_core::Control::new(shrimply_3d_control_core::ControlInput {
+    ) -> Option<shrimply_3d_control::Control> {
+        shrimply_3d_control::Control::new(shrimply_3d_control::ControlInput {
             model: self.model,
             camera_position: self.camera.position,
             camera_rotation_degrees: self.camera.rotation_degrees,

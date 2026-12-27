@@ -13,19 +13,13 @@ No computador, cole um link na linha do tempo e escolha **Colar texto** ou **Col
 
 ### Remuxagem de MKV e WebM
 
-Abrir um arquivo `.mkv` ou `.webm` solicita confirmação antes de copiar seus
-fluxos sem perdas para um novo `.mp4` na mesma pasta (arquivos `.mp4` existentes
-nunca são sobrescritos). Após a inserção, uma caixa de diálogo oferece manter ou
-excluir o arquivo original; manter é o padrão, e cancelar ou falhar nunca o
-exclui. Arquivos com codecs incompatíveis, anexos ou pacotes alfa VP9 não podem
-ser remuxados.
+Você pode adicionar MKV e WebM diretamente à linha do tempo. A importação de uma linha do tempo preserva o original e para se houver risco de perder faixas, o canal alfa ou dados adicionais dos pacotes.
 
 ### Formatos compatíveis
 
 | Categoria | Formatos |
 | --- | --- |
-| Contêineres de vídeo da linha do tempo | MP4 e MOV |
-| Entradas de vídeo remuxadas | MKV e WebM (copiados sem perdas para MP4 na importação) |
+| Contêineres de vídeo da linha do tempo | MP4, MOV, MKV, WebM |
 | Codecs de vídeo | H.264/AVC, H.265/HEVC, AV1, VP8, VP9 e codecs compatíveis com o decodificador por hardware FFmpeg do seu backend de GPU |
 | RAW de câmera (complemento desktop) | RED R3D (`.r3d`) e Blackmagic RAW (`.braw`) via [Codecs não livres](integrations/nonfree-codecs.md) |
 | Imagens e documentos | JPEG, JPEG XL, PNG, WebP, HEIC/HEIF, AVIF, TIFF, BMP, GIF, SVG e PDF |

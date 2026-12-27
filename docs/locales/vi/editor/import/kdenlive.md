@@ -101,7 +101,3 @@ Trình nhập sẽ không ghi gì nếu cấu trúc dự án không hợp lệ, 
 tệp dự án hỏng, thiếu tốc độ khung hình hoặc dòng thời gian, giá trị sai trong
 hiệu ứng được hỗ trợ, và tệp PDF, ảnh nhiều lớp, tệp phụ đề hoặc tệp trình tạo
 không đọc được.
-
-Thiếu nguồn MKV và WebM sẽ làm dừng quá trình nhập. Các phương tiện bị thiếu
-khác có thể giữ ở trạng thái ngoại tuyến khi nhập và sẽ hiển thị là bị thiếu khi
-phát.

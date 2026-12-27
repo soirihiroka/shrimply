@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use std::any::Any;
 
 #[cfg(feature = "preview")]
-use shrimply_preview_provider_nori::{PreviewBuilder, PreviewProvider, PreviewTarget};
+use shrimply_preview_provider::{PreviewBuilder, PreviewProvider, PreviewTarget};
 
 pub use shrimply_property_model::modifier_model::*;
 use shrimply_property_model::{define_modifier_enum, impl_modifier_model_enum};

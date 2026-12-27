@@ -323,14 +323,14 @@ impl Sync {
             .project
             .asset_originals
             .contains_key(path)
-            .then(|| imports::remux_to_mp4(original.path(), Default::default()))
+            .then(|| imports::remux(original.path(), staging.path(), &self.canceled))
             .transpose()?;
         let mut draft = head.project.as_ref().clone();
         let duration = draft
             .video_items()
             .find(|clip| clip.file.project_path() == Some(path))
             .map(|clip| clip.source_duration)
-            .unwrap_or(super::preferences::DEFAULT_VISUAL_DURATION);
+            .unwrap_or(super::app_settings::DEFAULT_VISUAL_DURATION);
         let (backing, original) = match &derivative {
             Some(derivative) => (Asset::new(derivative.path()), Some(original)),
             None => (original, None),

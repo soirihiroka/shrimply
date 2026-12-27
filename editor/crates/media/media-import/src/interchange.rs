@@ -1,5 +1,5 @@
 //! File references and media clips shared by timeline importers.
-use super::av::{check_cancellation, remux_to};
+use super::remux::check_cancellation;
 use super::*;
 use percent_encoding::percent_decode_str;
 use shrimply_project_document::project::{
@@ -27,7 +27,7 @@ pub mod xml {
             .map_err(|error| format!("Could not read {}: {error}", path.display()))
     }
 
-    pub fn parse_str(xml: &str) -> Result<Document<'_>, roxmltree::Error> {
+    pub fn parse_str<'a>(path: &Path, xml: &'a str) -> Result<Document<'a>, String> {
         Document::parse_with_options(
             xml,
             ParsingOptions {
@@ -35,6 +35,7 @@ pub mod xml {
                 ..ParsingOptions::default()
             },
         )
+        .map_err(|error| format!("Could not parse {}: {error}", path.display()))
     }
 
     pub fn children<'a, 'input>(
@@ -386,19 +387,8 @@ pub fn image_reference(
 }
 
 fn requires_remux(path: &Path) -> Result<bool, String> {
-    let kind = file_kind(path);
     if !path.is_file() {
-        return if kind == Some(FileKind::RemuxToMp4) {
-            Err(format!(
-                "{} must be remuxed to MP4. Relink the missing media before importing the project.",
-                path.display()
-            ))
-        } else {
-            Ok(false) // Preserve ordinary offline media for relinking.
-        };
-    }
-    if kind == Some(FileKind::RemuxToMp4) {
-        return Ok(true);
+        return Ok(false); // Preserve offline media for relinking.
     }
 
     // FFmpeg's Matroska demuxer requires the EBML header. Sniff only the
@@ -411,7 +401,7 @@ fn requires_remux(path: &Path) -> Result<bool, String> {
         Err(error) if error.kind() == ErrorKind::UnexpectedEof => return Ok(false),
         Err(error) => return Err(format!("Could not read {}: {error}", path.display())),
     }
-    match kind {
+    match file_kind(path) {
         None | Some(FileKind::Visual(VisualMediaKind::Video) | FileKind::Audio) => Ok(true),
         _ => Err(format!(
             "{} is an EBML container. Relink it as MKV/WebM before importing the project.",
@@ -428,6 +418,8 @@ pub fn save_interchange_project(
     cancellation: CancelToken,
     save: impl FnOnce(&Path, &Project) -> Result<(), String>,
 ) -> Result<(), String> {
+    let directory = std::path::absolute(destination).map_err(|error| error.to_string())?;
+    let directory = directory.parent().ok_or("Missing project directory")?;
     let mut outputs = HashMap::new();
     let sources: BTreeSet<_> = project.assets().into_iter().map(Asset::path).collect();
     for path in sources {
@@ -436,10 +428,7 @@ pub fn save_interchange_project(
             continue;
         }
         let snapshot = Asset::new(path).snapshot()?;
-        let name = path.file_name().ok_or("Missing media filename")?;
-        let target = std::path::absolute(destination.with_file_name(name).with_extension("mp4"))
-            .map_err(|error| error.to_string())?;
-        let output = remux_to(path, target, cancellation.clone())?;
+        let output = remux(path, directory, &cancellation)?;
         snapshot.verify_current()?;
         outputs.insert(path.to_owned(), output);
     }

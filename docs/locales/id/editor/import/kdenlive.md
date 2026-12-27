@@ -101,6 +101,3 @@ efek yang didukung maupun berkas lampiran yang dibutuhkannya rusak formatnya.
 Ini mencakup berkas proyek yang rusak, laju bingkai atau linimasa yang hilang,
 nilai yang tidak valid pada efek yang didukung, serta PDF, gambar berlapis,
 berkas subtitel, atau berkas generator yang tidak dapat dibaca.
-
-Sumber MKV dan WebM yang hilang akan menghentikan impor. Media hilang lainnya
-dapat tetap luring selama impor dan akan tampak sebagai media hilang saat diputar.

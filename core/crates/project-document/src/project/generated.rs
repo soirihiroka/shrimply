@@ -7,7 +7,7 @@ use super::{
     CanvasSize, Color, ResolvedTransform, SequenceReference, Time, Transform, VerticalAlign,
     VisualItem,
 };
-use shrimply_3dgs_core::GaussianScene;
+use shrimply_3dgs::GaussianScene;
 use shrimply_paint_model::PaintItem;
 use shrimply_property_model::timeline_value::*;
 pub use shrimply_property_model::{

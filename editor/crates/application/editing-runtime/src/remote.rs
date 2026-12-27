@@ -59,7 +59,7 @@ pub(super) struct Session {
     worker: SyncWorker,
     file_sync: super::file_sync::Worker,
     project: Rc<RefCell<Project>>,
-    player: SharedPlayerState,
+    player: SharedPlaybackState,
     selection: SharedSelectionState,
     id: Uuid,
     name: String,
@@ -215,7 +215,7 @@ impl Session {
     pub(super) fn open(
         OpenProject(media, revision): OpenProject,
         project: Rc<RefCell<Project>>,
-        player: SharedPlayerState,
+        player: SharedPlaybackState,
         selection: SharedSelectionState,
     ) -> Rc<RefCell<Self>> {
         let worker = SyncWorker::start(media.clone());

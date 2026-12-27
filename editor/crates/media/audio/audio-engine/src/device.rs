@@ -210,18 +210,18 @@ impl Drop for AudioRuntime {
 }
 
 pub struct AudioPlayer {
-    state: RefCell<PlayerState>,
+    state: RefCell<PlaybackState>,
     levels: SharedAudioLevels,
 }
 
-struct PlayerState {
+struct PlaybackState {
     project: Project,
     runtime: Option<AudioRuntime>,
     failure: Option<String>,
     stopped: bool,
 }
 
-impl PlayerState {
+impl PlaybackState {
     fn collect_failure(&mut self, report_render_error: bool) {
         if let Some(failure) = self
             .runtime
@@ -267,7 +267,7 @@ impl PlayerState {
 impl AudioPlayer {
     pub fn new(project: &Project, levels: SharedAudioLevels) -> Result<Self, String> {
         Ok(Self {
-            state: RefCell::new(PlayerState {
+            state: RefCell::new(PlaybackState {
                 project: project.clone(),
                 runtime: None,
                 failure: None,

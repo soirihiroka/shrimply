@@ -4,7 +4,7 @@ use std::sync::LazyLock;
 
 use serde::{Deserialize, Serialize};
 use shrimply_audio_modifiers::{AudioModifierEffect, CacheFormat, CacheModifier};
-use shrimply_path_core::project_cache_directory;
+use shrimply_paths::project_cache_directory;
 use shrimply_project_document::project::{
     AudioItem, AudioSource, AudioTrack, ItemAddress, Project, RepeatStrategy, Time,
     default_playback_speed_timeline,

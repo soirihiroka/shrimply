@@ -17,6 +17,6 @@ Si votre sélecteur de fichiers ouvre un paquet `.fcpxmld` comme un dossier, sé
 
 ## Gestion des médias lors de l’importation
 
-Conservez les médias référencés aux chemins enregistrés dans la timeline source (ou dans les mêmes dossiers relatifs lorsque vous déplacez un projet entre machines). L’enregistrement du projet converti remuxe sans perte les sources MKV et WebM référencées en MP4 à côté du nouveau fichier `.shrimp`, en partageant un seul MP4 entre les plans qui référencent la même source. Reliez les fichiers MKV ou WebM manquants dans l’éditeur d’origine avant la conversion ; les autres fichiers hors ligne conservent leurs chemins enregistrés afin que vous puissiez les relier dans Shrimply.
+Conservez les médias référencés aux chemins enregistrés dans la timeline source (ou dans les mêmes dossiers relatifs lorsque vous déplacez un projet entre machines). À l’enregistrement, Shrimply copie les flux de chaque source MKV ou WebM une seule fois à côté du projet, sans réencodage. Il utilise MP4 si possible et MKV pour VP8 et les autres formats qui l’exigent. Vous pouvez réassocier les médias manquants plus tard.
 
 Pour effectuer le rendu d’une timeline importée depuis le terminal, ouvrez-la et enregistrez-la d’abord au format `.shrimp` dans l’éditeur ; voir [CLI](cli.md#render-a-project).

@@ -1,0 +1,21 @@
+[package]
+name = "shrimply-render"
+version = "0.1.0"
+edition = "2024"
+build = "build.rs"
+
+[dependencies]
+num-traits.workspace = true
+panko = { workspace = true }
+panko-geometry.workspace = true
+panko-media.workspace = true
+ika-compositing.workspace = true
+serde = { workspace = true, features = ["derive"], optional = true }
+
+[features]
+background = ["dep:serde", "dep:shrimply-slang-build"]
+shaders = ["background", "ika-compositing/native"]
+webgpu = ["shaders", "ika-compositing/gpu"]
+
+[build-dependencies]
+shrimply-slang-build = { workspace = true, optional = true }

@@ -13,19 +13,13 @@ Di desktop, tempel tautan di linimasa dan pilih **Tempel teks** atau **Tempel me
 
 ### Remuxing MKV dan WebM
 
-Membuka berkas `.mkv` atau `.webm` akan meminta konfirmasi sebelum menyalin
-alirannya tanpa kehilangan kualitas ke berkas `.mp4` baru di folder yang sama
-(berkas `.mp4` yang sudah ada tidak pernah ditimpa). Setelah dimasukkan, dialog
-menawarkan untuk menyimpan atau menghapus berkas asli; menyimpannya adalah
-bawaan, dan membatalkan atau gagal tidak pernah menghapusnya. Berkas dengan
-kodek yang tidak kompatibel, lampiran, atau paket alfa VP9 tidak dapat di-remux.
+Anda dapat menambahkan MKV dan WebM langsung ke linimasa. Impor linimasa mempertahankan berkas asli dan berhenti jika trek, kanal alfa, atau data paket tambahan akan hilang.
 
 ### Format yang didukung
 
 | Kategori | Format |
 | --- | --- |
-| Wadah video linimasa | MP4 dan MOV |
-| Input video yang di-remux | MKV dan WebM (disalin tanpa kehilangan kualitas ke MP4 saat impor) |
+| Wadah video linimasa | MP4, MOV, MKV, WebM |
 | Kodek video | H.264/AVC, H.265/HEVC, AV1, VP8, VP9, dan kodek yang didukung oleh dekoder perangkat keras FFmpeg backend GPU Anda |
 | RAW Kamera (pengaya desktop) | RED R3D (`.r3d`) dan Blackmagic RAW (`.braw`) melalui [Codec Nonfree](integrations/nonfree-codecs.md) |
 | Gambar dan dokumen | JPEG, JPEG XL, PNG, WebP, HEIC/HEIF, AVIF, TIFF, BMP, GIF, SVG, dan PDF |

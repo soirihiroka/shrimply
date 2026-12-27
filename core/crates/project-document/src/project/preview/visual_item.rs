@@ -2,7 +2,7 @@ use panko::{Mat3, Vec2};
 use panko_geometry::snap::{
     rect_axis_feature, resolve_axis_snap, solve_parameter_correction, transformed_rect,
 };
-use shrimply_preview_provider_nori::{
+use shrimply_preview_provider::{
     AxisFeatures, AxisGap, AxisSnapKind, BoundsHandle, Color, Cursor, CursorUpdate, Modifiers,
     PointerDrag, PointerInput, PreviewBuilder, PreviewCanvas, PreviewContext, PreviewEditSink,
     PreviewItemGeometry, PreviewProvider, PreviewTarget, PreviewViewport, Rect, Resizable,
@@ -18,8 +18,8 @@ use super::{
     screen_map, set_value, shadow_offset, target_mut,
 };
 
-pub const FACET: shrimply_preview_provider_nori::PreviewFacetKey =
-    shrimply_preview_provider_nori::PreviewFacetKey::new("visual-item.transform");
+pub const FACET: shrimply_preview_provider::PreviewFacetKey =
+    shrimply_preview_provider::PreviewFacetKey::new("visual-item.transform");
 
 const ROTATION_SNAP_STEP_DEGREES: f32 = 15.0;
 const DIRECT_RESIZE_SNAP_PASSES: usize = 4;

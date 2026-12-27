@@ -1,0 +1,13 @@
+[package]
+name = "shrimply-blender"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+shrimply-i18n.workspace = true
+shrimply-trust.workspace = true
+shrimply-local-ipc.workspace = true
+serde = { workspace = true, features = ["derive"] }
+serde_json.workspace = true
+panko-core = { workspace = true }
+tempfile.workspace = true

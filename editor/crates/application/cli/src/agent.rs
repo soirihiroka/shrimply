@@ -267,7 +267,7 @@ fn execute(path: &str, leaf: &ArgMatches, root: &ArgMatches) -> Result<Value, St
                     &req.username,
                     &password,
                 )?;
-                let prefs = shrimply_preferences_core::open_with_defaults();
+                let prefs = shrimply_settings::open_with_defaults();
                 shrimply_project_service::update_server(&prefs, None, Some(&server))?;
                 server
             };
