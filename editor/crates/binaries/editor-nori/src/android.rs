@@ -24,6 +24,12 @@ pub fn frame_ready() {
     send(app::Event::FrameReady);
 }
 
+pub fn login_edit(data: &str) {
+    send(app::Event::LoginEdit(
+        serde_json::from_str(data).expect("Android login edit"),
+    ));
+}
+
 pub fn request_back() {
     send(app::Event::Back);
 }

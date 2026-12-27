@@ -9,6 +9,7 @@ from api.protocol import (
 )
 from api.tts.catalog import MODELS
 from api.tts.protocol import Audio, AudioValue, ModelInfo, Precision, SynthesisRequest
+from api.tts.yukkuri import LanguageId as YukkuriLanguage, SoundCharacter as YukkuriCharacter, VoiceId as YukkuriVoice
 
 type QwenLanguage = Literal["Auto", "Chinese", "English", "Japanese", "Korean", "German", "French", "Russian", "Portuguese", "Spanish", "Italian"]
 type QwenSpeaker = Literal["Vivian", "Serena", "Uncle_Fu", "Dylan", "Eric", "Ryan", "Aiden", "Ono_Anna", "Sohee"]
@@ -26,6 +27,9 @@ QWEN_SPEAKER_VALIDATOR = TypeAdapter(QwenSpeaker)
 INDEX_LANGUAGE_VALIDATOR = TypeAdapter(IndexLanguage)
 INDEX_MODEL_VALIDATOR = TypeAdapter(IndexModelId)
 PRECISION_VALIDATOR = TypeAdapter(Precision)
+YUKKURI_LANGUAGE_VALIDATOR = TypeAdapter(YukkuriLanguage)
+YUKKURI_VOICE_VALIDATOR = TypeAdapter(YukkuriVoice)
+YUKKURI_CHARACTER_VALIDATOR = TypeAdapter(YukkuriCharacter)
 _EMOTION_NAMES = ("happy", "angry", "sad", "afraid", "disgusted", "melancholic", "surprised", "calm")
 _MODELS_BY_ID: dict[str, ModelInfo] = {m.id: m for m in MODELS}
 
@@ -169,10 +173,35 @@ class IndexTts2Request(ProtocolModel):
         return self
 
 
-type ModelRequest = Annotated[QwenCustomVoiceRequest | QwenVoiceCloneRequest | QwenVoiceDesignRequest | IndexTts2Request, Field(discriminator="mode")]
+class OpenYukkuriRequest(ProtocolModel):
+    mode: Literal["open_yukkuri"] = "open_yukkuri"
+    model: Literal["shrimply/open-yukkuri"] = "shrimply/open-yukkuri"
+    text: str = Field(min_length=1, max_length=16_384)
+    language: YukkuriLanguage
+    voice: YukkuriVoice
+    character: YukkuriCharacter
+    timing: IndexTiming
+    pitch: Annotated[float, Field(ge=0.4, le=2.5, allow_inf_nan=False)]
+    accent: Annotated[float, Field(ge=0.0, le=2.0, allow_inf_nan=False)]
+    timbre: Annotated[float, Field(ge=0.7, le=1.4, allow_inf_nan=False)]
+    breathiness: Annotated[float, Field(ge=0.0, le=0.5, allow_inf_nan=False)]
+
+    @model_validator(mode="after")
+    def _validate_text(self) -> Self:
+        if not self.text.strip():
+            raise ValueError("Text must not be empty or whitespace")
+        return self
+
+
+type ModelRequest = Annotated[
+    QwenCustomVoiceRequest | QwenVoiceCloneRequest | QwenVoiceDesignRequest | IndexTts2Request | OpenYukkuriRequest,
+    Field(discriminator="mode"),
+]
 
 
 def request_precision(request: SynthesisRequest) -> Precision:
+    if "precision" not in request.inputs:
+        return "auto"
     return PRECISION_VALIDATOR.validate_python(get_select(request.inputs, "precision"))
 
 
@@ -200,14 +229,28 @@ def parse_request(request: SynthesisRequest) -> ModelRequest:
     if (model := _MODELS_BY_ID.get(request.model)) is None:
         raise ValueError(f"Unknown text-to-speech model {request.model}")
     validate_request_inputs(model.inputs, inp)
-    if request.model in ("IndexTeam/IndexTTS-2", "IndexTeam/IndexTTS-2.5"):
-        mid, tmode = INDEX_MODEL_VALIDATOR.validate_python(request.model), get_select(inp, "timing_mode")
+    def parse_timing() -> IndexTiming:
+        tmode = get_select(inp, "timing_mode")
         if tmode == "speed_factor":
-            timing: IndexTiming = SpeedTiming(factor=get_number(inp, "speed_factor"))
-        elif tmode == "duration":
-            timing = DurationTiming(seconds=get_number(inp, "duration"))
-        else:
-            raise ValueError(f"Unknown IndexTTS 2 timing mode {tmode}")
+            return SpeedTiming(factor=get_number(inp, "speed_factor"))
+        if tmode == "duration":
+            return DurationTiming(seconds=get_number(inp, "duration"))
+        raise ValueError(f"Unknown timing mode {tmode}")
+
+    if request.model == "shrimply/open-yukkuri":
+        return OpenYukkuriRequest(
+            text=get_text(inp, "text"),
+            language=YUKKURI_LANGUAGE_VALIDATOR.validate_python(get_select(inp, "language")),
+            voice=YUKKURI_VOICE_VALIDATOR.validate_python(get_select(inp, "voice")),
+            character=YUKKURI_CHARACTER_VALIDATOR.validate_python(get_select(inp, "character")),
+            timing=parse_timing(),
+            pitch=float(get_number(inp, "pitch")),
+            accent=float(get_number(inp, "accent")),
+            timbre=float(get_number(inp, "timbre")),
+            breathiness=float(get_number(inp, "breathiness")),
+        )
+    if request.model in ("IndexTeam/IndexTTS-2", "IndexTeam/IndexTTS-2.5"):
+        mid, timing = INDEX_MODEL_VALIDATOR.validate_python(request.model), parse_timing()
         do_sample = get_toggle(inp, "do_sample")
         typical = get_toggle(inp, "typical_sampling") if do_sample else False
         def f(k: str) -> float: return float(get_number(inp, k))

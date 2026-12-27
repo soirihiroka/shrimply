@@ -369,6 +369,7 @@ pub struct Dropdown<'a, A> {
     anchor: Rect,
     arrow: Option<Rect>,
     context: bool,
+    at_pointer: bool,
     fit_field: bool,
     stable_labels: bool,
     elapsed: Duration,
@@ -394,6 +395,7 @@ impl<'a, A: Copy + Eq + Hash> Dropdown<'a, A> {
             anchor,
             arrow: None,
             context: false,
+            at_pointer: false,
             fit_field: false,
             stable_labels: false,
             elapsed: Duration::MAX,
@@ -404,6 +406,8 @@ impl<'a, A: Copy + Eq + Hash> Dropdown<'a, A> {
     }
 
     crate::setters!(flag
+        /// Anchor a selector at the pointer and prefer a side that fits the list.
+        at_pointer,
         /// Align with the field and use its width, subject to the menu minimum.
         fit_field,
         /// Reuse measured pages while the labels are stable. Call
@@ -415,6 +419,7 @@ impl<'a, A: Copy + Eq + Hash> Dropdown<'a, A> {
     /// Anchor a command menu at the pointer and prefer a side that fits the whole list.
     pub fn context_menu(mut self) -> Self {
         self.context = true;
+        self.at_pointer = true;
         self
     }
 
@@ -474,7 +479,7 @@ impl<'a, A: Copy + Eq + Hash> Dropdown<'a, A> {
         let line = body.line_height();
         style.row_height = style.row_height.max(line + style.row_gap);
         style.search_height = style.search_height.max(line);
-        if self.fit_field || self.context {
+        if self.fit_field || self.at_pointer {
             style.placement = DropdownPlacement::BelowStart;
             style.gap = 0.;
         }
@@ -484,9 +489,9 @@ impl<'a, A: Copy + Eq + Hash> Dropdown<'a, A> {
         }
         if self.context {
             state.command_menu();
-            if matches!(style.indicator, DropdownIndicator::AfterLabel) {
-                style.indicator = DropdownIndicator::Trailing;
-            }
+        }
+        if self.at_pointer && matches!(style.indicator, DropdownIndicator::AfterLabel) {
+            style.indicator = DropdownIndicator::Trailing;
         }
         let glass_commands = state.commands
             && !state.bottom_sheet
@@ -540,7 +545,7 @@ impl<'a, A: Copy + Eq + Hash> Dropdown<'a, A> {
             style.minimum_width = 2. * style.radius + style.arrow_width;
         }
         state.columns = columns;
-        if overlay && !state.commands && state.search.is_none() {
+        if overlay && !state.commands && self.search.is_none() && state.search.is_none() {
             state.anchor_index = self.selected;
             if self.search.is_none() && style.glass_size.is_some() && self.selected.is_some() {
                 // A picker fits its longest value, including compact choices like Yes/No.
@@ -887,8 +892,8 @@ impl<'a, A: Copy + Eq + Hash> Dropdown<'a, A> {
         let chrome = header + pad2;
         let below = (available.bottom() - anchor.bottom() - style.gap).max(0.0);
         let above = (anchor.top() - available.top() - style.gap).max(0.0);
-        let opens_below = if self.context || (pointing && style.glass_size.is_some()) {
-            below >= above || below >= list_extent + pad2
+        let opens_below = if self.at_pointer || (pointing && style.glass_size.is_some()) {
+            below >= above || below >= list_extent.min(style.max_content_height) + chrome
         } else {
             below >= style.row_height + chrome || below >= above
         };

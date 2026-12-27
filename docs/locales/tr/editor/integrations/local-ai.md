@@ -10,7 +10,7 @@ sunucusu barındırmadan bulut tabanlı video ve ses oluşturmak için
 ## Çıkarım Sunucusu bağlama
 
 Bir [Hesaplama Sunucusu](../../servers/compute-server.md) çalıştırın ve URL'sini
-(örneğin `http://127.0.0.1:8787`) **Ayarlar → Sunucular → Çıkarım Sunucuları**
+(örneğin `http://127.0.0.1:27487`) **Ayarlar → Sunucular → Çıkarım Sunucuları**
 bölümüne ekleyin; ardından **Hesaplama** altında etkin cihazı seçin.
 
 ## Konuşma ve ses

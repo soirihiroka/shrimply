@@ -19,7 +19,7 @@ use crate::{
 };
 use ika_fonts::portable::{Affinity, Cursor, Selection, ShapedParagraph, VerticalLayout};
 use std::ops::Range;
-use touch::{HANDLE_FADE_DELAY, LONG_PRESS_TIMEOUT};
+use touch::HANDLE_FADE_DELAY;
 use unicode_segmentation::UnicodeSegmentation;
 
 #[derive(Clone, Copy, Default)]
@@ -808,7 +808,14 @@ impl TextEntry {
     }
 
     pub fn insert(&mut self, text: &str) {
-        let range = self.selection();
+        self.insert_at(self.selection(), text);
+    }
+
+    pub fn replace_all(&mut self, text: &str) {
+        self.insert_at(0..self.text().len(), text);
+    }
+
+    fn insert_at(&mut self, range: Range<usize>, text: &str) {
         if self.is_multiline() {
             if text.contains('\r') {
                 let mut normalized = String::with_capacity(text.len());
@@ -1116,7 +1123,11 @@ impl TextEntry {
     fn cursor_at(&self, entry: Rect, position: Vec2) -> (usize, Affinity, Vec2) {
         let text = self.layout_text();
         let layout = self.active_paragraph(&text);
-        let local = position - self.origin(entry, layout.height());
+        let mut local = position - self.origin(entry, layout.height());
+        // A tap on the floating label still targets the single line at its x coordinate.
+        if !self.read_only && !self.is_multiline() && self.current_external().is_none() {
+            local.y = layout.height() * 0.5;
+        }
         if let Some(v) = layout.vertical() {
             return (
                 vertical_cursor_at(v, self.text(), local),
@@ -1366,6 +1377,15 @@ impl TextEntry {
             return pos.span_at(self.text(), content, local_point, paragraph, max_dist);
         }
         let (_, _, point) = self.cursor_at(content, local_point);
+        // Holding empty space after a line invokes insertion actions, not word selection.
+        if max_dist.is_finite()
+            && !self.read_only
+            && !self.is_multiline()
+            && self.current_external().is_none()
+            && !(0. ..=self.layout(&self.layout_text()).size.x).contains(&point.x)
+        {
+            return None;
+        }
         let range = self.span_at(point, paragraph);
         (!range.is_empty()).then_some(range)
     }
@@ -1394,11 +1414,7 @@ impl TextEntry {
             affinity,
         )
         .geometry(para, 0.);
-        let x = if self.external_paragraph.is_some() {
-            origin.x + line.x0 as f32
-        } else {
-            (origin.x + line.x0 as f32).clamp(content.left(), content.right() - 1.0)
-        };
+        let x = origin.x + line.x0 as f32;
         Some(CaretAnchor {
             top: vec2(x, origin.y + line.y0 as f32),
             bottom: vec2(x, origin.y + line.y1 as f32),
@@ -1503,7 +1519,7 @@ impl TextEntry {
             if self.external_paragraph.is_some() {
                 return Some(anchor.transformed(geometry.transform));
             }
-            let vis = geometry.bounds.outset(vec2(4.0, 4.0));
+            let vis = geometry.content.outset(vec2(4.0, 4.0));
             let min = anchor.top.min(anchor.bottom);
             let max = anchor.top.max(anchor.bottom);
             (max.y >= vis.top()
@@ -1519,7 +1535,7 @@ impl TextEntry {
                 .map_or((None, None, None), |(s, e)| {
                     (visible_anchor(s), visible_anchor(e), None)
                 })
-        } else if !self.read_only {
+        } else if !self.read_only && !self.text().is_empty() {
             let c = self
                 .local_caret_anchor(
                     geometry.content,
@@ -1612,9 +1628,7 @@ impl TextEntry {
                 offset: mid - local,
                 moved: false,
             };
-            self.touch.show_toolbar = false;
             self.touch.insertion_fade_at = None;
-            self.touch.magnifier_active = true;
             self.touch.last_tap = None;
             self.revision = next_revision();
             return TouchEventResult::Captured;
@@ -1658,7 +1672,7 @@ impl TextEntry {
         if let touch::TouchMode::Pending {
             origin, started, ..
         } = self.touch.mode
-            && now >= started + LONG_PRESS_TIMEOUT
+            && now >= started + nori_input::long_press_delay()
         {
             let Some(geometry) = self.geometry else {
                 self.touch.mode = touch::TouchMode::Idle;
@@ -1766,7 +1780,12 @@ impl TextEntry {
                 offset,
                 mut moved,
             } => {
-                moved |= window_point.distance(origin) >= nori_input::touch_slop();
+                if !moved && window_point.distance(origin) < nori_input::touch_slop() {
+                    return TouchEventResult::Captured;
+                }
+                moved = true;
+                self.touch.show_toolbar = false;
+                self.touch.magnifier_active = true;
                 let target = local + offset;
                 if let Some((index, affinity)) =
                     self.local_cursor_at(geometry.content, target, f32::INFINITY)
@@ -1867,22 +1886,15 @@ impl TextEntry {
         match mode {
             touch::TouchMode::Pending { origin, .. } => {
                 if !self.read_only {
+                    let (index, affinity, _) = self.cursor_at(geometry.content, local);
                     let tapped_caret = self.touch.show_handles
                         && self.selection().is_empty()
-                        && self
-                            .local_caret_anchor(
-                                geometry.content,
-                                self.current.cursor,
-                                self.current.affinity,
-                                false,
-                            )
-                            .is_some_and(|c| c.mid().distance(local) <= DOUBLE_TAP_SLOP);
+                        && self.current.cursor == index;
                     if tapped_caret {
                         self.touch.show_toolbar = !self.touch.show_toolbar;
                         self.touch.insertion_fade_at =
                             (!self.touch.show_toolbar).then_some(now + HANDLE_FADE_DELAY);
                     } else {
-                        let (index, affinity, _) = self.cursor_at(geometry.content, local);
                         self.set_selection_inner(index, index, false);
                         self.current.affinity = affinity;
                         self.current.anchor_affinity = affinity;
@@ -1956,8 +1968,7 @@ impl TextEntry {
     }
 
     fn touch_cancel(&mut self) {
-        self.touch.mode = touch::TouchMode::Idle;
-        self.touch.magnifier_active = false;
+        self.touch.clear_overlay();
         self.revision = next_revision();
     }
 
@@ -2217,7 +2228,9 @@ impl TextEntry {
         if !style.focused {
             return;
         }
-        let x = (origin.x + caret).clamp(bounds.left(), bounds.right() - 1.0);
+        let x = origin.x + caret;
+        let visible = x >= bounds.left() && x <= bounds.right();
+        let x = x.clamp(bounds.left(), (bounds.right() - 1.).max(bounds.left()));
         let (left, width) = if style.centered_caret {
             let left = if needs_clip {
                 (x - 1.).max(bounds.left())
@@ -2234,9 +2247,11 @@ impl TextEntry {
             width,
             (line.y1 - line.y0) as f32,
         );
-        self.caret =
-            (!self.read_only && area.bottom() > bounds.top() && area.top() < bounds.bottom())
-                .then_some(area);
+        self.caret = (visible
+            && !self.read_only
+            && area.bottom() > bounds.top()
+            && area.top() < bounds.bottom())
+        .then_some(area);
         let range_rects =
             |start, end| parley_selection_rects(&layout.paragraph, start, end, origin);
         if anchor != cursor {
@@ -2244,7 +2259,7 @@ impl TextEntry {
                 painter.rect_filled(selected, 0.0, style.selection_bg);
                 paint_text(&painter.with_clip_rect(selected), style.selection_fg);
             }
-        } else if show_cursor && !self.read_only {
+        } else if visible && show_cursor && !self.read_only {
             painter.rect_filled(
                 area,
                 width - 1.,

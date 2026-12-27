@@ -59,11 +59,17 @@ def synthesize(
     send_event: Callable[[WorkerEvent | resource.QueuedEvent], None],
 ) -> None:
     precision = request_precision(request)
-    dtype = gpu.inference_dtype(gpu.device, precision)
+    is_yukkuri = request.model == "shrimply/open-yukkuri"
+    profile = (
+        resource.ResourceProfile(resident_ram=64 * 1024**2, active_ram=64 * 1024**2)
+        if is_yukkuri
+        else _profile(request.model, gpu.inference_dtype(gpu.device, precision), gpu.device.startswith("cuda:"))
+    )
     payload = encode_event(request)
+    worker_cfg = () if is_yukkuri else (("precision", precision),)
     resource.run_worker_job(
-        job, resource.WorkerKey("tts", request.model, (("precision", precision),)),
-        _profile(request.model, dtype, gpu.device.startswith("cuda:")),
+        job, resource.WorkerKey("tts", request.model, worker_cfg),
+        profile,
         "api.tts.worker", (request.model, gpu.device, precision),
         name=f"tts:{request.model}", label="Text-to-speech", model_id=request.model,
         payload_fn=lambda: payload, validator=WORKER_EVENT_VALIDATOR,

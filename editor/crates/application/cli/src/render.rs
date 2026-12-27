@@ -40,13 +40,14 @@ fn configure_vulkan(
     config: Configuration,
     prefs: &preferences::PreferencesSnapshot,
 ) -> vulkan::ExportSettings {
-    vulkan::configure(
-        config,
-        RenderResourceConfig {
-            maximum_temporal_decoders: prefs.temporal_decoder_pool_size as usize,
-            gpu_host_memory_gib: prefs.gpu_host_memory_gib,
-        },
-    )
+    vulkan::configure(config, render_resources(prefs))
+}
+
+fn render_resources(prefs: &preferences::PreferencesSnapshot) -> RenderResourceConfig {
+    RenderResourceConfig {
+        maximum_temporal_decoders: prefs.temporal_decoder_pool_size as usize,
+        gpu_host_memory_gib: prefs.gpu_host_memory_gib,
+    }
 }
 
 pub fn export_ebi(job: ebi_cli::VideoExport<'_>) -> Result<String, String> {
@@ -229,6 +230,7 @@ pub fn execute(
         shrimply_blender_core::set_binary(prefs.blender_binary.clone());
         shrimply_browser_core::set_binary(prefs.chrome_binary.clone());
         shrimply_audio_engine::pneuma::set_server_urls(&prefs.compute_server_urls);
+        shrimply_visual_core::inochi::set_server_urls(&prefs.compute_server_urls);
         let encoder = settings_backend()
             .resolve(&format)
             .ok_or_else(|| format!("Video format {format} is unavailable"))?;
@@ -308,26 +310,76 @@ pub fn benchmark(
     dry_run: bool,
     if_revision: Option<&str>,
 ) -> Result<Value, String> {
+    if request.editor && project::is_snapshot_path(path) && path.is_file() {
+        return Err(
+            "invalid arguments: import the snapshot as a project before benchmarking the editor"
+                .into(),
+        );
+    }
+    if request.editor && request.preview_extent.is_some() {
+        return Err("invalid arguments: --preview-extent cannot be used with --editor".into());
+    }
+    if request.preview_extent.is_some_and(|size| size.contains(&0)) {
+        return Err("invalid arguments: preview dimensions must be positive".into());
+    }
     let project = shrimply_editing_runtime::attached::load_saved_snapshot(path)?;
     check_revision(&project, if_revision)?;
     let frames = benchmark::frame_count(&project, request.frames)?;
+    let mut response = json!({"success":true,"command":"shrimply player benchmark","project":path});
     if dry_run {
-        return Ok(
-            json!({"success":true,"command":"shrimply player benchmark","project":path,"dry_run":true,"planned":{"frames":frames}}),
-        );
+        response["dry_run"] = true.into();
+        response["planned"] = json!(PlayerBenchmarkRequest {
+            frames: Some(frames),
+            ..request
+        });
+        return Ok(response);
     }
-    shrimply_process_reporting::diagnostics::init();
-    let report = benchmark::run(project, frames, |project, observer| {
-        shrimply_preview_render_vulkan::worker::spawn_worker(
+    response["result"] = if request.editor {
+        use std::process::{Command, Stdio};
+        let content_revision = match if_revision {
+            Some(revision) => revision.to_owned(),
+            None => preview::revision(&project)?,
+        };
+        drop(project);
+        let options = benchmark::EditorBenchmark {
+            frames,
+            replays: request.replays,
+            content_revision,
+        };
+        let output = Command::new(std::env::current_exe().map_err(err_str)?)
+            .arg(path)
+            .env(
+                benchmark::EDITOR_BENCHMARK_ENV,
+                serde_json::to_string(&options).map_err(err_str)?,
+            )
+            .stderr(Stdio::inherit())
+            .output()
+            .map_err(|error| format!("Could not start editor benchmark: {error}"))?;
+        if !output.status.success() {
+            return Err(format!("Editor benchmark failed with {}", output.status));
+        }
+        serde_json::from_slice(&output.stdout)
+            .map_err(|error| format!("Invalid editor benchmark result: {error}"))?
+    } else {
+        shrimply_process_reporting::diagnostics::init();
+        let prefs = preferences::snapshot(&preferences::open_with_defaults());
+        let report = benchmark::run(
             project,
-            Default::default(),
-            Some(observer),
-            None,
-        )
-    })?;
-    Ok(
-        json!({"success":true,"command":"shrimply player benchmark","project":path,"result":{"passes":report.passes}}),
-    )
+            frames,
+            request.replays,
+            request.preview_extent,
+            |project, observer| {
+                shrimply_preview_render_vulkan::worker::spawn_worker(
+                    project,
+                    render_resources(&prefs),
+                    Some(observer),
+                    None,
+                )
+            },
+        )?;
+        json!({"passes":report.passes, "first_play":report.first_play, "replays":report.replays})
+    };
+    Ok(response)
 }
 
 fn load(

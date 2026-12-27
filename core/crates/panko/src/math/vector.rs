@@ -474,6 +474,9 @@ macro_rules! convert_vector {
 
 convert_vector!(Vec2, [x, y], as_dvec2: DVec2, f64; as_ivec2: IVec2, i32; as_uvec2: UVec2, u32);
 convert_vector!(DVec2, [x, y], as_vec2: Vec2, f32);
+convert_vector!(Vec3, [x, y, z], as_dvec3: DVec3, f64);
 convert_vector!(DVec3, [x, y, z], as_vec3: Vec3, f32);
+convert_vector!(Vec4, [x, y, z, w], as_dvec4: DVec4, f64);
+convert_vector!(DVec4, [x, y, z, w], as_vec4: Vec4, f32);
 convert_vector!(IVec2, [x, y], as_i64vec2: I64Vec2, i64; as_vec2: Vec2, f32);
 convert_vector!(UVec2, [x, y], as_i64vec2: I64Vec2, i64; as_vec2: Vec2, f32);

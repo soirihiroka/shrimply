@@ -17,7 +17,7 @@ static NEXT_RAW_BUFFER_ID: AtomicU64 = AtomicU64::new(1);
 
 #[cfg(feature = "renderer")]
 fn buffer_pool_limits() -> (u64, usize) {
-    let budget = wgpu_util::gpu_cache_budget();
+    let budget = gpu_cache_budget();
     (budget.buffer_pool_bytes, budget.buffer_pool_count)
 }
 #[cfg(feature = "renderer")]
@@ -138,32 +138,47 @@ impl BufferPool {
         found
     }
 
-    fn recycle(&mut self, buffer: PooledBuffer) -> bool {
-        let (max_bytes, max_count) = buffer_pool_limits();
-        let size = buffer.raw.size();
-        if size == 0 || size > max_bytes {
-            return true;
+    fn evict_oldest(&mut self) -> Option<PooledBuffer> {
+        let oldest_key = self
+            .buckets
+            .iter()
+            .filter_map(|(&key, list)| list.first().map(|(_, stamp)| (key, *stamp)))
+            .min_by_key(|&(_, stamp)| stamp)
+            .map(|(key, _)| key)?;
+        let list = self.buckets.get_mut(&oldest_key)?;
+        let (buffer, _) = list.remove(0);
+        self.total_bytes = self.total_bytes.saturating_sub(oldest_key);
+        self.total_count = self.total_count.saturating_sub(1);
+        if list.is_empty() {
+            self.buckets.remove(&oldest_key);
         }
-        let mut evicted = false;
-        while self.total_count >= max_count || self.total_bytes.saturating_add(size) > max_bytes {
-            let Some(oldest_key) = self
-                .buckets
-                .iter()
-                .filter_map(|(&key, list)| list.first().map(|(_, stamp)| (key, *stamp)))
-                .min_by_key(|&(_, stamp)| stamp)
-                .map(|(key, _)| key)
-            else {
+        Some(buffer)
+    }
+
+    fn trim_to_budget(&mut self) -> Vec<PooledBuffer> {
+        let (max_bytes, max_count) = buffer_pool_limits();
+        let mut evicted = Vec::new();
+        while self.total_count > max_count || self.total_bytes > max_bytes {
+            let Some(buffer) = self.evict_oldest() else {
                 break;
             };
-            if let Some(list) = self.buckets.get_mut(&oldest_key) {
-                list.remove(0);
-                self.total_bytes = self.total_bytes.saturating_sub(oldest_key);
-                self.total_count = self.total_count.saturating_sub(1);
-                evicted = true;
-                if list.is_empty() {
-                    self.buckets.remove(&oldest_key);
-                }
-            }
+            evicted.push(buffer);
+        }
+        evicted
+    }
+
+    fn recycle(&mut self, buffer: PooledBuffer) -> Vec<PooledBuffer> {
+        let (max_bytes, max_count) = buffer_pool_limits();
+        let size = buffer.raw.size();
+        if size == 0 || max_count == 0 || size > max_bytes {
+            return vec![buffer];
+        }
+        let mut evicted = Vec::new();
+        while self.total_count >= max_count || self.total_bytes.saturating_add(size) > max_bytes {
+            let Some(old) = self.evict_oldest() else {
+                break;
+            };
+            evicted.push(old);
         }
         self.clock = self.clock.wrapping_add(1);
         self.buckets
@@ -190,9 +205,13 @@ pub fn set_shared_device(device: wgpu::Device, queue: wgpu::Queue) {
     let _ = SHARED.set((device, queue));
 }
 
-pub use ika_compositing::wgpu_util::{
-    GpuCacheBudget, gpu_cache_budget, gpu_cache_budget_generation, set_user_gpu_memory_budget_bytes,
+pub use ika_compositing::memory::{
+    GpuCacheBudget, HostCacheBudget, MemoryPressure, gpu_cache_budget, gpu_cache_budget_generation,
+    host_cache_budget, host_cache_budget_generation, host_ram_pressure, poll_host_ram_pressure,
+    poll_vram_pressure, register_host_memory_bytes, report_vram_pressure_critical,
+    set_user_gpu_memory_budget_bytes, vram_headroom_bytes, vram_pressure,
 };
+pub use ika_compositing::wgpu_util::{defer_drop, defer_slow_drop};
 
 pub type CompiledPipeline = Stage<wgpu::ComputePipeline>;
 
@@ -206,6 +225,8 @@ pub struct Device {
     pub(crate) warmed: AtomicBool,
     #[cfg(feature = "renderer")]
     pub(crate) min_uniform_align: u64,
+    #[cfg(all(feature = "renderer", any(target_os = "linux", windows)))]
+    pub(crate) min_storage_align: u64,
     #[cfg(feature = "renderer")]
     max_storage_binding_size: u64,
     #[cfg(feature = "renderer")]
@@ -249,8 +270,8 @@ impl Device {
                 },
             ))
             .map_err(|error| format!("Could not create wgpu device: {error}"))?;
-            wgpu_util::register_adapter_memory_budget(&adapter);
-            wgpu_util::init_default_pipeline_cache(&adapter, &device);
+            ika_compositing::memory::register_adapter_memory_budget(&adapter);
+            wgpu_util::init_default_named_pipeline_cache(&adapter, &device, "video");
             (device, queue)
         };
         #[cfg(feature = "renderer")]
@@ -271,6 +292,8 @@ impl Device {
             warmed: AtomicBool::new(false),
             #[cfg(feature = "renderer")]
             min_uniform_align: u64::from(limits.min_uniform_buffer_offset_alignment.max(4)),
+            #[cfg(all(feature = "renderer", any(target_os = "linux", windows)))]
+            min_storage_align: u64::from(limits.min_storage_buffer_offset_alignment.max(4)),
             #[cfg(feature = "renderer")]
             max_storage_binding_size: limits
                 .max_buffer_size
@@ -297,13 +320,21 @@ impl Device {
 
     pub fn pipeline(&self, name: &'static str, wgsl: &str) -> Arc<CompiledPipeline> {
         let mut cache = self.pipelines.lock().expect("pipeline cache poisoned");
-        cache
+        let mut compiled_lazy = false;
+        let stage = cache
             .entry(name)
             .or_insert_with(|| {
+                let _compile = shrimply_profiling::measure(name);
                 let module = wgpu_util::wgsl_module(&self.device, name, wgsl);
+                compiled_lazy = self.warmed.load(Ordering::Acquire);
                 Arc::new(Stage::compute(&self.device, &module, name, 0))
             })
-            .clone()
+            .clone();
+        drop(cache);
+        if compiled_lazy {
+            wgpu_util::flush_pipeline_cache_async();
+        }
+        stage
     }
 
     #[cfg(feature = "renderer")]
@@ -369,8 +400,32 @@ impl Device {
             .lock()
             .expect("buffer pool poisoned")
             .recycle(buffer);
-        if evicted {
+        if !evicted.is_empty() {
             self.pool_eviction_gen.fetch_add(1, Ordering::Release);
+            wgpu_util::defer_drop(evicted);
+        }
+    }
+
+    #[cfg(feature = "renderer")]
+    pub fn trim_buffer_pool(&self) {
+        let evicted = self
+            .buffer_pool
+            .lock()
+            .expect("buffer pool poisoned")
+            .trim_to_budget();
+        if !evicted.is_empty() {
+            self.pool_eviction_gen.fetch_add(1, Ordering::Release);
+            wgpu_util::defer_drop(evicted);
+        }
+        if vram_pressure() == MemoryPressure::Critical {
+            let staging = self
+                .readback_staging
+                .lock()
+                .expect("readback staging poisoned")
+                .take();
+            if let Some(staging) = staging {
+                wgpu_util::defer_drop(staging);
+            }
         }
     }
 }

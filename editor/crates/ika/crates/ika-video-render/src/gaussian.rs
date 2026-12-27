@@ -272,7 +272,7 @@ impl State {
             return;
         }
         let usage = wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING;
-        let (_, accumulation) = wgpu_util::texture_view_2d(
+        let (_, accumulation) = ika::gpu::texture_view_2d(
             device,
             "3DGS accumulation",
             [size.0, size.1],
@@ -280,7 +280,7 @@ impl State {
             1,
             usage,
         );
-        let (_, color) = wgpu_util::texture_view_2d(
+        let (_, color) = ika::gpu::texture_view_2d(
             device,
             "3DGS color",
             [size.0, size.1],

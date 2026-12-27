@@ -26,6 +26,14 @@ fn validate(
     // Values retain broad primitive representations; literal constraints are
     // schema proofs, not one runtime datatype for every distinct string.
     match (ty, value) {
+        // Plain numeric coordinates need no interval construction or intersection.
+        (Type::Numeric(unit), Value::Number(number)) if *unit == number.unit => {
+            return if math::finite(&number.value) {
+                Ok(())
+            } else {
+                Err("non-finite numeric input".into())
+            };
+        }
         (Type::RefinedNumeric(domain), Value::Number(number)) => {
             return if domain.contains(*number) {
                 Ok(())
@@ -111,9 +119,6 @@ fn validate(
         (Type::Font, Value::Font(font)) => font.validate()?,
         (Type::Fraction, Value::Fraction(value)) if !math::finite(value) => {
             return Err("fraction must be finite".into());
-        }
-        (Type::Numeric(_), Value::Number(n)) if !math::finite(&n.value) => {
-            return Err("non-finite numeric input".into());
         }
         (Type::Color, Value::Color(color)) if !color.has_valid_channels() => {
             return Err("color channels must be in [0, 1]".into());

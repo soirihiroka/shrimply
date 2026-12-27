@@ -70,6 +70,9 @@ jobs:
       - name: Build macOS release
         run: make macos-release
 
+      - name: Prune stale compiled Cargo artifacts
+        run: python3 .github/scripts/prune-cargo-target.py target/release
+
       - name: Package and verify signed application bundle
         run: bash packaging/macos/package.sh shrimply-nori
 

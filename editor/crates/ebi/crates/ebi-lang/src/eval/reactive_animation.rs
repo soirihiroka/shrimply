@@ -4,7 +4,7 @@ use ebi_core::reactive::{Node, NodeId};
 use reactive::{Binding, Id, Node as Stored};
 pub(super) struct Constructor<'a> {
     pub receiver: Option<&'a Expr>,
-    pub chart: Option<Values>,
+    pub static_args: Option<Values>,
     pub span: Span,
 }
 
@@ -229,7 +229,15 @@ impl Runtime<'_, '_> {
         };
         let offset = usize::from(constructor.receiver.is_some());
         let mut inputs = BTreeMap::new();
-        if constructor.chart.is_some()
+        let qr_params = if name == "QrCode" {
+            prelude::builtin(ebi_core::math::texture::Op::QrCode.name())
+                .expect("checked builtin")
+                .parameters
+                .as_slice()
+        } else {
+            &[]
+        };
+        if builtin.chart
             && let Some(receiver) = constructor.receiver
             && self.signal_in(receiver, env)
         {
@@ -247,7 +255,7 @@ impl Runtime<'_, '_> {
         // when the number of observations changes.
         let styled_points = name == "Axes.scatter"
             && constructor
-                .chart
+                .static_args
                 .as_ref()
                 .is_some_and(|a| a.contains_key("colors") || a.contains_key("radii"));
         let mut positional = offset;
@@ -307,12 +315,13 @@ impl Runtime<'_, '_> {
                     expr.span,
                 );
             }
-            if constructor.chart.is_some()
+            let retain_qr = qr_params.iter().any(|p| p.name == label);
+            let retain_chart = builtin.chart
                 && projection.is_none()
                 && label != "id"
-                && (label == "fill" || !builtin.takes_element_parameter(label))
-            {
-                if !matches!(label, "function" | "bounded_function") {
+                && (label == "fill" || !builtin.takes_element_parameter(label));
+            if retain_qr || retain_chart {
+                if retain_qr || !matches!(label, "function" | "bounded_function") {
                     inputs.insert(
                         label.to_owned(),
                         self.lower_retained_argument(expr, observed, env)?,
@@ -353,27 +362,56 @@ impl Runtime<'_, '_> {
                     .map_err(|error| self.error("S140", error, expr.span))?;
             }
         }
-        if let Some(mut static_args) = constructor.chart
-            && !inputs.is_empty()
+        if !inputs.is_empty()
+            && let Some(mut static_args) = constructor.static_args
         {
             let span = constructor.span;
-            let mut callbacks = BTreeMap::new();
-            static_args.insert("id".into(), Value::String(element.id.as_str().into()));
-            let parameter = static_args.contains_key("parameter");
-            for (key, value) in static_args {
-                if inputs.contains_key(&key) {
-                    continue;
+            let (property, node) = if !qr_params.is_empty() {
+                for param in qr_params {
+                    if !inputs.contains_key(param.name)
+                        && let Some(value) = static_args.remove(param.name)
+                    {
+                        inputs.insert(
+                            param.name.to_owned(),
+                            self.graph_node(Node::Constant(value), span)?,
+                        );
+                    }
                 }
-                if let Value::Function { key: function, .. } = value {
-                    callbacks.insert(key, self.lower_sample(name, &function, parameter, span, 0)?);
-                } else {
-                    inputs.insert(key, self.graph_node(Node::Constant(value), span)?);
+                (
+                    Property::Texture,
+                    self.graph_node(
+                        Node::NativeConfig {
+                            operation: ebi_core::code::values::Native::Texture(
+                                ebi_core::math::texture::Op::QrCode,
+                            ),
+                            arguments: inputs,
+                        },
+                        span,
+                    )?,
+                )
+            } else {
+                let mut callbacks = BTreeMap::new();
+                static_args.insert("id".into(), Value::String(element.id.as_str().into()));
+                let parameter = static_args.contains_key("parameter");
+                for (key, value) in static_args {
+                    if inputs.contains_key(&key) {
+                        continue;
+                    }
+                    if let Value::Function { key: function, .. } = value {
+                        callbacks
+                            .insert(key, self.lower_sample(name, &function, parameter, span, 0)?);
+                    } else {
+                        inputs.insert(key, self.graph_node(Node::Constant(value), span)?);
+                    }
                 }
-            }
-            let node = self.chart_node(name, inputs, callbacks, span)?;
+                (
+                    Property::ChartGeometry,
+                    self.chart_node(name, inputs, callbacks, span)?,
+                )
+            };
             self.animation
                 .reactive
-                .bind(element.id.clone(), Property::ChartGeometry, node)
+                .bind(element.id.clone(), property, node)
                 .map_err(self.err("S140", span))?;
         }
         Ok(())

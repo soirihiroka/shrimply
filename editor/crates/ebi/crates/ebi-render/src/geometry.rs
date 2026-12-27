@@ -1,16 +1,15 @@
 use ebi_core::{math::to_f64, *};
-use ika::draw::{LineCap, LineJoin, Path, Point, StrokeOptions, box_path};
-pub(crate) use ika::draw::{Mesh, Rect, rect, rect_size};
+use ika::draw::{Corners, LineCap, LineJoin, Path, Point, StrokeOptions, box_path};
+pub(crate) use ika::draw::{Mesh, Rect, rect, rect_corners as corners, rect_size};
 
 pub(crate) fn f32_frac(v: Fraction) -> Result<f32, String> {
     to_f64(v).map(|x| x as f32)
 }
+use ika::gpu::canvas::PreparedFill;
 use lyon_path::{PathEvent, iterator::PathIterator, math::point};
 use std::{
     any::Any,
-    cell::RefCell,
-    rc::{Rc, Weak as PathWeak},
-    sync::{Arc, Weak},
+    sync::{Arc, Mutex, OnceLock, Weak},
 };
 
 pub(super) const MAX_GEOMETRY_CACHE_BYTES: usize = 64 * 1024 * 1024;
@@ -20,13 +19,13 @@ const MAX_GEOMETRY_HINT_ENTRIES: usize = 8192;
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum GeometryIdentity {
     Geometry(usize),
-    TextOutline(usize),
+    Outline(usize),
 }
 
 pub(crate) struct GeometryHint {
-    source: Weak<dyn Any>,
+    source: Weak<dyn Any + Send + Sync>,
     pub(super) key: String,
-    pub(super) path: PathWeak<PreparedPath>,
+    pub(super) path: Weak<PreparedPath>,
     box_layout: Option<([Option<Number>; 2], CornerStyle)>,
 }
 impl GeometryHint {
@@ -39,7 +38,7 @@ impl GeometryHint {
 pub(crate) fn prepared_path(
     element: &Element,
     renderer: &mut crate::Renderer,
-) -> Result<Rc<PreparedPath>, String> {
+) -> Result<Arc<PreparedPath>, String> {
     if matches!(
         element.geometry.as_ref(),
         Geometry::Text { pending: true, .. }
@@ -53,15 +52,13 @@ pub(crate) fn prepared_path(
         [element.layout.width, element.layout.height],
         element.layout.corner_style,
     ));
-    let (identity, source): (GeometryIdentity, Weak<dyn Any>) = match element.geometry.as_ref() {
-        Geometry::Text { outline, .. } => (
-            GeometryIdentity::TextOutline(Arc::as_ptr(outline) as usize),
-            Arc::downgrade(outline) as Weak<dyn Any>,
-        ),
-        _ => (
-            GeometryIdentity::Geometry(Arc::as_ptr(&element.geometry) as usize),
-            Arc::downgrade(&element.geometry) as Weak<dyn Any>,
-        ),
+    let outline = match element.geometry.as_ref() {
+        Geometry::Text { outline, .. } | Geometry::Outline { outline, .. } => Some(outline),
+        _ => None,
+    };
+    let identity = match outline {
+        Some(path) => GeometryIdentity::Outline(Arc::as_ptr(path) as usize),
+        None => GeometryIdentity::Geometry(Arc::as_ptr(&element.geometry) as usize),
     };
     if let Some(path) = renderer
         .geometry_hints
@@ -74,61 +71,54 @@ pub(crate) fn prepared_path(
         return Ok(path);
     }
     let box_corners = box_layout.map(|_| box_corners(element)).transpose()?;
-    let key = digest(
-        &match (element.geometry.as_ref(), box_corners) {
-            (Geometry::Text { outline, .. }, _) => serde_json::to_vec(outline.as_ref()),
-            (_, Some(corners)) => {
-                serde_json::to_vec(&("Box", box_layout, corners.radius().to_bits()))
-            }
-            (geometry, None) => serde_json::to_vec(geometry),
-        }
-        .map_err(|error| error.to_string())?,
-    );
+    let key = match (outline, box_corners) {
+        (Some(path), _) => math::outline::fingerprint(path),
+        (_, Some(corners)) => digest_json(&("Box", box_layout, corners.radius().to_bits()))?,
+        _ => digest_json(element.geometry.as_ref())?,
+    };
     let prepared = if let Some(path) = renderer.geometry_cache.get(&key) {
         renderer.geometry_cache_hits += 1;
         path
     } else {
-        let path = match element.geometry.as_ref() {
-            Geometry::Circle { radius } => ika::draw::circular_arc(
-                point(0., 0.),
-                to_f64(*radius)? as f32,
-                0.,
-                std::f32::consts::TAU,
+        let geometry = match element.geometry.as_ref() {
+            Geometry::Circle { radius } => {
+                let r = f32_frac(*radius)?.max(0.);
+                PreparedPath::analytic(rect([-r, -r, r, r]), Analytic::Circle(r))
+            }
+            Geometry::Box { .. } => PreparedPath::analytic(
+                rect(ebi_core::scrolling::viewport(element)?.map(|v| v as f32)),
+                Analytic::Box(box_corners.expect("prepared Box corners")),
             ),
             Geometry::Path {
                 start,
                 segments,
                 closed,
                 ..
-            } => math::path::build(*start, segments, *closed)?,
-            Geometry::Box { .. } => box_path(
-                rect(ebi_core::scrolling::viewport(element)?.map(|v| v as f32)),
-                box_corners.expect("prepared Box corners"),
-            ),
-            Geometry::Line { end, .. } => points([[0., 0.], end.values], false),
-            Geometry::Polyline { points: v, .. } => points(v.iter().map(|p| p.values), false),
-            Geometry::Polygon { points: v } => points(v.iter().map(|p| p.values), true),
+            } => PreparedPath::new(math::path::build(*start, segments, *closed)?),
+            Geometry::Line { end, .. } => PreparedPath::new(points([[0., 0.], end.values], false)),
+            Geometry::Polyline { points: v, .. } => {
+                PreparedPath::new(points(v.iter().map(|p| p.values), false))
+            }
+            Geometry::Polygon { points: v } => {
+                PreparedPath::new(points(v.iter().map(|p| p.values), true))
+            }
             Geometry::Text { outline, .. } | Geometry::Outline { outline, .. } => {
-                ika::draw::outline(outline)
+                PreparedPath::new(ika::draw::outline(outline))
             }
             Geometry::Code { .. } | Geometry::Media { .. } => {
                 unreachable!("groups handled before geometry preparation")
             }
         };
-        let prepared = Rc::new(
-            PreparedPath::new(path)
-                .map_err(|error| format!("geometry '{}': {error}", element.id))?,
-        );
+        let prepared =
+            Arc::new(geometry.map_err(|error| format!("geometry '{}': {error}", element.id))?);
         renderer.geometries_prepared += 1;
-        let bytes = prepared.approximate_bytes_used().saturating_add(key.len());
-        let (used_bytes, entries) = renderer.geometry_cache.usage();
-        if entries < MAX_GEOMETRY_CACHE_ENTRIES
-            && bytes <= MAX_GEOMETRY_CACHE_BYTES.saturating_sub(used_bytes)
-        {
-            renderer
-                .geometry_cache
-                .insert(key.clone(), prepared.clone(), bytes);
+        let bytes = size_of::<PreparedPath>() + prepared.points * size_of::<Point>() + key.len();
+        if !renderer.geometry_cache.has_room_for(bytes) {
+            return Ok(prepared);
         }
+        renderer
+            .geometry_cache
+            .insert(key.clone(), prepared.clone(), bytes);
         prepared
     };
     if renderer.geometry_hints.len() < MAX_GEOMETRY_HINT_ENTRIES
@@ -137,9 +127,12 @@ pub(crate) fn prepared_path(
         renderer.geometry_hints.insert(
             identity,
             GeometryHint {
-                source,
+                source: match outline {
+                    Some(path) => Arc::downgrade(path) as Weak<dyn Any + Send + Sync>,
+                    None => Arc::downgrade(&element.geometry) as Weak<dyn Any + Send + Sync>,
+                },
                 key,
-                path: Rc::downgrade(&prepared),
+                path: Arc::downgrade(&prepared),
                 box_layout,
             },
         );
@@ -148,15 +141,6 @@ pub(crate) fn prepared_path(
 }
 
 pub(crate) use ebi_core::math::path::box_corners;
-
-pub(crate) fn corners(bounds: Rect) -> [[f32; 2]; 4] {
-    [
-        [bounds.min.x, bounds.min.y],
-        [bounds.max.x, bounds.min.y],
-        [bounds.max.x, bounds.max.y],
-        [bounds.min.x, bounds.max.y],
-    ]
-}
 
 fn points(vertices: impl IntoIterator<Item = [f64; 2]>, close: bool) -> Path {
     let mut path = Path::builder();
@@ -188,15 +172,74 @@ struct StrokeKey {
     miter_limit: u32,
 }
 
+#[derive(Clone, Copy)]
+enum Analytic {
+    Box(Corners),
+    Circle(f32),
+}
+
+type FillCache<K> = Mutex<Option<(K, PreparedFill)>>;
+
+fn cached_fill<K: PartialEq>(
+    cache: &FillCache<K>,
+    key: K,
+    build: impl FnOnce() -> Result<PreparedFill, String>,
+) -> Result<PreparedFill, String> {
+    let mut entry = cache.lock().expect("prepared outline");
+    if let Some((cached, fill)) = &*entry
+        && *cached == key
+    {
+        return Ok(fill.clone());
+    }
+    let fill = build()?;
+    if fill.retained_bytes() <= MAX_CACHED_OUTLINE_BYTES {
+        *entry = Some((key, fill.clone()));
+    }
+    Ok(fill)
+}
+
 pub(crate) struct PreparedPath {
-    pub(crate) path: Path,
+    analytic: Option<Analytic>,
+    path: OnceLock<Path>,
     pub(crate) bounds: Rect,
     points: usize,
-    fill: RefCell<Option<(i32, ika::gpu::canvas::PreparedFill)>>,
-    stroke: RefCell<Option<(StrokeKey, ika::gpu::canvas::PreparedFill)>>,
+    fill: FillCache<i32>,
+    stroke: FillCache<StrokeKey>,
 }
 
 impl PreparedPath {
+    fn analytic(bounds: Rect, shape: Analytic) -> Result<Self, String> {
+        if !bounds.min.is_finite() || !bounds.max.is_finite() {
+            return Err("shape exceeds the renderer's numeric range".into());
+        }
+        Ok(Self {
+            analytic: Some(shape),
+            path: OnceLock::new(),
+            bounds,
+            points: 0,
+            fill: Mutex::new(None),
+            stroke: Mutex::new(None),
+        })
+    }
+
+    pub(crate) fn corners(&self) -> Option<Corners> {
+        self.analytic.map(|shape| match shape {
+            Analytic::Box(corners) => corners,
+            Analytic::Circle(radius) => Corners::Round(radius),
+        })
+    }
+
+    // Partial reveals and bevel joins need a contour. Full boxes and disks don't.
+    pub(crate) fn path(&self) -> &Path {
+        self.path
+            .get_or_init(|| match self.analytic.expect("missing path geometry") {
+                Analytic::Box(corners) => box_path(self.bounds, corners),
+                Analytic::Circle(radius) => {
+                    ika::draw::circular_arc(point(0., 0.), radius, 0., std::f32::consts::TAU)
+                }
+            })
+    }
+
     pub(crate) fn new(path: Path) -> Result<Self, String> {
         let mut bounds = Rect::new(
             point(f32::INFINITY, f32::INFINITY),
@@ -238,49 +281,32 @@ impl PreparedPath {
             bounds = rect([0.; 4]);
         }
         Ok(Self {
-            path,
+            analytic: None,
+            path: path.into(),
             bounds,
             points,
-            fill: RefCell::new(None),
-            stroke: RefCell::new(None),
+            fill: Mutex::new(None),
+            stroke: Mutex::new(None),
         })
     }
 
-    pub(crate) fn prepared_fill(
-        &self,
-        scale: f32,
-    ) -> Result<ika::gpu::canvas::PreparedFill, String> {
+    pub(crate) fn prepared_fill(&self, scale: f32) -> Result<PreparedFill, String> {
         if !scale.is_finite() || scale <= 0. {
-            return ika::gpu::canvas::PreparedFill::new(
-                &self.path,
-                ika::draw::FillRule::NonZero,
-                scale,
-            );
+            return PreparedFill::new(self.path(), ika::draw::FillRule::NonZero, scale);
         }
         let (bucket, bucket_scale) = fill_scale_bucket(scale);
-        if let Some((cached, fill)) = self.fill.borrow().as_ref()
-            && *cached == bucket
-        {
-            return Ok(fill.clone());
-        }
-        let fill = ika::gpu::canvas::PreparedFill::new(
-            &self.path,
-            ika::draw::FillRule::NonZero,
-            bucket_scale,
-        )?;
-        if fill.retained_bytes() <= MAX_CACHED_OUTLINE_BYTES {
-            *self.fill.borrow_mut() = Some((bucket, fill.clone()));
-        }
-        Ok(fill)
+        cached_fill(&self.fill, bucket, || {
+            PreparedFill::new(self.path(), ika::draw::FillRule::NonZero, bucket_scale)
+        })
     }
 
     pub(crate) fn prepared_stroke(
         &self,
         stroke: StrokeOptions,
         scale: f32,
-    ) -> Result<ika::gpu::canvas::PreparedFill, String> {
+    ) -> Result<PreparedFill, String> {
         if !scale.is_finite() || scale <= 0. {
-            return ika::gpu::canvas::PreparedFill::stroke(&self.path, stroke, scale);
+            return PreparedFill::stroke(self.path(), stroke, scale);
         }
         let (bucket, bucket_scale) = fill_scale_bucket(scale);
         let key = StrokeKey {
@@ -291,31 +317,9 @@ impl PreparedPath {
             join: stroke.line_join,
             miter_limit: stroke.miter_limit.to_bits(),
         };
-        if let Some((cached, fill)) = self.stroke.borrow().as_ref()
-            && *cached == key
-        {
-            return Ok(fill.clone());
-        }
-        let fill = ika::gpu::canvas::PreparedFill::stroke(&self.path, stroke, bucket_scale)?;
-        if fill.retained_bytes() <= MAX_CACHED_OUTLINE_BYTES {
-            *self.stroke.borrow_mut() = Some((key, fill.clone()));
-        }
-        Ok(fill)
-    }
-
-    fn approximate_bytes_used(&self) -> usize {
-        std::mem::size_of::<Self>()
-            + self.points * std::mem::size_of::<Point>()
-            + self
-                .fill
-                .borrow()
-                .as_ref()
-                .map_or(0, |(_, fill)| fill.retained_bytes())
-            + self
-                .stroke
-                .borrow()
-                .as_ref()
-                .map_or(0, |(_, fill)| fill.retained_bytes())
+        cached_fill(&self.stroke, key, || {
+            PreparedFill::stroke(self.path(), stroke, bucket_scale)
+        })
     }
 }
 

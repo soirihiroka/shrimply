@@ -1,13 +1,13 @@
+import noise_bits;
+
 uint noise_hash_bits(int2 point, uint channel) {
     let cell = asuint(point);
-    uint bits = (cell.x * 0x9e3779b9u) ^ (cell.y * 0x85ebca6bu) ^ (channel * 0xc2b2ae35u);
-    bits = (bits ^ (bits >> 16u)) * 0x7feb352du;
-    bits = (bits ^ (bits >> 15u)) * 0x846ca68bu;
-    return bits ^ (bits >> 16u);
+    uint bits = coordinate_seed(cell.x, cell.y, channel);
+    return mix_bits(bits);
 }
 
 float noise_hash(int2 point, uint channel) {
-    return float(noise_hash_bits(point, channel) >> 8u) / 16777216.0;
+    return unit_float24(noise_hash_bits(point, channel) >> 8u);
 }
 
 float2 noise_gradient(int2 point, uint channel, bool discrete) {
@@ -21,7 +21,7 @@ float2 noise_gradient(int2 point, uint channel, bool discrete) {
         }
         return (direction & 1u) != 0u ? float2(0., sign.y) : float2(sign.y, 0.);
     }
-    let theta = (float(bits >> 8u) / 16777216.0) * 6.28318530718;
+    let theta = unit_float24(bits >> 8u) * 6.28318530718;
     return float2(cos(theta), sin(theta));
 }
 

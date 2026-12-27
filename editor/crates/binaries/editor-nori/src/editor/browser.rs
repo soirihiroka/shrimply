@@ -27,6 +27,9 @@ enum Still {
 
 impl Still {
     async fn open(file: &File, svg: bool) -> Result<(Self, [u32; 2]), String> {
+        if file.size() > codecs::MAX_SOURCE_BYTES as f64 {
+            return Err("Image exceeds the decoder byte limit".into());
+        }
         if !svg
             && let Ok(promise) = web_sys::window()
                 .unwrap()
@@ -35,17 +38,17 @@ impl Still {
         {
             let bitmap: ImageBitmap = value.unchecked_into();
             let size = [bitmap.width(), bitmap.height()];
+            if let Err(error) = codecs::validate_size(size, codecs::MAX_PIXELS) {
+                bitmap.close();
+                return Err(error);
+            }
             return Ok((Self::Browser(bitmap), size));
-        }
-        if file.size() > codecs::MAX_SOURCE_BYTES as f64 {
-            return Err("Image exceeds the decoder byte limit".into());
         }
         let data = JsFuture::from(file.array_buffer()).await.map_err(error)?;
         let bytes = js_sys::Uint8Array::new(&data).to_vec();
         if svg {
             let svg = Svg::parse(&bytes)?;
-            let size = svg.natural_size().map(|side| side.ceil() as u32);
-            codecs::validate_size(size, codecs::MAX_PIXELS)?;
+            let size = svg.natural_pixel_size()?;
             return Ok((Self::Svg(Box::new(svg)), size));
         }
         let image = codecs::decode(&bytes, codecs::MAX_PIXELS)?

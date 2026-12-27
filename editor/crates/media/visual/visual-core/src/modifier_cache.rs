@@ -226,6 +226,11 @@ pub fn effective_item_at(
     else {
         return Ok(None);
     };
+    effective.repeat_strategy = if item.repeats_keyframes() {
+        item.repeat_strategy
+    } else {
+        RepeatStrategy::Hold
+    };
     let frame = panko_core::nonnegative_frame_index(
         source_time.saturating_sub(entry.frame_origin),
         entry.fps,

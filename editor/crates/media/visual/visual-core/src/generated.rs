@@ -17,11 +17,11 @@ pub fn sampling(
     configured: shrimply_render_core::VideoSampleMethod,
     content_accurate: bool,
 ) -> shrimply_render_core::VideoSampleMethod {
-    use shrimply_render_core::VideoSampleMethod;
-    if content_accurate || configured == VideoSampleMethod::Nearest {
+    use shrimply_render_core::VideoSampleMethod::*;
+    if content_accurate || matches!(configured, Nearest | Bilinear | Bicubic | Mitchell) {
         configured
     } else {
-        VideoSampleMethod::Bilinear
+        Bilinear
     }
 }
 
@@ -180,12 +180,7 @@ pub(crate) fn draw_shadow(
     width: f32,
     blur: f32,
 ) {
-    if color.a <= 0. || !has_shadow(offset, width, blur) {
-        return;
-    }
-    canvas.save();
-    canvas.translate(offset);
-    canvas.blur(blur, || {
+    with_shadow(canvas, color, offset, width, blur, || {
         crate::vector_effects::silhouette(
             canvas,
             path,
@@ -194,6 +189,22 @@ pub(crate) fn draw_shadow(
             width,
         )
     });
+}
+
+pub(crate) fn with_shadow(
+    canvas: &Canvas,
+    color: panko::Color,
+    offset: panko::Vec2,
+    width: f32,
+    blur: f32,
+    draw: impl FnOnce(),
+) {
+    if color.a <= 0. || !has_shadow(offset, width, blur) {
+        return;
+    }
+    canvas.save();
+    canvas.translate(offset);
+    canvas.blur(blur, draw);
     canvas.restore();
 }
 
@@ -242,6 +253,19 @@ pub fn scale_canvas(canvas: &Canvas, logical: CanvasSize) {
     canvas.transform(Affine2::from_scale(scale));
 }
 
+pub fn canvas_operations(
+    operations: &[VectorOperation],
+) -> Result<Vec<ika::gpu::canvas::Operation>, String> {
+    operations
+        .iter()
+        .filter_map(|op| match op {
+            VectorOperation::Canvas(op) => Some(Ok(op.clone())),
+            VectorOperation::ShakyPath { .. } => None,
+            VectorOperation::TextMask(_) => Some(Err("TextMask requires a text source".into())),
+        })
+        .collect()
+}
+
 pub fn draw_ika_operations(
     canvas: &Canvas,
     operations: &[VectorOperation],
@@ -250,14 +274,7 @@ pub fn draw_ika_operations(
     if operations.is_empty() {
         return draw();
     }
-    let ops = operations
-        .iter()
-        .filter_map(|op| match op {
-            VectorOperation::Canvas(op) => Some(Ok(op.clone())),
-            VectorOperation::ShakyPath { .. } => None,
-            VectorOperation::TextMask(_) => Some(Err("TextMask requires a text source".into())),
-        })
-        .collect::<Result<Vec<_>, String>>()?;
+    let ops = canvas_operations(operations)?;
     if ops.is_empty() {
         draw()
     } else {

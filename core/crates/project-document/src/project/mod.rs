@@ -68,11 +68,11 @@ pub use comment::{ClipMarker, CommentColor, CommentItem, CommentTrack};
 pub use conversion::from_shared_document as decode_shared_document;
 pub use generated::VisualSource as VideoItemContent;
 pub use generated::{
-    AsciinemaCursorStyle, AsciinemaItem, AsciinemaTheme, BlenderItem, BlenderPreviewDownsample,
-    BlenderRenderMethod, BrowserUrl, DEFAULT_TEXT_FONT_FAMILY, DynamicControl, EbiItem, FontFamily,
-    FontVariation, KritaMode, LayerVisibility, LayeredImageItem, MANIM_ANTI_ALIASING_KEY,
-    ManimItem, ManimParameter, ManimParameterValue, PdfItem, ShapeItem, ShapeKind,
-    ShapeRoundingStrategy, TextDirection, TextFontStyle, TextHorizontalAlign, TextItem,
+    AsciinemaCursorStyle, AsciinemaItem, BlenderItem, BlenderPreviewDownsample,
+    BlenderRenderMethod, BrowserUrl, CodeTheme, DEFAULT_TEXT_FONT_FAMILY, DynamicControl, EbiItem,
+    FontFamily, FontVariation, KritaMode, LayerVisibility, LayeredImageItem,
+    MANIM_ANTI_ALIASING_KEY, ManimItem, ManimParameter, ManimParameterValue, PdfItem, ShapeItem,
+    ShapeKind, ShapeRoundingStrategy, TextDirection, TextFontStyle, TextHorizontalAlign, TextItem,
     VisualSource, WebAnimationItem,
 };
 #[cfg(feature = "editor")]
@@ -1176,6 +1176,13 @@ pub fn visual_transition_default_interpolation(
 pub type Transform = Transform2D<TimelineValue<panko::Vec2>, TimelineValue<f32>>;
 
 impl VideoItem {
+    pub fn inochi(&self) -> Option<&shrimply_visual_modifiers::inochi::Inochi2DModifier> {
+        match &self.modifiers.iter().find(|m| m.enabled)?.effect {
+            ModifierEffect::Inochi2D(m) if m.file.is_some() => Some(m),
+            _ => None,
+        }
+    }
+
     pub fn source_visual_kind(&self) -> shrimply_visual_modifiers::VisualKind {
         use shrimply_visual_modifiers::VisualKind as VK;
         match self.content {
@@ -1232,6 +1239,7 @@ impl VideoItem {
         }
         use shrimply_visual_modifiers::ModifierSource as MS;
         let source = match self.content {
+            VideoItemContent::Media => MS::Video,
             VideoItemContent::Image => MS::Image,
             VideoItemContent::Paint(_) => MS::Paint,
             VideoItemContent::Text(_) => MS::Text,

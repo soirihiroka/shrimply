@@ -477,6 +477,7 @@ pub struct EditorBuffer {
     pub(crate) core: TextCore,
     word_wrap: bool,
     names: Vec<String>,
+    interface: Option<ebi_lang::expression::Interface>,
     language: Language,
     completion: Option<CompletionState>,
     pub(crate) completion_scope: CompletionScope,
@@ -506,6 +507,7 @@ impl EditorBuffer {
             core: TextCore::new(source, false),
             word_wrap: true,
             names,
+            interface: None,
             language: Language::Ebi,
             completion: None,
             completion_scope: CompletionScope::Expression,
@@ -522,6 +524,11 @@ impl EditorBuffer {
             pending_source: None,
             pointer: pointer::SelectionGesture::default(),
         }
+    }
+
+    pub fn with_interface(mut self, interface: ebi_lang::expression::Interface) -> Self {
+        self.interface = Some(interface);
+        self
     }
 
     pub fn script(source: String) -> Self {
@@ -965,7 +972,15 @@ impl EditorBuffer {
         let (signature, documentation) = syntax
             .ebi
             .as_ref()
-            .and_then(|r| function_hover(self.source(), r, &syntax.highlights, byte))
+            .and_then(|r| {
+                function_hover(
+                    self.source(),
+                    r,
+                    &syntax.highlights,
+                    byte,
+                    self.interface.as_ref(),
+                )
+            })
             .map_or((None, ""), |(s, d)| (Some(s), d));
         let diagnostic = self
             .cached_diagnostics()
@@ -1138,6 +1153,7 @@ impl EditorBuffer {
                 .ebi
                 .as_ref()
                 .map(|r| (r, syntax.highlights.as_slice())),
+            self.interface.as_ref(),
         )
         .map(CompletionState::Ready);
     }

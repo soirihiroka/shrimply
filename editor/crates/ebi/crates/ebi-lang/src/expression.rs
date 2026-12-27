@@ -270,6 +270,10 @@ pub(crate) fn allows_type(ty: &Type) -> bool {
                 | Type::Forever
                 | Type::Font
                 | Type::Texture
+                | Type::SceneTexture
+                | Type::Model3D
+                | Type::Pose3D
+                | Type::Physics3D
                 | Type::Curve(_)
                 | Type::Predicate
                 | Type::Code(_)

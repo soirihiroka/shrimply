@@ -66,4 +66,5 @@ ARG SHRIMPLY_SERVER_GIT_HASH=""
 ENV SHRIMPLY_SERVER_GIT_HASH=${SHRIMPLY_SERVER_GIT_HASH}
 COPY src ./src
 COPY scripts ./scripts
+RUN /app/.venv/bin/python scripts/face_models.py
 CMD ["/app/.venv/bin/python", "src/main.py"]

@@ -16,7 +16,10 @@ use nori::{
     slider,
 };
 use nori_theme::{Colors as Theme, ResolvedTheme, Theme as _};
-use panko::{Color, Vec2};
+use panko::{
+    Color, Vec2,
+    code_theme::{CodePalette, CodeTheme, rgb},
+};
 use panko_geometry::Rect;
 use parley::{
     Affinity, BoundingBox, Cluster, Layout, LayoutContext, StyleProperty,
@@ -340,7 +343,8 @@ impl Editor {
         let height = height.max(0.);
         let resized = self.width != width || self.height != height;
         let epoch = portable::epoch();
-        let restyle = self.theme.colors != theme.colors
+        let restyle = self.theme.code_theme != theme.code_theme
+            || self.theme.colors != theme.colors
             || self.font_size != font_size
             || self.font_epoch != epoch;
         let reflow = self.word_wrap()
@@ -349,6 +353,25 @@ impl Editor {
                 || self.theme.style != theme.style);
         (self.width, self.height, self.theme, self.font_size) = (width, height, theme, font_size);
         if restyle {
+            self.code_colors = theme.colors;
+            if theme.code_theme != CodeTheme::Auto {
+                let palette = CodePalette::for_theme(theme.code_theme);
+                let [_, red, green, yellow, blue, magenta, cyan, ..] = palette.ansi;
+                let colors = &mut self.code_colors;
+                colors.view_bg = palette.bg_color();
+                colors.view_fg = palette.fg_color();
+                colors.accent_blue_standalone = rgb(blue);
+                colors.accent_green_standalone = rgb(green);
+                colors.accent_orange_standalone = rgb(yellow);
+                colors.accent_pink_standalone = rgb(red);
+                colors.accent_purple_standalone = rgb(magenta);
+                colors.accent_teal_standalone = rgb(cyan);
+                colors.accent_slate_standalone = colors.view_fg.alpha_multiply(0.65);
+                colors.accent_bg = rgb(blue);
+                colors.accent_fg = colors.view_bg;
+                colors.error = rgb(red);
+                colors.warning = rgb(yellow);
+            }
             self.font_epoch = epoch;
             self.line_numbers.clear();
             self.signatures.clear();
@@ -436,11 +459,11 @@ impl Editor {
         caret_alpha: f32,
         underlap: f32,
     ) -> Result<(), String> {
-        let theme = self.theme.colors;
-        if !self.is_script() {
+        let theme = self.code_colors;
+        if !self.is_script() || self.theme.code_theme != CodeTheme::Auto {
             fill(
                 canvas,
-                Rect::from_xywh(0., 0., self.width, self.height),
+                Rect::from_xywh(0., -underlap, self.width, self.height + underlap),
                 theme.view_bg,
             );
         }
@@ -1101,7 +1124,7 @@ impl Editor {
     pub(super) fn layout(&mut self) -> &Layout<Color> {
         let revision = self.buffer.revision();
         if self.layout.is_none() || self.layout_revision != revision {
-            let palette = self.theme.colors;
+            let palette = self.code_colors;
             let last = self
                 .buffer
                 .gutter_lines()

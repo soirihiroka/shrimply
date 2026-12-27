@@ -26,6 +26,8 @@ for name in ("Cold", "Warm", "Scrub"):
     if not run or not run["frames"] or run["cleared_frames"]:
         errors.append(f"{name} preview pass missing, empty or contains cleared frames")
         continue
+    if name != "Scrub" and run["frames"] != export["frame_count"]:
+        errors.append(f"{name} preview and export frame counts differ")
     counters = run["profile"]["counters"]
     hardware = counters.get("Video decode / Hardware frames for preview", 0)
     software = counters.get("Video decode / Software frames for preview", 0)
@@ -38,11 +40,20 @@ for log in (args.preview_log, args.editor_log, args.export_log):
     directions = ["CUDA to Vulkan"]
     if log == args.export_log:
         directions.append("Vulkan to CUDA")
+        if export.get("backend") != "vulkan" or not re.search(
+            r'video_export\{.*backend="vulkan".*video export started', contents
+        ):
+            errors.append("Expected Vulkan in both the export log and benchmark")
     for direction in directions:
         if f'Shared video transfer direction="{direction}"' not in contents:
             errors.append(f"{log} lacks a shared {direction} transfer")
-    if "using host transfer" in contents or re.search(r"cu->cu.*failed", contents):
-        errors.append(f"{log} contains a host fallback or CUDA driver error")
+    if re.search(
+        r"using host transfer|cu->cu.*failed|CUDA_ERROR_|cannot allocate memory|\bOOM\b|"
+        r"out[ _-]?of[ _-]?(?:(?:device|host|gpu)[ _-]?)?memory",
+        contents,
+        re.I,
+    ):
+        errors.append(f"{log} contains a host fallback, CUDA error or out-of-memory error")
     frames = [
         line.split()
         for line in contents.splitlines()

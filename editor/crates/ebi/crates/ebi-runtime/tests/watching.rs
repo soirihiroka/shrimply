@@ -596,7 +596,7 @@ fn editor_font_activation_reloads_text_without_source_edits_or_polling() {
     let text = Fixture::new();
     text.write(
         "main.ebi",
-        "let label=Text(\"Shared native fonts\")\nAnimation(children=[label])\nwait(1s)",
+        "let label=Text(\"Shared native fonts\",font=Font([\"serif\"]))\nAnimation(children=[label])\nwait(1s)",
     );
     let text_runtime = text.open();
     let first = until(&text_runtime, |s| !s.preparing && s.prepared.is_some());

@@ -4,9 +4,7 @@ use crate::{
     gpu::{Buffer, Submission},
 };
 use shrimply_dependency_queue::{Dependency, Scheduler};
-use shrimply_preview_render_core::{
-    DecodedImage, ExternalLayers, Layer, LivePreviewPixels, ScopeSource, Source,
-};
+use shrimply_preview_render_core::{ExternalLayers, Layer, LivePreviewPixels, ScopeSource, Source};
 use shrimply_render_core::{CubeLut, LayerKind, Nv12LayerParams};
 use shrimply_visual_core::{
     generated::CanvasExtent,
@@ -59,13 +57,6 @@ fn has_uncached_cpu_prep(
             found = true;
             return;
         }
-        if let Some(mask) = &node.video_mask
-            && let DecodedImage::Raster(r) = &mask.image
-            && !compositor.sources.has_image(r.identity())
-        {
-            found = true;
-            return;
-        }
         for m in &node.effects {
             if let Operation::Lut(spec) = &m.operation
                 && let Some(lut) = &spec.lut
@@ -99,11 +90,10 @@ fn layer_dependencies<'a>(
     deps: &mut Vec<Dependency>,
 ) {
     visit_layer(compositor, layer, &mut |node| {
-        let mut add_image = |raster: &shrimply_preview_render_core::Raster| {
+        if let Source::Image(raster) = &node.source
+            && !compositor.sources.has_image(raster.identity())
+        {
             let id = raster.identity();
-            if compositor.sources.has_image(id) {
-                return;
-            }
             let dep = *preps.images.entry(id).or_insert_with(|| {
                 let raster = raster.clone();
                 scheduler
@@ -111,14 +101,6 @@ fn layer_dependencies<'a>(
                     .completion()
             });
             deps.push(dep);
-        };
-        if let Source::Image(raster) = &node.source {
-            add_image(raster);
-        }
-        if let Some(mask) = &node.video_mask
-            && let DecodedImage::Raster(raster) = &mask.image
-        {
-            add_image(raster);
         }
         for modifier in &node.effects {
             deps.extend(
@@ -362,10 +344,13 @@ fn render_layer(
     let mut generated_region = None;
     let mut generated_opaque = false;
     let buffer = match &layer.source {
-        Source::Image(_) | Source::Video(_) | Source::Background(_) => {
-            compositor
-                .sources
-                .raster(&mut compositor.renderer, &layer.source, submissions)?
+        Source::Image(_) | Source::RasterFrame(_) | Source::Video(_) | Source::Background(_) => {
+            compositor.sources.raster(
+                &mut compositor.renderer,
+                &layer.source,
+                layer.cache_tag(),
+                submissions,
+            )?
         }
         Source::LivePreview(frame) => match &frame.pixels {
             LivePreviewPixels::Rgba(rgba) => {
@@ -412,22 +397,9 @@ fn render_layer(
             )?;
             composite_into(&mut compositor.renderer, &children, size, 0, submissions)?
         }
-        Source::LayeredImage(plan) => crate::layered_image::composite(
-            &mut compositor.renderer,
-            plan,
-            &mut compositor.layered_sources,
-            submissions,
-            |renderer, frame, subs| {
-                let (buf, region, _) = crate::ebi::render_generated(
-                    renderer,
-                    &mut compositor.ebi_gpu,
-                    crate::ebi::Drawing::Frame(frame),
-                    CanvasExtent::Full,
-                    subs,
-                )?;
-                Ok((buf, region.size[0] as usize * size_of::<u32>()))
-            },
-        )?,
+        Source::LayeredImage(plan) => {
+            crate::layered_image::composite(compositor, plan, layer.cache_tag(), submissions)?
+        }
         Source::Gaussian(plan) => {
             compositor
                 .renderer
@@ -441,7 +413,13 @@ fn render_layer(
         Source::Manim(frame) => {
             #[cfg(not(target_os = "android"))]
             {
-                compositor.manim_frame(frame)?
+                let result = compositor.manim.render(&compositor.renderer, frame);
+                compositor
+                    .manim_updates
+                    .push(frame.source.error(result.as_ref().err().cloned()));
+                let (buffer, submission) = result?;
+                submissions.push(submission);
+                buffer
             }
             #[cfg(target_os = "android")]
             {

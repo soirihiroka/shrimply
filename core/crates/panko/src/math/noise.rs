@@ -2,6 +2,23 @@
 
 use crate::Vec2;
 
+/// Floor of 2^32 divided by the golden ratio, for multiplicative hashing.
+pub const GOLDEN_RATIO_32: u32 = 0x9e37_79b9;
+/// First MurmurHash3 finalizer multiplier, also used as a coordinate stride in noise_bits.slang.
+pub const MURMUR3_FIRST_MULTIPLIER: u32 = 0x85eb_ca6b;
+
+/// lowbias32 finalizer. The two odd multipliers spread changes across bits
+/// with wrapping arithmetic. Keep in sync with noise_bits.slang so existing
+/// seeds produce the same noise and dissolve coverage on CPU and GPU.
+#[inline]
+pub fn mix_bits(bits: u32) -> u32 {
+    const FIRST_MULTIPLIER: u32 = 0x7feb_352d;
+    const SECOND_MULTIPLIER: u32 = 0x846c_a68b;
+    let bits = (bits ^ (bits >> 16)).wrapping_mul(FIRST_MULTIPLIER);
+    let bits = (bits ^ (bits >> 15)).wrapping_mul(SECOND_MULTIPLIER);
+    bits ^ (bits >> 16)
+}
+
 /// The SVG 1.1 Perlin lattice: 256 permutation entries followed by gradients.
 /// Each cell stores the four channel x components, then the four y components.
 pub fn svg_lattice(seed: i32) -> Vec<f32> {

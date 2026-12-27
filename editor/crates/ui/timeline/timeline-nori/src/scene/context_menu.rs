@@ -16,6 +16,10 @@ pub enum TimelineContextTarget {
         address: TrackAddress,
         key: TrackKey,
     },
+    TrackGap {
+        address: TrackAddress,
+        position: Time,
+    },
     Gap,
 }
 
@@ -33,7 +37,6 @@ pub(super) struct Context {
     pub focus: Option<ItemAddress>,
     pub scope: project::SequenceScopeId,
     pub split_time: Option<Time>,
-    pub playhead_track: Option<TrackAddress>,
     recording_sources: Option<(TrackKind, Vec<Option<String>>)>,
 }
 
@@ -129,6 +132,13 @@ impl ContextMenuAction {
     }
 }
 
+const VIDEO_RECORDING: bool = cfg!(any(
+    target_arch = "wasm32",
+    target_os = "linux",
+    windows,
+    target_os = "macos"
+));
+
 impl Scene {
     fn refresh_inspector(&self) {
         player_state::refresh_project(
@@ -189,6 +199,10 @@ impl Scene {
             {
                 return Some(TimelineContextTarget::Item { address });
             }
+            return Some(TimelineContextTarget::TrackGap {
+                address: row.address,
+                position: crate::math::time_at_x(view, x),
+            });
         }
         Some(TimelineContextTarget::Gap)
     }
@@ -243,10 +257,10 @@ impl Scene {
             f64::from(point.x),
             f64::from(point.y),
         ) {
-            Some((_, TrackLabelAction::AudioRecord)) if self.recording_available.0 => {
+            Some((_, TrackLabelAction::AudioRecord)) => {
                 Some((TrackKind::Audio, "Default Audio Input", &self.audio_source))
             }
-            Some((_, TrackLabelAction::VideoRecord)) if self.recording_available.1 => Some((
+            Some((_, TrackLabelAction::VideoRecord)) if VIDEO_RECORDING => Some((
                 TrackKind::Video,
                 if cfg!(target_arch = "wasm32") {
                     "Default Camera"
@@ -342,12 +356,12 @@ impl Scene {
                 if let [address] = tracks.as_slice()
                     && let Some(key) = selection_state::track_key(&project, address)
                 {
-                    self.context.playhead_track = Some(address.clone());
+                    self.context.track = Some(address.clone());
                     let mut actions = vec![A::AddToTrack];
-                    if key.kind == TrackKind::Audio && self.recording_available.0 {
+                    if key.kind == TrackKind::Audio {
                         actions.push(A::RecordAudio);
                     }
-                    if key.kind == TrackKind::Video && self.recording_available.1 {
+                    if key.kind == TrackKind::Video && VIDEO_RECORDING {
                         actions.push(A::RecordVideo);
                     }
                     sections.actions(&actions);
@@ -450,7 +464,8 @@ impl Scene {
                     selection_state::set_selected_tracks(&self.selection, vec![key], Some(key));
                 }
                 self.context.track = Some(address);
-                sections.actions(&[A::InspectProperties]);
+                self.context.split_time = Some(player_state::current_time(&self.player));
+                sections.actions(&[A::AddToTrack, A::InspectProperties]);
                 let can_remove = key.kind == TrackKind::Audio
                     && selection_state::selected_tracks(&self.selection)
                         .iter()
@@ -470,6 +485,12 @@ impl Scene {
                 }
                 sections.add_tracks(&project);
                 sections.actions(&[A::DeleteTrack]);
+            }
+            TimelineContextTarget::TrackGap { address, position } => {
+                self.context.track = Some(address);
+                self.context.split_time = Some(position);
+                sections.actions(&[A::InsertClipHere]);
+                sections.add_tracks(&project);
             }
             TimelineContextTarget::Gap => {
                 if f64::from(point.x) < self.view.timeline_x() {
@@ -508,7 +529,6 @@ impl Scene {
             .tracks
             .iter()
             .chain(&self.context.track)
-            .chain(&self.context.playhead_track)
             .any(|a| project.track(a).is_none());
         if missing_item || missing_track {
             return Err("The context-menu selection was removed while the menu was open".into());
@@ -587,20 +607,20 @@ impl Scene {
         use ContextMenuAction as A;
         use ContextMenuRequest as R;
         let request = match action {
-            A::AddToTrack | A::RecordAudio | A::RecordVideo => {
+            A::AddToTrack | A::InsertClipHere | A::RecordAudio | A::RecordVideo => {
                 let position = self
                     .context
                     .split_time
-                    .ok_or("playhead insertion position is unavailable")?;
+                    .ok_or("clip insertion position is unavailable")?;
                 let address = self
                     .context
-                    .playhead_track
+                    .track
                     .as_ref()
                     .ok_or("no single track is active")?;
                 let key = selection_state::track_key(&self.project.borrow(), address)
-                    .ok_or("playhead target track is unavailable")?;
+                    .ok_or("target track is unavailable")?;
                 match action {
-                    A::AddToTrack => {
+                    A::AddToTrack | A::InsertClipHere => {
                         self.pending.track_add = Some(TrackAddMenuRequest {
                             key,
                             touch: self.context.touch,
@@ -610,11 +630,11 @@ impl Scene {
                             position,
                         });
                     }
-                    A::RecordAudio if self.recording_available.0 => {
-                        self.pending.audio_record = Some(TrackRecordingRequest { key, position });
-                    }
-                    A::RecordVideo if self.recording_available.1 => {
-                        self.pending.video_record = Some(TrackRecordingRequest { key, position });
+                    A::RecordAudio | A::RecordVideo
+                        if key.kind == TrackKind::Audio
+                            || VIDEO_RECORDING && key.kind == TrackKind::Video =>
+                    {
+                        self.pending.track_record = Some(TrackRecordingRequest { key, position });
                     }
                     _ => return Err("recording service is unavailable".into()),
                 }

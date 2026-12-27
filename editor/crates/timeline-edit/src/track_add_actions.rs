@@ -234,7 +234,7 @@ pub fn insert_track_add(
     Ok(project.insert_item(&track, item))
 }
 
-fn track_span(items: impl Iterator<Item = (Time, Time)>, start: Time) -> (bool, Option<Time>) {
+pub fn track_span(items: impl Iterator<Item = (Time, Time)>, start: Time) -> (bool, Option<Time>) {
     items.fold((false, None), |(occupied, next), (item_start, item_end)| {
         (
             occupied || (start >= item_start && start < item_end),

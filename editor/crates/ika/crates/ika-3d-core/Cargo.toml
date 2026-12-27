@@ -1,0 +1,27 @@
+[package]
+name = "ika-3d-core"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+
+[features]
+default = ["obj", "gltf", "fbx", "usd", "physics"]
+obj = []
+gltf = ["dep:gltf", "dep:image", "dep:base64"]
+fbx = ["dep:ufbx", "dep:image"]
+usd = ["dep:openusd", "dep:openusd-schemas", "dep:image"]
+physics = ["dep:rapier3d"]
+
+[dependencies]
+panko = { workspace = true }
+serde = { workspace = true, features = ["derive"] }
+serde_json = { workspace = true }
+base64 = { workspace = true, optional = true }
+gltf = { workspace = true, optional = true }
+image = { workspace = true, optional = true }
+openusd = { workspace = true, optional = true }
+openusd-schemas = { workspace = true, optional = true }
+rapier3d = { workspace = true, optional = true }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+ufbx = { workspace = true, optional = true }

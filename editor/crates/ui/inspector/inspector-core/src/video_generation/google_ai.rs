@@ -5,12 +5,7 @@ use shrimply_compute_client::CancellationToken;
 use shrimply_video_generation::{
     GenerationResult, MediaAsset, VideoGenerationSettings, VideoGenerationValue,
 };
-use std::{
-    collections::HashSet,
-    path::{Path, PathBuf},
-    sync::OnceLock,
-    time::Duration,
-};
+use std::{collections::HashSet, path::Path, sync::OnceLock, time::Duration};
 use tokio::io::AsyncWriteExt;
 
 const API_HOST: &str = "generativelanguage.googleapis.com";
@@ -172,18 +167,6 @@ fn image_mime_type(path: &Path) -> &'static str {
         Some("tif" | "tiff") => "image/tiff",
         _ => "image/png",
     }
-}
-
-fn encode_image_part(asset: &MediaAsset) -> Result<Value, String> {
-    let data = asset.value.read()?;
-    if data.len() > MAXIMUM_MEDIA_BYTES {
-        return Err("Reference image exceeds 20 MiB".into());
-    }
-    Ok(json!({
-        "type": "image",
-        "data": base64_encode(&data),
-        "mime_type": image_mime_type(asset.value.path()),
-    }))
 }
 
 fn text_input<'a>(settings: &'a VideoGenerationSettings, key: &str) -> &'a str {
@@ -656,68 +639,28 @@ async fn write_media(
     Ok(())
 }
 
-async fn create_temp_output(
-    directory: &Path,
-    prefix: &str,
-    suffix: &str,
-) -> Result<(tokio::fs::File, tempfile::TempPath), String> {
-    tokio::fs::create_dir_all(directory)
-        .await
-        .map_err(|error| format!("Could not create {}: {error}", directory.display()))?;
-    let temp = tempfile::Builder::new()
-        .prefix(prefix)
-        .suffix(suffix)
-        .tempfile_in(directory)
-        .map_err(|error| format!("Could not create output file: {error}"))?;
-    let (std_file, temp_path) = temp.into_parts();
-    Ok((tokio::fs::File::from_std(std_file), temp_path))
-}
-
-async fn finish_and_probe(
-    mut file: tokio::fs::File,
-    temp_path: tempfile::TempPath,
-    destination: &Path,
-    validate: impl FnOnce(&GenerationResult) -> Result<(), String>,
-) -> Result<GenerationResult, String> {
-    file.flush()
-        .await
-        .map_err(|e| format!("Could not flush generated media: {e}"))?;
-    drop(file);
-    let probe_path = temp_path.to_path_buf();
-    let metadata = tokio::task::spawn_blocking(move || probe_generation_result(&probe_path))
-        .await
-        .map_err(|e| e.to_string())??;
-    validate(&metadata)?;
-    temp_path
-        .persist(destination)
-        .map_err(|e| format!("Could not finalize generated media: {}", e.error))?;
-    Ok(metadata)
-}
-
-fn build_input(prompt: &str, images: &[&MediaAsset]) -> Result<Value, String> {
+async fn build_input(prompt: &str, images: &[&MediaAsset]) -> Result<Value, String> {
     if images.is_empty() {
         return Ok(json!(prompt));
     }
     let mut parts = Vec::with_capacity(images.len() + 1);
     for asset in images {
-        parts.push(encode_image_part(asset)?);
+        let data = asset.value.read_bounded_async(MAXIMUM_MEDIA_BYTES).await?;
+        parts.push(json!({
+            "type": "image",
+            "data": base64_encode(&data),
+            "mime_type": image_mime_type(asset.value.path()),
+        }));
     }
     parts.push(json!({ "type": "text", "text": prompt }));
     Ok(Value::Array(parts))
 }
 
-pub(super) async fn generate_video(
-    api_key: &str,
+async fn video_body(
     model_id: &str,
     settings: &VideoGenerationSettings,
-    cancellation: &CancellationToken,
-    destination: &Path,
-    mut on_progress: impl FnMut(&str) -> bool,
-) -> Result<GenerationResult, String> {
-    let prompt = text_input(settings, "prompt").trim();
-    if prompt.is_empty() {
-        return Err("Prompt is required".into());
-    }
+    prompt: &str,
+) -> Result<Value, String> {
     let workflow = select_input(settings, "workflow");
     let duration = number_input(settings, "duration")
         .unwrap_or(10)
@@ -762,7 +705,7 @@ pub(super) async fn generate_video(
 
     let mut body = json!({
         "model": model_id,
-        "input": build_input(prompt, &images)?,
+        "input": build_input(prompt, &images).await?,
         "response_format": {
             "type": "video",
             "delivery": "uri",
@@ -778,29 +721,7 @@ pub(super) async fn generate_video(
         );
     }
 
-    let response = run_interaction(
-        api_key,
-        &body,
-        cancellation,
-        &mut on_progress,
-        "Generating video with Google AI…",
-    )
-    .await?;
-
-    let payload = extract_step_media(&response, "video", "video/mp4")
-        .ok_or("Google AI response did not contain generated video")?;
-    let directory = destination.parent().unwrap_or_else(|| Path::new("."));
-    let (mut file, temp_path) =
-        create_temp_output(directory, ".shrimply-google-ai-video-", ".mp4").await?;
-    write_media(api_key, payload, &mut file, cancellation, on_progress).await?;
-
-    finish_and_probe(file, temp_path, destination, |metadata| {
-        if metadata.video_streams == 0 || metadata.width == 0 || metadata.height == 0 {
-            return Err("Google AI produced a file with no valid video stream".into());
-        }
-        Ok(())
-    })
-    .await
+    Ok(body)
 }
 
 fn audio_extension_for_mime(mime: &str) -> &str {
@@ -819,49 +740,63 @@ fn audio_extension_for_mime(mime: &str) -> &str {
     }
 }
 
-pub(super) async fn generate_audio(
+pub(super) async fn generate(
     api_key: &str,
     model_id: &str,
+    kind: super::GenerationKind,
     settings: &VideoGenerationSettings,
-    cancellation: &CancellationToken,
     directory: &Path,
-    stem: &str,
+    cancellation: &CancellationToken,
     mut on_progress: impl FnMut(&str) -> bool,
-) -> Result<(PathBuf, GenerationResult), String> {
+) -> Result<super::Generated, String> {
+    use super::GenerationKind;
     let prompt = text_input(settings, "prompt").trim();
     if prompt.is_empty() {
         return Err("Prompt is required".into());
     }
-    let images: Vec<&MediaAsset> = media_input(settings, "image").iter().take(1).collect();
-    let body = json!({
-        "model": model_id,
-        "input": build_input(prompt, &images)?,
-        "response_format": { "type": "audio" },
-    });
-
+    let (media, mime, body) = match kind {
+        GenerationKind::Video => (
+            "video",
+            "video/mp4",
+            video_body(model_id, settings, prompt).await?,
+        ),
+        GenerationKind::Audio => {
+            let images: Vec<_> = media_input(settings, "image").iter().take(1).collect();
+            (
+                "audio",
+                "audio/mp3",
+                json!({
+                    "model": model_id,
+                    "input": build_input(prompt, &images).await?,
+                    "response_format": { "type": "audio" },
+                }),
+            )
+        }
+    };
     let response = run_interaction(
         api_key,
         &body,
         cancellation,
         &mut on_progress,
-        "Generating audio with Google AI…",
+        &format!("Generating {media} with Google AI…"),
     )
     .await?;
-
-    let payload = extract_step_media(&response, "audio", "audio/mp3")
-        .ok_or("Google AI response did not contain generated audio")?;
-    let ext = audio_extension_for_mime(payload.mime_type());
-    let destination = directory.join(format!("{stem}.{ext}"));
-    let (mut file, temp_path) =
-        create_temp_output(directory, ".shrimply-google-ai-audio-", &format!(".{ext}")).await?;
+    let payload = extract_step_media(&response, media, mime)
+        .ok_or_else(|| format!("Google AI response did not contain generated {media}"))?;
+    let ext = match kind {
+        GenerationKind::Video => "mp4",
+        GenerationKind::Audio => audio_extension_for_mime(payload.mime_type()),
+    };
+    let (output, mut file) =
+        shrimply_asset::PendingFile::create(directory, &format!("{}.{ext}", uuid::Uuid::new_v4()))
+            .await?;
     write_media(api_key, payload, &mut file, cancellation, on_progress).await?;
-
-    let metadata = finish_and_probe(file, temp_path, &destination, |metadata| {
-        if metadata.audio_streams == 0 {
-            return Err("Google AI produced a file with no valid audio stream".into());
-        }
-        Ok(())
+    file.flush().await.map_err(|e| e.to_string())?;
+    drop(file);
+    tokio::task::spawn_blocking(move || {
+        let metadata = probe_generation_result(output.path())?;
+        Ok((output, metadata))
     })
-    .await?;
-    Ok((destination, metadata))
+    .await
+    .map_err(|e| e.to_string())?
 }

@@ -4,7 +4,6 @@
 use ebi_core::{cache::Cache, *};
 use std::{
     collections::BTreeMap,
-    rc::Rc,
     sync::{Arc, OnceLock},
 };
 use web_time::Instant;
@@ -13,6 +12,8 @@ mod draw;
 mod geometry;
 mod gpu;
 mod history;
+mod puppet;
+pub use inochi2d;
 pub mod inspector;
 mod pick;
 mod texture;
@@ -87,6 +88,10 @@ impl Scene {
     pub fn animation(&self) -> &Animation {
         &self.animation
     }
+    pub fn has_video(&self) -> bool {
+        self.has_video
+    }
+
     /// Host inputs change values at time zero. Layout, layer clocks and media stay shared.
     pub fn with_inputs(&self, inputs: &reactive::CellInputs) -> Result<Self, String> {
         let mut sample = self.clone();
@@ -134,12 +139,7 @@ impl Recording {
         has_video: bool,
         clear: [f32; 4],
     ) -> Self {
-        let mut seen_textures = Vec::new();
-        let bytes = std::mem::size_of::<Self>()
-            + commands
-                .iter()
-                .map(|c| c.bytes_dedup(&mut seen_textures))
-                .sum::<usize>();
+        let bytes = std::mem::size_of::<Self>() + draw::Command::retained_bytes(&commands);
         let backdrop = commands
             .iter()
             .any(ika::gpu::scene::DrawCommand::reads_backdrop);
@@ -203,14 +203,18 @@ impl Recording {
     pub fn video_frames(&self) -> Vec<&VideoFrame> {
         let mut frames: Vec<&VideoFrame> = Vec::new();
         if self.has_video {
-            draw::Command::visit(&self.commands, &|rec| rec.has_video, &mut |cmd| {
-                if let draw::Command::Draw(p) = cmd
-                    && let draw::Payload::Image(draw::Image::NativeVideo(v)) = &p.payload
-                    && !frames.iter().any(|f| f.frame.id() == v.frame.id())
-                {
-                    frames.push(v);
-                }
-            });
+            draw::Command::visit_with_scene_textures(
+                &self.commands,
+                &|rec| rec.has_video,
+                &mut |cmd| {
+                    if let draw::Command::Draw(p) = cmd
+                        && let draw::Payload::Image(draw::Image::NativeVideo(v)) = &p.payload
+                        && !frames.iter().any(|f| f.frame.id() == v.frame.id())
+                    {
+                        frames.push(v);
+                    }
+                },
+            );
         }
         frames
     }
@@ -272,9 +276,12 @@ struct RecordKey {
 }
 
 pub struct Renderer {
-    marker_mesh: Option<draw::MarkerMesh>,
+    // Keep both meshes for alternating fills and outlines.
+    box_meshes: [Option<draw::BoxMesh>; 2],
     states: Cache<StateKey, FrameState>,
     recordings: Cache<RecordKey, Recording>,
+    model_textures: Cache<u64, Vec<ika::gpu::canvas::Bitmap>>,
+    pub(crate) scene_textures: Cache<u64, draw::CachedSceneTexture>,
     previous: Option<(String, Arc<Animation>)>,
     pub cache_hits: u64,
     pub state_cache_hits: u64,
@@ -286,7 +293,7 @@ pub struct Renderer {
     pub geometry_cache_hits: u64,
     pub geometries_prepared: u64,
     pub geometry_key_hits: u64,
-    geometry_cache: Cache<String, geometry::PreparedPath, Rc<geometry::PreparedPath>>,
+    geometry_cache: Cache<String, geometry::PreparedPath>,
     geometry_hints: BTreeMap<geometry::GeometryIdentity, geometry::GeometryHint>,
     video: video::Playback,
 }
@@ -297,6 +304,24 @@ impl Default for Renderer {
 }
 
 impl Renderer {
+    /// Include this scene's host caches and the active presentation device, if any.
+    pub fn memory_usage(&self, gpu: Option<&GpuRenderer>) -> ika::gpu::memory::MemoryUsage {
+        let usage = gpu.map(GpuRenderer::memory_usage);
+        #[cfg(not(target_arch = "wasm32"))]
+        let usage = usage.or_else(ika::gpu::scene::headless_memory_usage);
+        let mut usage = usage.unwrap_or_else(|| ika::gpu::memory::MemoryUsage::capture(None));
+        let textures = ebi_core::math::texture::cache_stats();
+        usage.ram.caches.extend([
+            ("states", self.states.usage().into()),
+            ("recordings", self.recordings.usage().into()),
+            ("model_textures", self.model_textures.usage().into()),
+            ("scene_textures", self.scene_textures.usage().into()),
+            ("geometry", self.geometry_cache.usage().into()),
+            ("shared_textures", (textures.bytes, textures.entries).into()),
+        ]);
+        usage
+    }
+
     fn record_with(
         &mut self,
         options: &Options,
@@ -320,8 +345,10 @@ impl Renderer {
     pub fn with_cache_limits(limits: CacheLimits) -> Self {
         Self {
             states: Cache::new(limits.state_bytes, limits.entries),
-            marker_mesh: None,
+            box_meshes: [None, None],
             recordings: Cache::new(limits.recording_bytes, limits.entries),
+            model_textures: Cache::new(limits.recording_bytes, limits.entries),
+            scene_textures: Cache::new(limits.recording_bytes, limits.entries),
             previous: None,
             cache_hits: 0,
             state_cache_hits: 0,
@@ -346,14 +373,7 @@ impl Renderer {
         #[cfg(not(target_arch = "wasm32"))]
         install_texture_drawing();
         install_texture_shader();
-        self.geometry_hints.retain(|_, hint| hint.alive());
-        let live: std::collections::BTreeSet<_> = self
-            .geometry_hints
-            .values()
-            .map(|h| h.key.as_str())
-            .collect();
-        self.geometry_cache
-            .rekey(|key| live.contains(key.as_str()).then_some(key));
+        self.retain_live_geometry();
         let key = digest(&animation.visual_key()?);
         let times = SampleTimes::new(&animation);
         let layer_times = SampleTimes::for_layers(&animation);
@@ -435,14 +455,34 @@ impl Renderer {
         Ok(())
     }
 
+    fn retain_live_geometry(&mut self) {
+        self.geometry_hints.retain(|_, hint| hint.alive());
+        let live: std::collections::BTreeSet<_> = self
+            .geometry_hints
+            .values()
+            .map(|h| h.key.as_str())
+            .collect();
+        self.geometry_cache
+            .rekey(|key| live.contains(key.as_str()).then_some(key));
+    }
+
     pub fn clear_cache(&mut self) {
-        self.marker_mesh = None;
-        self.recordings.clear();
-        self.states.clear();
         self.geometry_cache.clear();
         self.geometry_hints.clear();
+        self.clear_scene_cache();
+    }
+
+    /// A refreshed scene can still reference the same immutable paths. Keep
+    /// their bounded, content-keyed cache while discarding scene-dependent data.
+    pub fn clear_scene_cache(&mut self) {
+        self.box_meshes = [None, None];
+        self.recordings.clear();
+        self.scene_textures.clear();
+        self.model_textures.clear();
+        self.states.clear();
         self.previous = None;
         self.video.clear();
+        self.retain_live_geometry();
     }
 
     pub fn frame_state(

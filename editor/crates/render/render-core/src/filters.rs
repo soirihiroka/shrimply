@@ -91,7 +91,7 @@ pub fn pixels(effect: PixelEffect, size: [u32; 2]) -> Filter {
         }
         passes.push(step);
     }
-    filter(size, passes, effect.scratch_words_per_pixel())
+    filter(size, passes, effect.scratch_words_per_pixel(width, height))
 }
 
 /// Keep the original source for a possible shape mask. Alternate between
@@ -304,7 +304,7 @@ pub fn masked(mut effect: Filter, base: Option<Filter>, mask: Filter) -> Filter 
     if let Some(base) = base {
         let mut original = base.passes.into_iter().next().unwrap();
         original.inputs[1] = Input::Scratch;
-        effect.scratch_words = 1;
+        effect.scratch_words = effect.scratch_words.max(1);
         effect.passes.push(original);
         blend.inputs[1] = Input::Scratch;
     }

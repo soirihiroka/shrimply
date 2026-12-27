@@ -644,6 +644,12 @@ impl Preferences {
                 require_available(id)?;
                 let path = (!value.is_empty()).then(|| Path::new(&value));
                 match id {
+                    Id::YtDlpBinary => {
+                        if path.is_some_and(|path| !path.is_absolute()) {
+                            return Err("Enter an absolute path to yt-dlp or leave it blank".into());
+                        }
+                        preferences::set_yt_dlp_binary(store, &value);
+                    }
                     Id::BlenderBinary => {
                         #[cfg(not(any(target_os = "android", target_arch = "wasm32")))]
                         preferences::apply_blender_binary(store, path.map(Path::to_path_buf));

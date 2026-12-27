@@ -23,11 +23,13 @@ services:
     image: ghcr.io/soirihiroka/shrimply-compute:${SHRIMPLY_SERVER_TAG:-tumbleweed}
     gpus: all
     network_mode: host
+    environment:
+      SHRIMPLY_SERVER_PORT: ${SHRIMPLY_SERVER_PORT:-27487}
     volumes:
       - ./.docker/huggingface:/root/.cache/huggingface
       - ./.docker/pneuma/models:/app/models
     healthcheck:
-      test: curl -fso /dev/null http://localhost:8787/
+      test: curl -fso /dev/null http://localhost:$${SHRIMPLY_SERVER_PORT}/
       interval: 10s
       timeout: 3s
       retries: 3
@@ -60,11 +62,11 @@ $ SHRIMPLY_SERVER_TAG=tumbleweed-cuda13 docker compose up -d
 ## Shrimply'yi bağlama
 
 1. **Ayarlar → Sunucular → Çıkarım Sunucuları** bölümünü açın ve
-   `http://127.0.0.1:8787` (veya uzak ana makinenin URL’sini) ekleyin.
+   `http://127.0.0.1:27487` (veya uzak ana makinenin URL’sini) ekleyin.
 2. **Hesaplama** altından etkin aygıtı (`cuda:0`, `cpu` vb.) seçin.
 
 Compose ana makine ağını kullanır ve sunucuda yerleşik kimlik doğrulama yoktur;
-bu nedenle `8787` bağlantı noktasını güvenilir istemcilerle sınırlandırın veya
+bu nedenle `27487` bağlantı noktasını güvenilir istemcilerle sınırlandırın veya
 kimlik doğrulamalı bir vekil sunucunun arkasına yerleştirin.
 
 ## Desteklenen iş yükleri

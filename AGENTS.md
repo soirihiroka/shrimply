@@ -39,6 +39,7 @@
 
 ## Build, Verification & Tooling
 
+- Avoid AVDs when a physical Android device is available.
 - You are not allowed to call `cargo` directly; use the `Makefile`.
 - Never attempt to build inside the sandbox.
 - Run `make check` outside of the sandbox whenever a big change is done (to avoid blocking).

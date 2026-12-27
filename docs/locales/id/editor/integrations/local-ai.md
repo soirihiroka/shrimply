@@ -9,7 +9,7 @@ GPU, lihat [Google AI](google-ai.md).
 ## Menghubungkan Server Inferensi
 
 Jalankan [Server Komputasi](../../servers/compute-server.md) lalu tambahkan
-URL-nya (seperti `http://127.0.0.1:8787`) di **Pengaturan → Server → Server
+URL-nya (seperti `http://127.0.0.1:27487`) di **Pengaturan → Server → Server
 Inferensi**, kemudian pilih perangkat aktif di bawah **Komputasi**.
 
 ## Ucapan dan suara

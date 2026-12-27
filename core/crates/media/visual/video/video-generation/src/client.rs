@@ -45,7 +45,7 @@ enum MediaData {
     Audio(AudioUpload),
 }
 
-pub fn generation_request(
+pub async fn generation_request(
     model: &VideoGenerationModel,
     settings: &VideoGenerationSettings,
 ) -> Result<GenerationRequest, String> {
@@ -60,10 +60,9 @@ pub fn generation_request(
     let active = model
         .inputs
         .iter()
-        .filter(|input| is_visible(input, &settings.inputs))
-        .collect::<Vec<_>>();
+        .filter(|input| is_visible(input, &settings.inputs));
     let mut inputs = BTreeMap::new();
-    let mut total_media_bytes = 0_usize;
+    let mut remaining = MAXIMUM_REQUEST_MEDIA_BYTES;
     for definition in active {
         let value = settings
             .inputs
@@ -124,48 +123,40 @@ pub fn generation_request(
                         definition.label()
                     ));
                 }
-                let items = items
-                    .iter()
-                    .map(|item| {
-                        if !accepted.contains(&item.kind) {
-                            return Err(format!(
-                                "{} contains an unsupported file",
-                                definition.label()
-                            ));
-                        }
-                        let data = item.value.read()?;
-                        if data.len() > MAXIMUM_MEDIA_BYTES {
-                            return Err(format!(
-                                "{} contains a file larger than 256 MiB",
-                                definition.label()
-                            ));
-                        }
-                        total_media_bytes = total_media_bytes.saturating_add(data.len());
-                        Ok(EncodedMedia {
-                            kind: item.kind,
-                            filename: item
-                                .value
-                                .path()
-                                .file_name()
-                                .and_then(|value| value.to_str())
-                                .unwrap_or("media")
-                                .to_string(),
-                            data: if item.kind == MediaKind::Audio {
-                                MediaData::Audio(AudioUpload::Encoded { data })
-                            } else {
-                                MediaData::Bytes(data)
-                            },
-                        })
-                    })
-                    .collect::<Result<_, String>>()?;
-                InputValue::Media { items }
+                let mut encoded = Vec::with_capacity(items.len());
+                for item in items {
+                    if !accepted.contains(&item.kind) {
+                        return Err(format!(
+                            "{} contains an unsupported file",
+                            definition.label()
+                        ));
+                    }
+                    let data = item
+                        .value
+                        .read_bounded_async(remaining.min(MAXIMUM_MEDIA_BYTES))
+                        .await?;
+                    remaining -= data.len();
+                    encoded.push(EncodedMedia {
+                        kind: item.kind,
+                        filename: item
+                            .value
+                            .path()
+                            .file_name()
+                            .and_then(|value| value.to_str())
+                            .unwrap_or("media")
+                            .to_string(),
+                        data: if item.kind == MediaKind::Audio {
+                            MediaData::Audio(AudioUpload::Encoded { data })
+                        } else {
+                            MediaData::Bytes(data)
+                        },
+                    });
+                }
+                InputValue::Media { items: encoded }
             }
             _ => return Err(format!("{} has an invalid value", definition.label())),
         };
         inputs.insert(definition.key().to_string(), encoded);
-    }
-    if total_media_bytes > MAXIMUM_REQUEST_MEDIA_BYTES {
-        return Err("Video-generation media exceeds 512 MiB".to_string());
     }
     Ok(GenerationRequest {
         model: raw_model_id.to_string(),
@@ -227,12 +218,12 @@ pub async fn generate(
     server_url: &str,
     cancellation: &shrimply_compute_client::CancellationToken,
     request: &GenerationRequest,
-    destination: &Path,
+    output: &mut tokio::fs::File,
     mut on_progress: impl FnMut(&str) -> bool,
 ) -> Result<GenerationResult, String> {
     let expected_video_streams = u32::from(request.output.video);
     let expected_audio_streams = u32::from(request.output.audio);
-    tracing::info!(server_url, destination = %destination.display(), "Sending video-generation request");
+    tracing::info!(server_url, "Sending video-generation request");
     let (mut stream, _job) = shrimply_compute_client::stream_msgpack(
         server_url,
         "/video-generations",
@@ -241,11 +232,6 @@ pub async fn generate(
         MAXIMUM_EVENT_BYTES,
     )
     .await?;
-    let directory = destination.parent().unwrap_or_else(|| Path::new("."));
-    tokio::fs::create_dir_all(directory)
-        .await
-        .map_err(|error| format!("Could not create {}: {error}", directory.display()))?;
-    let mut output: Option<(tokio::fs::File, tempfile::TempPath)> = None;
     let mut expected_bytes = None;
     let mut received_bytes = 0_u64;
     loop {
@@ -272,27 +258,20 @@ pub async fn generate(
                 } else {
                     content_type.starts_with("audio/")
                 };
-                if !valid_content_type || bytes == 0 || output.is_some() {
+                if !valid_content_type || bytes == 0 || expected_bytes.is_some() {
                     return Err("Server returned invalid output metadata".to_string());
                 }
                 expected_bytes = Some(bytes);
-                let suffix = if request.output.video { ".mp4" } else { ".wav" };
-                let temp = tempfile::Builder::new()
-                    .prefix(".shrimply-video-generation-")
-                    .suffix(suffix)
-                    .tempfile_in(directory)
-                    .map_err(|error| format!("Could not create output file: {error}"))?;
-                let (std_file, temp_path) = temp.into_parts();
-                output = Some((tokio::fs::File::from_std(std_file), temp_path));
             }
             GenerationEvent::OutputChunk { data } => {
                 if cancellation.is_cancelled() {
                     return Err("Video generation cancelled".to_string());
                 }
-                let Some((file, _)) = output.as_mut() else {
+                if expected_bytes.is_none() {
                     return Err("Server sent output data before metadata".to_string());
-                };
-                file.write_all(&data)
+                }
+                output
+                    .write_all(&data)
                     .await
                     .map_err(|error| format!("Could not save generated video: {error}"))?;
                 received_bytes = received_bytes.saturating_add(data.len() as u64);
@@ -320,15 +299,7 @@ pub async fn generate(
                 {
                     return Err("Server returned invalid audio-video metadata".to_string());
                 }
-                let (mut file, temp_path) =
-                    output.ok_or_else(|| "Server returned no output".to_string())?;
-                file.flush()
-                    .await
-                    .map_err(|error| format!("Could not flush generated video: {error}"))?;
-                drop(file);
-                temp_path.persist(destination).map_err(|error| {
-                    format!("Could not finalize generated video: {}", error.error)
-                })?;
+                output.flush().await.map_err(|e| e.to_string())?;
                 tracing::info!(
                     server_url,
                     received_bytes,

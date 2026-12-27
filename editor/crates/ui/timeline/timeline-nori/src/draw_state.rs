@@ -149,6 +149,7 @@ pub struct TimelineDraw<'a> {
     pub(crate) layout: &'a crate::rows::TrackLayout,
     pub waveforms: &'a WaveformMap,
     pub waveform_demand: Option<&'a std::cell::RefCell<hashbrown::HashSet<uuid::Uuid>>>,
+    pub performance: &'a playback_performance::Snapshot,
     pub timeline_x: f64,
     pub timeline_width: f64,
     pub waveform_chunks_per_second: u32,

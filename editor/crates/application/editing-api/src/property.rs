@@ -2,11 +2,13 @@ use panko::Vec2;
 use panko_core::Time;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use shrimply_project_document::project::{ItemAddress, ItemKind, Project};
+use shrimply_project_document::project::{
+    ItemAddress, ItemKind, Project, ResolvedTransform, Transform,
+};
 use shrimply_property_model::timeline_value::{
-    CurveEditPolicy, CurveKeyframeInsert, TimelineBase, TimelineCurveKeyframe, TimelineExpression,
-    TimelineFraction, TimelineScalar, TimelineValue, TimelineValueType, edit_curve_value,
-    remove_keyframes,
+    CurveEditPolicy, CurveKeyframeInsert, TimelineBase, TimelineBool, TimelineCurveKeyframe,
+    TimelineExpression, TimelineFraction, TimelineScalar, TimelineValue, TimelineValueType,
+    edit_curve_value, remove_keyframes,
 };
 use uuid::Uuid;
 
@@ -250,6 +252,67 @@ where
     Ok(())
 }
 
+fn resolve_property_mut<'a>(
+    item: &'a mut Value,
+    path: &str,
+) -> Result<Option<&'a mut Value>, String> {
+    let Some(rest) = path.strip_prefix('/') else {
+        return Ok(None);
+    };
+    let is_layered_image =
+        item.pointer("/content/kind").and_then(Value::as_str) == Some("layered_image");
+    let segments: Vec<&str> = rest.split('/').collect();
+    let mut current = item;
+    for (depth, &segment) in segments.iter().enumerate() {
+        let next = match (current, segment.strip_prefix('@')) {
+            (Value::Array(entries), Some(id)) => {
+                let Some(index) = entries
+                    .iter()
+                    .position(|entry| entry.get("id").and_then(Value::as_str) == Some(id))
+                else {
+                    return Ok(None);
+                };
+                &mut entries[index]
+            }
+            (Value::Array(entries), None) => {
+                let Ok(index) = segment.parse::<usize>() else {
+                    return Ok(None);
+                };
+                let Some(entry) = entries.get_mut(index) else {
+                    return Ok(None);
+                };
+                entry
+            }
+            (Value::Object(map), _) => {
+                let key = segment.replace("~1", "/").replace("~0", "~");
+                let Some(entry) = map.get_mut(&key) else {
+                    return Ok(None);
+                };
+                entry
+            }
+            _ => return Ok(None),
+        };
+        if is_layered_image
+            && depth == 3
+            && segments[0] == "content"
+            && segments[1] == "layers"
+            && next.is_null()
+        {
+            match segment {
+                "visibility" if segments.len() == 4 => {
+                    *next = to_json(TimelineValue::new_const(TimelineBool::True))?;
+                }
+                "transform" if segments.len() > 4 => {
+                    *next = to_json(Transform::from_resolved(ResolvedTransform::IDENTITY))?;
+                }
+                _ => {}
+            }
+        }
+        current = next;
+    }
+    Ok(Some(current))
+}
+
 fn edit_property(
     project: &mut Project,
     address: &ItemAddress,
@@ -261,8 +324,7 @@ fn edit_property(
     }
     require_timeline_clip(address, "this clip does not contain timeline properties")?;
     let mut item = address.read(project)?;
-    let property = item
-        .pointer_mut(path)
+    let property = resolve_property_mut(&mut item, path)?
         .filter(|p| {
             p.get("id").is_some_and(Value::is_string) && p.get("base").is_some_and(Value::is_object)
         })

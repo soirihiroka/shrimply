@@ -1632,27 +1632,53 @@ impl<'a> Checker<'a> {
                 }
                 if let Some(decl) = prelude::values().get(name.as_str()) {
                     Ok(decl.value.ty())
+                } else if let Some(ty) = self.env.get(name.as_str()) {
+                    self.copy_type(strip_signal(ty), expr.span)
                 } else {
-                    self.env
-                        .get(name.as_str())
-                        .ok_or_else(|| {
-                            let hint = expected
-                                .map(Type::string_literal_choices)
-                                .filter(|v| v.contains(&name.as_str()))
-                                .map(|_| {
-                                    format!(
-                                        " Did you mean {name:?}? This argument expects a quoted string value ({}).",
-                                        expected.expect("literal context")
-                                    )
-                                })
-                                .unwrap_or_default();
-                            self.error(
-                                "S120",
-                                format!("unknown name '{name}'.{hint} Standard constructors such as Box and Color need no import; user names are case-sensitive."),
+                    let literal_hint = || {
+                        expected
+                            .map(Type::string_literal_choices)
+                            .filter(|v| v.contains(&name.as_str()))
+                            .map(|_| {
+                                format!(
+                                    " Did you mean {name:?}? This argument expects a quoted string value ({}).",
+                                    expected.expect("literal context")
+                                )
+                            })
+                            .unwrap_or_default()
+                    };
+                    if let Some(builtin) = self.builtin(name) {
+                        if self.interface.is_some() && !crate::expression::allows_builtin(builtin) {
+                            return self.fail(
+                                "S141",
+                                format!("'{name}' is unavailable in expressions"),
                                 expr.span,
-                            )
-                        })
-                        .and_then(|ty| self.copy_type(strip_signal(ty), expr.span))
+                            );
+                        }
+                        let call = if builtin.parameters.iter().all(|p| !p.required) {
+                            format!("{name}()")
+                        } else {
+                            format!("{name}(...)")
+                        };
+                        let hint = literal_hint();
+                        self.fail(
+                            "S123",
+                            format!("'{name}' is a function; call it as '{call}'.{hint}"),
+                            expr.span,
+                        )
+                    } else {
+                        let hint = literal_hint();
+                        let context = if self.interface.is_some() {
+                            "User names are case-sensitive."
+                        } else {
+                            "Standard constructors such as Box and Color need no import; user names are case-sensitive."
+                        };
+                        self.fail(
+                            "S120",
+                            format!("unknown name '{name}'.{hint} {context}"),
+                            expr.span,
+                        )
+                    }
                 }
             }
             ExprKind::List(items) => self.list_literal(items, expected),

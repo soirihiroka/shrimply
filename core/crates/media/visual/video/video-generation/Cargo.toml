@@ -14,6 +14,5 @@ reqwest.workspace = true
 rmp-serde.workspace = true
 serde_bytes.workspace = true
 shrimply-compute-client = { workspace = true }
-tempfile.workspace = true
 tokio.workspace = true
 tracing.workspace = true

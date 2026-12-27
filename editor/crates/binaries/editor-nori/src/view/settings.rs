@@ -261,6 +261,17 @@ pub(crate) fn draw(
         split_width.floor() + 1.
     };
     let mut modal = super::dialog::modal(dialog, size).margin(style.margin);
+    let motion = ui.theme.modal_style();
+    if style.dialog_chrome && (motion.bottom_sheet)(parent.size(), size, false).is_some() {
+        let swipe = dialog.sheet_swipe.get_or_insert_default();
+        modal = modal.bottom_sheet(swipe.progress(
+            &mut ui.controls.animating,
+            motion.motion,
+            dialog.closed_at.is_some(),
+        ));
+    } else {
+        dialog.sheet_swipe = None;
+    }
     if ui.theme.style == Style::LiquidGlass {
         let extra = parent.width() - minimum;
         modal = if extra < 0. {
@@ -276,7 +287,7 @@ pub(crate) fn draw(
         .is_none()
         .then_some(dialog.back_preview)
         .flatten();
-    modal
+    let surface = modal
         .back_preview(modal_back)
         .background(ui.colors().background)
         .show(ui, parent, pointer, |ui, bounds| {
@@ -353,6 +364,9 @@ pub(crate) fn draw(
                 }
             }
         });
+    if dialog.modal_bounds.is_some() {
+        dialog.modal_bounds = Some(surface);
+    }
 }
 
 fn navigation(
@@ -495,7 +509,11 @@ fn draw_sidebar(
         nori_ui::Sheet::title(ui, settings_title, panel.title(), theme.colors.sidebar_bg);
     }
     let area = if search_in_sidebar {
-        navigation.outset(Vec2::splat(-PAGE_SIDE_PADDING))
+        navigation.outset(Vec2::splat(if sheet_style.dialog_chrome {
+            -24.
+        } else {
+            -PAGE_SIDE_PADDING
+        }))
     } else {
         navigation.outset(vec2(-gutter, 0.0))
     };
@@ -994,7 +1012,9 @@ fn draw_sheet_page(
     let reveal = dialog.settings_section.take();
     let form = dialog.creation.is_some();
     let adwaita = theme.style == Style::Adwaita;
-    let side_padding = if properties || theme.style == Style::LiquidGlass {
+    let side_padding = if theme.style == Style::MaterialExpressive {
+        24.
+    } else if properties || theme.style == Style::LiquidGlass {
         16.
     } else if adwaita {
         let width = nori::adaptive::clamp_size(content.width(), sp(400.), sp(600.));

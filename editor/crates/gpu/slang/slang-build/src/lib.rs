@@ -1,3 +1,4 @@
+pub mod ray_query;
 mod reflection;
 mod slang;
 

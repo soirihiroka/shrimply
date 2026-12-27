@@ -449,3 +449,52 @@ pub fn activate(path: &Path) -> Result<Project, String> {
     });
     Ok(project)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use project::{DEFAULT_CANVAS_SIZE, DEFAULT_PROJECT_FPS, creation::NewProject};
+
+    #[test]
+    fn local_project_opens_and_reopens_after_save() -> Result<(), String> {
+        let dir = tempfile::tempdir().map_err(text)?;
+        let path = dir.path().join("New Project.shrimplydb");
+        let project =
+            NewProject::from_settings("First cut", DEFAULT_CANVAS_SIZE, DEFAULT_PROJECT_FPS, &[])?
+                .into_document();
+        create(&path, &project)?;
+
+        let session = session_path(&path)?;
+        let opened = load(&session)?;
+        assert_eq!(opened.revision, 0);
+        assert_eq!(opened.project.name, project.name);
+        assert_eq!(
+            opened.project.video_tracks[0].id,
+            project.video_tracks[0].id
+        );
+
+        let mut edited = Arc::unwrap_or_clone(opened.project);
+        edited.name = "Final cut".into();
+        let (file, mut writer) = Writer::open(&session, None)?;
+        assert!(writer.save(file, &edited, "Rename project")?);
+        drop(writer);
+
+        let reopened = load(&path)?;
+        assert_eq!(reopened.revision, 1);
+        assert_eq!(reopened.project.name, edited.name);
+        assert_eq!(
+            reopened.project.audio_tracks[0].id,
+            project.audio_tracks[0].id
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn opening_a_missing_project_does_not_create_a_database() -> Result<(), String> {
+        let dir = tempfile::tempdir().map_err(text)?;
+        let path = dir.path().join("missing.shrimplydb");
+        assert!(load(&path).is_err());
+        assert!(!occupied(&path)?);
+        Ok(())
+    }
+}

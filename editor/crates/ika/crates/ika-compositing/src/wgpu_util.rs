@@ -120,51 +120,12 @@ pub fn buffer_init_bytes(
     })
 }
 
-pub fn texture_2d(
-    device: &wgpu::Device,
-    label: &str,
-    [width, height]: [u32; 2],
-    mip_level_count: u32,
-    sample_count: u32,
-    format: wgpu::TextureFormat,
-    usage: wgpu::TextureUsages,
-) -> wgpu::Texture {
-    device.create_texture(&wgpu::TextureDescriptor {
-        label: Some(label),
-        size: wgpu::Extent3d {
-            width,
-            height,
-            depth_or_array_layers: 1,
-        },
-        mip_level_count,
-        sample_count,
-        dimension: wgpu::TextureDimension::D2,
-        format,
-        usage,
-        texture_binding_view_dimension: None,
-        view_formats: &[],
-    })
-}
-
 pub fn mip_view(texture: &wgpu::Texture, base_mip_level: u32) -> wgpu::TextureView {
     texture.create_view(&wgpu::TextureViewDescriptor {
         base_mip_level,
         mip_level_count: Some(1),
         ..Default::default()
     })
-}
-
-pub fn texture_view_2d(
-    device: &wgpu::Device,
-    label: &str,
-    size: [u32; 2],
-    format: wgpu::TextureFormat,
-    sample_count: u32,
-    usage: wgpu::TextureUsages,
-) -> (wgpu::Texture, wgpu::TextureView) {
-    let texture = texture_2d(device, label, size, 1, sample_count, format, usage);
-    let view = texture.create_view(&Default::default());
-    (texture, view)
 }
 
 pub fn bgl_entry(
@@ -252,6 +213,13 @@ pub fn pipeline_layout(
 
 pub fn bg_entry<'a>(binding: u32, resource: wgpu::BindingResource<'a>) -> wgpu::BindGroupEntry<'a> {
     wgpu::BindGroupEntry { binding, resource }
+}
+
+pub fn bg_tlas<'a>(binding: u32, tlas: &'a wgpu::Tlas) -> wgpu::BindGroupEntry<'a> {
+    wgpu::BindGroupEntry {
+        binding,
+        resource: tlas.as_binding(),
+    }
 }
 
 pub fn bg_buf(binding: u32, buffer: &wgpu::Buffer) -> wgpu::BindGroupEntry<'_> {
@@ -461,35 +429,14 @@ pub fn sampler(
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-pub fn map_buffer_sync(
-    device: &wgpu::Device,
-    buffer: &wgpu::Buffer,
-    submission: Option<wgpu::SubmissionIndex>,
-) -> Result<(), String> {
-    let (sender, receiver) = std::sync::mpsc::sync_channel(1);
-    buffer
-        .slice(..)
-        .map_async(wgpu::MapMode::Read, move |result| {
-            let _ = sender.send(result);
-        });
-    device
-        .poll(wgpu::PollType::Wait {
-            submission_index: submission,
-            timeout: None,
-        })
-        .map_err(|error| format!("wait for WebGPU readback: {error}"))?;
-    receiver
-        .recv()
-        .map_err(|error| format!("receive WebGPU pixels: {error}"))?
-        .map_err(|error| format!("map WebGPU pixels: {error}"))
-}
-
-#[cfg(not(target_arch = "wasm32"))]
 mod pipeline_cache_store {
     use std::{
         hash::{Hash, Hasher},
         path::{Path, PathBuf},
-        sync::{LazyLock, Mutex, OnceLock},
+        sync::{
+            LazyLock, Mutex, OnceLock,
+            atomic::{AtomicU64, Ordering},
+        },
     };
 
     struct Entry {
@@ -499,8 +446,19 @@ mod pipeline_cache_store {
         saved_hash: u64,
     }
 
+    struct FlushState {
+        running: bool,
+        pending: bool,
+    }
+
     static CACHES: LazyLock<Mutex<Vec<Entry>>> = LazyLock::new(|| Mutex::new(Vec::new()));
     static DEFAULT_DIR: OnceLock<PathBuf> = OnceLock::new();
+    static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
+    static FLUSH_LOCK: Mutex<()> = Mutex::new(());
+    static FLUSH_STATE: Mutex<FlushState> = Mutex::new(FlushState {
+        running: false,
+        pending: false,
+    });
 
     pub fn set_default_dir(dir: PathBuf) {
         let _ = DEFAULT_DIR.set(dir);
@@ -513,7 +471,7 @@ mod pipeline_cache_store {
         hasher.finish()
     }
 
-    fn default_cache_dir() -> Option<PathBuf> {
+    pub fn default_cache_dir() -> Option<PathBuf> {
         if let Some(dir) = DEFAULT_DIR.get() {
             return Some(dir.clone());
         }
@@ -550,7 +508,25 @@ mod pipeline_cache_store {
         adapter.features() & wgpu::Features::PIPELINE_CACHE
     }
 
-    pub fn init(adapter: &wgpu::Adapter, device: &wgpu::Device, dir: &Path) {
+    fn unique_path(caches: &[Entry], dir: &Path, key: &str, role: Option<&str>) -> PathBuf {
+        let stem = match role.filter(|r| !r.is_empty()) {
+            Some(role) => format!("{key}.{role}"),
+            None => key.to_owned(),
+        };
+        let mut candidate = dir.join(&stem);
+        if !caches.iter().any(|entry| entry.path == candidate) {
+            return candidate;
+        }
+        for index in 1usize.. {
+            candidate = dir.join(format!("{stem}.dev{index}"));
+            if !caches.iter().any(|entry| entry.path == candidate) {
+                return candidate;
+            }
+        }
+        unreachable!()
+    }
+
+    pub fn init(adapter: &wgpu::Adapter, device: &wgpu::Device, dir: &Path, role: Option<&str>) {
         if !cache_supported(adapter) || !device.features().contains(wgpu::Features::PIPELINE_CACHE)
         {
             return;
@@ -562,9 +538,23 @@ mod pipeline_cache_store {
         if caches.iter().any(|entry| entry.device == *device) {
             return;
         }
-        let path = dir.join(key);
-        let data = std::fs::read(&path).ok().filter(|bytes| !bytes.is_empty());
-        let saved_hash = data.as_deref().map_or(0, data_hash);
+        let base_path = dir.join(&key);
+        let path = unique_path(&caches, dir, &key, role);
+        let (data, seeded) = match std::fs::read(&path).ok().filter(|bytes| !bytes.is_empty()) {
+            Some(bytes) => (Some(bytes), false),
+            None if path != base_path => (
+                std::fs::read(&base_path)
+                    .ok()
+                    .filter(|bytes| !bytes.is_empty()),
+                true,
+            ),
+            None => (None, false),
+        };
+        let saved_hash = if seeded {
+            0
+        } else {
+            data.as_deref().map_or(0, data_hash)
+        };
         // SAFETY: `fallback: true` lets wgpu ignore stale or incompatible driver cache bytes.
         let cache = unsafe {
             device.create_pipeline_cache(&wgpu::PipelineCacheDescriptor {
@@ -581,9 +571,9 @@ mod pipeline_cache_store {
         });
     }
 
-    pub fn init_default(adapter: &wgpu::Adapter, device: &wgpu::Device) {
+    pub fn init_default(adapter: &wgpu::Adapter, device: &wgpu::Device, role: Option<&str>) {
         if let Some(dir) = default_cache_dir() {
-            init(adapter, device, &dir);
+            init(adapter, device, &dir, role);
         }
     }
 
@@ -596,33 +586,86 @@ mod pipeline_cache_store {
     }
 
     pub fn flush() {
-        let mut caches = CACHES.lock().expect("pipeline cache store poisoned");
-        for entry in caches.iter_mut() {
-            let Some(data) = entry.cache.get_data() else {
+        let _flush_guard = FLUSH_LOCK
+            .lock()
+            .expect("pipeline cache flush lock poisoned");
+        let snapshot: Vec<(wgpu::PipelineCache, PathBuf, u64)> = {
+            let caches = CACHES.lock().expect("pipeline cache store poisoned");
+            caches
+                .iter()
+                .map(|entry| (entry.cache.clone(), entry.path.clone(), entry.saved_hash))
+                .collect()
+        };
+        let mut updated = Vec::new();
+        for (cache, path, saved_hash) in snapshot {
+            let Some(data) = cache.get_data() else {
                 continue;
             };
             if data.is_empty() {
                 continue;
             }
             let hash = data_hash(&data);
-            if hash == entry.saved_hash {
+            if hash == saved_hash {
                 continue;
             }
-            if let Some(parent) = entry.path.parent()
+            if let Some(parent) = path.parent()
                 && std::fs::create_dir_all(parent).is_err()
             {
                 continue;
             }
-            let tmp = entry
-                .path
-                .with_extension(format!("tmp.{}", std::process::id()));
-            if std::fs::write(&tmp, &data).is_ok() {
-                if std::fs::rename(&tmp, &entry.path).is_ok() {
+            let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+            let tmp = path.with_extension(format!("tmp.{}.{seq}", std::process::id()));
+            if std::fs::write(&tmp, &data).is_ok() && std::fs::rename(&tmp, &path).is_ok() {
+                updated.push((path, hash));
+            } else {
+                let _ = std::fs::remove_file(&tmp);
+            }
+        }
+        if !updated.is_empty() {
+            let mut caches = CACHES.lock().expect("pipeline cache store poisoned");
+            for (path, hash) in updated {
+                if let Some(entry) = caches.iter_mut().find(|entry| entry.path == path) {
                     entry.saved_hash = hash;
-                } else {
-                    let _ = std::fs::remove_file(&tmp);
                 }
             }
+        }
+    }
+
+    pub fn flush_async() {
+        {
+            let mut state = FLUSH_STATE
+                .lock()
+                .expect("pipeline cache flush state poisoned");
+            state.pending = true;
+            if state.running {
+                return;
+            }
+            state.running = true;
+        }
+        if std::thread::Builder::new()
+            .name("ika-pipeline-cache".into())
+            .spawn(|| {
+                loop {
+                    {
+                        let mut state = FLUSH_STATE
+                            .lock()
+                            .expect("pipeline cache flush state poisoned");
+                        if !state.pending {
+                            state.running = false;
+                            break;
+                        }
+                        state.pending = false;
+                    }
+                    flush();
+                }
+            })
+            .is_err()
+        {
+            let mut state = FLUSH_STATE
+                .lock()
+                .expect("pipeline cache flush state poisoned");
+            state.running = false;
+            state.pending = false;
         }
     }
 }
@@ -641,7 +684,7 @@ pub fn pipeline_cache_features(adapter: &wgpu::Adapter) -> wgpu::Features {
 
 #[cfg(not(target_arch = "wasm32"))]
 pub fn init_pipeline_cache(adapter: &wgpu::Adapter, device: &wgpu::Device, dir: &std::path::Path) {
-    pipeline_cache_store::init(adapter, device, dir);
+    pipeline_cache_store::init(adapter, device, dir, None);
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -650,8 +693,17 @@ pub fn set_default_pipeline_cache_dir(dir: std::path::PathBuf) {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-pub fn init_default_pipeline_cache(adapter: &wgpu::Adapter, device: &wgpu::Device) {
-    pipeline_cache_store::init_default(adapter, device);
+pub fn default_pipeline_cache_dir() -> Option<std::path::PathBuf> {
+    pipeline_cache_store::default_cache_dir()
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub fn init_default_named_pipeline_cache(
+    adapter: &wgpu::Adapter,
+    device: &wgpu::Device,
+    role: &str,
+) {
+    pipeline_cache_store::init_default(adapter, device, Some(role));
 }
 
 pub fn pipeline_cache(device: &wgpu::Device) -> Option<wgpu::PipelineCache> {
@@ -671,120 +723,85 @@ pub fn flush_pipeline_cache() {
     pipeline_cache_store::flush();
 }
 
-/// Unified GPU memory cache budget derived from `wgpu::AdapterInfo` and `wgpu::Limits`,
-/// with optional runtime override from user preferences (0 = automatic).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct GpuCacheBudget {
-    pub total_bytes: u64,
-    pub buffer_pool_bytes: u64,
-    pub buffer_pool_count: usize,
-    pub scratch_bytes: usize,
-    pub scratch_textures: usize,
-    pub image_cache_bytes: usize,
-    pub image_cache_entries: usize,
-    pub background_cache_bytes: usize,
-    pub retained_layers_bytes: usize,
-    pub shader_targets_bytes: usize,
-    pub layered_doc_bytes: usize,
-    pub layered_flat_bytes: usize,
-    pub ebi_target_bytes: usize,
+pub fn flush_pipeline_cache_async() {
+    #[cfg(not(target_arch = "wasm32"))]
+    pipeline_cache_store::flush_async();
 }
 
-impl GpuCacheBudget {
-    pub fn from_total(total_bytes: u64) -> Self {
-        const MIB: u64 = 1024 * 1024;
-        let total = total_bytes.clamp(128 * MIB, 8 * 1024 * MIB);
-        let clamp_u = |v: u64, lo: u64, hi: u64| v.clamp(lo, hi) as usize;
-        let buffer_pool_bytes = (total / 3).clamp(64 * MIB, 2 * 1024 * MIB);
-        let buffer_pool_count = ((buffer_pool_bytes / (4 * MIB)) as usize).clamp(24, 128);
-        let scratch_bytes = clamp_u(total / 4, 64 * MIB, 1024 * MIB);
-        let scratch_textures = (scratch_bytes / (2 * 1024 * 1024)).clamp(32, 128);
-        let image_cache_bytes = clamp_u(total / 4, 64 * MIB, 1024 * MIB);
-        let image_cache_entries = (image_cache_bytes / (2 * 1024 * 1024)).clamp(32, 128);
-        Self {
-            total_bytes: total,
-            buffer_pool_bytes,
-            buffer_pool_count,
-            scratch_bytes,
-            scratch_textures,
-            image_cache_bytes,
-            image_cache_entries,
-            background_cache_bytes: clamp_u(total / 16, 16 * MIB, 256 * MIB),
-            retained_layers_bytes: clamp_u(total / 8, 32 * MIB, 512 * MIB),
-            shader_targets_bytes: clamp_u(total / 16, 16 * MIB, 256 * MIB),
-            layered_doc_bytes: clamp_u(total / 4, 64 * MIB, 1024 * MIB),
-            layered_flat_bytes: clamp_u(total / 4, 64 * MIB, 1024 * MIB),
-            ebi_target_bytes: clamp_u(total / 12, 24 * MIB, 256 * MIB),
-        }
+#[cfg(not(target_arch = "wasm32"))]
+fn send_deferred<T: Send + 'static>(
+    queue: &std::sync::OnceLock<std::sync::mpsc::Sender<Box<dyn std::any::Any + Send>>>,
+    name: &'static str,
+    value: T,
+) {
+    if !std::mem::needs_drop::<T>() {
+        return;
     }
+    let tx = queue.get_or_init(|| {
+        let (tx, rx) = std::sync::mpsc::channel::<Box<dyn std::any::Any + Send>>();
+        let _ = std::thread::Builder::new()
+            .name(name.into())
+            .spawn(move || {
+                while let Ok(item) = rx.recv() {
+                    drop(item);
+                }
+            });
+        tx
+    });
+    let _ = tx.send(Box::new(value));
 }
 
-mod gpu_budget_store {
-    use super::GpuCacheBudget;
-    use std::sync::atomic::{AtomicU64, Ordering};
+/// Defer releasing GPU buffers, textures, and completed frame keepalives onto a
+/// dedicated OS thread so UI submissions and mutex-protected pools never block.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn defer_drop<T: Send + 'static>(value: T) {
+    static GPU_REAPER: std::sync::OnceLock<std::sync::mpsc::Sender<Box<dyn std::any::Any + Send>>> =
+        std::sync::OnceLock::new();
+    send_deferred(&GPU_REAPER, "ika-gpu-reaper", value);
+}
 
-    const MIB: u64 = 1024 * 1024;
-    // Conservative default before any adapter is registered.
-    const FALLBACK_AUTO_BYTES: u64 = 512 * MIB;
+/// Browser WebGPU handles are single-threaded; drop inline on wasm32.
+#[cfg(target_arch = "wasm32")]
+pub fn defer_drop<T>(value: T) {
+    drop(value);
+}
 
-    static AUTO_BYTES: AtomicU64 = AtomicU64::new(FALLBACK_AUTO_BYTES);
-    static USER_BYTES: AtomicU64 = AtomicU64::new(0);
-    static GENERATION: AtomicU64 = AtomicU64::new(1);
+/// Defer slow media/decoder/CUDA teardowns onto a separate OS thread so they
+/// never head-of-line block fast GPU buffer and hardware-surface releases.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn defer_slow_drop<T: Send + 'static>(value: T) {
+    static MEDIA_REAPER: std::sync::OnceLock<
+        std::sync::mpsc::Sender<Box<dyn std::any::Any + Send>>,
+    > = std::sync::OnceLock::new();
+    send_deferred(&MEDIA_REAPER, "ika-media-reaper", value);
+}
 
-    pub fn register_adapter(adapter: &wgpu::Adapter) {
-        let info = adapter.get_info();
-        let limits = adapter.limits();
-        let auto = match info.device_type {
-            wgpu::DeviceType::DiscreteGpu => 1536 * MIB,
-            wgpu::DeviceType::IntegratedGpu
-                if limits.max_storage_buffer_binding_size >= 512 * MIB
-                    && limits.max_buffer_size >= 1024 * MIB =>
-            {
-                768 * MIB
-            }
-            _ => 384 * MIB,
-        };
-        if AUTO_BYTES.swap(auto, Ordering::AcqRel) != auto {
-            GENERATION.fetch_add(1, Ordering::Release);
-        }
+/// Browser teardowns stay single-threaded on wasm32.
+#[cfg(target_arch = "wasm32")]
+pub fn defer_slow_drop<T>(value: T) {
+    drop(value);
+}
+
+/// Opt into wgpu's native hardware ray-query extension (`VK_KHR_ray_query` / DXR 1.1 /
+/// Metal 3 `MTLRayTracing`) and acceleration-structure limits whenever the adapter supports it.
+pub fn enable_optional_ray_query(adapter: &wgpu::Adapter, desc: &mut wgpu::DeviceDescriptor<'_>) {
+    #[cfg(target_arch = "wasm32")]
+    let _ = (adapter, desc);
+    #[cfg(not(target_arch = "wasm32"))]
+    if adapter
+        .features()
+        .contains(wgpu::Features::EXPERIMENTAL_RAY_QUERY)
+    {
+        desc.required_features |= wgpu::Features::EXPERIMENTAL_RAY_QUERY;
+        desc.required_limits = desc
+            .required_limits
+            .clone()
+            .using_minimum_supported_acceleration_structure_values()
+            .or_worse_values_from(&adapter.limits());
+        // SAFETY: Hardware ray queries are only requested when the adapter explicitly advertises
+        // `Features::EXPERIMENTAL_RAY_QUERY`, and all acceleration structures are built before use.
+        desc.experimental_features = unsafe { wgpu::ExperimentalFeatures::enabled() };
     }
-
-    pub fn set_user_bytes(bytes: Option<u64>) {
-        let value = bytes.unwrap_or(0);
-        if USER_BYTES.swap(value, Ordering::AcqRel) != value {
-            GENERATION.fetch_add(1, Ordering::Release);
-        }
-    }
-
-    pub fn generation() -> u64 {
-        GENERATION.load(Ordering::Acquire)
-    }
-
-    pub fn current() -> GpuCacheBudget {
-        let user = USER_BYTES.load(Ordering::Acquire);
-        let total = if user > 0 {
-            user
-        } else {
-            AUTO_BYTES.load(Ordering::Acquire)
-        };
-        GpuCacheBudget::from_total(total)
-    }
-}
-
-pub fn register_adapter_memory_budget(adapter: &wgpu::Adapter) {
-    gpu_budget_store::register_adapter(adapter);
-}
-
-pub fn set_user_gpu_memory_budget_bytes(bytes: Option<u64>) {
-    gpu_budget_store::set_user_bytes(bytes);
-}
-
-pub fn gpu_cache_budget() -> GpuCacheBudget {
-    gpu_budget_store::current()
-}
-
-pub fn gpu_cache_budget_generation() -> u64 {
-    gpu_budget_store::generation()
 }
 
 /// Open a wgpu device, enabling multi-planar NV12 and Android external
@@ -801,20 +818,35 @@ pub async fn request_device(
     if cfg!(any(target_os = "linux", target_os = "macos", windows)) {
         optional |= wgpu::Features::TEXTURE_FORMAT_16BIT_NORM;
     }
-    let enhanced = wgpu::DeviceDescriptor {
+    let base = wgpu::DeviceDescriptor {
         required_features: desc.required_features | (adapter.features() & optional),
         ..desc.clone()
     };
+    let mut enhanced = base.clone();
+    enable_optional_ray_query(adapter, &mut enhanced);
+    let rt_added = enhanced.required_features != base.required_features;
     #[cfg(any(target_os = "android", target_os = "linux", windows))]
     if let Some(open) = open_platform_vulkan_device(adapter, &enhanced)
         && let Ok(pair) = unsafe { adapter.create_device_from_hal(open, &enhanced) }
     {
         return Ok(pair);
     }
-    adapter
-        .request_device(&enhanced)
-        .await
-        .map_err(|e| e.to_string())
+    match adapter.request_device(&enhanced).await {
+        Ok(pair) => Ok(pair),
+        Err(_) if rt_added => {
+            #[cfg(any(target_os = "android", target_os = "linux", windows))]
+            if let Some(open) = open_platform_vulkan_device(adapter, &base)
+                && let Ok(pair) = unsafe { adapter.create_device_from_hal(open, &base) }
+            {
+                return Ok(pair);
+            }
+            adapter
+                .request_device(&base)
+                .await
+                .map_err(|e| e.to_string())
+        }
+        Err(e) => Err(e.to_string()),
+    }
 }
 
 #[cfg(any(target_os = "android", target_os = "linux", windows))]
@@ -846,6 +878,7 @@ fn open_platform_vulkan_device(
     let candidates: &[&std::ffi::CStr] = &[
         ash::android::external_memory_android_hardware_buffer::NAME,
         ash::ext::queue_family_foreign::NAME,
+        ash::ext::memory_budget::NAME,
         ash::khr::external_memory::NAME,
         ash::khr::dedicated_allocation::NAME,
         ash::khr::get_memory_requirements2::NAME,
@@ -857,6 +890,7 @@ fn open_platform_vulkan_device(
         ash::khr::external_memory_fd::NAME,
         ash::ext::external_memory_dma_buf::NAME,
         ash::ext::image_drm_format_modifier::NAME,
+        ash::ext::memory_budget::NAME,
         ash::khr::image_format_list::NAME,
         ash::ext::queue_family_foreign::NAME,
         ash::khr::dedicated_allocation::NAME,
@@ -867,6 +901,7 @@ fn open_platform_vulkan_device(
     let candidates: &[&std::ffi::CStr] = &[
         ash::khr::external_memory::NAME,
         ash::khr::external_memory_win32::NAME,
+        ash::ext::memory_budget::NAME,
         ash::khr::dedicated_allocation::NAME,
         ash::khr::get_memory_requirements2::NAME,
         ash::khr::bind_memory2::NAME,

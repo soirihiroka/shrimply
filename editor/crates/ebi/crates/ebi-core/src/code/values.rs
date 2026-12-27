@@ -31,6 +31,7 @@ pub enum Native {
     Curve(crate::curve::native::Op),
     Perceptual(crate::math::color::Op),
     Texture(crate::math::texture::Op),
+    SceneTexture(crate::math::scene_texture::Op),
     Plot(plot::Op),
     String(crate::math::string::Op),
     Len,
@@ -57,6 +58,7 @@ impl Native {
         crate::math::string::Op::from_name(name)
             .map(Self::String)
             .or_else(|| crate::math::texture::Op::from_name(name).map(Self::Texture))
+            .or_else(|| crate::math::scene_texture::Op::from_name(name).map(Self::SceneTexture))
             .or_else(|| crate::math::color::Op::from_name(name).map(Self::Perceptual))
             .or_else(|| crate::curve::native::Op::from_name(name).map(Self::Curve))
             .or_else(|| crate::material::Op::from_name(name).map(Self::Material))
@@ -90,6 +92,7 @@ impl Native {
             Self::MeshShader(op) => op.declaration(),
             Self::Effect(op) => op.declaration(),
             Self::Texture(op) => op.declaration(),
+            Self::SceneTexture(op) => op.declaration(),
             Self::Plot(op) => op.declaration(),
             Self::String(op) => op.declaration(),
             Self::Perceptual(op) => op.declaration(),
@@ -138,6 +141,7 @@ impl Native {
             Self::MeshShader(op) => op.signature(),
             Self::Effect(op) => op.signature(),
             Self::Texture(op) => op.signature(),
+            Self::SceneTexture(op) => op.signature(),
             Self::Plot(op) => op.signature(),
             Self::String(op) => op.signature(),
             Self::Perceptual(op) => op.signature(),
@@ -208,7 +212,9 @@ impl Native {
     /// Native constructors reserve their work before allocating immutable results.
     fn work(self, args: &imbl::OrdMap<String, Value>) -> Result<usize, String> {
         match self {
-            Self::Texture(_) => unreachable!("texture work is reserved by atomic evaluate"),
+            Self::Texture(_) | Self::SceneTexture(_) => {
+                unreachable!("texture work is reserved by atomic evaluate")
+            }
             Self::Material(crate::material::Op::Shader) | Self::MeshShader(_) => args
                 .get("work")
                 .ok_or("a compiled material shader needs work evidence")?
@@ -232,6 +238,7 @@ impl Native {
     ) -> Result<Value, String> {
         match self {
             Self::Texture(op) => return op.evaluate(args, reserve),
+            Self::SceneTexture(op) => return op.evaluate(args, reserve),
             Self::Plot(op) => return op.evaluate(args, reserve),
             Self::String(op) => return op.evaluate(args, reserve),
             _ => {}
@@ -261,6 +268,7 @@ impl Native {
             Self::Material(op) => op.execute(args),
             Self::Effect(op) => op.execute(args),
             Self::Texture(op) => op.execute(args),
+            Self::SceneTexture(op) => op.evaluate(args, |_| Ok(())),
             Self::Perceptual(op) => op.execute(args),
             Self::Plot(op) => op.evaluate(args, |_| Ok(())),
             Self::String(op) => op.evaluate(args, |_| Ok(())),

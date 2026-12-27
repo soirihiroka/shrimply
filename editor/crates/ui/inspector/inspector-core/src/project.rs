@@ -107,7 +107,12 @@ pub fn media_bin(project: &Project) -> InspectorSection {
                 .as_ref()
                 .and_then(|(_, store)| store.read(project.asset_id(path)).ok().flatten())
         {
-            control.value = binding.status.label().into();
+            if binding.status == Status::Synced {
+                control.media_access =
+                    Some(("arrows-circle-rotated-symbolic", binding.status.label()));
+            } else {
+                control.value = binding.status.label().into();
+            }
         }
         control.draggable = insertable && available;
         control.prefix_icon = icon.into();

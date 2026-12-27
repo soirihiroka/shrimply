@@ -5,6 +5,7 @@ use panko_core::Time;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+pub use shrimply_asset::FileReference;
 use shrimply_project_document::project::{
     Interpolation, Project, ProjectChanges, RepeatStrategy, TransitionSide, VisualTransitionKind,
 };
@@ -314,6 +315,12 @@ def_structs! { [derive(Clone, Debug, Serialize, Deserialize, JsonSchema), serde(
     PlayerBenchmarkRequest {
         /// Frames per pass from the start of the project. Defaults to 120 or the project length.
         frames: Option<u64>,
+        /// Open a separate editor window and measure playback at its actual preview size.
+        #[serde(default)] editor: bool,
+        /// Repeats after initial playback. In worker-only mode, a positive count adds paced playback before throughput passes.
+        #[serde(default)] replays: u32,
+        /// Worker-only preview bounds [width, height] in pixels. Defaults to the full canvas.
+        preview_extent: Option<[u32; 2]>,
     }
     #[derive(Default)]
     QueryClipsRequest {
@@ -371,6 +378,7 @@ def_structs! { [derive(Clone, Debug, Serialize, Deserialize, JsonSchema), serde(
     AnalyzeTransparentFillRequest { address: ClipAddress, modifier_id: String }
     #[derive(Default)]
     ImportEntry {
+        /// Local file path or project:/ followed by a project file path.
         source: String,
         #[serde(default)] offset_frames: i64,
         /// Optional explicit compatible tracks. When omitted, an existing track with room is chosen.
@@ -391,7 +399,7 @@ def_structs! { [derive(Clone, Debug, Serialize, Deserialize, JsonSchema), serde(
     ReplaceClipSourceRequest {
         /// Existing video clip; all timeline placement and effect properties are retained.
         address: ClipAddress,
-        /// New local source file, such as a .ebi, image or video, with exactly one visual stream.
+        /// Local file path or project:/ path with exactly one visual stream.
         source: String,
         /// Retain an external source path instead of copying it into project media.
         #[serde(default)] link: bool,
@@ -558,6 +566,16 @@ def_structs! { [derive(Clone, Debug, Serialize, Deserialize, JsonSchema), serde(
         property_path: String,
     }
     SetClipTransitionsRequest { address: ClipAddress, updates: Vec<ClipTransitionUpdate> }
+    AddClipModifierRequest {
+        address: ClipAddress,
+        /// Visual modifier display name or slug (for example "Gaussian Blur" or "gaussian_blur").
+        modifier: String,
+        /// Inochi2D puppet file, either a local path or project:/ asset.
+        model: Option<String>,
+        /// Optional zero-based insertion index; appends to the end when omitted.
+        index: Option<usize>,
+    }
+    RemoveClipModifierRequest { address: ClipAddress, modifier_id: Uuid }
     SetTrackEnabledRequest { address: TrackAddress, enabled: bool }
     SetCaptionTrackLanguageRequest {
         address: TrackAddress,
@@ -646,6 +664,7 @@ api_enums! {
     TtsInputValue {
         Text { value: String },
         Select { value: String },
+        /// Local file path or project:/ path, e.g. project:/media/voice.opus.
         Audio { path: String },
         Toggle { value: bool },
         Number { value: ExactFraction },
@@ -695,6 +714,8 @@ pub enum EditOperation {
     UpsertPropertyExpression(UpsertPropertyExpressionRequest),
     DeletePropertyExpression(DeletePropertyExpressionRequest),
     SetClipTransitions(SetClipTransitionsRequest),
+    AddClipModifier(AddClipModifierRequest),
+    RemoveClipModifier(RemoveClipModifierRequest),
     SetTrackEnabled(SetTrackEnabledRequest),
     SetCaptionTrackLanguage(SetCaptionTrackLanguageRequest),
     DeleteTrack(DeleteTrackRequest),

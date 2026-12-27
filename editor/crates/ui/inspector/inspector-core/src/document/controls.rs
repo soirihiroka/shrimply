@@ -60,7 +60,10 @@ impl InspectorController {
     ) -> Result<(), String> {
         if matches!(
             control.action,
-            Some(crate::InspectorControlAction::SetSam2Server { .. })
+            Some(
+                crate::InspectorControlAction::SetSam2Server { .. }
+                    | crate::InspectorControlAction::SetPuppetServer { .. }
+            )
         ) {
             let recent_servers = self
                 .preferences
@@ -77,7 +80,17 @@ impl InspectorController {
                     .unwrap_or(usize::MAX)
             });
             let mut values = vec![String::new()];
-            let mut labels = vec!["Automatic".to_owned()];
+            let mut labels = vec![
+                if matches!(
+                    control.action,
+                    Some(crate::InspectorControlAction::SetPuppetServer { .. })
+                ) {
+                    "Localhost"
+                } else {
+                    "Automatic"
+                }
+                .to_owned(),
+            ];
             for server in ordered {
                 values.push(server.clone());
                 labels.push(shrimply_compute_client::server_display_name(server).to_owned());

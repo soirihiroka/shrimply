@@ -1,10 +1,12 @@
 from api.protocol import AudioInput, TableColumn, TableInput, TextInput, ToggleInput, num, ratio, sel, vis
 from api.tts.protocol import InputDefinition, ModelInfo
+from api.tts.yukkuri.phonetics import VOICE_PRESETS
 
 INDEX_MAX_MEL_TOKENS = 1_815
 INDEX_MAX_ACOUSTIC_SEQUENCE = 8_192
 
 QWEN_TEXT = TextInput(key="text", label="Text", required=True, multiline=True, purpose="text")
+LONG_TEXT = TextInput(key="text", label="Text", required=True, multiline=True, max_length=16_384, purpose="text")
 PRECISION_INPUT = sel("precision", "Precision", [("auto", "Automatic"), ("bfloat16", "BF16"), ("float16", "FP16"), ("float32", "FP32")], "auto")
 QWEN_LANGUAGE = sel(
     "language", "Language",
@@ -13,13 +15,25 @@ QWEN_LANGUAGE = sel(
 )
 QWEN_SPEAKER = sel("speaker", "Speaker", [(n, n.replace("_", " ")) for n in ("Vivian", "Serena", "Uncle_Fu", "Dylan", "Eric", "Ryan", "Aiden", "Ono_Anna", "Sohee")], "Vivian")
 INDEX_LANGUAGE = sel("language", "Language", [("zh", "Chinese"), ("en", "English"), ("ja", "Japanese"), ("es", "Spanish"), ("ar", "Arabic")], "en")
+TIMING_MODE_INPUT = sel("timing_mode", "Timing control", [("speed_factor", "Speed factor", "speed_factor"), ("duration", "Duration", "duration")], "speed_factor")
+YUKKURI_LANGUAGE = sel(
+    "language", "Language",
+    [
+        ("auto", "Auto-detect"), ("ja", "Japanese"), ("en", "English"), ("zh", "Chinese"),
+        ("es", "Spanish"), ("fr", "French"), ("de", "German"), ("it", "Italian"),
+        ("ko", "Korean"), ("ru", "Russian"), ("ipa", "IPA"),
+    ],
+    "auto",
+)
+YUKKURI_VOICE = sel("voice", "Voice", [(v.id, v.label) for v in VOICE_PRESETS.values()], "f1")
+YUKKURI_CHARACTER = sel("character", "Bandwidth", [("classic", "Standard (16 kHz)"), ("modern", "Wideband (24 kHz)"), ("retro", "Lo-Fi (8 kHz)")], "classic")
 
 QWEN_BASE: list[InputDefinition] = [PRECISION_INPUT, QWEN_TEXT, QWEN_LANGUAGE]
 VOICE_CLONE_INPUTS: list[InputDefinition] = [*QWEN_BASE, AudioInput(key="reference_audio", label="Reference audio"), TextInput(key="reference_text", label="Reference transcript", multiline=True)]
 VOICE_DESIGN_INPUTS: list[InputDefinition] = [*QWEN_BASE, TextInput(key="instruction", label="Voice description", required=True, multiline=True, max_length=1024)]
 
 INDEX_INPUTS: list[InputDefinition] = [
-    TextInput(key="text", label="Text", required=True, multiline=True, max_length=16_384, purpose="text"),
+    LONG_TEXT,
     AudioInput(key="reference_audio", label="Voice reference audio"),
     sel("emotion_mode", "Emotion source", [("speaker", "Speaker audio"), ("audio", "Emotion audio"), ("factors", "Emotion factors"), ("text", "Emotion text")], "speaker"),
     AudioInput(key="emotion_audio", label="Emotion reference audio", visible_when=vis("emotion_mode", "audio")),
@@ -27,7 +41,7 @@ INDEX_INPUTS: list[InputDefinition] = [
     *(num(f"emotion_{n}", n.capitalize(), 0, 0, ratio(4, 5), ratio(1, 100), visible_when=vis("emotion_mode", "factors")) for n in ("happy", "angry", "sad", "afraid", "disgusted", "melancholic", "surprised", "calm")),
     num("emotion_strength", "Emotion strength", 1, 0, 1, ratio(1, 100), visible_when=vis("emotion_mode", "audio", "factors", "text")),
     ToggleInput(key="randomize_emotion", label="Randomize emotion prototype", visible_when=vis("emotion_mode", "factors", "text")),
-    sel("timing_mode", "Timing control", [("speed_factor", "Speed factor", "speed_factor"), ("duration", "Duration", "duration")], "speed_factor"),
+    TIMING_MODE_INPUT,
     num("speed_factor", "Speed factor", 1, ratio(1, INDEX_MAX_ACOUSTIC_SEQUENCE), INDEX_MAX_MEL_TOKENS, ratio(1, 100), purpose="speed_factor", visible_when=vis("timing_mode", "speed_factor")),
     num("duration", "Duration in seconds", 3, ratio(1, 100), 600, ratio(1, 1000), purpose="duration", visible_when=vis("timing_mode", "duration")),
     ToggleInput(key="do_sample", label="Sample semantic tokens", default=True),
@@ -57,4 +71,17 @@ MODELS = [
     ModelInfo(id="Qwen/Qwen3-TTS-12Hz-1.7B-VoiceDesign", label="Qwen3 TTS 1.7B Voice Design", inputs=VOICE_DESIGN_INPUTS),
     ModelInfo(id="IndexTeam/IndexTTS-2", label="IndexTTS 2", inputs=[PRECISION_INPUT, *INDEX_INPUTS]),
     ModelInfo(id="IndexTeam/IndexTTS-2.5", label="IndexTTS 2.5", inputs=[PRECISION_INPUT, INDEX_LANGUAGE, *INDEX_INPUTS]),
+    ModelInfo(id="shrimply/open-yukkuri", label="Open Yukkuri", inputs=[
+        LONG_TEXT,
+        YUKKURI_LANGUAGE,
+        YUKKURI_VOICE,
+        YUKKURI_CHARACTER,
+        TIMING_MODE_INPUT,
+        num("speed_factor", "Speed factor", 1, ratio(1, 4), 5, ratio(1, 20), purpose="speed_factor", visible_when=vis("timing_mode", "speed_factor")),
+        num("duration", "Duration in seconds", 3, ratio(1, 10), 600, ratio(1, 100), purpose="duration", visible_when=vis("timing_mode", "duration")),
+        num("pitch", "Pitch", 1, ratio(2, 5), ratio(5, 2), ratio(1, 20)),
+        num("accent", "Intonation strength", 1, 0, 2, ratio(1, 20)),
+        num("timbre", "Vocal tract scale", 1, ratio(7, 10), ratio(7, 5), ratio(1, 20)),
+        num("breathiness", "Breathiness", ratio(1, 20), 0, ratio(1, 2), ratio(1, 20)),
+    ]),
 ]

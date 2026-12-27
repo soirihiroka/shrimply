@@ -182,17 +182,7 @@ impl<T: Send + 'static> GenerationTask<T> {
     }
 
     #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) fn spawn_local<F>(
-        work: impl FnOnce(CancellationToken, ProgressCallback) -> F,
-    ) -> Result<Self, String>
-    where
-        F: std::future::Future<Output = Result<T, String>> + Send + 'static,
-    {
-        Self::spawn_with_token(CancellationToken::local(), work)
-    }
-
-    #[cfg(not(target_arch = "wasm32"))]
-    fn spawn_with_token<F>(
+    pub(crate) fn spawn_with_token<F>(
         cancellation: CancellationToken,
         work: impl FnOnce(CancellationToken, ProgressCallback) -> F,
     ) -> Result<Self, String>
@@ -389,10 +379,13 @@ impl<T: Send + 'static, M> GenerationJob<T, M> {
     }
 }
 
+const MAX_ASYNC_ASSET_CACHE: usize = 64;
+
 /// Shared background cache keyed by asset snapshot + optional extra key (e.g. binary path).
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) struct AsyncAssetCache<K, V> {
     results: HashMap<K, (shrimply_project_document::project::AssetSnapshot, V)>,
+    order: std::collections::VecDeque<K>,
     pending: std::collections::HashSet<(K, shrimply_project_document::project::AssetSnapshot)>,
     sender: Sender<(K, shrimply_project_document::project::AssetSnapshot, V)>,
     receiver: Receiver<(K, shrimply_project_document::project::AssetSnapshot, V)>,
@@ -404,6 +397,7 @@ impl<K: Eq + std::hash::Hash, V> Default for AsyncAssetCache<K, V> {
         let (sender, receiver) = mpsc::channel();
         Self {
             results: HashMap::new(),
+            order: std::collections::VecDeque::new(),
             pending: std::collections::HashSet::new(),
             sender,
             receiver,
@@ -420,7 +414,20 @@ impl<K: Clone + Eq + std::hash::Hash + Send + 'static, V: Clone + Send + 'static
         while let Ok((key, snapshot, value)) = self.receiver.try_recv() {
             self.pending.remove(&(key.clone(), snapshot.clone()));
             if snapshot.is_current() {
-                self.results.insert(key, (snapshot, value));
+                if self
+                    .results
+                    .insert(key.clone(), (snapshot, value))
+                    .is_none()
+                {
+                    self.order.push_back(key);
+                    while self.results.len() > MAX_ASYNC_ASSET_CACHE {
+                        if let Some(old) = self.order.pop_front() {
+                            self.results.remove(&old);
+                        } else {
+                            break;
+                        }
+                    }
+                }
                 changed = true;
             }
         }

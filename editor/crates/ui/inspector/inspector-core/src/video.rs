@@ -485,7 +485,11 @@ impl InspectorController {
                 self.activate_live_action(target, action)
                     .expect("live action must be handled")?;
             }
-            A::SelectObject3dModel { .. }
+            A::SetPuppetServer { .. } => {
+                return Err("Choose a capture server in the inspector".into());
+            }
+            A::SelectPuppet { .. }
+            | A::SelectObject3dModel { .. }
             | A::SelectScene3dEnvironment
             | A::SelectPaintTexture { .. } => {
                 return Err("File selection requires a native file picker".into());

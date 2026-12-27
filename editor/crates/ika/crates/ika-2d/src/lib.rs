@@ -142,6 +142,16 @@ pub fn rect([x0, y0, x1, y1]: [f32; 4]) -> Rect {
     Rect::new(point(x0, y0), point(x1, y1))
 }
 
+pub fn rect_corners(bounds: Rect) -> [[f32; 2]; 4] {
+    let Rect { min, max } = bounds;
+    [
+        [min.x, min.y],
+        [max.x, min.y],
+        [max.x, max.y],
+        [min.x, max.y],
+    ]
+}
+
 pub fn rect_size([width, height]: [f32; 2]) -> Rect {
     rect([0., 0., width, height])
 }

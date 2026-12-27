@@ -6,7 +6,7 @@ license.workspace = true
 
 [dependencies]
 chrono = { version = "0.4", default-features = false, features = ["alloc"] }
-ika = { workspace = true, features = ["animation", "asciinema", "compositing", "draw", "fonts", "icons", "image-codecs", "layout", "video"] }
+ika = { workspace = true, features = ["animation", "asciinema", "compositing", "draw", "fonts", "icons", "image-codecs", "layout", "scene-3d-core", "video"] }
 nori.workspace = true
 shrimply-resource-pipeline.workspace = true
 imbl.workspace = true
@@ -19,7 +19,10 @@ panko.workspace = true
 panko-core.workspace = true
 panko-interpolation.workspace = true
 image.workspace = true
+pic-scale = { version = "0.7", default-features = false }
+qrcodegen = "1"
 usvg.workspace = true
+svgtypes = "0.16"
 ratex-layout = "0.1"
 ratex-parser = "0.1"
 ratex-svg = { version = "0.1", features = ["embed-fonts"] }

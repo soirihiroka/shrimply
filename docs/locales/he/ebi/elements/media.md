@@ -1,6 +1,6 @@
 # תמונה ווידאו
 
-השתמשו ב-`<Image>` כדי להציג תמונות מפת סיביות, קובצי SVG, [טקסטורות](../graphics/textures.md) פרוצדורליות או [שיידרים דו-ממדיים לפיקסלים](../graphics/shaders.md#2d-pixel-shaders), וב-`<Video>` כדי לשלב קטעי וידאו כשכבות בתוך סצנה. שניהם תומכים בחיתוך פינות מעוגל, במצבי `fit` וב[אפקטי פיקסלים של GPU (`Effect`)](../graphics/materials-and-effects.md#gpu-pixel-effects) לכל שכבה.
+השתמשו ב-`<Image>` כדי להציג תמונות מפת סיביות, קובצי SVG, [טקסטורות](../graphics/textures.md) פרוצדורליות או [שיידרים דו-ממדיים לפיקסלים](../graphics/shaders.md#2d-pixel-shaders), ב-`<Video>` כדי לשלב קטעי וידאו כשכבות בתוך סצנה, וב-`<QrCode>` כדי לרנדר קודי QR סריקים בתקן ISO/IEC 18004. שלושתם תומכים בחיתוך פינות מעוגל, במצבי `fit` וב[אפקטי פיקסלים של GPU (`Effect`)](../graphics/materials-and-effects.md#gpu-pixel-effects) לכל שכבה.
 
 ```ebi-demo-open
 let flowers = "https://cdn.jsdelivr.net/gh/mdn/shared-assets@bce59dcddb61940e27bb690b1298b1b311a4a7cf/videos/flower.mp4"
@@ -82,3 +82,47 @@ hand.rotate_to(-125deg, duration=900ms, ease="smootherstep")
     effects={[Effect.color_correction(exposure=0.3, saturation=0.8)]}/>
 wait(4s)
 ```
+
+## קוד QR
+
+השתמשו ב-`<QrCode>` כדי למקם קוד QR חד וסריק בתקן ISO/IEC 18004 ישירות בתוך סצנה, או ב-[`Texture.qr_code`](../graphics/textures.md#creating-and-loading-textures) כדי ליצור אותו כ-`Texture` עבור הרכבה, מסננים או חומרים תלת-ממדיים.
+
+```ebi-demo-open
+mut hue = 220deg
+sig accent = Oklch(0.32, 0.14, hue)
+let qr = <QrCode data="https://shrimply.dev" ec="H" dark={accent} light="light1"
+    width={148pt} rounded-lg x_align={Align.Center} y_align={Align.Center}/>
+
+qr
+animate(hue, to=340deg, duration=1.8s, ease="smootherstep")
+animate(hue, to=220deg, duration=1.8s, ease="smootherstep")
+```
+
+```ebi-signature
+QrCode(
+    data: String,
+    ec: "L" | "M" | "Q" | "H" = "M",
+    quiet_zone: Number = 4,
+    dark: Color = Color("#000000"),
+    light: Color = Color("#ffffff"),
+    module_size: Number = 1,
+    version?: Number,
+    mask?: Number,
+    boost_ec: Bool = false,
+    fit: "contain" | "fill" | "cover" = "contain"
+): Element
+```
+
+| `ec` | יכולת שחזור | שימוש אופייני |
+| --- | --- | --- |
+| `"L"` | ~7% | הסמל הקטן ביותר כאשר הניגודיות בהדפסה או בתצוגה נקייה. |
+| `"M"` | ~15% (ברירת מחדל) | איזון כללי בין צפיפות לעמידות. |
+| `"Q"` | ~25% | סבילות גבוהה יותר לרעש או למסכים קטנים. |
+| `"H"` | ~30% | יתירות מרבית, שימושית בעת הצבת תג או לוגו במרכז. |
+
+- `quiet_zone` מגדיר את רוחב השוליים הבהירים במודולים (ברירת מחדל `4`, או `0` ללא שוליים).
+- `dark` ו-`light` מקבלים כל `Color` (או קיצור מחרוזת צבע כגון `dark="blue5"` ו-`light="transparent"` בתגיות XML).
+- `module_size` מגדיר את הגודל בפיקסלים של כל מודול ריבועי (ברירת מחדל `1`, שנמתח בחדות באמצעות דגימת שכן קרוב).
+- השמיטו את `version` (`1..40`) ואת `mask` (`0..7`) לגודל מינימלי אוטומטי ולבחירת מסכה אופטימלית; העבירו `boost_ec=true` (או `boost_ec` בלבד בתגיות) כדי לשדרג אוטומטית את תיקון השגיאות כל עוד הוא נכנס בגרסה שנבחרה.
+- ברירת המחדל של `fit` היא `"contain"`, כך שהמודולים נשארים ריבועיים בתוך גבולות שאינם ריבועיים.
+- כל אפשרויות ה-QR מקבלות סיגנלים ריאקטיביים וחולקות את המטמון של `Texture.qr_code`.

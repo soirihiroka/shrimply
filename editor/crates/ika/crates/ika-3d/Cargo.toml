@@ -5,6 +5,7 @@ edition = "2024"
 build = "build.rs"
 
 [dependencies]
+ika-3d-core.workspace = true
 ika = { workspace = true, features = ["media"] }
 shrimply-asset = { workspace = true }
 panko = { workspace = true }
@@ -13,3 +14,6 @@ shrimply-transform-3d = { workspace = true }
 
 [build-dependencies]
 shrimply-slang-build = { workspace = true }
+
+[dev-dependencies]
+naga = { workspace = true }

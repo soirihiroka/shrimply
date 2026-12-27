@@ -1,5 +1,5 @@
 mod operations;
-pub use operations::{Operation, repeat_offsets};
+pub use operations::{Operation, repeat_offsets, replay_operations};
 
 use crate::gpu::{transformed_corners, u32_vec2};
 use crate::scene::{
@@ -120,6 +120,7 @@ pub(crate) struct SubpixelFill {
 #[derive(Clone, PartialEq)]
 pub struct PreparedFill {
     pub(crate) edges: Arc<Vec<[f32; 4]>>,
+    pub(crate) block_y: Option<Arc<[[f32; 2]]>>,
     pub(crate) even_odd: bool,
     pub(crate) subpixel: Option<SubpixelFill>,
     bounds: Rect,
@@ -146,17 +147,32 @@ impl PreparedFill {
         ))
     }
 
-    fn from_edges(edges: Vec<[f32; 4]>, rule: FillRule) -> Self {
-        let bounds =
-            if edges.is_empty() {
-                draw::rect([0.; 4])
-            } else {
+    // A 16 KiB block typically spans a short run of adjacent glyphs.
+    pub(crate) const EDGES_PER_BLOCK: usize = 16 * 1024 / size_of::<[f32; 4]>();
+
+    fn from_edges(mut edges: Vec<[f32; 4]>, rule: FillRule) -> Self {
+        let edge_bounds =
+            |edges: &[[f32; 4]]| {
                 Rect::from_points(edges.iter().flat_map(|&[ax, ay, bx, by]| {
                     [draw::Point::new(ax, ay), draw::Point::new(bx, by)]
                 }))
             };
+        let (bounds, block_y) = if edges.len() <= Self::EDGES_PER_BLOCK {
+            (edge_bounds(&edges), None)
+        } else {
+            edges.shrink_to_fit();
+            let blocks = edges.chunks(Self::EDGES_PER_BLOCK);
+            let mut block_y = Vec::with_capacity(blocks.len());
+            let bounds = Rect::from_points(blocks.flat_map(|block| {
+                let bounds = edge_bounds(block);
+                block_y.push([bounds.min.y, bounds.max.y]);
+                [bounds.min, bounds.max]
+            }));
+            (bounds, Some(block_y.into()))
+        };
         Self {
             bounds,
+            block_y,
             edges: Arc::new(edges),
             even_odd: rule == FillRule::EvenOdd,
             subpixel: None,
@@ -177,6 +193,7 @@ impl PreparedFill {
 
     pub fn retained_bytes(&self) -> usize {
         self.edges.capacity() * size_of::<[f32; 4]>()
+            + self.block_y.as_deref().map_or(0, size_of_val)
     }
 }
 
@@ -284,7 +301,7 @@ pub(crate) enum Item {
 #[derive(Clone)]
 pub(crate) enum DrawKind {
     Solid,
-    Image(Bitmap, ImageSampling),
+    Image(Bitmap, ImageSampling, Option<Arc<[[f32; 2]]>>),
     #[cfg(target_arch = "wasm32")]
     ExternalVideo(wgpu::ExternalTexture, ImageSampling),
     #[cfg(target_arch = "wasm32")]
@@ -357,7 +374,9 @@ impl Item {
         let same_content = match (lhs, rhs) {
             (DrawKind::Solid, DrawKind::Solid) => true,
             (DrawKind::AlphaPattern(x), DrawKind::AlphaPattern(y)) => x == y,
-            (DrawKind::Image(x, u), DrawKind::Image(y, v)) => x.revision == y.revision && u == v,
+            (DrawKind::Image(x, u, a), DrawKind::Image(y, v, b)) => {
+                a == b && x.revision == y.revision && u == v
+            }
             (DrawKind::GlyphMask(x, u), DrawKind::GlyphMask(y, v)) => {
                 x.revision == y.revision && u == v
             }
@@ -458,7 +477,7 @@ impl Item {
                 let local = geometry.visible_local(point)?;
                 let on_shape = geometry.mesh_contains(point, local, 0.)
                     && match kind {
-                        DrawKind::Image(bitmap, _) => geometry
+                        DrawKind::Image(bitmap, ..) => geometry
                             .bitmap_pixel(local, bitmap.size, &bitmap.pixels)
                             .is_some_and(|[r, g, b, a]| {
                                 a != 0 && (!luminance || r != 0 || g != 0 || b != 0)
@@ -481,7 +500,7 @@ impl Item {
         std::mem::size_of::<Self>().saturating_add(match self {
             Self::Layer(children, ..) => retained_bytes(children.as_ref().borrow()),
             Self::Draw(g, kind) => g.retained_bytes().saturating_add(match kind {
-                DrawKind::Image(bitmap, _) => bitmap.pixels.len(),
+                DrawKind::Image(bitmap, ..) => bitmap.pixels.len(),
                 DrawKind::AlphaPattern(pattern) => pattern.pixels.len(),
                 DrawKind::GlyphMask(mask, _) => mask.pixels.len(),
                 DrawKind::Tile(tile, ..) => tile.list.bytes,
@@ -550,7 +569,8 @@ impl DrawCommand for Item {
                 projection: None,
                 image: match kind {
                     DrawKind::Solid => None,
-                    DrawKind::Image(bitmap, sampling) => Some(Image::Bitmap {
+                    DrawKind::Image(bitmap, sampling, uvs) => Some(Image::Bitmap {
+                        uvs: uvs.as_deref(),
                         revision: bitmap.revision,
                         size: bitmap.size,
                         pixels: &bitmap.pixels,
@@ -822,10 +842,24 @@ impl Canvas {
         draw_mask: impl FnOnce(),
     ) -> T {
         self.save_layer(1.);
-        let start = self.recording.borrow().items.len();
         self.save();
         let content = draw_content();
         self.restore();
+        self.mask_layer(luminance, false, draw_mask);
+        self.restore();
+        content
+    }
+
+    /// Mask the contents of the current isolated layer, bounded to its coverage.
+    pub fn mask_layer(&self, luminance: bool, invert: bool, draw_mask: impl FnOnce()) {
+        let start = self
+            .recording
+            .borrow()
+            .scopes
+            .last()
+            .and_then(|s| s.layer.as_ref())
+            .expect("mask requires an isolated layer")
+            .start;
         let region = layer_region(
             self.size,
             &self.recording.borrow().items[start..],
@@ -834,10 +868,7 @@ impl Canvas {
         if let Some(region) = region {
             self.push_scope(Some((
                 1.,
-                LayerEffect::Mask {
-                    luminance,
-                    invert: false,
-                },
+                LayerEffect::Mask { luminance, invert },
                 Some(region),
             )));
             // Content already carries inherited clip coverage.
@@ -845,8 +876,6 @@ impl Canvas {
             draw_mask();
             self.restore();
         }
-        self.restore();
-        content
     }
 
     fn record_reference<T>(&self, effect: LayerEffect, draw: impl FnOnce() -> T) -> T {
@@ -1093,7 +1122,7 @@ impl Canvas {
         let [w, h] = self.size;
         let area = (w as usize).saturating_mul(h as usize);
         // Leave the other half of the retained frame budget for the modal.
-        let bytes = crate::wgpu_util::gpu_cache_budget().retained_layers_bytes;
+        let bytes = crate::memory::gpu_cache_budget().retained_layers_bytes;
         let limit = TileSampling::FRAME_PIXEL_LIMIT
             .min(bytes / format.block_copy_size(None).unwrap_or(4) as usize);
         if area == 0
@@ -1625,34 +1654,28 @@ impl Canvas {
         }
         let corners = corners.into();
         let radius = corners.fitted_radius(bounds);
-        let inner = bounds.inflate(-width, -width);
-        if inner.is_empty() {
-            self.rect(bounds, corners.with_radius(radius), color);
-            return;
-        }
-        let mut recording = self.recording.borrow_mut();
-        let inner_radius = (radius - width).max(f32::EPSILON);
-        let Some((inverse, mesh)) =
-            charge_hollow_frame(&mut recording, bounds, inner, inner_radius, radius > 0.0)
-        else {
+        let corners = corners.with_radius(radius);
+        let Some((inner, inner_corners)) = corners.inset(bounds, width) else {
+            self.rect(bounds, corners, color);
             return;
         };
-        let mut clips = Arc::clone(&recording.state.clips);
-        let clip_list = Arc::make_mut(&mut clips);
-        clip_list.push(Clip {
-            exclude: true,
+        let mut recording = self.recording.borrow_mut();
+        let Some((inverse, mesh)) = charge_hollow_frame(
+            &mut recording,
+            bounds,
+            inner,
+            inner_corners.radius(),
+            radius > 0.,
+        ) else {
+            return;
+        };
+        let clips = Clip::box_clips(
+            &recording.state.clips,
             inverse,
-            bounds: inner,
-            corners: corners.with_radius(inner_radius),
-        });
-        if radius > 0.0 {
-            clip_list.push(Clip {
-                exclude: false,
-                inverse,
-                bounds,
-                corners: corners.with_radius(radius),
-            });
-        }
+            bounds,
+            corners,
+            Some((inner, inner_corners)),
+        );
         let geometry = recording
             .state
             .geometry(mesh, bounds, Brush::solid(color), Some(clips));
@@ -1665,7 +1688,9 @@ impl Canvas {
             let half = width * 0.5;
             self.border(
                 bounds.inflate(half, half),
-                corners.with_radius(corners.radius() + half),
+                corners
+                    .with_radius(corners.fitted_radius(bounds))
+                    .outset(half),
                 width,
                 color,
             );
@@ -1695,6 +1720,34 @@ impl Canvas {
         self.image_sampled(bounds, bitmap, opacity, ImageSampling::Nearest);
     }
 
+    /// Draw an indexed, deformable mesh with normalized texture coordinates.
+    pub fn image_mesh(
+        &self,
+        mesh: Arc<Mesh>,
+        uvs: Arc<[[f32; 2]]>,
+        bitmap: &Bitmap,
+        opacity: f32,
+    ) -> Result<(), String> {
+        if mesh.vertices.len() != uvs.len() || mesh.indices.iter().any(|&i| i as usize >= uvs.len())
+        {
+            return Err("Invalid image mesh indices or UVs".into());
+        }
+        if !self.recording.borrow_mut().charge(mesh.indices.len()) {
+            return Err("Ika drawing exceeds render work budget".into());
+        }
+        let bounds = mesh_bounds(&mesh);
+        let mut recording = self.recording.borrow_mut();
+        let mut geometry = recording
+            .state
+            .geometry(mesh, bounds, Brush::solid(Color::WHITE), None);
+        geometry.opacity = opacity;
+        recording.items.push(Item::Draw(
+            geometry,
+            DrawKind::Image(bitmap.clone(), ImageSampling::Trilinear, Some(uvs)),
+        ));
+        Ok(())
+    }
+
     pub fn image_sampled(
         &self,
         bounds: Rect,
@@ -1703,7 +1756,7 @@ impl Canvas {
         sampling: ImageSampling,
     ) {
         self.image_quad(bounds, opacity, |geometry| {
-            Item::Draw(geometry, DrawKind::Image(bitmap.clone(), sampling))
+            Item::Draw(geometry, DrawKind::Image(bitmap.clone(), sampling, None))
         });
     }
 
@@ -2066,14 +2119,14 @@ fn content_bounds(size: [u32; 2], items: &[Item], backdrop: bool) -> Option<Regi
     }
 }
 
-fn quad_mesh(vertices: [[f32; 2]; 4]) -> Arc<Mesh> {
+pub fn quad_mesh(vertices: [[f32; 2]; 4]) -> Arc<Mesh> {
     Arc::new(Mesh {
         vertices: vertices.into(),
         indices: crate::gpu::QUAD_INDICES.into(),
     })
 }
 
-fn inverse_pixel(transform: Affine2) -> Option<(Affine2, Vec2)> {
+pub fn inverse_pixel(transform: Affine2) -> Option<(Affine2, Vec2)> {
     let det = transform.matrix2.determinant();
     if !det.is_finite() || det == 0. {
         return None;
@@ -2097,16 +2150,16 @@ fn charge_hollow_frame(
     } else {
         outer
     };
-    let hole = inner.inflate(
-        -(inner_radius + 2.0 * local_pixel.x),
-        -(inner_radius + 2.0 * local_pixel.y),
-    );
-    let (mesh, cost) = if !hole.is_empty() {
-        (hollow_frame_mesh(outer, hole), 24)
-    } else {
-        (quad_mesh(crate::gpu::rect_corners(outer)), 6)
-    };
-    recording.charge(cost).then_some((inverse, mesh))
+    let mesh = box_mesh(outer, frame_hole(inner, inner_radius, local_pixel));
+    recording
+        .charge(mesh.indices.len())
+        .then_some((inverse, mesh))
+}
+
+/// Omit the fully transparent interior, leaving two pixels for edge coverage.
+pub fn frame_hole(inner: Rect, radius: f32, pixel: Vec2) -> Option<Rect> {
+    let hole = inner.inflate(-(radius + 2. * pixel.x), -(radius + 2. * pixel.y));
+    (!hole.is_empty()).then_some(hole)
 }
 
 // Continuous capsules use four corner quads and the strips between them.
@@ -2180,17 +2233,15 @@ fn capsule_mesh(
     }))
 }
 
-fn hollow_frame_mesh(outer: Rect, hole: Rect) -> Arc<Mesh> {
-    let vertices = vec![
-        [outer.min.x, outer.min.y], // 0: outer TL
-        [outer.max.x, outer.min.y], // 1: outer TR
-        [outer.max.x, outer.max.y], // 2: outer BR
-        [outer.min.x, outer.max.y], // 3: outer BL
-        [hole.min.x, hole.min.y],   // 4: inner TL
-        [hole.max.x, hole.min.y],   // 5: inner TR
-        [hole.max.x, hole.max.y],   // 6: inner BR
-        [hole.min.x, hole.max.y],   // 7: inner BL
-    ];
+pub fn box_mesh(outer: Rect, hole: Option<Rect>) -> Arc<Mesh> {
+    let corners = crate::gpu::rect_corners(outer);
+    let Some(hole) = hole else {
+        return quad_mesh(corners);
+    };
+    let vertices = corners
+        .into_iter()
+        .chain(crate::gpu::rect_corners(hole))
+        .collect();
     let indices = vec![
         0, 1, 5, 0, 5, 4, // top strip
         1, 2, 6, 1, 6, 5, // right strip

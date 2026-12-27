@@ -43,7 +43,8 @@ thread_local! {
 
 pub(super) struct WebSources {
     pub local: MemorySources,
-    downloaded: RefCell<Cache<String, Result<ResourceSnapshot, String>>>,
+    google_fonts: BTreeMap<String, Result<ResourceSnapshot, String>>,
+    downloaded: RefCell<Cache<String, ResourceSnapshot>>,
     missing: RefCell<BTreeSet<String>>,
     video: RefCell<Cache<String, ika::video::Source>>,
     missing_video: RefCell<BTreeSet<String>>,
@@ -53,6 +54,7 @@ impl Default for WebSources {
     fn default() -> Self {
         Self {
             local: MemorySources::default(),
+            google_fonts: BTreeMap::new(),
             downloaded: RefCell::new(Cache::new(
                 ebi_data::Limits::default().max_bytes,
                 RESOURCE_CACHE_ENTRIES,
@@ -108,9 +110,14 @@ impl WebSources {
     pub async fn fetch(&mut self, path: String, budget: usize) -> Result<usize, JsError> {
         let window = browser_window()?;
         let overhead = path.len() + std::mem::size_of::<ResourceSnapshot>();
-        let remaining = budget
-            .checked_sub(overhead)
-            .ok_or_else(|| JsError::new("Ebi resources exceed the browser download budget"))?;
+        let google_font = is_google_font_resource(&path);
+        let remaining = if google_font {
+            usize::MAX
+        } else {
+            budget
+                .checked_sub(overhead)
+                .ok_or_else(|| JsError::new("Ebi resources exceed the browser download budget"))?
+        };
         let reply: Response = await_js(
             request(&window, &path)?,
             &format!("could not fetch '{path}'"),
@@ -118,23 +125,25 @@ impl WebSources {
         .await?
         .dyn_into()
         .map_err(|e| js_error("invalid Ebi resource response", e))?;
-        if reply.status() == 404 && is_google_font_resource(&path) {
+        if reply.status() == 404 && google_font {
             if is_catalog(&path) && !reply.url().is_empty() {
                 let _ = save_font(&path, 404, &[]).await;
             }
-            self.downloaded.get_mut().insert(
-                path,
-                Arc::new(Err("remote resource returned HTTP 404".into())),
-                overhead,
-            );
-            return Ok(overhead);
+            self.google_fonts
+                .insert(path, Err("remote resource returned HTTP 404".into()));
+            return Ok(0);
         }
         let bytes = read_response(&path, reply, remaining).await?;
         let size = bytes.len() + overhead;
         let fingerprint = digest(&bytes);
+        let snapshot = (Arc::new(bytes), fingerprint);
+        if google_font {
+            self.google_fonts.insert(path, Ok(snapshot));
+            return Ok(0);
+        }
         self.downloaded
             .get_mut()
-            .insert(path, Arc::new(Ok((Arc::new(bytes), fingerprint))), size);
+            .insert(path, Arc::new(snapshot), size);
         Ok(size)
     }
 }
@@ -160,9 +169,12 @@ impl Sources for WebSources {
         if result.is_ok() || !is_remote(path) {
             return result;
         }
+        if let Some(snapshot) = self.google_fonts.get(path) {
+            return snapshot.clone();
+        }
         let key = path.to_owned();
         if let Some(snapshot) = self.downloaded.borrow_mut().get(&key) {
-            return snapshot.as_ref().clone();
+            return Ok(snapshot.as_ref().clone());
         }
         self.missing.borrow_mut().insert(key);
         Err(format!("remote resource '{path}' has not been loaded"))
@@ -223,17 +235,15 @@ async fn load_font(face: WebFont) -> Result<(), JsError> {
         "could not fetch the default Google Fonts",
     )
     .await?;
-    let mut budget = ebi_data::Limits::default().max_bytes;
     let mut faces = Vec::with_capacity(urls.len());
     for (url, reply) in urls.iter().zip(Array::from(&replies).iter()) {
         let reply: Response = reply
             .dyn_into()
             .map_err(|e| js_error("invalid Ebi font response", e))?;
-        let bytes = read_response(url, reply, budget).await?;
-        budget -= bytes.len();
+        let bytes = read_response(url, reply, usize::MAX).await?;
         faces.push(Arc::new(bytes));
     }
-    ebi_data::font::register_font_faces(&faces).map_err(js_err)?;
+    ebi_data::font::register_google_font_faces(&faces).map_err(js_err)?;
     if face == WebFont::Monospace {
         let ctx = "could not register the editor font";
         let err = |e| js_error(ctx, e);

@@ -13,7 +13,7 @@ float shadow_edge(float2 p) {
     }
     let pointer = param(3u).zw;
     return shape.w < 0.0 ? popover_edge(p, param(2u), shape.x, pointer).z
-                            : box_edge(p, param(2u), shape.x, shape.w == 1.0);
+                            : box_field(p, param(2u), shape.x, shape.w == 1.0).z;
 }
 
 // Integrate vertical strips analytically, then sample the long

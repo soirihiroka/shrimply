@@ -1,8 +1,6 @@
 use serde::Deserialize;
 #[cfg(not(target_arch = "wasm32"))]
 use serde::Serialize;
-#[cfg(not(target_arch = "wasm32"))]
-use std::path::Path;
 
 use crate::get_msgpack;
 #[cfg(not(target_arch = "wasm32"))]
@@ -26,9 +24,11 @@ pub struct ModelMetadata {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
+#[derive(Serialize)]
 pub struct ConvertRequest<'a> {
     pub model: &'a str,
-    pub input: &'a Path,
+    pub audio: AudioUpload,
+    pub file_name: &'a str,
     pub pitch_offset: i32,
     pub f0_method: &'a str,
     pub speed: f32,
@@ -38,18 +38,6 @@ pub struct ConvertRequest<'a> {
 #[derive(Deserialize)]
 struct ModelsResponse {
     models: Vec<Model>,
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-#[derive(Serialize)]
-struct WireConvertRequest<'a> {
-    model: &'a str,
-    audio: &'a AudioUpload,
-    file_name: &'a str,
-    pitch_offset: i32,
-    f0_method: &'a str,
-    speed: f32,
-    maintain_pitch: bool,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -87,34 +75,17 @@ pub async fn convert(
     cancellation: &CancellationToken,
     mut keep_running: impl FnMut() -> bool,
 ) -> Result<Vec<u8>, String> {
-    let audio = tokio::fs::read(request.input)
-        .await
-        .map_err(|error| format!("Could not read audio for Pneuma: {error}"))?;
-    let file_name = request
-        .input
-        .file_name()
-        .and_then(|name| name.to_str())
-        .unwrap_or("audio");
-    let audio_bytes = audio.len();
-    let audio = AudioUpload::Encoded { data: audio };
     let url = endpoint(server_url, "/pneuma/conversions")?;
-    tracing::info!(endpoint = %url, audio_bytes, "Sending Pneuma conversion request");
+    tracing::info!(endpoint = %url, "Sending Pneuma conversion request");
     let (mut stream, _job) = stream_msgpack(
         server_url,
         "/pneuma/conversions",
-        &WireConvertRequest {
-            model: request.model,
-            audio: &audio,
-            file_name,
-            pitch_offset: request.pitch_offset,
-            f0_method: request.f0_method,
-            speed: request.speed,
-            maintain_pitch: request.maintain_pitch,
-        },
+        &request,
         cancellation,
         MAXIMUM_COMPUTE_EVENT_BYTES,
     )
     .await?;
+    drop(request);
     loop {
         let event = stream.next::<ConversionEvent>(cancellation).await?;
         if !keep_running() {

@@ -36,6 +36,44 @@ To reuse an effect, choose **Copy** on its card, then **Paste Modifiers** on
 the target clip. **Replace Properties** (<kbd>Ctrl+Shift+V</kbd> / <kbd>⌘⇧V</kbd>)
 replaces all properties and modifiers on the target clip.
 
+**Animate an Inochi2D puppet from video**
+
+1. Start a compute server. Face capture uses PyTorch on the selected device
+   and prefers a CUDA GPU when available. For a local development
+   server, run `make dev-compute-server`. The first setup downloads and verifies
+   the weights. The server image includes them for offline use.
+2. In the desktop editor, select a video and add **Inochi2D** as its first
+   enabled modifier. Choose **Capture server** before selecting a model.
+   The default runs on localhost. A remote server receives resized JPEG frames
+   of the video, including the background. Only use a server you trust.
+3. Choose an `.inp` or `.inx` file under **Model**. The puppet replaces the
+   video picture. Disable the modifier to see the original again.
+
+The strongest face in each frame drives matching head, eye, brow and mouth
+parameters. Conventional names such as `Head:: Yaw-Pitch`, `Eye:: Left:: Blink`
+and `Mouth:: Shape` work automatically. Use **Expression strength** to adjust
+the movement and keyframe **Physics** to release or restart secondary motion.
+
+The puppet has its own transform. Position is an offset from the canvas center.
+Scaling redraws the mesh at output resolution. Fine detail still depends on
+the model's textures.
+
+Preview can show the resting pose or the latest solved frame while capture
+and simulation run. The editor caches facial motion locally for reuse across
+puppets. Reframing the puppet leaves capture and simulation intact. Export
+waits for the requested pose. If the first capture fails, check the server
+and model, then disable and enable the modifier to retry.
+
+With the [CLI](cli.md), pass the model when adding the modifier. Replace the
+project, clip ID and file path with your own. Remove `--dry-run` to apply it.
+
+```sh
+shrimply --project shot.shrimplydb clips add-modifier --item-id "$CLIP_ID" --modifier Inochi2D --index 0 --model /path/to/avatar.inx --dry-run
+```
+
+For direct control over individual rig parameters and physics drivers, see
+[Inochi2D in Ebi](../ebi/elements/media.md).
+
 ## Built-in clip cards
 
 Above the modifier stack, visual clips provide fixed cards:
@@ -84,7 +122,7 @@ or audio stack you want to pre-render:
 | Raster: lighting | Lens flare, Anamorphic streaks, Starburst, Halation, Light rays, Light leaks, Light sweep |
 | Raster: time & noise reduction | Echo, Time displacement, Video denoise |
 | Raster: keying, mattes & cache | Opacity, Chroma key, Luma key, Mask, Segment Anything 2, Transparent Fill, Alpha outline, Drop shadow, Cache |
-| Raster: stylize & warp | Kuwahara, Mosaic, Halftone, CRT, Noise, Chromatic aberration, Edge detection, Emboss, Erode, Fisheye, Twirl, Bulge, Wave, Mirror, Kaleidoscope, Displacement map, Turbulent displacement, Glitch |
+| Raster: stylize & warp | Kuwahara, Mosaic, Dots, Halftone, CRT, Noise, Chromatic aberration, Edge detection, Emboss, Erode, Fisheye, Twirl, Bulge, Wave, Mirror, Kaleidoscope, Displacement map, Turbulent displacement, Glitch |
 | Audio | Cache, Gain, Pan, Pitch, Denoise (RNNoise / DeepFilterNet), 3-band EQ, Filter, Noise gate, Stereo width, Tremolo, Bitcrusher, Chorus, Compressor, Limiter, Reverb, Close up, Phone mic, Echo, Distortion, [Voice Change](integrations/local-ai.md#speech-and-voice) |
 
 For a speed zoom with colored edges, add **Zoom blur** and raise **Color split**.

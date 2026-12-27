@@ -1,5 +1,5 @@
 //! Shared pure-Rust async Turso database opener and query helpers.
-//! Uses Linux `io_uring` automatically when available, falling back to syscall I/O.
+//! Uses Linux `io_uring` (falling back to syscall I/O) and Windows IOCP for disk databases.
 
 #[cfg(target_os = "linux")]
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -72,7 +72,20 @@ pub fn run<T>(future: impl Future<Output = Result<T, String>>) -> Result<T, Stri
     crate::block_on(future).map_err(|error| error.to_string())?
 }
 
-/// Open a fresh Turso `Database`, preferring Linux `io_uring` with automatic fallback.
+async fn build_local(
+    raw: &str,
+    multiprocess: bool,
+    io: turso::IoBackend,
+) -> Result<Database, Error> {
+    Builder::new_local(raw)
+        .experimental_multiprocess_wal(multiprocess)
+        .with_io(io)
+        .build()
+        .await
+}
+
+/// Open a fresh Turso `Database`, preferring Linux `io_uring` (with syscall fallback)
+/// and Windows IOCP for disk databases so multiprocess WAL is supported.
 pub async fn open_database(path: &Path) -> Result<Database, String> {
     let raw = path
         .to_str()
@@ -80,19 +93,10 @@ pub async fn open_database(path: &Path) -> Result<Database, String> {
     let multiprocess = raw != ":memory:";
     #[cfg(target_os = "linux")]
     if multiprocess && !IO_URING_DISABLED.load(Ordering::Relaxed) {
-        match Builder::new_local(raw)
-            .experimental_multiprocess_wal(true)
-            .with_io(turso::IoBackend::IoUring)
-            .build()
-            .await
-        {
+        match build_local(raw, true, turso::IoBackend::IoUring).await {
             Ok(db) => return Ok(db),
             Err(error) => {
-                if let Ok(db) = Builder::new_local(raw)
-                    .experimental_multiprocess_wal(true)
-                    .build()
-                    .await
-                {
+                if let Ok(db) = build_local(raw, true, turso::IoBackend::Default).await {
                     if !IO_URING_DISABLED.swap(true, Ordering::Relaxed) {
                         eprintln!(
                             "Turso io_uring unavailable ({error}); falling back to syscall I/O"
@@ -104,9 +108,12 @@ pub async fn open_database(path: &Path) -> Result<Database, String> {
             }
         }
     }
-    Builder::new_local(raw)
-        .experimental_multiprocess_wal(multiprocess)
-        .build()
+    let io = if cfg!(target_os = "windows") && multiprocess {
+        turso::IoBackend::IOCP
+    } else {
+        turso::IoBackend::Default
+    };
+    build_local(raw, multiprocess, io)
         .await
         .map_err(|error| error.to_string())
 }
@@ -211,7 +218,7 @@ pub async fn open_cache(path: &Path, schema: &str) -> Result<DbConnection, Strin
             }
         };
         if !still_live {
-            for suffix in ["", "-wal", "-shm"] {
+            for suffix in ["", "-wal", "-shm", "-tshm"] {
                 let mut candidate = path.as_os_str().to_os_string();
                 candidate.push(suffix);
                 let target = PathBuf::from(candidate);
@@ -300,5 +307,100 @@ pub async fn write_tx<T, E>(
             }
             Err(error)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
+
+    use super::*;
+
+    struct TestDir(PathBuf);
+
+    impl TestDir {
+        fn new(label: &str) -> Self {
+            static COUNTER: AtomicU64 = AtomicU64::new(0);
+            let id = COUNTER.fetch_add(1, AtomicOrdering::Relaxed);
+            let path = std::env::temp_dir().join(format!(
+                "shrimply-rpc-db-{label}-{}-{id}",
+                std::process::id()
+            ));
+            let _ = std::fs::remove_dir_all(&path);
+            Self(path)
+        }
+    }
+
+    impl Drop for TestDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn open_disk_database_supports_wal_and_reopen() {
+        let dir = TestDir::new("disk");
+        let path = dir.0.join("nested").join("project.db");
+
+        run(async {
+            let mut conn = open(&path).await?;
+            conn.execute(
+                "CREATE TABLE kv (key TEXT PRIMARY KEY, value TEXT NOT NULL)",
+                (),
+            )
+            .await
+            .map_err(|error| error.to_string())?;
+            write_tx(
+                &mut conn,
+                |error| error.to_string(),
+                async |tx| {
+                    tx.execute("INSERT INTO kv (key, value) VALUES (?1, ?2)", ["k", "v"])
+                        .await
+                        .map_err(|error| error.to_string())?;
+                    Ok(())
+                },
+            )
+            .await?;
+
+            let peer = open(&path).await?;
+            let row = query_optional(&peer, "SELECT value FROM kv WHERE key = ?1", ["k"])
+                .await
+                .map_err(|error| error.to_string())?
+                .ok_or_else(|| "missing inserted row".to_string())?;
+            assert_eq!(row.get::<String>(0).unwrap(), "v");
+            Ok(())
+        })
+        .unwrap();
+
+        run(async {
+            let conn = open(&path).await?;
+            let values = query_all(&conn, "SELECT value FROM kv", (), |row| {
+                row.get::<String>(0).map_err(|error| error.to_string())
+            })
+            .await?;
+            assert_eq!(values, vec!["v".to_string()]);
+            Ok(())
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn open_memory_database_works() {
+        run(async {
+            let conn = open(Path::new(":memory:")).await?;
+            conn.execute("CREATE TABLE items (n INTEGER NOT NULL)", ())
+                .await
+                .map_err(|error| error.to_string())?;
+            conn.execute("INSERT INTO items (n) VALUES (42)", ())
+                .await
+                .map_err(|error| error.to_string())?;
+            let row = query_optional(&conn, "SELECT n FROM items", ())
+                .await
+                .map_err(|error| error.to_string())?
+                .ok_or_else(|| "missing memory row".to_string())?;
+            assert_eq!(row.get::<i64>(0).unwrap(), 42);
+            Ok(())
+        })
+        .unwrap();
     }
 }

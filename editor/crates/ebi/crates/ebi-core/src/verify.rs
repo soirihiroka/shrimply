@@ -346,7 +346,7 @@ pub(crate) fn bounds_at(
     if rotation != 0.into()
         && !matches!(
             element.geometry.as_ref(),
-            Geometry::Box { .. } | Geometry::Path { .. }
+            Geometry::Box { .. } | Geometry::Path { .. } | Geometry::Outline { .. }
         )
     {
         return Err("rotated bounds require renderer evidence".into());

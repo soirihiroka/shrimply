@@ -64,6 +64,7 @@ pub(crate) async fn repl() -> Result<u8, String> {
                     false,
                     CompletionScope::Script,
                     None,
+                    None,
                 )?;
                 c.replacement.start = c.replacement.start.checked_sub(prefix)?;
                 c.replacement.end -= prefix;

@@ -9,7 +9,7 @@ GPU, consulta [Google AI](google-ai.md).
 ## Connettere un server di inferenza
 
 Avvia un [server di calcolo](../../servers/compute-server.md) e aggiungi il suo
-URL (ad esempio `http://127.0.0.1:8787`) in **Impostazioni → Server → Server di
+URL (ad esempio `http://127.0.0.1:27487`) in **Impostazioni → Server → Server di
 inferenza**, quindi seleziona il dispositivo attivo sotto **Calcolo**.
 
 ## Parlato e voce

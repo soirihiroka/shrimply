@@ -251,6 +251,12 @@ pub enum InspectorControlAction {
     ClearMaskSource {
         modifier_id: uuid::Uuid,
     },
+    SelectPuppet {
+        modifier_id: uuid::Uuid,
+    },
+    SetPuppetServer {
+        modifier_id: uuid::Uuid,
+    },
     SelectObject3dModel {
         modifier_id: uuid::Uuid,
     },

@@ -87,6 +87,10 @@ pub enum PixelEffect {
         block_width: u32,
         block_height: u32,
     },
+    Dots {
+        size: f32,
+        background: u32,
+    },
     Sharpen {
         amount: f32,
         radius: u32,
@@ -546,6 +550,7 @@ fn vfs(v: &[f32]) -> Value {
 pub struct Pass {
     pub kernel: &'static str,
     pub arguments: Vec<(&'static str, Value)>,
+    pub extent: Option<[usize; 3]>,
 }
 
 const GAUSSIAN_FFT_HORIZONTAL: &str = "gaussian_fft_horizontal";
@@ -554,13 +559,14 @@ const GAUSSIAN_FFT_MIN_RADIUS: u32 = 48;
 const GAUSSIAN_FFT_TILE: usize = 256;
 
 impl Pass {
+    fn with_extent(mut self, extent: [usize; 3]) -> Self {
+        self.extent = Some(extent);
+        self
+    }
+
     pub fn dispatch_extent(&self, width: u32, height: u32) -> [usize; 3] {
-        let [w, h] = [width as usize, height as usize];
-        match self.kernel {
-            GAUSSIAN_FFT_HORIZONTAL => [w.next_multiple_of(GAUSSIAN_FFT_TILE), h, 1],
-            GAUSSIAN_FFT_VERTICAL => [h.next_multiple_of(GAUSSIAN_FFT_TILE), w, 1],
-            _ => [w * h, 1, 1],
-        }
+        self.extent
+            .unwrap_or([width as usize * height as usize, 1, 1])
     }
 }
 
@@ -684,6 +690,7 @@ fn pass(kernel: &'static str, mut base: Vec<Arg>, extra: impl IntoIterator<Item 
     Pass {
         kernel,
         arguments: base,
+        extent: None,
     }
 }
 
@@ -700,10 +707,30 @@ impl PixelEffect {
         }
     }
 
-    pub fn scratch_words_per_pixel(&self) -> usize {
+    fn dots_grid(width: u32, height: u32, size: f32) -> (f32, u32, u32) {
+        let cell = size.clamp(1.0, 512.0);
+        let [cols, rows] = [width, height].map(|n| {
+            if n == 0 {
+                0
+            } else {
+                ((n as f32) / cell).ceil().clamp(1.0, n as f32) as u32
+            }
+        });
+        (cell, cols, rows)
+    }
+
+    pub fn scratch_words_per_pixel(&self, width: u32, height: u32) -> usize {
         match self {
             Self::Kuwahara { .. } => 8,
             Self::GlowBloom { .. } => 4,
+            Self::Dots { size, .. } => {
+                let pixels = (width as usize).saturating_mul(height as usize);
+                if pixels == 0 {
+                    return 0;
+                }
+                let (_, cols, rows) = Self::dots_grid(width, height, *size);
+                (2 * cols as usize * (height as usize + rows as usize)).div_ceil(pixels)
+            }
             Self::Diffraction { .. }
             | Self::LightRays { .. }
             | Self::DropShadow(_)
@@ -1089,6 +1116,52 @@ impl PixelEffect {
                     ("block_height", vu(block_height)),
                 ],
             ),
+            Self::Dots { size, background } => {
+                let (cell, cols, rows) = Self::dots_grid(width, height, size);
+                vec![
+                    pass(
+                        "dots_horizontal",
+                        vec![
+                            ("input", Buffer(Input)),
+                            ("scratch", Buffer(Scratch)),
+                            ("width", vu(width)),
+                            ("height", vu(height)),
+                            ("cols", vu(cols)),
+                            ("cell", vf(cell)),
+                        ],
+                        [],
+                    )
+                    .with_extent([cols as usize, height as usize, 1]),
+                    pass(
+                        "dots_vertical",
+                        vec![
+                            ("scratch", Buffer(Scratch)),
+                            ("height", vu(height)),
+                            ("cols", vu(cols)),
+                            ("rows", vu(rows)),
+                            ("cell", vf(cell)),
+                            ("background", vu(background)),
+                        ],
+                        [],
+                    )
+                    .with_extent([cols as usize, rows as usize, 1]),
+                    pass(
+                        "dots_render",
+                        vec![
+                            ("cells", Buffer(Scratch)),
+                            ("out", Buffer(Output)),
+                            ("width", vu(width)),
+                            ("height", vu(height)),
+                            ("cols", vu(cols)),
+                            ("rows", vu(rows)),
+                            ("cell", vf(cell)),
+                            ("background", vu(background)),
+                        ],
+                        [],
+                    )
+                    .with_extent([width as usize, height as usize, 1]),
+                ]
+            }
             Self::TransitionPixelate(b) => Self::PixelateMosaic {
                 block_width: b,
                 block_height: b,
@@ -1376,30 +1449,36 @@ impl PixelEffect {
                     ("output", Buffer(Output)),
                 ];
                 v.extend((!fft_y).then_some(("output_count", vu64(count))));
-                vec![
-                    pass(
-                        if fft_x {
-                            GAUSSIAN_FFT_HORIZONTAL
-                        } else {
-                            "gaussian_blur_horizontal"
-                        },
-                        h,
-                        [],
-                    ),
-                    pass(
-                        if fft_y {
-                            GAUSSIAN_FFT_VERTICAL
-                        } else {
-                            "gaussian_blur_vertical"
-                        },
-                        v,
-                        [
-                            ("radius", vu(radius_y)),
-                            ("blur_rgb", vb(blur_rgb)),
-                            ("blur_alpha", vb(blur_alpha)),
-                        ],
-                    ),
-                ]
+                let [w, h_len] = [width as usize, height as usize];
+                let mut horiz = pass(
+                    if fft_x {
+                        GAUSSIAN_FFT_HORIZONTAL
+                    } else {
+                        "gaussian_blur_horizontal"
+                    },
+                    h,
+                    [],
+                );
+                if fft_x {
+                    horiz = horiz.with_extent([w.next_multiple_of(GAUSSIAN_FFT_TILE), h_len, 1]);
+                }
+                let mut vert = pass(
+                    if fft_y {
+                        GAUSSIAN_FFT_VERTICAL
+                    } else {
+                        "gaussian_blur_vertical"
+                    },
+                    v,
+                    [
+                        ("radius", vu(radius_y)),
+                        ("blur_rgb", vb(blur_rgb)),
+                        ("blur_alpha", vb(blur_alpha)),
+                    ],
+                );
+                if fft_y {
+                    vert = vert.with_extent([h_len.next_multiple_of(GAUSSIAN_FFT_TILE), w, 1]);
+                }
+                vec![horiz, vert]
             }
         }
     }

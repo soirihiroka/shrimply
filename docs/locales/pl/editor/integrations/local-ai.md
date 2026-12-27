@@ -8,7 +8,7 @@ dźwięk w chmurze bez hostowania serwera GPU, zobacz [Google AI](google-ai.md).
 ## Podłączanie serwera wnioskowania
 
 Uruchom [serwer obliczeniowy](../../servers/compute-server.md), dodaj jego adres
-URL (na przykład `http://127.0.0.1:8787`) w **Ustawienia → Serwery → Serwery
+URL (na przykład `http://127.0.0.1:27487`) w **Ustawienia → Serwery → Serwery
 wnioskowania**, a następnie wybierz aktywne urządzenie w sekcji **Obliczenia**.
 
 ## Mowa i głos

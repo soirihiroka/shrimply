@@ -65,7 +65,8 @@ struct Contact {
 impl Contact {
     fn can_tap(&self, point: Vec2) -> bool {
         !self.dragging
-            && if self.pan {
+            // Background taps have no row bounds to constrain horizontal travel.
+            && if self.pan || self.tap_bounds.is_none() {
                 !crate::touch_dragged(self.motion.origin, point)
             } else {
                 (point.y - self.motion.origin.y).abs() <= touch_slop()
@@ -106,7 +107,7 @@ impl TouchScroll {
         self.begin(id, origin, now, Some(bounds));
         let contact = self.contact.as_mut().unwrap();
         contact.pan = true;
-        contact.press_at = now + crate::LONG_PRESS_DELAY;
+        contact.press_at = now + crate::long_press_delay();
     }
     pub fn owner(&self) -> Option<u64> {
         self.contact.as_ref().map(|c| c.id)

@@ -1,6 +1,6 @@
 use super::{
-    Completion, CompletionCandidate, CompletionKind, builtin_short_name, collect_symbols,
-    find_statement, local_callee, visible,
+    Completion, CompletionCandidate, CompletionKind, builtin_in, builtin_short_name,
+    collect_symbols, find_statement, local_callee, visible,
 };
 use crate::{
     ast::{Expr, ExprKind, StatementKind, TypeExpr},
@@ -181,15 +181,19 @@ fn binding_type(
     name: &str,
     cursor: usize,
     depth: usize,
+    interface: Option<&crate::expression::Interface>,
 ) -> Option<Type> {
-    let symbol = collect_symbols(&recovery.module, None, source.len())
+    let Some(symbol) = collect_symbols(&recovery.module, None, source.len())
         .into_iter()
         .filter(|symbol| {
             symbol.name == name
                 && (symbol.forward || symbol.span.end <= cursor)
                 && visible(symbol, cursor)
         })
-        .max_by_key(|symbol| (symbol.scope.start, symbol.span.start))?;
+        .max_by_key(|symbol| (symbol.scope.start, symbol.span.start))
+    else {
+        return interface.and_then(|i| i.inputs.get(name).cloned());
+    };
     let Some(statement) = find_statement(recovery, |s| s.span == symbol.span) else {
         return symbol.ty;
     };
@@ -203,7 +207,7 @@ fn binding_type(
                 .and_then(|entry| entry.definition.instantiate(Vec::new()).ok()),
             _ => None,
         }
-        .or_else(|| receiver_type(source, recovery, value, depth))
+        .or_else(|| receiver_type(source, recovery, value, depth, interface))
     } else {
         symbol.ty
     }
@@ -214,44 +218,60 @@ fn receiver_type(
     recovery: &Recovery,
     expression: &Expr,
     depth: usize,
+    interface: Option<&crate::expression::Interface>,
 ) -> Option<Type> {
     let depth = depth.checked_sub(1)?;
     match &expression.kind {
-        ExprKind::Name(name) => binding_type(source, recovery, name, expression.span.start, depth),
-        ExprKind::Call { callee, .. } => resolve_native_callee(source, recovery, callee, depth)
-            .map(|(builtin, _)| builtin.result.clone()),
+        ExprKind::Name(name) => binding_type(
+            source,
+            recovery,
+            name,
+            expression.span.start,
+            depth,
+            interface,
+        ),
+        ExprKind::Call { callee, .. } => {
+            resolve_native_callee(source, recovery, callee, depth, interface)
+                .map(|(builtin, _)| builtin.result.clone())
+        }
         ExprKind::String(_) | ExprKind::Template(_) => Some(Type::String),
         _ => None,
     }
 }
 
-pub(super) fn native_callee(
+pub(super) fn native_callee<'a>(
     source: &str,
     recovery: &Recovery,
     callee: &Expr,
-) -> Option<(&'static prelude::Builtin, bool)> {
+    interface: Option<&'a crate::expression::Interface>,
+) -> Option<(&'a prelude::Builtin, bool)> {
     resolve_native_callee(
         source,
         recovery,
         callee,
         crate::Limits::default().max_call_depth,
+        interface,
     )
 }
 
-fn resolve_native_callee(
+fn resolve_native_callee<'a>(
     source: &str,
     recovery: &Recovery,
     callee: &Expr,
     depth: usize,
-) -> Option<(&'static prelude::Builtin, bool)> {
-    if let Some(builtin) = prelude::qualified_builtin(callee) {
+    interface: Option<&'a crate::expression::Interface>,
+) -> Option<(&'a prelude::Builtin, bool)> {
+    if let Some(builtin) = prelude::qualified_builtin(callee)
+        .filter(|b| interface.is_none() || crate::expression::allows_builtin(b))
+    {
         return Some((builtin, false));
     }
     match &callee.kind {
-        ExprKind::Name(name) => prelude::builtin(name).map(|builtin| (builtin, false)),
+        ExprKind::Name(name) => builtin_in(name, interface).map(|builtin| (builtin, false)),
         ExprKind::Member(base, method) => {
-            let ty = receiver_type(source, recovery, base, depth)?;
+            let ty = receiver_type(source, recovery, base, depth, interface)?;
             prelude::methods_for(&ty)
+                .filter(|b| interface.is_none() || crate::expression::allows_builtin(b))
                 .find(|entry| builtin_short_name(entry) == method)
                 .map(|builtin| (builtin, true))
         }
@@ -422,6 +442,7 @@ pub(super) fn completion(
     recovery: &Recovery,
     automatic: bool,
     in_literal: bool,
+    interface: Option<&crate::expression::Interface>,
 ) -> Option<ContextualCompletion> {
     use ContextualCompletion::{ArgumentNames, Exclusive};
     if let Some(opening) = markup_opening_at(&recovery.markup, cursor) {
@@ -481,7 +502,7 @@ pub(super) fn completion(
     }
 
     if let Some(argument) = call_argument_at(source, recovery, cursor, None) {
-        let native = native_callee(source, recovery, argument.callee);
+        let native = native_callee(source, recovery, argument.callee, interface);
         let span = argument.value;
         if let Some((builtin, receiver)) = native
             && let Some(parameter) = argument.native_parameter(builtin, receiver)
@@ -551,19 +572,25 @@ pub(super) fn completion(
         let name = &base[base
             .trim_end_matches(|c: char| c == '_' || c.is_alphanumeric())
             .len()..];
-        let mut qualified = prelude::qualified_builtins(name).peekable();
+        let mut qualified = prelude::qualified_builtins(name)
+            .filter(|b| interface.is_none() || crate::expression::allows_builtin(b))
+            .peekable();
         let ty = if qualified.peek().is_none() {
             let depth = crate::Limits::default().max_call_depth;
             let ty = match member_receiver(source, recovery, identifier.start) {
-                Some(receiver) => receiver_type(source, recovery, receiver, depth),
-                None => binding_type(source, recovery, name, cursor, depth),
+                Some(receiver) => receiver_type(source, recovery, receiver, depth, interface),
+                None => binding_type(source, recovery, name, cursor, depth, interface),
             }?;
             Some(ty)
         } else {
             None
         };
         let names = qualified
-            .chain(ty.iter().flat_map(prelude::methods_for))
+            .chain(
+                ty.iter()
+                    .flat_map(prelude::methods_for)
+                    .filter(|b| interface.is_none() || crate::expression::allows_builtin(b)),
+            )
             .map(|builtin| builtin_short_name(builtin).to_owned());
         let prefix = &source[identifier.start..cursor];
         return Some(Exclusive(candidates(

@@ -7,7 +7,7 @@ ergänzen gemeinsames Bearbeiten und Remote-GPU-Inferenz.
 | Server | Einstellungsbereich | Zweck | Standardport | Anmeldung |
 | --- | --- | --- | --- | --- |
 | [Projektserver](project-server.md) | Projektserver | Geteilte Projekte, Revisionsverlauf, synchronisierte Medien und Live-Aufnahme-Relay | `27486` | Benutzername und Passwort |
-| [Rechenserver](compute-server.md) | Inferenzserver | Sprache-zu-Text, Text-zu-Sprache, Stimmkonvertierung, Vorschau-OCR, SAM-2-Segmentierung, 3D-Kameratracking und Videogenerierung | `8787` | Keine (vertrauenswürdiges Netzwerk oder Proxy) |
+| [Rechenserver](compute-server.md) | Inferenzserver | Sprache-zu-Text, Text-zu-Sprache, Stimmkonvertierung, Vorschau-OCR, SAM-2-Segmentierung, 3D-Kameratracking und Videogenerierung | `27487` | Keine (vertrauenswürdiges Netzwerk oder Proxy) |
 
 ## Welcher Server ausgeführt werden sollte
 

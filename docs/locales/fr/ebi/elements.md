@@ -4,7 +4,7 @@ Les éléments visuels peuvent être appelés comme des fonctions ou des [balise
 liés à des [signaux](variables.md) et planifiés avec [Animation](animation.md).
 
 - [Formes et icônes](elements/shapes.md) : lignes et arcs `Path`, tracés partiels, traînées de mouvement `TracedPath` et catalogues `Icon` intégrés.
-- [Image et vidéo](elements/media.md) : images matricielles, SVG et textures `<Image>`, calques SVG sélectifs `part`/`exclude` et clips `<Video>`.
+- [Image et vidéo](elements/media.md) : images matricielles, SVG et textures `<Image>`, calques SVG sélectifs `part`/`exclude`, clips `<Video>` et codes QR `<QrCode>`.
 - [Scènes 2D et 3D](elements/scenes.md) : `Scene2D` / `Camera2D` et `Scene3D` / `Camera3D`, solides et maillages 3D, et projection d’étiquettes dans l’espace écran.
 
 Guides associés :

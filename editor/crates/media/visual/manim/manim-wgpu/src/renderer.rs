@@ -140,7 +140,7 @@ impl Renderer {
         }))
         .map_err(|e| format!("create Manim WGPU device: {e}"))?;
         #[cfg(not(target_arch = "wasm32"))]
-        ika::gpu::wgpu_util::init_default_pipeline_cache(&adapter, &device);
+        ika::gpu::wgpu_util::init_default_named_pipeline_cache(&adapter, &device, "manim");
         Ok(Self::from_device(device, queue))
     }
 

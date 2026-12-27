@@ -4,8 +4,8 @@ use shrimply_resource_pipeline::fingerprint::digest_bytes;
 use wgpu::{BufferBindingType, BufferUsages, ShaderStages};
 
 const ADAPTER: &str = include_str!(concat!(env!("OUT_DIR"), "/mesh_adapter.wgsl"));
-const SAMPLER_BINDINGS: [u32; 2] = [2, 3];
-pub(super) const TEXTURE_BINDINGS: [u32; 4] = [4, 5, 6, 7];
+const SAMPLER_BINDINGS: [u32; 4] = [2, 3, 4, 5];
+pub(super) const TEXTURE_BINDINGS: [u32; 4] = [6, 7, 8, 9];
 const WORDS: &str = "
     @group(1) @binding(0) var<storage, read> ika_vertex_words: array<u32>;
     @group(1) @binding(1) var<storage, read> ika_fragment_words: array<u32>;
@@ -20,7 +20,7 @@ const DEFAULT_FRAGMENT: &str =
     return vec4f(base.rgb * select(1.0, 0.45 + 0.55 * abs(dot(normal, light)), lit), base.a);
 }";
 
-struct Pipelines {
+pub(super) struct Pipelines {
     opaque: wgpu::RenderPipeline,
     translucent: Option<wgpu::RenderPipeline>,
 }
@@ -65,28 +65,152 @@ impl Prepared {
 
 pub(super) struct Renderer {
     layout: Option<Layout>,
+    mipgen: std::cell::OnceCell<Mipgen>,
     linear_sampler: wgpu::Sampler,
     fallback: wgpu::TextureView,
-    pipelines: Cache<([[u8; 32]; 2], bool), Pipelines>,
-    generators: Cache<[u8; 32], wgpu::ComputePipeline>,
-    generated: Cache<u32, Generated>,
+    pub(super) pipelines: Cache<([[u8; 32]; 2], bool), Pipelines>,
+    pub(super) generators: Cache<[u8; 32], wgpu::ComputePipeline>,
+    pub(super) generated: Cache<u32, Generated>,
     generation_layout: Option<wgpu::PipelineLayout>,
     draw_slot: usize,
     slots: Vec<DrawSlot>,
     source_hashes: HashMap<String, [u8; 32]>,
 }
 
-struct Layout {
+pub(super) struct Layout {
     empty_words: wgpu::Buffer,
     inputs: wgpu::BindGroupLayout,
-    pipeline: wgpu::PipelineLayout,
-    repeat_sampler: wgpu::Sampler,
+    pub(super) pipeline: wgpu::PipelineLayout,
+    samplers: [wgpu::Sampler; SAMPLER_BINDINGS.len()],
+}
+
+struct Mipgen {
+    layout: wgpu::BindGroupLayout,
+    linear_sampler: wgpu::Sampler,
+    #[cfg(not(target_arch = "wasm32"))]
+    atlas: std::cell::OnceCell<[wgpu::RenderPipeline; 2]>,
+    resolve_scene: wgpu::RenderPipeline,
+    downsample_premul_f16: wgpu::RenderPipeline,
+    downsample_straight_f16: wgpu::RenderPipeline,
+    downsample_straight_srgb: wgpu::RenderPipeline,
+    downsample_straight_rgba: wgpu::RenderPipeline,
+}
+
+fn anisotropic_sampler(
+    device: &wgpu::Device,
+    label: &str,
+    address: [wgpu::AddressMode; 2],
+) -> wgpu::Sampler {
+    device.create_sampler(&wgpu::SamplerDescriptor {
+        label: Some(label),
+        address_mode_u: address[0],
+        address_mode_v: address[1],
+        mag_filter: wgpu::FilterMode::Linear,
+        min_filter: wgpu::FilterMode::Linear,
+        mipmap_filter: wgpu::MipmapFilterMode::Linear,
+        anisotropy_clamp: 16,
+        ..Default::default()
+    })
+}
+
+impl Mipgen {
+    fn new(device: &wgpu::Device, linear_sampler: wgpu::Sampler) -> Self {
+        use crate::shaders::mipgen as bindings;
+        let entries = [
+            gpu::bgl_texture(
+                bindings::SOURCE_BINDING,
+                ShaderStages::FRAGMENT,
+                true,
+                false,
+            ),
+            gpu::bgl_sampler(bindings::SOURCE_SAMPLER_BINDING, ShaderStages::FRAGMENT),
+        ];
+        let layout = gpu::bind_group_layout(device, "Ika mipgen layout", &entries);
+        let pipeline_layout =
+            gpu::pipeline_layout(device, "Ika mipgen pipeline layout", &[Some(&layout)]);
+        let shader = gpu::wgsl_module(device, "Ika mipgen", bindings::WGSL);
+        let build = |label, fragment_entry, format| {
+            gpu::render_pipeline(
+                device,
+                label,
+                Some(&pipeline_layout),
+                &shader,
+                (bindings::VERTEX_ENTRY, fragment_entry),
+                None,
+                None,
+                &[Some(gpu::color_target(format, None))],
+                1,
+            )
+        };
+        Self {
+            layout,
+            linear_sampler,
+            #[cfg(not(target_arch = "wasm32"))]
+            atlas: Default::default(),
+            resolve_scene: build(
+                "Ika mipgen resolve scene",
+                bindings::RESOLVE_SCENE_ENTRY,
+                wgpu::TextureFormat::Rgba16Float,
+            ),
+            downsample_premul_f16: build(
+                "Ika mipgen downsample premul f16",
+                bindings::DOWNSAMPLE_PREMUL_ENTRY,
+                wgpu::TextureFormat::Rgba16Float,
+            ),
+            downsample_straight_f16: build(
+                "Ika mipgen downsample straight f16",
+                bindings::DOWNSAMPLE_STRAIGHT_ENTRY,
+                wgpu::TextureFormat::Rgba16Float,
+            ),
+            downsample_straight_rgba: build(
+                "Ika mipgen downsample straight RGBA",
+                bindings::DOWNSAMPLE_STRAIGHT_ENTRY,
+                super::RGBA,
+            ),
+            downsample_straight_srgb: build(
+                "Ika mipgen downsample straight srgb",
+                bindings::DOWNSAMPLE_STRAIGHT_ENTRY,
+                wgpu::TextureFormat::Rgba8UnormSrgb,
+            ),
+        }
+    }
+
+    fn blit(
+        &self,
+        device: &wgpu::Device,
+        encoder: &mut wgpu::CommandEncoder,
+        pipeline: &wgpu::RenderPipeline,
+        src: &wgpu::TextureView,
+        dst: &wgpu::TextureView,
+    ) {
+        use crate::shaders::mipgen as bindings;
+        let group = gpu::bind_group(
+            device,
+            "Ika mipgen bindings",
+            &self.layout,
+            &[
+                gpu::bg_tex(bindings::SOURCE_BINDING, src),
+                gpu::bg_sampler(bindings::SOURCE_SAMPLER_BINDING, &self.linear_sampler),
+            ],
+        );
+        let color = [Some(gpu::color_attachment(
+            dst,
+            None,
+            wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+            wgpu::StoreOp::Store,
+        ))];
+        let mut pass = gpu::render_pass(encoder, "Ika mipgen", &color, None);
+        pass.set_pipeline(pipeline);
+        pass.set_bind_group(0, &group, &[]);
+        pass.draw(0..3, 0..1);
+    }
 }
 
 impl Renderer {
     pub(super) fn new(linear_sampler: wgpu::Sampler, fallback: wgpu::TextureView) -> Self {
         Self {
             layout: None,
+            mipgen: Default::default(),
             linear_sampler,
             fallback,
             pipelines: Cache::new(4 * 1024 * 1024, 32),
@@ -97,6 +221,134 @@ impl Renderer {
             slots: Vec::new(),
             source_hashes: HashMap::new(),
         }
+    }
+
+    fn mipgen(&self, device: &wgpu::Device) -> &Mipgen {
+        self.mipgen
+            .get_or_init(|| Mipgen::new(device, self.linear_sampler.clone()))
+    }
+
+    /// A scene must be resolved into level zero. Bitmap uploads already populated it.
+    pub(super) fn generate_mips(
+        &self,
+        device: &wgpu::Device,
+        encoder: &mut wgpu::CommandEncoder,
+        texture: &wgpu::Texture,
+        scene: Option<&wgpu::TextureView>,
+    ) {
+        let m = self.mipgen(device);
+        let mut prev = crate::wgpu_util::mip_view(texture, 0);
+        if let Some(src) = scene {
+            m.blit(device, encoder, &m.resolve_scene, src, &prev);
+        }
+        let pipeline = match (texture.format(), scene.is_some()) {
+            (wgpu::TextureFormat::Rgba16Float, true) => &m.downsample_premul_f16,
+            (wgpu::TextureFormat::Rgba16Float, false) => &m.downsample_straight_f16,
+            (super::RGBA, false) => &m.downsample_straight_rgba,
+            (wgpu::TextureFormat::Rgba8UnormSrgb, false) => &m.downsample_straight_srgb,
+            _ => unreachable!("unsupported Ika mesh texture format"),
+        };
+        for level in 1..texture.mip_level_count() {
+            let next = crate::wgpu_util::mip_view(texture, level);
+            m.blit(device, encoder, pipeline, &prev, &next);
+            prev = next;
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn atlas(
+        &self,
+        device: &wgpu::Device,
+        encoder: &mut wgpu::CommandEncoder,
+        job: &RaytraceJob,
+    ) -> (wgpu::TextureView, bool) {
+        use crate::shaders::mipgen as bindings;
+        // A single texture already has filtered mip levels.
+        match job.images.as_slice() {
+            [] => return (self.fallback.clone(), false),
+            [(image, premul)] => return (image.view.clone(), *premul),
+            _ => {}
+        }
+        let m = self.mipgen(device);
+        let size = job.layout.size;
+        // sample_surface stops at two texels on the shorter tile axis.
+        let levels = job
+            .layout
+            .tiles
+            .iter()
+            .map(|&[_, _, w, h]| (w.min(h) / 2).max(1).ilog2() + 1)
+            .max()
+            .unwrap_or(1);
+        let target = crate::texture_2d_with_mips(
+            device,
+            "Ika RT atlas",
+            size,
+            levels,
+            1,
+            wgpu::TextureFormat::Rgba16Float,
+            wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+        );
+        let pipelines = m.atlas.get_or_init(|| {
+            let layout = gpu::pipeline_layout(device, "Ika RT atlas layout", &[Some(&m.layout)]);
+            let shader = gpu::wgsl_module(device, "Ika mipgen", bindings::WGSL);
+            [bindings::ATLAS_STRAIGHT_ENTRY, bindings::ATLAS_PREMUL_ENTRY].map(|entry| {
+                gpu::render_pipeline(
+                    device,
+                    "Ika RT atlas",
+                    Some(&layout),
+                    &shader,
+                    (bindings::VERTEX_ENTRY, entry),
+                    None,
+                    None,
+                    &[Some(gpu::color_target(
+                        wgpu::TextureFormat::Rgba16Float,
+                        None,
+                    ))],
+                    1,
+                )
+            })
+        });
+        let groups = job
+            .images
+            .iter()
+            .map(|(texture, premul)| {
+                let group = gpu::bind_group(
+                    device,
+                    "Ika RT tile",
+                    &m.layout,
+                    &[
+                        gpu::bg_tex(bindings::SOURCE_BINDING, &texture.view),
+                        gpu::bg_sampler(bindings::SOURCE_SAMPLER_BINDING, &m.linear_sampler),
+                    ],
+                );
+                (group, &pipelines[usize::from(*premul)])
+            })
+            .collect::<Vec<_>>();
+        // Read each tile's own mip chain so downsampling never mixes neighbors.
+        for level in 0..levels {
+            let view = crate::wgpu_util::mip_view(&target, level);
+            let color = [Some(gpu::color_attachment(
+                &view,
+                None,
+                wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                wgpu::StoreOp::Store,
+            ))];
+            let mut pass = gpu::render_pass(encoder, "Ika RT atlas", &color, None);
+            // Match the integer rounding in sample_surface, even at half texels.
+            let edge = |v: u32, n: u32| ((v * (n >> level).max(1) + n / 2) / n) as f32;
+            for ((group, pipeline), &[x, y, w, h]) in groups.iter().zip(&job.layout.tiles) {
+                let [left, right] = [x, x + w].map(|v| edge(v, size[0]));
+                let [top, bottom] = [y, y + h].map(|v| edge(v, size[1]));
+                if right <= left || bottom <= top {
+                    continue;
+                }
+                pass.set_viewport(left, top, right - left, bottom - top, 0., 1.);
+                pass.set_pipeline(pipeline);
+                pass.set_bind_group(0, group, &[]);
+                pass.draw(0..3, 0..1);
+            }
+        }
+        (target.create_view(&Default::default()), true)
     }
 
     pub(super) fn begin_frame(&mut self) {
@@ -115,7 +367,7 @@ impl Renderer {
         }
     }
 
-    fn hash_source(&mut self, source: &str) -> [u8; 32] {
+    pub(super) fn hash_source(&mut self, source: &str) -> [u8; 32] {
         if let Some(&digest) = self.source_hashes.get(source) {
             return digest;
         }
@@ -125,6 +377,78 @@ impl Renderer {
         }
         self.source_hashes.insert(source.to_owned(), digest);
         digest
+    }
+
+    pub(super) fn ensure_layout(
+        &mut self,
+        device: &wgpu::Device,
+        scene_layout: &wgpu::BindGroupLayout,
+    ) -> &Layout {
+        self.layout.get_or_insert_with(|| {
+            let f = ShaderStages::FRAGMENT;
+            let ro = BufferBindingType::Storage { read_only: true };
+            let entries = [
+                gpu::bgl_buffer(0, ShaderStages::VERTEX_FRAGMENT, ro, false, None),
+                gpu::bgl_buffer(1, f, ro, false, None),
+                gpu::bgl_sampler(SAMPLER_BINDINGS[0], f),
+                gpu::bgl_sampler(SAMPLER_BINDINGS[1], f),
+                gpu::bgl_sampler(SAMPLER_BINDINGS[2], f),
+                gpu::bgl_sampler(SAMPLER_BINDINGS[3], f),
+                gpu::bgl_texture(TEXTURE_BINDINGS[0], f, true, false),
+                gpu::bgl_texture(TEXTURE_BINDINGS[1], f, true, false),
+                gpu::bgl_texture(TEXTURE_BINDINGS[2], f, true, false),
+                gpu::bgl_texture(TEXTURE_BINDINGS[3], f, true, false),
+            ];
+            let inputs = gpu::bind_group_layout(device, "Ika mesh arguments", &entries);
+            let pipeline = gpu::pipeline_layout(
+                device,
+                "Ika mesh pipeline layout",
+                &[Some(scene_layout), Some(&inputs)],
+            );
+            let clamp = wgpu::AddressMode::ClampToEdge;
+            let repeat = wgpu::AddressMode::Repeat;
+            let samplers = [
+                anisotropic_sampler(device, "Ika mesh clamp sampler", [clamp, clamp]),
+                anisotropic_sampler(device, "Ika mesh repeat-x sampler", [repeat, clamp]),
+                anisotropic_sampler(device, "Ika mesh repeat-y sampler", [clamp, repeat]),
+                anisotropic_sampler(device, "Ika mesh repeat-xy sampler", [repeat, repeat]),
+            ];
+            Layout {
+                empty_words: gpu::buffer_init(
+                    device,
+                    "Ika empty mesh arguments",
+                    &[0u32],
+                    BufferUsages::STORAGE,
+                ),
+                inputs,
+                pipeline,
+                samplers,
+            }
+        })
+    }
+
+    pub(super) fn ensure_generation_layout(
+        &mut self,
+        device: &wgpu::Device,
+    ) -> &wgpu::PipelineLayout {
+        self.generation_layout.get_or_insert_with(|| {
+            let entries = [0, 1, 2, 3].map(|binding| {
+                let ty = if binding == 2 {
+                    BufferBindingType::Uniform
+                } else {
+                    BufferBindingType::Storage {
+                        read_only: binding == 0,
+                    }
+                };
+                gpu::bgl_buffer(binding, ShaderStages::COMPUTE, ty, false, None)
+            });
+            let bindings = gpu::bind_group_layout(device, "Ika mesh generator buffers", &entries);
+            gpu::pipeline_layout(
+                device,
+                "Ika mesh generation pipeline layout",
+                &[Some(&bindings)],
+            )
+        })
     }
 
     pub(super) fn prepare(
@@ -141,72 +465,19 @@ impl Renderer {
             self.hash_source(stages[1].as_ref().map_or("", |s| s.source)),
         ];
         let key = (hashes, opaque);
-        let layout = self.layout.get_or_insert_with(|| {
-            let f = ShaderStages::FRAGMENT;
-            let ro = BufferBindingType::Storage { read_only: true };
-            let entries = [
-                gpu::bgl_buffer(0, ShaderStages::VERTEX_FRAGMENT, ro, false, None),
-                gpu::bgl_buffer(1, f, ro, false, None),
-                gpu::bgl_sampler(SAMPLER_BINDINGS[0], f),
-                gpu::bgl_sampler(SAMPLER_BINDINGS[1], f),
-                gpu::bgl_texture(TEXTURE_BINDINGS[0], f, true, false),
-                gpu::bgl_texture(TEXTURE_BINDINGS[1], f, true, false),
-                gpu::bgl_texture(TEXTURE_BINDINGS[2], f, true, false),
-                gpu::bgl_texture(TEXTURE_BINDINGS[3], f, true, false),
-            ];
-            let inputs = gpu::bind_group_layout(device, "Ika mesh arguments", &entries);
-            let pipeline = gpu::pipeline_layout(
-                device,
-                "Ika mesh pipeline layout",
-                &[Some(scene_layout), Some(&inputs)],
-            );
-            let repeat_sampler = gpu::sampler(
-                device,
-                "Ika mesh texture sampler",
-                true,
-                false,
-                [wgpu::AddressMode::Repeat, wgpu::AddressMode::ClampToEdge],
-            );
-            Layout {
-                empty_words: gpu::buffer_init(
-                    device,
-                    "Ika empty mesh arguments",
-                    &[0u32],
-                    BufferUsages::STORAGE,
-                ),
-                inputs,
-                pipeline,
-                repeat_sampler,
-            }
-        });
+        let pipeline_layout = self.ensure_layout(device, scene_layout).pipeline.clone();
         let pipelines =
             gpu::cache_try_get_or_insert(&mut self.pipelines, key, || -> Result<_, String> {
-                let vertex = stages[0].as_ref().map_or(DEFAULT_VERTEX, |s| s.source);
-                let fragment = stages[1].as_ref().map_or(DEFAULT_FRAGMENT, |s| s.source);
-                let source = format!("{ADAPTER}\n{WORDS}\n{vertex}\n{fragment}");
-                let bytes = source.len();
-                validate(&source)?;
-                let shader = gpu::wgsl_module(device, "Ika programmable mesh", source);
-                let create = |name, write_depth, targets: &[Option<wgpu::ColorTargetState>]| {
-                    geometry_pipeline(
-                        device,
-                        &layout.pipeline,
-                        &shader,
-                        ("mesh_vertex", name),
-                        Vertex::LAYOUT,
-                        Some(depth_state(write_depth)),
-                        targets,
-                    )
-                };
-                Ok((
-                    Pipelines {
-                        opaque: create("mesh_opaque", true, &[Some(color_target(format))]),
-                        translucent: (!opaque)
-                            .then(|| create("mesh_translucent", false, &transparency::targets())),
-                    },
-                    bytes,
-                ))
+                compile_mesh_pipelines(
+                    device,
+                    &pipeline_layout,
+                    format,
+                    stages[0].as_ref().map(|s| s.source),
+                    stages[1].as_ref().map(|s| s.source),
+                    opaque,
+                )
             })?;
+        let layout = self.layout.as_ref().expect("mesh layout");
         let slot_index = self.draw_slot;
         self.draw_slot += 1;
         if slot_index >= self.slots.len() {
@@ -239,8 +510,10 @@ impl Renderer {
             let entries = [
                 gpu::bg_buf(0, &buffers[0]),
                 gpu::bg_buf(1, &buffers[1]),
-                gpu::bg_sampler(SAMPLER_BINDINGS[0], &self.linear_sampler),
-                gpu::bg_sampler(SAMPLER_BINDINGS[1], &layout.repeat_sampler),
+                gpu::bg_sampler(SAMPLER_BINDINGS[0], &layout.samplers[0]),
+                gpu::bg_sampler(SAMPLER_BINDINGS[1], &layout.samplers[1]),
+                gpu::bg_sampler(SAMPLER_BINDINGS[2], &layout.samplers[2]),
+                gpu::bg_sampler(SAMPLER_BINDINGS[3], &layout.samplers[3]),
                 gpu::bg_tex(TEXTURE_BINDINGS[0], &views[0]),
                 gpu::bg_tex(TEXTURE_BINDINGS[1], &views[1]),
                 gpu::bg_tex(TEXTURE_BINDINGS[2], &views[2]),
@@ -368,47 +641,9 @@ impl Renderer {
         source: &str,
     ) -> Result<Arc<wgpu::ComputePipeline>, String> {
         let key = self.hash_source(source);
-        let generation_layout = &mut self.generation_layout;
+        let layout = self.ensure_generation_layout(device).clone();
         gpu::cache_try_get_or_insert(&mut self.generators, key, || {
-            let stride = Vertex::LAYOUT.array_stride / 4;
-            let position = std::mem::offset_of!(Vertex, position) / 4;
-            let draw = std::mem::offset_of!(Vertex, draw) / 4;
-            let normal = std::mem::offset_of!(Vertex, normal) / 4;
-            let source = format!(
-                "const mesh_stride = {stride}u; const mesh_position = {position}u;
-const mesh_draw = {draw}u; const mesh_normal = {normal}u;\n{source}"
-            );
-            gpu::validate_wgsl(&source, "mesh")?;
-            let module = gpu::wgsl_module(device, "Ika mesh generator", source.as_str());
-            let layout = generation_layout.get_or_insert_with(|| {
-                let entries = [0, 1, 2, 3].map(|binding| {
-                    let ty = if binding == 2 {
-                        BufferBindingType::Uniform
-                    } else {
-                        BufferBindingType::Storage {
-                            read_only: binding == 0,
-                        }
-                    };
-                    gpu::bgl_buffer(binding, ShaderStages::COMPUTE, ty, false, None)
-                });
-                let bindings =
-                    gpu::bind_group_layout(device, "Ika mesh generator buffers", &entries);
-                gpu::pipeline_layout(
-                    device,
-                    "Ika mesh generation pipeline layout",
-                    &[Some(&bindings)],
-                )
-            });
-            Ok((
-                gpu::compute_pipeline(
-                    device,
-                    "Ika mesh generator",
-                    Some(layout),
-                    &module,
-                    "generate",
-                ),
-                source.len(),
-            ))
+            compile_generator_pipeline(device, &layout, source)
         })
     }
 }
@@ -424,6 +659,68 @@ pub(super) struct Generated {
     pub vertices: wgpu::Buffer,
     pub indices: wgpu::Buffer,
     pub indirect: wgpu::Buffer,
+}
+
+pub(super) fn compile_mesh_pipelines(
+    device: &wgpu::Device,
+    pipeline_layout: &wgpu::PipelineLayout,
+    format: wgpu::TextureFormat,
+    vertex: Option<&str>,
+    fragment: Option<&str>,
+    opaque: bool,
+) -> Result<(Pipelines, usize), String> {
+    let vertex = vertex.unwrap_or(DEFAULT_VERTEX);
+    let fragment = fragment.unwrap_or(DEFAULT_FRAGMENT);
+    let source = format!("{ADAPTER}\n{WORDS}\n{vertex}\n{fragment}");
+    let bytes = source.len();
+    validate(&source)?;
+    let shader = gpu::wgsl_module(device, "Ika programmable mesh", source);
+    let create = |name, write_depth, targets: &[Option<wgpu::ColorTargetState>]| {
+        geometry_pipeline(
+            device,
+            pipeline_layout,
+            &shader,
+            ("mesh_vertex", name),
+            Vertex::LAYOUT,
+            Some(depth_state(write_depth)),
+            targets,
+        )
+    };
+    Ok((
+        Pipelines {
+            opaque: create("mesh_opaque", true, &[Some(color_target(format))]),
+            translucent: (!opaque)
+                .then(|| create("mesh_translucent", false, &transparency::targets())),
+        },
+        bytes,
+    ))
+}
+
+pub(super) fn compile_generator_pipeline(
+    device: &wgpu::Device,
+    layout: &wgpu::PipelineLayout,
+    source: &str,
+) -> Result<(wgpu::ComputePipeline, usize), String> {
+    let stride = Vertex::LAYOUT.array_stride / 4;
+    let position = std::mem::offset_of!(Vertex, position) / 4;
+    let draw = std::mem::offset_of!(Vertex, draw) / 4;
+    let normal = std::mem::offset_of!(Vertex, normal) / 4;
+    let source = format!(
+        "const mesh_stride = {stride}u; const mesh_position = {position}u;
+const mesh_draw = {draw}u; const mesh_normal = {normal}u;\n{source}"
+    );
+    gpu::validate_wgsl(&source, "mesh")?;
+    let module = gpu::wgsl_module(device, "Ika mesh generator", source.as_str());
+    Ok((
+        gpu::compute_pipeline(
+            device,
+            "Ika mesh generator",
+            Some(layout),
+            &module,
+            "generate",
+        ),
+        source.len(),
+    ))
 }
 
 fn validate(source: &str) -> Result<(), String> {

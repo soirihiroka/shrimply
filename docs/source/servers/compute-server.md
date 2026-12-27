@@ -21,11 +21,13 @@ services:
     image: ghcr.io/soirihiroka/shrimply-compute:${SHRIMPLY_SERVER_TAG:-tumbleweed}
     gpus: all
     network_mode: host
+    environment:
+      SHRIMPLY_SERVER_PORT: ${SHRIMPLY_SERVER_PORT:-27487}
     volumes:
       - ./.docker/huggingface:/root/.cache/huggingface
       - ./.docker/pneuma/models:/app/models
     healthcheck:
-      test: curl -fso /dev/null http://localhost:8787/
+      test: curl -fso /dev/null http://localhost:$${SHRIMPLY_SERVER_PORT}/
       interval: 10s
       timeout: 3s
       retries: 3
@@ -58,11 +60,11 @@ $ SHRIMPLY_SERVER_TAG=tumbleweed-cuda13 docker compose up -d
 ## Connect Shrimply
 
 1. Open **Settings → Servers → Inference Servers** and add
-   `http://127.0.0.1:8787` (or the remote host's URL).
+   `http://127.0.0.1:27487` (or the remote host's URL).
 2. Select the active device (`cuda:0`, `cpu`, and so on) under **Compute**.
 
 Compose uses host networking and the server has no built-in
-authentication, so restrict port `8787` to trusted clients or place it behind an
+authentication, so restrict port `27487` to trusted clients or place it behind an
 authenticated proxy.
 
 ## Supported workloads

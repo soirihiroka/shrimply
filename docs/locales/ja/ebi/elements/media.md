@@ -1,6 +1,6 @@
 # 画像とビデオ
 
-ビットマップ、SVG、プロシージャルな[テクスチャ](../graphics/textures.md)、または [2D ピクセルシェーダー](../graphics/shaders.md#2d-pixel-shaders)を表示するには `<Image>` を使用し、シーン内にビデオクリップをレイヤー配置するには `<Video>` を使用します。どちらも角丸クリッピング、`fit` モード、およびレイヤーごとの [GPU ピクセル `Effect`](../graphics/materials-and-effects.md#gpu-pixel-effects) に対応しています。
+ビットマップ、SVG、プロシージャルな[テクスチャ](../graphics/textures.md)、または [2D ピクセルシェーダー](../graphics/shaders.md#2d-pixel-shaders)を表示するには `<Image>` を、シーン内にビデオクリップをレイヤー配置するには `<Video>` を、スキャン可能な ISO/IEC 18004 QR コードを描画するには `<QrCode>` を使用します。いずれも角丸クリッピング、`fit` モード、およびレイヤーごとの [GPU ピクセル `Effect`](../graphics/materials-and-effects.md#gpu-pixel-effects) に対応しています。
 
 ```ebi-demo-open
 let flowers = "https://cdn.jsdelivr.net/gh/mdn/shared-assets@bce59dcddb61940e27bb690b1298b1b311a4a7cf/videos/flower.mp4"
@@ -82,3 +82,47 @@ hand.rotate_to(-125deg, duration=900ms, ease="smootherstep")
     effects={[Effect.color_correction(exposure=0.3, saturation=0.8)]}/>
 wait(4s)
 ```
+
+## QR コード
+
+シーン内に鮮明でスキャン可能な ISO/IEC 18004 QR コードを直接配置するには `<QrCode>` を、合成・フィルター・3D マテリアル向けの `Texture` として生成するには [`Texture.qr_code`](../graphics/textures.md#creating-and-loading-textures) を使用します。
+
+```ebi-demo-open
+mut hue = 220deg
+sig accent = Oklch(0.32, 0.14, hue)
+let qr = <QrCode data="https://shrimply.dev" ec="H" dark={accent} light="light1"
+    width={148pt} rounded-lg x_align={Align.Center} y_align={Align.Center}/>
+
+qr
+animate(hue, to=340deg, duration=1.8s, ease="smootherstep")
+animate(hue, to=220deg, duration=1.8s, ease="smootherstep")
+```
+
+```ebi-signature
+QrCode(
+    data: String,
+    ec: "L" | "M" | "Q" | "H" = "M",
+    quiet_zone: Number = 4,
+    dark: Color = Color("#000000"),
+    light: Color = Color("#ffffff"),
+    module_size: Number = 1,
+    version?: Number,
+    mask?: Number,
+    boost_ec: Bool = false,
+    fit: "contain" | "fill" | "cover" = "contain"
+): Element
+```
+
+| `ec` | 復元能力 | 主な用途 |
+| --- | --- | --- |
+| `"L"` | 約 7% | 印刷や画面のコントラストが鮮明な場合の最小シンボル。 |
+| `"M"` | 約 15%（デフォルト） | 密度と耐性のバランスに優れた汎用設定。 |
+| `"Q"` | 約 25% | ノイズが多い環境や小さい画面サイズ向けの高い耐性。 |
+| `"H"` | 約 30% | 最大の冗長性。中央にバッジやロゴを重ねる場合に有用。 |
+
+- `quiet_zone` は周囲の明るい余白幅をモジュール単位で指定します（デフォルト `4`、`0` で余白なし）。
+- `dark` と `light` は任意の `Color` を受け付けます（XML タグ内では `dark="blue5"` や `light="transparent"` のような色文字列の省略記法も使用できます）。
+- `module_size` は各正方形モジュールのピクセルサイズを指定します（デフォルト `1`、最近傍サンプリングで鮮明に拡大縮小されます）。
+- `version`（`1..40`）と `mask`（`0..7`）を省略すると、最小バージョンと最適なマスクが自動選択されます。`boost_ec=true`（XML タグでは値なしの `boost_ec`）を渡すと、選択されたバージョンに収まる範囲で誤り訂正レベルが自動的に引き上げられます。
+- `fit` のデフォルトは `"contain"` で、非正方形の領域内でもモジュールが正方形に保たれます。
+- すべての QR オプションはリアクティブなシグナルを受け付け、`Texture.qr_code` のキャッシュを共有します。

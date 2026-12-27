@@ -71,11 +71,22 @@ impl<M> Scene<M> {
 
 #[cfg(feature = "scene")]
 impl<M> Mesh<M> {
-    pub fn draw(
+    /// Retain the validated geometry when adapting a material for a render pass.
+    pub fn map_material<N>(self, map: impl FnOnce(M) -> N) -> Mesh<N> {
+        Mesh {
+            vertices: self.vertices,
+            normals: self.normals,
+            indices: self.indices,
+            camera: self.camera,
+            material: map(self.material),
+        }
+    }
+
+    pub fn draw<C>(
         &self,
         projection: Projection,
         opaque: bool,
-    ) -> crate::gpu::scene::ProgrammableMesh<'_> {
+    ) -> crate::gpu::scene::ProgrammableMesh<'_, C> {
         crate::gpu::scene::ProgrammableMesh {
             projection: crate::gpu::scene::Projection {
                 positions: &self.vertices,
@@ -98,5 +109,7 @@ impl<M> Mesh<M> {
 
 #[cfg(feature = "scene")]
 mod raster;
+#[cfg(all(feature = "scene", not(target_arch = "wasm32")))]
+mod raytrace;
 #[cfg(feature = "scene")]
 pub use raster::Surface;

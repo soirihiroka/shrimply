@@ -8,7 +8,7 @@ generation without hosting a GPU server, see [Google AI](google-ai.md).
 ## Connect an Inference Server
 
 Run a [Compute Server](../../servers/compute-server.md) and add its URL (such as
-`http://127.0.0.1:8787`) in **Settings → Servers → Inference Servers**, then
+`http://127.0.0.1:27487`) in **Settings → Servers → Inference Servers**, then
 select the active device under **Compute**.
 
 ## Speech and voice

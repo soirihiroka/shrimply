@@ -410,13 +410,6 @@ fn toon_settings(p: &SceneRenderParams) -> obj::ToonSettings {
     }
 }
 
-pub(crate) fn raster_uv(mapping: &obj::TextureMapping, uv: [f32; 4]) -> [f32; 2] {
-    let [x, y, sx, sy] = mapping.transform;
-    let (s, c) = mapping.rotation_filter[0].sin_cos();
-    let (u, v) = (uv[0] * sx, uv[1] * sy);
-    [x + c * u - s * v, y + s * u + c * v]
-}
-
 /// Diffuse vertex lighting. Use Ika's default fill light for unlit scenes.
 pub(crate) fn raster_light(scene: &obj::SceneUniforms, position: Vec3, normal: Vec3) -> Color {
     let mut light = if scene.sun_light_count == 0 && scene.point_light_count == 0 {

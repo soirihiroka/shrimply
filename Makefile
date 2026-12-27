@@ -280,7 +280,11 @@ dev-nori-web: nori-web
 nori-check: $(NORI_DEPS)
 	$(NORI_ENV) $(CARGO) clippy --locked -p $(NORI_PACKAGE) --bins -- -D warnings
 
-dev-compute-server:
+.PHONY: face-models
+face-models:
+	uv run --no-project --python 3.14 python compute-server/scripts/face_models.py
+
+dev-compute-server: face-models
 	uv run --project compute-server --locked compute-server/src/main.py
 
 docs:

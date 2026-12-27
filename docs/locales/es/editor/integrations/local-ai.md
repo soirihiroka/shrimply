@@ -9,7 +9,7 @@ GPU, consulta [Google AI](google-ai.md).
 ## Conectar un servidor de inferencia
 
 Ejecuta un [servidor de cómputo](../../servers/compute-server.md), añade su URL
-(por ejemplo `http://127.0.0.1:8787`) en **Ajustes → Servidores → Servidores de
+(por ejemplo `http://127.0.0.1:27487`) en **Ajustes → Servidores → Servidores de
 inferencia** y selecciona el dispositivo activo en **Cómputo**.
 
 ## Habla y voz

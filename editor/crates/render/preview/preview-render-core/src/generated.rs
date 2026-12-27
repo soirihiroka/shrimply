@@ -41,6 +41,7 @@ pub(super) struct VectorRequest<'a> {
     pub native: CanvasSize,
     pub transform: ComposedTransform2D,
     pub transition: Option<shrimply_visual_core::generated::GeneratedTransition>,
+    pub puppet: Option<shrimply_visual_core::inochi::Frame>,
     pub svg: Option<media::SvgFrame>,
     pub asciinema: Option<std::sync::Arc<ika::asciinema::Recording>>,
     pub source_time: Time,
@@ -100,6 +101,7 @@ impl Scene {
             native,
             transform,
             transition,
+            puppet,
             svg,
             asciinema,
             source_time,
@@ -161,6 +163,11 @@ impl Scene {
                 )?;
                 (prepared.visual, prepared.offset, prepared.morph_scene)
             }
+            VideoItemContent::Media => (
+                Box::new(puppet.ok_or("Inochi2D source was not prepared")?),
+                identity,
+                None,
+            ),
             VideoItemContent::Asciinema(_) => {
                 if !masks.is_empty() {
                     return Err("TextMask requires a text source".into());
@@ -268,7 +275,10 @@ impl Layer {
                             && frame.render_size == frame.canvas_size
                             && (frame.render_size.width, frame.render_size.height) == size
                     }
-                    Source::Image(_) | Source::Video(_) | Source::Background(_) => !scaled,
+                    Source::Image(_)
+                    | Source::RasterFrame(_)
+                    | Source::Video(_)
+                    | Source::Background(_) => !scaled,
                     _ => false,
                 }
         };

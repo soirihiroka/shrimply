@@ -3,3 +3,4 @@
 .gradio
 __pycache__
 *.pyc
+.face-models

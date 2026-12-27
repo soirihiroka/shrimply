@@ -19,11 +19,13 @@ services:
     image: ghcr.io/soirihiroka/shrimply-compute:${SHRIMPLY_SERVER_TAG:-tumbleweed}
     gpus: all
     network_mode: host
+    environment:
+      SHRIMPLY_SERVER_PORT: ${SHRIMPLY_SERVER_PORT:-27487}
     volumes:
       - ./.docker/huggingface:/root/.cache/huggingface
       - ./.docker/pneuma/models:/app/models
     healthcheck:
-      test: curl -fso /dev/null http://localhost:8787/
+      test: curl -fso /dev/null http://localhost:$${SHRIMPLY_SERVER_PORT}/
       interval: 10s
       timeout: 3s
       retries: 3
@@ -53,10 +55,10 @@ $ SHRIMPLY_SERVER_TAG=tumbleweed-cuda13 docker compose up -d
 
 ## 連線至 Shrimply
 
-1. 開啟 **設定 → 伺服器 → 推論伺服器**，新增 `http://127.0.0.1:8787`（或遠端主機的 URL）。
+1. 開啟 **設定 → 伺服器 → 推論伺服器**，新增 `http://127.0.0.1:27487`（或遠端主機的 URL）。
 2. 在 **運算** 下選擇使用中的裝置（`cuda:0`、`cpu` 等）。
 
-Compose 使用主機網路且伺服器不含內建驗證，因此請將連接埠 `8787` 限制為僅供受信任用戶端存取，
+Compose 使用主機網路且伺服器不含內建驗證，因此請將連接埠 `27487` 限制為僅供受信任用戶端存取，
 或置於具備驗證機制的代理伺服器後方。
 
 ## 支援的工作負載

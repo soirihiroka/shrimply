@@ -11,7 +11,8 @@ native-text = ["ebi-data/native-text"]
 media = ["ebi-data/media", "dep:ebi-render"]
 
 [dependencies]
-ika = { workspace = true, features = ["asciinema", "layout", "video"] }
+ika = { workspace = true, features = ["asciinema", "layout", "scene-3d-core", "video"] }
+panko.workspace = true
 imbl.workspace = true
 regex.workspace = true
 ebi-core.workspace = true

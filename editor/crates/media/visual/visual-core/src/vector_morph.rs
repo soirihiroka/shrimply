@@ -259,8 +259,9 @@ pub fn apply_vector_operations(
                 row_offset,
             } => {
                 let original = scene.objects;
-                let mut repeated =
-                    Vec::with_capacity(original.len() * *copies_x as usize * *copies_y as usize);
+                let mut repeated = Vec::with_capacity(
+                    original.len() * (*copies_x).max(1) as usize * (*copies_y).max(1) as usize,
+                );
                 for offset in repeat_offsets(*copies_x, *copies_y, *step, *row_offset) {
                     repeated.extend(original.iter().cloned().map(|mut object| {
                         map_morph_points(&mut object.path, |p| p + offset);

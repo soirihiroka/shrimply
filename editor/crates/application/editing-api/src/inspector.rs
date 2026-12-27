@@ -3,6 +3,7 @@ use shrimply_project_document::project::{
     AUDIO_TRACK_GAIN_MAX_DB, AUDIO_TRACK_GAIN_MIN_DB, AudioSource, CanvasSize, ClipFrameRate,
     Project, normalize_tags,
 };
+use shrimply_property_model::timeline_value::{TimelineBool, TimelineValue};
 use shrimply_tts::{TtsSettings, TtsValue};
 use uuid::Uuid;
 
@@ -280,7 +281,18 @@ pub(crate) fn set(
         return Err(format!("inspector property {} is read-only", prop.id));
     }
     let path = prop.pointer;
-    if !replace_field(&mut root, &path, request.value.clone())? {
+    let value = if is_null_layer_visibility(&root, &prop.id, prop.value) {
+        let visible = match &request.value {
+            Value::Bool(v) => *v,
+            Value::String(s) if s == "true" => true,
+            Value::String(s) if s == "false" => false,
+            _ => return Err("layer visibility requires true or false".into()),
+        };
+        encode(TimelineValue::new_const(TimelineBool::from(visible)))?
+    } else {
+        request.value.clone()
+    };
+    if !replace_field(&mut root, &path, value)? {
         return Ok(MutationResult::default());
     }
     target.write(project, &path, root)?;
@@ -421,12 +433,26 @@ fn clip_field(root: &Value, id: &str, value: &Value) -> bool {
             .as_str()
             .is_some_and(|k| CONTENT.contains(&k));
     let generator = group == "source" && root["source"]["kind"] == "generator";
-    (GROUPS.contains(&group) || content || generator)
-        && !id.split('/').any(|seg| READ_ONLY.contains(&seg))
-        && (matches!(value, Value::Bool(_) | Value::Number(_) | Value::String(_))
-            || value
-                .as_array()
-                .is_some_and(|vs| !vs.is_empty() && vs.iter().all(Value::is_number)))
+    is_null_layer_visibility(root, id, value)
+        || ((GROUPS.contains(&group) || content || generator)
+            && !id.split('/').any(|seg| READ_ONLY.contains(&seg))
+            && (matches!(value, Value::Bool(_) | Value::Number(_) | Value::String(_))
+                || value
+                    .as_array()
+                    .is_some_and(|vs| !vs.is_empty() && vs.iter().all(Value::is_number))))
+}
+
+fn is_null_layer_visibility(root: &Value, id: &str, value: &Value) -> bool {
+    value.is_null()
+        && root.pointer("/content/kind").and_then(Value::as_str) == Some("layered_image")
+        && matches!(
+            id.strip_prefix('/')
+                .unwrap_or("")
+                .split('/')
+                .collect::<Vec<_>>()
+                .as_slice(),
+            ["content", "layers", _, "visibility"]
+        )
 }
 
 fn numbers_in_range(value: &Value) -> bool {

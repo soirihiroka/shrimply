@@ -9,7 +9,7 @@ use crate::{
     },
 };
 use imbl::OrdMap;
-use panko::{DQuat, DVec3, EulerRot};
+use panko::{DMat4, DQuat, DVec3, EulerRot};
 use serde::{Deserialize, Serialize};
 use std::f64::consts::{PI, TAU};
 
@@ -46,6 +46,45 @@ const LEN: Type = Type::Numeric(Unit::Length);
 const NUM: Type = Type::Numeric(Unit::Number);
 const MAX_RESOLUTION: usize = 96;
 type ArgMap = OrdMap<String, Value>;
+
+/// Parse optional uniform scalar or `[sx, sy, sz]` non-uniform positive 3D scale.
+pub fn read_scale_vec3(args: &ArgMap, label: &str) -> Result<DVec3, String> {
+    let a = Args::new(args);
+    match args.get("scale") {
+        None => Ok(DVec3::ONE),
+        Some(Value::List(_)) | Some(Value::Array { .. }) => {
+            let s = read_vector::<3>(args.get("scale").unwrap(), Unit::Number)?;
+            if s.iter().any(|&v| v <= 0.) {
+                return Err(format!("{label} scale components must be positive"));
+            }
+            Ok(DVec3::from_array(s))
+        }
+        Some(_) => Ok(DVec3::splat(a.positive_f64("scale", 1.)?)),
+    }
+}
+
+/// Build an affine `DMat4` from optional `translation`, `rotation` (XYZ degrees), and `scale`.
+pub fn trs_model_matrix(args: &ArgMap, label: &str) -> Result<DMat4, String> {
+    let translation = DVec3::from_array(
+        args.get("translation")
+            .map(|v| read_vector::<3>(v, Unit::Length))
+            .transpose()?
+            .unwrap_or([0.; 3]),
+    );
+    let [rx, ry, rz] = args
+        .get("rotation")
+        .map(|v| read_vector::<3>(v, Unit::Angle))
+        .transpose()?
+        .unwrap_or([0.; 3])
+        .map(f64::to_radians);
+    let scale = read_scale_vec3(args, label)?;
+    let rot = DQuat::from_euler(EulerRot::XYZ, rx, ry, rz);
+    Ok(DMat4::from_scale_rotation_translation(
+        scale,
+        rot,
+        translation,
+    ))
+}
 
 /// Compress displayed vectors smoothly while keeping their world direction.
 pub fn limit_vector(start: [f64; 3], end: [f64; 3], limit: f64) -> [f64; 3] {
@@ -136,6 +175,7 @@ impl Op {
                 ("points", points_type(3, Unit::Length), false),
                 ("triangles", Type::list(Type::vec(NUM, 3)), false),
                 ("normals", points_type(3, Unit::Number), false),
+                ("uvs", points_type(2, Unit::Number), false),
                 ("vertex_count", NUM, false),
                 ("triangle_count", NUM, false),
             ],
@@ -143,7 +183,7 @@ impl Op {
                 ("object", Series::input_type(), true),
                 ("translation", pt, false),
                 ("rotation", Type::vec(Type::angle(), 3), false),
-                ("scale", NUM, false),
+                ("scale", Type::union_of([NUM, Type::vec(NUM, 3)]), false),
             ],
             Self::Cube => vec![("size", LEN, false)],
             Self::Prism => vec![("size", pt, true)],
@@ -184,7 +224,13 @@ impl Op {
             params.extend(super::mesh_shader::Stage::ALL.map(|s| (s.parameter(), s.ty(), false)));
         }
         if self != Self::Transform {
-            params.extend([("fill", paint, false), ("lit", Type::Bool, false)]);
+            params.extend([
+                ("fill", paint, false),
+                ("lit", Type::Bool, false),
+                ("texture", super::scene_texture::MeshTextureRef::ty(), false),
+                ("repeat_x", Type::Bool, false),
+                ("repeat_y", Type::Bool, false),
+            ]);
         }
         if self == Self::Mesh {
             params.push(("opaque", Type::Bool, false));
@@ -206,7 +252,7 @@ impl Op {
                 .filter_map(|k| args.get(k).map(|v| (k.to_owned(), v.clone())))
                 .collect();
             if !gen_fields.is_empty() {
-                if ["points", "triangles", "normals"]
+                if ["points", "triangles", "normals", "uvs", "texture"]
                     .iter()
                     .any(|k| args.contains_key(*k))
                 {
@@ -222,13 +268,17 @@ impl Op {
                 out.insert("generator".into(), g.value());
                 return mesh_value(Value::List(Vec::new().into()), out);
             }
-            let (points, tris, normals) = (
+            let (points, tris, normals, uvs) = (
                 a.req("points")?,
                 a.req("triangles")?,
                 a.opt_list("normals")?,
+                a.opt_list("uvs")?,
             );
             reserve(point_cost(
-                points.list()?.len() + tris.list()?.len() + normals.map_or(0, |l| l.len()),
+                points.list()?.len()
+                    + tris.list()?.len()
+                    + normals.map_or(0, |l| l.len())
+                    + uvs.map_or(0, |l| l.len()),
             ))?;
             let positions = read_points::<3>(points, Unit::Length)?;
             if mesh_triangles(tris, positions.len())?.is_empty() {
@@ -236,6 +286,14 @@ impl Op {
             }
             if normals.is_some_and(|n| n.len() != positions.len()) {
                 return Err("Mesh3D requires one normal per vertex".into());
+            }
+            if uvs.is_some_and(|u| u.len() != positions.len()) {
+                return Err("Mesh3D requires one UV coordinate per vertex".into());
+            }
+            if args.contains_key("texture") && args.contains_key("fragment") {
+                return Err(
+                    "Mesh3D cannot combine texture= with fragment=; call texture.sample(uv=...) inside fragment=".into(),
+                );
             }
             return mesh_value(points.clone(), args.clone());
         }
@@ -259,32 +317,35 @@ impl Op {
             };
             let translation = DVec3::from_array(vec_or("translation", Unit::Length)?);
             let [x, y, z] = vec_or("rotation", Unit::Angle)?.map(f64::to_radians);
-            let (rot, scale) = (
-                DQuat::from_euler(EulerRot::XYZ, x, y, z),
-                a.positive_f64("scale", 1.)?,
-            );
-            if ["vertex_shader", "fragment_shader", "generator"]
-                .iter()
-                .any(|k| matches!(fields.get(*k), Some(Value::Some(_))))
+            let scale = read_scale_vec3(args, "Transform3D")?;
+            let rot = DQuat::from_euler(EulerRot::XYZ, x, y, z);
+            if [
+                "vertex_shader",
+                "fragment_shader",
+                "generator",
+                "texture",
+                "model_3d",
+            ]
+            .iter()
+            .any(|k| matches!(fields.get(*k), Some(Value::Some(_))))
             {
-                let mut model =
-                    super::mesh_shader::model(fields.get("model"))?.map(DVec3::from_array);
-                for axis in &mut model {
-                    *axis = rot * (*axis * scale);
-                }
-                model[3] += translation;
-                fields.insert(
-                    "model".into(),
-                    vector_list(&model.map(DVec3::to_array), Unit::Number)?,
-                );
+                let xform = DMat4::from_scale_rotation_translation(scale, rot, translation);
+                let model = xform * super::mesh_shader::model(fields.get("model"))?;
+                fields.insert("model".into(), super::mesh_shader::model_value(&model)?);
                 return Ok(Value::Record(fields));
             }
             if let Some(normals) = fields.get("normals")
                 && !normals.list()?.is_empty()
             {
+                let inv_scale = DVec3::new(1. / scale.x, 1. / scale.y, 1. / scale.z);
                 let rotated: Vec<_> = read_points::<3>(normals, Unit::Number)?
                     .into_iter()
-                    .map(|n| (rot * DVec3::from_array(n)).to_array())
+                    .map(|n| {
+                        (rot * (DVec3::from_array(n) * inv_scale))
+                            .try_normalize()
+                            .unwrap_or_default()
+                            .to_array()
+                    })
                     .collect();
                 fields.insert("normals".into(), vector_list(&rotated, Unit::Number)?);
             }
@@ -298,6 +359,7 @@ impl Op {
                 .or_insert_with(|| Value::List(Vec::new().into()));
             return Ok(Value::Record(fields));
         }
+        let textured = args.contains_key("texture");
         if matches!(self, Self::Cube | Self::Prism) {
             let size = if self == Self::Cube {
                 [a.positive_f64("size", 120.)?; 3]
@@ -308,6 +370,74 @@ impl Op {
                 }
                 s
             };
+            if textured {
+                reserve(point_cost(60))?;
+                let [hx, hy, hz] = size.map(|s| s / 2.);
+                let faces = [
+                    (
+                        [
+                            [-hx, -hy, -hz],
+                            [-hx, hy, -hz],
+                            [hx, hy, -hz],
+                            [hx, -hy, -hz],
+                        ],
+                        [0., 0., -1.],
+                        [[0., 0.], [0., 1.], [1., 1.], [1., 0.]],
+                    ),
+                    (
+                        [[-hx, -hy, hz], [hx, -hy, hz], [hx, hy, hz], [-hx, hy, hz]],
+                        [0., 0., 1.],
+                        [[0., 1.], [1., 1.], [1., 0.], [0., 0.]],
+                    ),
+                    (
+                        [
+                            [-hx, -hy, -hz],
+                            [hx, -hy, -hz],
+                            [hx, -hy, hz],
+                            [-hx, -hy, hz],
+                        ],
+                        [0., -1., 0.],
+                        [[0., 1.], [1., 1.], [1., 0.], [0., 0.]],
+                    ),
+                    (
+                        [[hx, hy, -hz], [-hx, hy, -hz], [-hx, hy, hz], [hx, hy, hz]],
+                        [0., 1., 0.],
+                        [[0., 1.], [1., 1.], [1., 0.], [0., 0.]],
+                    ),
+                    (
+                        [
+                            [-hx, hy, -hz],
+                            [-hx, -hy, -hz],
+                            [-hx, -hy, hz],
+                            [-hx, hy, hz],
+                        ],
+                        [-1., 0., 0.],
+                        [[0., 1.], [1., 1.], [1., 0.], [0., 0.]],
+                    ),
+                    (
+                        [[hx, -hy, -hz], [hx, hy, -hz], [hx, hy, hz], [hx, -hy, hz]],
+                        [1., 0., 0.],
+                        [[0., 1.], [1., 1.], [1., 0.], [0., 0.]],
+                    ),
+                ];
+                let (mut points, mut normals, mut uvs, mut tris) = (
+                    Vec::with_capacity(24),
+                    Vec::with_capacity(24),
+                    Vec::with_capacity(24),
+                    Vec::with_capacity(12),
+                );
+                for (quad, normal, quad_uvs) in faces {
+                    let base = points.len();
+                    points.extend(quad);
+                    normals.extend([normal; 4]);
+                    uvs.extend(quad_uvs);
+                    tris.extend([[base, base + 1, base + 2], [base, base + 2, base + 3]]);
+                }
+                let mut style = args.clone();
+                style.insert("normals".into(), vector_list(&normals, Unit::Number)?);
+                style.insert("uvs".into(), vector_list(&uvs, Unit::Number)?);
+                return object(&points, &tris, &style);
+            }
             reserve(point_cost(20))?;
             let points: [[f64; 3]; 8] = std::array::from_fn(|i| {
                 std::array::from_fn(|ax| {
@@ -354,15 +484,16 @@ impl Op {
             } else {
                 0.
             };
+            let cols = segments + usize::from(textured);
             reserve(point_cost(
-                segments * (rows + 1) * if smooth { 4 } else { 3 },
+                cols * (rows + 1) * (3 + usize::from(smooth) + usize::from(textured)),
             ))?;
             let offset = if self == Self::Dot {
                 DVec3::from_array(read_vector(a.req("point")?, Unit::Length)?)
             } else {
                 DVec3::ZERO
             };
-            let mut normals = Vec::new();
+            let (mut normals, mut uvs) = (Vec::new(), Vec::new());
             for v in 0..=rows {
                 let theta = (if torus { TAU } else { PI }) * v as f64 / rows as f64;
                 let (rad, vert) = if torus {
@@ -375,20 +506,34 @@ impl Op {
                 } else {
                     (radius * rad, radius * vert)
                 };
-                for u in 0..segments {
+                for u in 0..cols {
                     let (sin, cos) = (TAU * u as f64 / segments as f64).sin_cos();
                     points.push((offset + DVec3::new(ring * cos, ring * sin, z)).to_array());
                     if smooth {
                         normals.push([rad * cos, rad * sin, vert]);
                     }
+                    if textured {
+                        uvs.push([u as f64 / segments as f64, v as f64 / rows as f64]);
+                    }
                 }
                 if v < rows {
-                    push_quad_ring(&mut triangles, v * segments, segments);
+                    if textured {
+                        let start = v * cols;
+                        for u in 0..segments {
+                            let (a, b) = (start + u, start + u + 1);
+                            triangles.extend([[a, b, b + cols], [a, b + cols, a + cols]]);
+                        }
+                    } else {
+                        push_quad_ring(&mut triangles, v * segments, segments);
+                    }
                 }
             }
             let mut style = args.clone();
             if smooth {
                 style.insert("normals".into(), vector_list(&normals, Unit::Number)?);
+            }
+            if textured {
+                style.insert("uvs".into(), vector_list(&uvs, Unit::Number)?);
             }
             return object(&points, &triangles, &style);
         }
@@ -410,10 +555,56 @@ impl Op {
                 DQuat::IDENTITY,
             )
         };
-        reserve(point_cost(segments * 6 + 2))?;
         let cone = self == Self::Cone;
         let pose = |x, y, z| (center + rot * DVec3::new(x, y, z)).to_array();
         let (bottom, top) = (-height / 2., height / 2.);
+        if textured {
+            let cols = segments + 1;
+            reserve(point_cost(cols * 8 + 4))?;
+            let mut uvs = Vec::new();
+            for (z, v_coord) in [(bottom, 1.0), (top, 0.0)] {
+                let r = if cone && z == top { 0.0 } else { radius };
+                for i in 0..cols {
+                    let (sin, cos) = (TAU * i as f64 / segments as f64).sin_cos();
+                    points.push(pose(r * cos, r * sin, z));
+                    uvs.push([i as f64 / segments as f64, v_coord]);
+                }
+            }
+            for u in 0..segments {
+                let (a, b) = (u, u + 1);
+                if cone {
+                    triangles.push([a, b, cols + u]);
+                } else {
+                    triangles.extend([[a, b, b + cols], [a, b + cols, a + cols]]);
+                }
+            }
+            for &(z, v_sign, flip) in [(bottom, 1.0, true), (top, -1.0, false)]
+                .iter()
+                .take(if cone { 1 } else { 2 })
+            {
+                let cap_center = points.len();
+                points.push(pose(0., 0., z));
+                uvs.push([0.5, 0.5]);
+                let ring = points.len();
+                for i in 0..segments {
+                    let (sin, cos) = (TAU * i as f64 / segments as f64).sin_cos();
+                    points.push(pose(radius * cos, radius * sin, z));
+                    uvs.push([0.5 + 0.5 * cos, 0.5 + v_sign * 0.5 * sin]);
+                }
+                for i in 0..segments {
+                    let next = (i + 1) % segments;
+                    triangles.push(if flip {
+                        [cap_center, ring + next, ring + i]
+                    } else {
+                        [cap_center, ring + i, ring + next]
+                    });
+                }
+            }
+            let mut style = args.clone();
+            style.insert("uvs".into(), vector_list(&uvs, Unit::Number)?);
+            return object(&points, &triangles, &style);
+        }
+        reserve(point_cost(segments * 6 + 2))?;
         for z in [bottom, top].into_iter().take(if cone { 1 } else { 2 }) {
             for i in 0..segments {
                 let (sin, cos) = (TAU * i as f64 / segments as f64).sin_cos();

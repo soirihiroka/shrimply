@@ -1,6 +1,6 @@
 # 圖片與影片
 
-使用 `<Image>` 可顯示點陣圖、SVG、程序式[紋理](../graphics/textures.md)或 [2D 像素著色器](../graphics/shaders.md#2d-pixel-shaders)，使用 `<Video>` 則可在場景中疊加影片片段。兩者皆支援圓角裁切、`fit` 模式以及逐圖層 [GPU 像素 `Effect`](../graphics/materials-and-effects.md#gpu-pixel-effects)。
+使用 `<Image>` 可顯示點陣圖、SVG、程序式[紋理](../graphics/textures.md)或 [2D 像素著色器](../graphics/shaders.md#2d-pixel-shaders)，使用 `<Video>` 可在場景中疊加影片片段，使用 `<QrCode>` 則可算繪可掃描的 ISO/IEC 18004 QR Code。三者皆支援圓角裁切、`fit` 模式以及逐圖層 [GPU 像素 `Effect`](../graphics/materials-and-effects.md#gpu-pixel-effects)。
 
 ```ebi-demo-open
 let flowers = "https://cdn.jsdelivr.net/gh/mdn/shared-assets@bce59dcddb61940e27bb690b1298b1b311a4a7cf/videos/flower.mp4"
@@ -82,3 +82,47 @@ hand.rotate_to(-125deg, duration=900ms, ease="smootherstep")
     effects={[Effect.color_correction(exposure=0.3, saturation=0.8)]}/>
 wait(4s)
 ```
+
+## QR Code
+
+使用 `<QrCode>` 可在場景中直接放置清晰、可掃描的 ISO/IEC 18004 QR Code，或使用 [`Texture.qr_code`](../graphics/textures.md#creating-and-loading-textures) 將其產生為 `Texture`，以用於合成、濾鏡或 3D 材質。
+
+```ebi-demo-open
+mut hue = 220deg
+sig accent = Oklch(0.32, 0.14, hue)
+let qr = <QrCode data="https://shrimply.dev" ec="H" dark={accent} light="light1"
+    width={148pt} rounded-lg x_align={Align.Center} y_align={Align.Center}/>
+
+qr
+animate(hue, to=340deg, duration=1.8s, ease="smootherstep")
+animate(hue, to=220deg, duration=1.8s, ease="smootherstep")
+```
+
+```ebi-signature
+QrCode(
+    data: String,
+    ec: "L" | "M" | "Q" | "H" = "M",
+    quiet_zone: Number = 4,
+    dark: Color = Color("#000000"),
+    light: Color = Color("#ffffff"),
+    module_size: Number = 1,
+    version?: Number,
+    mask?: Number,
+    boost_ec: Bool = false,
+    fit: "contain" | "fill" | "cover" = "contain"
+): Element
+```
+
+| `ec` | 容錯復原能力 | 典型用途 |
+| --- | --- | --- |
+| `"L"` | ~7% | 列印或顯示對比清晰時的最小尺寸符號。 |
+| `"M"` | ~15%（預設） | 兼顧密度與容錯率的通用平衡。 |
+| `"Q"` | ~25% | 對雜訊或小螢幕尺寸具較高容忍度。 |
+| `"H"` | ~30% | 最高冗餘度，適合在中央疊加徽章或標誌。 |
+
+- `quiet_zone` 設定淺色邊框寬度，單位為模組數（預設 `4`，`0` 為無邊框）。
+- `dark` 與 `light` 接受任意 `Color`（在 XML 標籤中也支援色彩字串簡寫，例如 `dark="blue5"` 與 `light="transparent"`）。
+- `module_size` 設定每個方形模組的像素大小（預設 `1`，透過最近鄰取樣即可清晰縮放）。
+- 省略 `version`（`1..40`）與 `mask`（`0..7`）會自動選用最小尺寸與最佳遮罩；傳入 `boost_ec=true`（或在標籤中直接寫 `boost_ec`）會在仍容納於所選版本時自動提升錯誤更正等級。
+- `fit` 預設為 `"contain"`，讓模組在非正方形邊界內仍維持正方形。
+- 所有 QR 選項皆接受反應式訊號，並共用 `Texture.qr_code` 快取。

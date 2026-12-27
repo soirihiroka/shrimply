@@ -13,6 +13,11 @@ fn rgb24(value: &toml::Value, key: &str) -> u32 {
         .unwrap_or_else(|| panic!("{key}: RGB value out of range: {raw}"))
 }
 
+fn channels(rgb: u32) -> [u8; 3] {
+    let [_, r, g, b] = rgb.to_be_bytes();
+    [r, g, b]
+}
+
 fn read_toml(path: &str) -> toml::Table {
     println!("cargo:rerun-if-changed={path}");
     let src = fs::read_to_string(path).unwrap_or_else(|err| panic!("failed to read {path}: {err}"));
@@ -88,7 +93,7 @@ fn generate_adw(out_dir: &Path) {
             }
             _ => panic!("{name}: expected 0xRRGGBB integer or [0xRRGGBB, alpha] array"),
         };
-        let (r, g, b) = ((rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8);
+        let [r, g, b] = channels(rgb);
         match alpha {
             None => writeln!(
                 out,
@@ -110,8 +115,66 @@ fn generate_adw(out_dir: &Path) {
     fs::write(out_dir.join("adw.rs"), out).expect("failed to write adw.rs");
 }
 
+fn generate_code_themes(out_dir: &Path) {
+    let table = read_toml("src/code_themes.toml");
+    let themes = table["theme"]
+        .as_array()
+        .expect("expected [[theme]] entries");
+    let mut choices = String::from(
+        r#"crate::choices::choices!(CodeTheme {
+        #[default] Auto => "auto", "Auto",
+"#,
+    );
+    let mut palettes = String::new();
+    let mut ids = std::collections::HashSet::from(["auto"]);
+    for theme in themes {
+        let id = theme["id"].as_str().expect("expected theme id");
+        let label = theme["label"].as_str().expect("expected theme label");
+        let variant = label.replace(' ', "");
+        assert!(
+            variant.starts_with(|c: char| c.is_ascii_uppercase())
+                && variant.bytes().all(|c| c.is_ascii_alphanumeric()),
+            "invalid theme label {label}"
+        );
+        assert!(
+            !id.is_empty()
+                && id
+                    .bytes()
+                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'_')
+                && ids.insert(id),
+            "invalid or duplicate theme id {id}"
+        );
+        let fg = channels(rgb24(&theme["fg"], id));
+        let bg = channels(rgb24(&theme["bg"], id));
+        let colors = theme["ansi"]
+            .as_array()
+            .filter(|a| a.len() == 16)
+            .unwrap_or_else(|| panic!("{id}: expected 16 ANSI colors"));
+        let ansi: [[u8; 3]; 16] = std::array::from_fn(|i| channels(rgb24(&colors[i], id)));
+        writeln!(choices, "{variant} => {id:?}, {label:?},").unwrap();
+        writeln!(
+            palettes,
+            "CodeTheme::{variant} => Self {{ fg: {fg:?}, bg: {bg:?}, ansi: {ansi:?} }},"
+        )
+        .unwrap();
+    }
+    let source = format!(
+        "{choices}}});
+        impl CodePalette {{
+            pub const fn for_theme(theme: CodeTheme) -> Self {{
+                match theme {{
+                    CodeTheme::Auto => Self::for_theme(CodeTheme::Asciinema),
+                    {palettes}
+                }}
+            }}
+        }}"
+    );
+    fs::write(out_dir.join("code_themes.rs"), source).expect("failed to write code_themes.rs");
+}
+
 fn main() {
     let out_dir = PathBuf::from(env::var_os("OUT_DIR").expect("OUT_DIR not set"));
     generate_css_names(&out_dir);
     generate_adw(&out_dir);
+    generate_code_themes(&out_dir);
 }

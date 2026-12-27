@@ -156,6 +156,12 @@ impl App {
     }
 
     pub(super) fn update_ime(&self) {
+        #[cfg(target_os = "android")]
+        if self.login_form().is_some() {
+            // The NativeActivity content view has no InputConnection.
+            self.window_host().set_ime(None);
+            return;
+        }
         let field = self.text_field();
         let enabled = self.accepts_text() && !field.is_some_and(TextField::is_read_only);
         let password = field.is_some_and(TextField::is_password);
@@ -651,6 +657,10 @@ impl App {
             && let Some(popup) = &mut self.ui.dropdown
         {
             popup.state.highlighted = None;
+        }
+        #[cfg(target_os = "android")]
+        if self.ui.controls.focused() == Some(action) && self.login_form().is_some() {
+            nori_sys::android::call("loginKeyboard", "").expect("show Android keyboard");
         }
         self.ui.controls.focus(Some(action));
         if self.ui.dialog.is_none()

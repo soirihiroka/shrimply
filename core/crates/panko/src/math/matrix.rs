@@ -178,6 +178,16 @@ impl Mat3 {
         let reciprocal = self.x_axis.dot(x).recip();
         Self::from_cols(x * reciprocal, y * reciprocal, z * reciprocal).transpose()
     }
+
+    /// Safe normal matrix `inverse(transpose(self))`, falling back to `self` if singular.
+    pub fn normal_matrix(self) -> Self {
+        let det = self.determinant();
+        if det.is_finite() && det.abs() > 1e-12 {
+            self.inverse().transpose()
+        } else {
+            self
+        }
+    }
 }
 
 macro_rules! mat4 {
@@ -281,6 +291,23 @@ macro_rules! mat4 {
                 (self * point.extend(1.0)).truncate()
             }
 
+            pub const fn from_affine_rows([r0, r1, r2]: [[$scalar; 4]; 3]) -> Self {
+                Self::from_cols_array_2d(&[
+                    [r0[0], r1[0], r2[0], 0.0],
+                    [r0[1], r1[1], r2[1], 0.0],
+                    [r0[2], r1[2], r2[2], 0.0],
+                    [r0[3], r1[3], r2[3], 1.0],
+                ])
+            }
+
+            pub const fn to_affine_rows(self) -> [[$scalar; 4]; 3] {
+                [
+                    [self.x_axis.x, self.y_axis.x, self.z_axis.x, self.w_axis.x],
+                    [self.x_axis.y, self.y_axis.y, self.z_axis.y, self.w_axis.y],
+                    [self.x_axis.z, self.y_axis.z, self.z_axis.z, self.w_axis.z],
+                ]
+            }
+
             pub fn transpose(self) -> Self {
                 let columns = self.to_cols_array_2d();
                 Self::from_cols_array_2d(&std::array::from_fn(|row| {
@@ -316,3 +343,29 @@ macro_rules! mat4 {
 
 mat4!(Mat4, Vec3, Vec4, Quat, f32, "[f32; 16]");
 mat4!(DMat4, DVec3, DVec4, DQuat, f64, "[f64; 16]");
+
+impl Mat4 {
+    pub const fn as_dmat4(self) -> DMat4 {
+        DMat4::from_cols(
+            self.x_axis.as_dvec4(),
+            self.y_axis.as_dvec4(),
+            self.z_axis.as_dvec4(),
+            self.w_axis.as_dvec4(),
+        )
+    }
+
+    pub fn normal_matrix(self) -> Mat3 {
+        Mat3::from_mat4(self).normal_matrix()
+    }
+}
+
+impl DMat4 {
+    pub const fn as_mat4(self) -> Mat4 {
+        Mat4::from_cols(
+            self.x_axis.as_vec4(),
+            self.y_axis.as_vec4(),
+            self.z_axis.as_vec4(),
+            self.w_axis.as_vec4(),
+        )
+    }
+}

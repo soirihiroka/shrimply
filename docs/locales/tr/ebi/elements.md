@@ -4,7 +4,7 @@ Görsel öğeler işlev veya [XML etiketleri](syntax.md#xml-tag-syntax) olarak �
 [sinyallere](variables.md) bağlanabilir ve [Animasyon](animation.md) ile zamanlanabilir.
 
 - [Şekiller ve Simgeler](elements/shapes.md): `Path` çizgileri ve yayları, kısmi kontur izleri, `TracedPath` hareket izleri ve yerleşik `Icon` katalogları.
-- [Görüntü ve Video](elements/media.md): `<Image>` bit eşlemleri, SVG'ler ve dokular, seçici SVG `part`/`exclude` katmanları ve `<Video>` klipleri.
+- [Görüntü ve Video](elements/media.md): `<Image>` bit eşlemleri, SVG'ler ve dokular, seçici SVG `part`/`exclude` katmanları, `<Video>` klipleri ve `<QrCode>` QR kodları.
 - [2B ve 3B Sahneler](elements/scenes.md): `Scene2D` / `Camera2D` ve `Scene3D` / `Camera3D`, 3B katılar ve ağlar ile ekran uzayı etiket projeksiyonu.
 
 İlgili kılavuzlar:

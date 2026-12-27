@@ -7,7 +7,7 @@ adicionam edição compartilhada e inferência remota em GPU.
 | Servidor | Seção de configurações | Finalidade | Porta padrão | Login |
 | --- | --- | --- | --- | --- |
 | [Servidor de projetos](project-server.md) | Servidores de projeto | Projetos compartilhados, histórico de revisões, mídia sincronizada e retransmissão de captura ao vivo | `27486` | Nome de usuário e senha |
-| [Servidor de computação](compute-server.md) | Servidores de inferência | Fala para texto, texto para fala, conversão de voz, OCR na pré-visualização, segmentação SAM 2, rastreamento de câmera 3D e geração de vídeo | `8787` | Nenhum (rede confiável ou proxy) |
+| [Servidor de computação](compute-server.md) | Servidores de inferência | Fala para texto, texto para fala, conversão de voz, OCR na pré-visualização, segmentação SAM 2, rastreamento de câmera 3D e geração de vídeo | `27487` | Nenhum (rede confiável ou proxy) |
 
 ## Qual servidor executar
 

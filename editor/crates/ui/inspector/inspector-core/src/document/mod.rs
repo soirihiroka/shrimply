@@ -352,6 +352,9 @@ impl crate::InspectorController {
                     crate::present::parse_enum(value, "SAM2 model")?,
                 );
             }
+            Some(crate::InspectorControlAction::SetPuppetServer { modifier_id }) => {
+                return self.edit_puppet(target, modifier_id, |v| v.server = value.into());
+            }
             Some(crate::InspectorControlAction::SetSam2Server { modifier_id }) => {
                 return self.set_sam2_server(
                     target,

@@ -12,6 +12,7 @@ use crate::{
 
 mod color_grading;
 mod dithering;
+mod inochi;
 mod mask;
 mod object_3d;
 mod present;
@@ -165,6 +166,7 @@ pub(super) fn split_modifier_path<'a>(path: &'a str, prefix: &str) -> Option<(us
 pub(crate) fn default_visual_modifier_effect(effect: &ModifierEffect) -> ModifierEffect {
     match effect {
         ModifierEffect::Scene3d(e) => ModifierEffect::scene_3d(e.default_same_kind()),
+        ModifierEffect::Inochi2D(_) => ModifierEffect::Inochi2D(Default::default()),
         ModifierEffect::Vectorize(_) => ModifierEffect::Vectorize(Default::default()),
         ModifierEffect::Vector(e) => ModifierEffect::vector(e.default_same_kind()),
         ModifierEffect::Rasterize(_) => ModifierEffect::Rasterize(Default::default()),

@@ -89,6 +89,10 @@ pub struct Compositor {
     #[cfg(not(target_os = "android"))]
     manim: manim::Cache,
     manim_updates: Vec<shrimply_manim_state::Update>,
+    gpu_cache_versions: (u64, u64, u64),
+    gpu_cache_scratch: Vec<u128>,
+    vram_budget_gen: u64,
+    prune_gpu_items: bool,
 }
 
 impl Compositor {
@@ -105,18 +109,11 @@ impl Compositor {
             #[cfg(not(target_os = "android"))]
             manim: manim::Cache::default(),
             manim_updates: Vec::new(),
+            gpu_cache_versions: (0, 0, 0),
+            gpu_cache_scratch: Vec::new(),
+            vram_budget_gen: ika_video_render::device::gpu_cache_budget_generation(),
+            prune_gpu_items: false,
         })
-    }
-
-    #[cfg(not(target_os = "android"))]
-    fn manim_frame(
-        &mut self,
-        frame: &shrimply_preview_render_core::ManimFrame,
-    ) -> Result<Buffer, String> {
-        let result = self.manim.render(&mut self.renderer, frame);
-        self.manim_updates
-            .push(frame.source.error(result.as_ref().err().cloned()));
-        result
     }
 
     pub fn set_decoder_limit(&mut self, maximum: usize) {
@@ -132,9 +129,14 @@ impl Compositor {
         self.scene.set_capture_target(target);
     }
 
+    pub(crate) fn warmup_ebi(&mut self) {
+        ebi::warmup(&self.renderer, &mut self.ebi_gpu);
+    }
+
     pub fn request_project_frame(&mut self, audio_changed: bool) {
         self.scene.request_project_frame(audio_changed);
         self.morphs.clear();
+        self.prune_gpu_items = true;
     }
 
     pub fn invalidate(&mut self) {
@@ -143,6 +145,9 @@ impl Compositor {
         self.renderer.clear_video_contexts();
         self.sources = sources::Sources::default();
         self.layered_sources.clear();
+        self.gpu_cache_versions = (0, 0, 0);
+        self.prune_gpu_items = false;
+        ebi::invalidate(&mut self.ebi_gpu);
         #[cfg(not(target_os = "android"))]
         self.manim.invalidate();
     }
@@ -153,12 +158,54 @@ impl Compositor {
         updates
     }
 
+    pub(crate) fn sync_memory_pressure(
+        &mut self,
+    ) -> (
+        ika_video_render::device::MemoryPressure,
+        ika_video_render::device::MemoryPressure,
+    ) {
+        let vram = ika_video_render::device::poll_vram_pressure();
+        let ram = ika_video_render::device::poll_host_ram_pressure();
+        self.sources.sync_budget();
+        self.layered_sources.sync_budget();
+        let vram_gen = ika_video_render::device::gpu_cache_budget_generation();
+        if self.vram_budget_gen != vram_gen {
+            self.vram_budget_gen = vram_gen;
+            self.renderer.trim_buffer_pool();
+            ebi::trim_if_critical(&mut self.ebi_gpu);
+            self.sync_gpu_cache_states();
+        }
+        (vram, ram)
+    }
+
     pub fn prepare(
         &mut self,
         project: &Project,
         time: Time,
         accuracy: CompositeAccuracy,
     ) -> Result<Option<FramePlan>, String> {
+        let forward = accuracy.continuous_playback();
+        self.sources.set_playhead(time, forward);
+        self.layered_sources.set_playhead(time, forward);
+        let _ = self.sync_memory_pressure();
+        if self.prune_gpu_items {
+            self.prune_gpu_items = false;
+            let mut keep = |id: u128, existing: (Time, Time)| {
+                let uuid = uuid::Uuid::from_u128(id);
+                if let Some(item) = project
+                    .video_tracks
+                    .iter()
+                    .flat_map(|track| &track.items)
+                    .find(|item| item.id == uuid)
+                {
+                    return Some((item.start, item.end));
+                }
+                project.video_item_by_id(uuid).map(|_| existing)
+            };
+            self.sources.prune_items(&mut keep);
+            self.layered_sources.prune_items(&mut keep);
+            self.sync_gpu_cache_states();
+        }
         self.scene.prepare(project, time, accuracy)
     }
 
@@ -267,7 +314,7 @@ impl Compositor {
         let direct = !scaled_preview
             && shrimply_preview_render_core::math::can_use_layer_buffer(&plan, background);
         let mut submissions = Vec::new();
-        self.begin_frame();
+        self.begin_frame(plan.time, plan.accuracy.continuous_playback());
         for external in &mut plan.external_layers {
             Layer::share_canvases(&mut external.layers, size, false);
         }
@@ -282,6 +329,7 @@ impl Compositor {
             _ => None,
         };
         self.retain_used_sources();
+        self.sync_gpu_cache_states();
         Ok(Rendered {
             ebi_sources: plan.ebi_sources,
             buffer,
@@ -375,12 +423,22 @@ impl Compositor {
             layers.swap_remove(0).1
         } else {
             let _measurement = shrimply_profiling::measure("Vulkan rendering / Final composition");
-            if plan.accuracy.continuous_playback() {
+            let target = [output.0, output.1];
+            let still = self.sources.still_frame(plan, &layers, target, background);
+            if let Some((key, buffer, ready)) = &self.sources.last_still
+                && still.as_ref() == Some(key)
+            {
+                shrimply_profiling::increment("Vulkan rendering / Reused still frames");
+                submissions.push(ready.clone());
+                return Ok((buffer.clone(), scope));
+            }
+            let still = self.sources.held_frame(still);
+            if still.is_none() && plan.accuracy.realtime_playback() {
                 self.sources.reuse_still_samples(
                     &mut self.renderer,
                     &plan.layers,
                     &mut layers,
-                    [output.0, output.1],
+                    target,
                     submissions,
                 )?;
             }
@@ -398,20 +456,47 @@ impl Compositor {
                 && scope
                     .as_ref()
                     .is_none_or(|(_, b)| b.raw_id() != layers[0].1.raw_id());
-            effects::composite_into_in_place(
-                &mut self.renderer,
-                &layers,
-                output,
-                background,
-                layer0_exclusive,
-                submissions,
-            )?
+            let (buffer, ready) = self
+                .renderer
+                .composite_buffers_in_place(
+                    &layers,
+                    output.0,
+                    output.1,
+                    background,
+                    layer0_exclusive,
+                )?
+                .into_parts();
+            if let Some(key) = still {
+                self.sources.last_still = Some((key, buffer.clone(), ready.clone()));
+                shrimply_profiling::increment("Vulkan rendering / Still frames cached");
+            }
+            submissions.push(ready);
+            buffer
         };
         Ok((buffer, scope))
     }
 
-    fn begin_frame(&mut self) {
-        self.sources.begin_frame();
+    pub(crate) fn sync_gpu_cache_states(&mut self) {
+        let (img_v, bg_v) = self.sources.cache_versions();
+        let flat_v = self.layered_sources.flattened_version();
+        let versions = (img_v, bg_v, flat_v);
+        if self.gpu_cache_versions == versions {
+            return;
+        }
+        self.gpu_cache_versions = versions;
+        self.gpu_cache_scratch.clear();
+        self.sources
+            .collect_cached_items(&mut self.gpu_cache_scratch);
+        self.layered_sources
+            .collect_cached_items(&mut self.gpu_cache_scratch);
+        self.gpu_cache_scratch.sort_unstable();
+        self.gpu_cache_scratch.dedup();
+        self.scene.update_gpu_cache_states(&self.gpu_cache_scratch);
+    }
+
+    fn begin_frame(&mut self, time: Time, forward: bool) {
+        self.sources.begin_frame(time, forward);
+        self.layered_sources.set_playhead(time, forward);
         self.morphs.begin_frame();
         #[cfg(not(target_os = "android"))]
         self.manim.begin_frame();

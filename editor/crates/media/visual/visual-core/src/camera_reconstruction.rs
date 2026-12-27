@@ -171,7 +171,7 @@ struct TrackStore {
 }
 
 static JOBS: LazyLock<AnalysisRegistry<Uuid, AnalysisStatus, JobMeta>> =
-    LazyLock::new(AnalysisRegistry::new);
+    LazyLock::new(|| AnalysisRegistry::with_max_terminal(256));
 static TRACKS: OnceLock<Mutex<TrackStore>> = OnceLock::new();
 
 fn lock_tracks() -> MutexGuard<'static, TrackStore> {

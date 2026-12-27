@@ -56,6 +56,40 @@ struct ResolvedSource {
     raster_transform_extra: Option<Mat3>,
 }
 
+impl media::LayeredImageFrame {
+    pub(super) fn prepare(
+        &self,
+        item: &VideoItem,
+        layered: &shrimply_project_document::project::LayeredImageItem,
+        content_time: Time,
+        evaluation: &VisualEvaluation,
+        expressions: &mut TransformExpressionCache,
+    ) -> Option<Source> {
+        let index = match self.document.animation {
+            Some(animation) if !item.is_static_visual_media() => {
+                let time = shrimply_project_document::project::video_source_time_with_duration(
+                    item,
+                    content_time,
+                    animation.duration(),
+                )?;
+                animation.frame_at(time)
+            }
+            Some(animation) => animation.current,
+            None => 0,
+        };
+        Some(Source::LayeredImage(Box::new(
+            shrimply_visual_core::layered_image::prepare(
+                self.document.clone(),
+                self.source_key.clone(),
+                layered,
+                index,
+                evaluation,
+                expressions,
+            ),
+        )))
+    }
+}
+
 impl Scene {
     #[allow(clippy::too_many_arguments)]
     fn resolve_source(
@@ -100,6 +134,7 @@ impl Scene {
                 project.canvas_size.height,
             ),
             VideoItemContent::Background(background) => {
+                self.active_backgrounds.insert(item.id);
                 let background = shrimply_visual_core::background::resolve(
                     background,
                     evaluation,
@@ -135,27 +170,50 @@ impl Scene {
                     VideoMode::Scrub
                 };
                 let strict = self.strict_sources;
+                let span = project
+                    .projected_item_times(address)
+                    .unwrap_or((item.start, item.end));
+                let inspect =
+                    !strict && self.scope_target.as_deref() == Some(address) && opacity > 0.;
                 let (status, error, token) = {
-                    let source = self.ebi_source_mut(project, item, files.as_ref())?;
+                    let revision = self
+                        .expressions
+                        .frame_scenes
+                        .get(&item.id)
+                        .and_then(|s| s.as_ref().ok())
+                        .cloned();
+                    let source = self.ebi_source_mut(project, item, span, files.as_ref())?;
                     source.set_video_mode(mode);
                     let status = {
                         let _m = shrimply_profiling::measure("Prepare scene / Ebi poll");
-                        source.poll_in_project(
-                            item,
-                            sample,
-                            project.canvas_size,
-                            project.fps,
-                            strict,
-                            files.as_ref(),
-                        )?
+                        if let Some(prepared) = revision {
+                            source.record_revision(
+                                item,
+                                sample,
+                                project.canvas_size,
+                                strict,
+                                prepared,
+                            )?
+                        } else {
+                            source.poll_in_project(
+                                item,
+                                sample,
+                                project.canvas_size,
+                                project.fps,
+                                strict,
+                                files.as_ref(),
+                            )?
+                        }
                     };
-                    (status, source.take_error(), source.inspection())
+                    let token = if inspect && matches!(status, Status::Ready(_)) {
+                        source.inspection(item, sample_time)
+                    } else {
+                        None
+                    };
+                    (status, source.take_error(), token)
                 };
                 if let Some(error) = error {
-                    self.ebi_errors.push(error);
-                }
-                if let Some(token) = token {
-                    self.ebi_sources.insert(address.clone(), token);
+                    self.source_errors.push(error);
                 }
                 let frame = match status {
                     Status::Empty => return Ok(None),
@@ -166,10 +224,8 @@ impl Scene {
                     Status::Failed(frame) | Status::Ready(frame) => frame,
                 };
                 let (width, height) = (frame.width, frame.height);
-                if self.scope_target.as_deref() == Some(address)
-                    && self.ebi_sources.get(address).is_some()
-                    && opacity > 0.0
-                {
+                if let Some(token) = token {
+                    self.ebi_sources.insert(address.clone(), token);
                     self.ebi_sources.set_element_tree(
                         address.clone(),
                         shrimply_visual_core::ebi::inspection::ElementTree {
@@ -285,7 +341,7 @@ impl Scene {
                     project.canvas_size.height as f32 / height as f32,
                 );
                 Ok(Some(ResolvedSource {
-                    source: Source::Image(image),
+                    source: Source::RasterFrame(image),
                     width,
                     height,
                     presentation_time: None,
@@ -300,31 +356,16 @@ impl Scene {
                     return Err("Layered image document was not prepared".into());
                 };
                 let (width, height) = (frame.document.width.max(1), frame.document.height.max(1));
-                let index = match frame.document.animation {
-                    Some(animation) if !item.is_static_visual_media() => {
-                        let Some(time) =
-                            shrimply_project_document::project::video_source_time_with_duration(
-                                item,
-                                content_time,
-                                animation.duration(),
-                            )
-                        else {
-                            return Ok(None);
-                        };
-                        animation.frame_at(time)
-                    }
-                    Some(animation) => animation.current,
-                    None => 0,
-                };
-                let plan = shrimply_visual_core::layered_image::prepare(
-                    frame.document.clone(),
-                    frame.source_key.clone(),
+                let Some(source) = frame.prepare(
+                    item,
                     layered,
-                    index,
+                    content_time,
                     evaluation,
                     &mut self.expressions,
-                );
-                out(Source::LayeredImage(Box::new(plan)), width, height)
+                ) else {
+                    return Ok(None);
+                };
+                out(source, width, height)
             }
             VideoItemContent::Gaussian(_) => {
                 if self
@@ -362,6 +403,7 @@ impl Scene {
                         sequence_path: address.sequence_path(),
                         track_id: address.track_id(),
                     },
+                    &mut self.expressions,
                 )?;
                 let (w, h) = (plan.width, plan.height);
                 out(Source::Obj(Box::new(plan)), w, h)
@@ -420,7 +462,7 @@ impl Scene {
                 };
                 let [width, height] = image.image.size();
                 Ok(Some(ResolvedSource {
-                    source: image.image.source(),
+                    source: image.image.source(item.is_static_visual_media()),
                     width,
                     height,
                     presentation_time: image.presentation_time,
@@ -494,19 +536,22 @@ impl Scene {
             let item = prepared.item.as_ref();
             let motion_blur_item = prepared.motion_blur_source.as_deref().unwrap_or(item);
             shrimply_project_document::project::validate_visual_transitions(item)?;
-            let evaluation =
-                VisualEvaluation::for_item_with_audio(project, item, sample_time, audio);
-            let transform = shrimply_project_evaluation::resolve_transform(
-                &item.transform,
+            let evaluation = VisualEvaluation::for_item_with_audio(
+                project,
+                motion_blur_item,
+                sample_time,
+                audio,
+            );
+            let settings = item.inochi();
+            let transform = shrimply_project_evaluation::resolve_visual_transform(
+                item,
                 &evaluation,
                 &mut self.expressions,
             );
             let motion_blur_transform = if prepared.motion_blur_source.is_some() {
-                shrimply_project_evaluation::resolve_item_transform_with_audio(
-                    project,
+                shrimply_project_evaluation::resolve_visual_transform(
                     motion_blur_item,
-                    sample_time,
-                    audio,
+                    &evaluation,
                     &mut self.expressions,
                 )
             } else {
@@ -531,15 +576,45 @@ impl Scene {
                     audio
                 },
             );
-            let vector_source = matches!(
-                item.content,
-                VideoItemContent::Shape(_)
-                    | VideoItemContent::Text(_)
-                    | VideoItemContent::Paint(_)
-                    | VideoItemContent::Svg
-                    | VideoItemContent::Asciinema(_)
-            ) || shrimply_visual_core::vectorize::Plan::modifier_for_item(item)
-                .is_some();
+            let puppet = if let Some(settings) = settings {
+                self.active_puppets.insert(item.id);
+                let source = self.puppets.entry(item.id).or_default();
+                let status = source.poll(shrimply_visual_core::inochi::Request {
+                    item,
+                    settings,
+                    position: content_time,
+                    project,
+                    wake: self.source_waker.as_ref(),
+                    strict: self.strict_sources || modifier_input,
+                });
+                match status {
+                    Ok(Some(frame)) => Some(frame),
+                    Ok(None) => {
+                        self.screens.insert(address.clone(), MediaScreen::Loading);
+                        None
+                    }
+                    Err(error) if !self.strict_sources => {
+                        if source.report_error(&error) {
+                            self.source_errors.push(error);
+                        }
+                        self.screens.insert(address.clone(), MediaScreen::Offline);
+                        None
+                    }
+                    Err(error) => return Err(error),
+                }
+            } else {
+                None
+            };
+            let vector_source = puppet.is_some()
+                || matches!(
+                    item.content,
+                    VideoItemContent::Shape(_)
+                        | VideoItemContent::Text(_)
+                        | VideoItemContent::Paint(_)
+                        | VideoItemContent::Svg
+                        | VideoItemContent::Asciinema(_)
+                )
+                || shrimply_visual_core::vectorize::Plan::modifier_for_item(item).is_some();
             let mask_screen = prepared
                 .dependencies
                 .iter()
@@ -570,6 +645,7 @@ impl Scene {
                             && clip_transition.is_some_and(|t| {
                                 t.definition.kind == VisualClipTransitionKind::Morph
                             }),
+                        puppet,
                         svg: match self
                             .media
                             .frame(&address, media::Plane::Content(prepared.lane))
@@ -629,10 +705,20 @@ impl Scene {
             )
             .clamp(0.0, 1.0);
             use shrimply_visual_core::transition;
+            let is_ebi_vector = matches!(item.content, VideoItemContent::Ebi(_))
+                && !capture_host
+                && shrimply_visual_core::modifiers::plan(item)
+                    .is_ok_and(|plan| plan.rasterize.is_none() && plan.pixels.is_empty());
+            let mut ebi_extra_ops: Vec<shrimply_visual_core::generated::VectorOperation> =
+                Vec::new();
             if let Some(vector) = vector.as_mut().filter(|v| v.is_vector)
                 && let Some(samples) = motion_blur.take()
             {
                 vector.frame.operations.push(
+                    Operation::MotionBlur(samples.into_iter().map(|s| s.matrix).collect()).into(),
+                );
+            } else if is_ebi_vector && let Some(samples) = motion_blur.take() {
+                ebi_extra_ops.push(
                     Operation::MotionBlur(samples.into_iter().map(|s| s.matrix).collect()).into(),
                 );
             }
@@ -680,7 +766,12 @@ impl Scene {
                 &mut opacity,
             )
             .map(|mut stage| {
-                stage.transform = push_transition_transform(&mut vector, stage.transform);
+                if is_ebi_vector && stage.transform != Mat3::IDENTITY {
+                    ebi_extra_ops.push(Operation::Transform(stage.transform).into());
+                    stage.transform = Mat3::IDENTITY;
+                } else {
+                    stage.transform = push_transition_transform(&mut vector, stage.transform);
+                }
                 stage
             })
             .collect();
@@ -751,7 +842,12 @@ impl Scene {
                     scale: panko::Vec2::ONE,
                     raster_transform_extra: None,
                 }
-            } else if let Some(resolved) = resolved {
+            } else if let Some(mut resolved) = resolved {
+                if !ebi_extra_ops.is_empty()
+                    && let Source::Generated(frame) = &mut resolved.source
+                {
+                    frame.operations.extend(ebi_extra_ops);
+                }
                 resolved
             } else {
                 continue;
@@ -815,7 +911,13 @@ impl Scene {
                 sample_method,
             );
             let layer = Layer {
-                animated: matches!(resolved.source, Source::Video(_))
+                item_id: Some(item.id.as_u128()),
+                clip_span: Some(
+                    project
+                        .projected_item_times(&address)
+                        .unwrap_or((item.start, item.end)),
+                ),
+                animated: matches!(resolved.source, Source::Video(_) | Source::RasterFrame(_))
                     || item.transform.has_keyframes()
                     || item.compositing.opacity.has_keyframes(),
                 scope_source: (self.scope_target.as_deref() == Some(&address))

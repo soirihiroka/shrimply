@@ -32,7 +32,7 @@ const KEY_RECENT_COMPUTE_SERVERS: &str = "recent_compute_servers";
 const MAX_RECENT_COMPUTE_ITEMS: usize = 64;
 const MAX_RECENT_COMPUTE_SERVERS: usize = 32;
 const KEY_PREVIEW_IMAGE_FOLDER: &str = "preview_image_folder";
-pub const DEFAULT_COMPUTE_SERVER_PORT: u16 = 8787;
+pub const DEFAULT_COMPUTE_SERVER_PORT: u16 = 27487;
 
 const MIN_CAPTION_FONT_SIZE: f32 = 8.0;
 const MAX_CAPTION_FONT_SIZE: f32 = 240.0;
@@ -94,6 +94,7 @@ string_enum!(PlayheadFollowMode { Edge => "edge", Page => "page", Center => "cen
 pub enum NoriAppearance {
     Style,
     ColorScheme,
+    CodeTheme,
     Primary,
 }
 
@@ -101,6 +102,7 @@ impl NoriAppearance {
     const fn key(self) -> &'static str {
         match self {
             Self::Style => "nori_style",
+            Self::CodeTheme => "nori_code_theme",
             Self::ColorScheme => "nori_color_scheme",
             Self::Primary => "nori_primary",
         }
@@ -235,6 +237,7 @@ define_preferences! {
         timeline_beat_grid => "timeline_beat_grid" = "true", set_timeline_beat_grid;
     }
     strings {
+        pub(crate) yt_dlp_binary => "yt_dlp_binary" = "", set_yt_dlp_binary;
         pub google_ai_api_key => "google_ai_api_key" = "", set_google_ai_api_key;
         pub last_stt_model => "last_stt_model" = "", set_last_stt_model;
         pub last_tts_model => "last_tts_model" = "", set_last_tts_model;
@@ -407,7 +410,7 @@ impl PreferencePage {
                 "Integrations",
                 "application-x-executable-symbolic",
                 Color::ACCENT_PURPLE,
-                &["Command Line", "Blender", "Browser", "Google AI"],
+                &["Command Line", "Blender", "Browser", "yt-dlp", "Google AI"],
             ),
             Self::Servers => (
                 "servers",
@@ -502,14 +505,16 @@ macro_rules! define_preference_ids {
                         Self::PreviewControlsVisible => false,
                         Self::PreviewVideoRecording => !cfg!(target_arch = "wasm32"),
                         Self::WebGpuPower => cfg!(target_arch = "wasm32"),
+                        Self::YtDlpBinary => !cfg!(any(target_arch = "wasm32", target_os = "android")),
                         _ => true,
                     },
                     #[cfg(not(target_arch = "wasm32"))]
                     available: self != Self::WebGpuPower
+                        && (self != Self::YtDlpBinary || !cfg!(target_os = "android"))
                         && (self != Self::BlenderBinary || shrimply_blender_core::SUPPORTED)
                         && (self != Self::ChromeBinary || shrimply_browser_core::SUPPORTED),
                     #[cfg(target_arch = "wasm32")]
-                    available: !matches!(self, Self::BlenderBinary | Self::ChromeBinary),
+                    available: !matches!(self, Self::BlenderBinary | Self::ChromeBinary | Self::YtDlpBinary),
                 }
             }
         }
@@ -539,6 +544,7 @@ define_preference_ids! {
     TemporalDecoderPoolSize => ("temporal-decoder-pool-size", Performance, "Decoding", "Temporal Decoder Pool Size", "Maximum number of active video decoder sessions", []),
     GpuHostMemory => ("gpu-host-memory", Performance, "Memory", "GPU Memory Budget", "Maximum memory for GPU buffers and caches in GiB (0 uses automatic GPU limits)", []),
     BlenderBinary => ("blender-binary", Integrations, "Blender", "Blender Binary", "", []),
+    YtDlpBinary => ("yt-dlp-binary", Integrations, "yt-dlp", "yt-dlp Binary", "Leave blank to use yt-dlp on PATH.", []),
     ChromeBinary => ("browser-binary", Integrations, "Browser", "Browser Binary", "", []),
 }
 
@@ -642,9 +648,15 @@ impl PreferencesStore {
 
 #[cfg(not(target_arch = "wasm32"))]
 fn open_db() -> Option<Connection> {
-    let path = settings_db_path();
+    open_db_at(&settings_db_path())
+        .inspect_err(|error| tracing::warn!("{error}"))
+        .ok()
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn open_db_at(path: &Path) -> Result<Connection, String> {
     db::run(async {
-        let conn = db::open(&path)
+        let conn = db::open(path)
             .await
             .map_err(|e| format!("Could not open preferences DB at {}: {e}", path.display()))?;
         conn.execute(
@@ -674,8 +686,23 @@ fn open_db() -> Option<Connection> {
         }
         Ok(conn)
     })
-    .inspect_err(|error| tracing::warn!("{error}"))
-    .ok()
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
+#[test]
+fn preferences_database_reopens_with_saved_settings() -> Result<(), String> {
+    let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
+    let path = dir.path().join("settings.sqlite");
+    let conn = open_db_at(&path)?;
+    write_string(&conn, KEY_PREVIEW_IMAGE_FOLDER, "previews")?;
+    drop(conn);
+
+    let reopened = open_db_at(&path)?;
+    assert_eq!(
+        read_raw(&reopened, KEY_PREVIEW_IMAGE_FOLDER)?.as_deref(),
+        Some("previews")
+    );
+    Ok(())
 }
 
 #[cfg(not(target_arch = "wasm32"))]

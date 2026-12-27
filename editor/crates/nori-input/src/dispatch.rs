@@ -406,9 +406,13 @@ impl<A: Copy + Eq> Dispatcher<A> {
                 let target = Self::target_at(targets.iter(), position);
                 let enabled = target.filter(|target| !target.disabled);
                 self.captured = enabled.map(|target| target.action);
-                self.focused = enabled
-                    .filter(|target| matches!(target.role, Role::RadioButton | Role::CheckBox))
-                    .map(|target| target.action);
+                // Auxiliary controls (selection toolbar, search clear) belong to
+                // their editor. Losing focus here unmounts them before release.
+                if enabled.is_none_or(|target| target.tab_stop) {
+                    self.focused = enabled
+                        .filter(|target| matches!(target.role, Role::RadioButton | Role::CheckBox))
+                        .map(|target| target.action);
+                }
                 if target.is_some() {
                     Dispatch::Handled
                 } else {

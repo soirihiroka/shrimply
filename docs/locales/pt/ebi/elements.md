@@ -4,7 +4,7 @@ Elementos visuais podem ser chamados como funções ou [tags XML](syntax.md#xml-
 vinculados a [sinais](variables.md) e agendados com [Animação](animation.md).
 
 - [Formas e ícones](elements/shapes.md): linhas e arcos `Path`, trilhas parciais de traço, trilhas de movimento `TracedPath` e catálogos `Icon` integrados.
-- [Imagem e Vídeo](elements/media.md): bitmaps, SVGs e texturas `<Image>`, camadas SVG seletivas `part`/`exclude` e clipes `<Video>`.
+- [Imagem e Vídeo](elements/media.md): bitmaps, SVGs e texturas `<Image>`, camadas SVG seletivas `part`/`exclude`, clipes `<Video>` e códigos QR `<QrCode>`.
 - [Cenas 2D e 3D](elements/scenes.md): `Scene2D` / `Camera2D` e `Scene3D` / `Camera3D`, sólidos e malhas 3D e projeção de rótulos no espaço de tela.
 
 Guias relacionados:

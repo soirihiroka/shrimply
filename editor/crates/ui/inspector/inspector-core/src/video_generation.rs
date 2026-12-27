@@ -9,9 +9,9 @@ use crate::{
 };
 use output::Generated;
 use shrimply_compute_client::{
-    install_option_icon, matches_model_id, parse_compute_model, parse_google_ai_model,
-    qualified_compute_model, qualified_google_ai_model, qualified_label, server_display_name,
-    sort_model_options,
+    CancellationToken, install_option_icon, matches_model_id, parse_compute_model,
+    parse_google_ai_model, qualified_compute_model, qualified_google_ai_model, qualified_label,
+    server_display_name, sort_model_options,
 };
 use shrimply_project_document::project::ItemAddress;
 use shrimply_video_generation::{
@@ -76,13 +76,10 @@ pub(crate) struct Runtime {
     google_ai_key: Option<String>,
     recent_items: Vec<String>,
     recent_servers: Vec<String>,
-    jobs: HashMap<InspectorTarget, GenerationJob<Generated, JobMeta>>,
+    jobs: HashMap<InspectorTarget, GenerationJob<GenerationOutput, VideoGenerationSettings>>,
 }
 
-struct JobMeta {
-    settings: VideoGenerationSettings,
-    inputs: Vec<shrimply_project_document::project::AssetSnapshot>,
-}
+type GenerationOutput = (Generated, Vec<shrimply_asset::AssetSnapshot>);
 
 pub(super) struct AggregatedModels {
     pub entries: Vec<CatalogEntry>,
@@ -91,7 +88,7 @@ pub(super) struct AggregatedModels {
 }
 
 fn generation_analysis(
-    job: Option<&GenerationJob<Generated, JobMeta>>,
+    job: Option<&GenerationJob<GenerationOutput, VideoGenerationSettings>>,
     generated: bool,
     can_run: bool,
 ) -> crate::AnalysisControlPresentation {
@@ -480,93 +477,81 @@ impl InspectorController {
                 self.finish_live_edit();
                 self.set_generation_settings(target, kind, settings.clone(), false)?;
                 let mut runtime = self.video_generation_runtime.borrow_mut();
-                let inputs = model
-                    .inputs
-                    .iter()
-                    .filter(|i| shrimply_video_generation::is_visible(i, &settings.inputs))
-                    .filter_map(|i| match settings.inputs.get(i.key()) {
-                        Some(VideoGenerationValue::Media { items }) => Some(items),
-                        _ => None,
-                    })
-                    .flatten()
-                    .map(|item| item.value.snapshot())
-                    .collect::<Result<Vec<_>, _>>()?;
-                let task_settings = settings.clone();
-                let task = if let Some(google_model) = parse_google_ai_model(&model.id) {
-                    let api_key = runtime
-                        .google_ai_key
-                        .clone()
-                        .ok_or("Configure a Google AI API key in Preferences")?;
-                    let google_model = google_model.to_owned();
-                    match kind {
-                        GenerationKind::Video => {
-                            let destination =
-                                shrimply_project_document::project::project_directory()
-                                    .join("media/video-generation")
-                                    .join(format!("{}.mp4", uuid::Uuid::new_v4()));
-                            GenerationTask::spawn_local(move |token, progress| async move {
-                                let metadata = google_ai::generate_video(
-                                    &api_key,
-                                    &google_model,
-                                    &task_settings,
-                                    &token,
-                                    &destination,
-                                    |m| progress(m),
-                                )
-                                .await?;
-                                Ok(Generated::new(destination, metadata))
-                            })?
-                        }
-                        GenerationKind::Audio => {
-                            let directory = shrimply_project_document::project::project_directory()
-                                .join("media/audio-generation");
-                            let stem = uuid::Uuid::new_v4().to_string();
-                            GenerationTask::spawn_local(move |token, progress| async move {
-                                let (path, metadata) = google_ai::generate_audio(
-                                    &api_key,
-                                    &google_model,
-                                    &task_settings,
-                                    &token,
-                                    &directory,
-                                    &stem,
-                                    |m| progress(m),
-                                )
-                                .await?;
-                                Ok(Generated::new(path, metadata))
-                            })?
-                        }
-                    }
-                } else if let Some((server, _)) = parse_compute_model(&model.id) {
-                    let server = server.to_owned();
-                    let (subdir, ext) = match kind {
-                        GenerationKind::Video => ("media/video-generation", "mp4"),
-                        GenerationKind::Audio => ("media/audio-generation", "wav"),
-                    };
-                    let destination = shrimply_project_document::project::project_directory()
-                        .join(subdir)
-                        .join(format!("{}.{ext}", uuid::Uuid::new_v4()));
-                    let spawn_server = server.clone();
-                    GenerationTask::spawn(&spawn_server, move |token, progress| async move {
-                        let req =
-                            shrimply_video_generation::generation_request(&model, &task_settings)?;
-                        let metadata = shrimply_video_generation::generate(
-                            &server,
-                            &token,
-                            &req,
-                            &destination,
-                            |m| progress(m),
-                        )
-                        .await?;
-                        Ok(Generated::new(destination, metadata))
-                    })?
+                let token = if let Some((server, _)) = parse_compute_model(&model.id) {
+                    CancellationToken::new(server)?
                 } else {
-                    return Err("Unknown generation model provider".into());
+                    CancellationToken::local()
                 };
+                let api_key = runtime.google_ai_key.clone();
+                let directory = shrimply_project_document::project::project_directory();
+                let task_settings = settings.clone();
+                let task =
+                    GenerationTask::spawn_with_token(token, move |token, progress| async move {
+                        let settings = task_settings;
+                        let mut inputs = Vec::new();
+                        for input in model
+                            .inputs
+                            .iter()
+                            .filter(|i| shrimply_video_generation::is_visible(i, &settings.inputs))
+                        {
+                            if let Some(VideoGenerationValue::Media { items }) =
+                                settings.inputs.get(input.key())
+                            {
+                                for item in items {
+                                    inputs.push(item.value.snapshot_async().await?);
+                                }
+                            }
+                        }
+                        let (subdir, ext) = match kind {
+                            GenerationKind::Video => ("media/video-generation", "mp4"),
+                            GenerationKind::Audio => ("media/audio-generation", "wav"),
+                        };
+                        let directory = directory.join(subdir);
+                        let generated = if let Some(google_model) = parse_google_ai_model(&model.id)
+                        {
+                            let key = api_key
+                                .as_deref()
+                                .ok_or("Configure a Google AI API key in Preferences")?;
+                            google_ai::generate(
+                                key,
+                                google_model,
+                                kind,
+                                &settings,
+                                &directory,
+                                &token,
+                                progress,
+                            )
+                            .await?
+                        } else if let Some((server, _)) = parse_compute_model(&model.id) {
+                            let req =
+                                shrimply_video_generation::generation_request(&model, &settings)
+                                    .await?;
+                            let (output, mut file) = shrimply_asset::PendingFile::create(
+                                &directory,
+                                &format!("{}.{ext}", uuid::Uuid::new_v4()),
+                            )
+                            .await?;
+                            let metadata = shrimply_video_generation::generate(
+                                server, &token, &req, &mut file, progress,
+                            )
+                            .await?;
+                            (output, metadata)
+                        } else {
+                            return Err("Unknown generation model provider".into());
+                        };
+                        tokio::task::spawn_blocking(move || {
+                            for input in &inputs {
+                                input.verify_current()?;
+                            }
+                            Ok((generated, inputs))
+                        })
+                        .await
+                        .map_err(|e| e.to_string())?
+                    })?;
                 let model_id = settings.model.clone();
-                runtime.jobs.insert(
-                    target.clone(),
-                    GenerationJob::new(task, JobMeta { settings, inputs }),
-                );
+                runtime
+                    .jobs
+                    .insert(target.clone(), GenerationJob::new(task, settings));
                 drop(runtime);
                 if let Some(id) = model_id {
                     self.record_compute_usage(&id);
@@ -696,16 +681,16 @@ impl InspectorController {
         let mut runtime = self.video_generation_runtime.borrow_mut();
         let mut changed = runtime.catalog.poll();
         for (target, job) in &mut runtime.jobs {
-            changed |= job.poll(|meta, generated| {
-                for input in &meta.inputs {
-                    input.verify_current()?;
+            changed |= job.poll(|settings, (generated, inputs)| {
+                for input in inputs {
+                    input.ensure_current()?;
                 }
                 match GenerationKind::from_target(target)? {
                     GenerationKind::Video => {
-                        self.apply_generated_video(target, &meta.settings, generated)
+                        self.apply_generated_video(target, settings, generated)
                     }
                     GenerationKind::Audio => {
-                        self.apply_generated_audio(target, &meta.settings, generated)
+                        self.apply_generated_audio(target, settings, generated)
                     }
                 }
             });

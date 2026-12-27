@@ -1,6 +1,6 @@
 # 图像与视频
 
-使用 `<Image>` 显示位图、SVG、程序化[纹理](../graphics/textures.md)或 [2D 像素着色器](../graphics/shaders.md#2d-pixel-shaders)，使用 `<Video>` 在场景中叠加视频片段。两者均支持圆角裁剪、`fit` 适应模式以及逐图层 [GPU 像素 `Effect`](../graphics/materials-and-effects.md#gpu-pixel-effects)。
+使用 `<Image>` 显示位图、SVG、程序化[纹理](../graphics/textures.md)或 [2D 像素着色器](../graphics/shaders.md#2d-pixel-shaders)，使用 `<Video>` 在场景中叠加视频片段，使用 `<QrCode>` 渲染可扫描的 ISO/IEC 18004 二维码。三者均支持圆角裁剪、`fit` 适应模式以及逐图层 [GPU 像素 `Effect`](../graphics/materials-and-effects.md#gpu-pixel-effects)。
 
 ```ebi-demo-open
 let flowers = "https://cdn.jsdelivr.net/gh/mdn/shared-assets@bce59dcddb61940e27bb690b1298b1b311a4a7cf/videos/flower.mp4"
@@ -82,3 +82,47 @@ hand.rotate_to(-125deg, duration=900ms, ease="smootherstep")
     effects={[Effect.color_correction(exposure=0.3, saturation=0.8)]}/>
 wait(4s)
 ```
+
+## 二维码
+
+使用 `<QrCode>` 可在场景中直接放置清晰、可扫描的 ISO/IEC 18004 二维码，或使用 [`Texture.qr_code`](../graphics/textures.md#creating-and-loading-textures) 将其生成为 `Texture`，用于合成、滤镜或 3D 材质。
+
+```ebi-demo-open
+mut hue = 220deg
+sig accent = Oklch(0.32, 0.14, hue)
+let qr = <QrCode data="https://shrimply.dev" ec="H" dark={accent} light="light1"
+    width={148pt} rounded-lg x_align={Align.Center} y_align={Align.Center}/>
+
+qr
+animate(hue, to=340deg, duration=1.8s, ease="smootherstep")
+animate(hue, to=220deg, duration=1.8s, ease="smootherstep")
+```
+
+```ebi-signature
+QrCode(
+    data: String,
+    ec: "L" | "M" | "Q" | "H" = "M",
+    quiet_zone: Number = 4,
+    dark: Color = Color("#000000"),
+    light: Color = Color("#ffffff"),
+    module_size: Number = 1,
+    version?: Number,
+    mask?: Number,
+    boost_ec: Bool = false,
+    fit: "contain" | "fill" | "cover" = "contain"
+): Element
+```
+
+| `ec` | 纠错恢复能力 | 典型用途 |
+| --- | --- | --- |
+| `"L"` | ~7% | 打印或屏幕对比度清晰时的最小尺寸符号。 |
+| `"M"` | ~15%（默认） | 兼顾密度与容错率的通用配置。 |
+| `"Q"` | ~25% | 对噪点或小屏幕尺寸有更高的容忍度。 |
+| `"H"` | ~30% | 最高冗余度，适合在中央叠加徽章或标志。 |
+
+- `quiet_zone` 设置浅色边框宽度，单位为模块数（默认 `4`，设为 `0` 则无边框）。
+- `dark` 和 `light` 接受任意 `Color`（在 XML 标签中也支持颜色字符串简写，如 `dark="blue5"` 和 `light="transparent"`）。
+- `module_size` 设置每个方形模块的像素尺寸（默认 `1`，通过最近邻采样可清晰缩放）。
+- 省略 `version`（`1..40`）和 `mask`（`0..7`）将自动选择最小尺寸与最佳掩码；传入 `boost_ec=true`（或在标签中直接写 `boost_ec`）会在仍适配所选版本的前提下自动提升纠错等级。
+- `fit` 默认为 `"contain"`，确保模块在非正方形边界内仍保持正方形。
+- 所有二维码选项均支持响应式信号，并共享 `Texture.qr_code` 缓存。

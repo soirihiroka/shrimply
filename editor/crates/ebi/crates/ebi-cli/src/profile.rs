@@ -46,6 +46,7 @@ pub(crate) fn run(prepared: &Prepared, args: &Args) -> Result<Value, String> {
         let elapsed = elapsed_micros(started);
         latencies.sort_unstable();
         passes.push(json!({
+            "memory": renderer.memory_usage(None),
             "name": name, "samples": samples, "elapsed_micros": elapsed,
             "median_micros": latencies[latencies.len() / 2],
             "p95_micros": latencies[(latencies.len() - 1) * 95 / 100],

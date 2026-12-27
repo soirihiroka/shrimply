@@ -2,14 +2,14 @@
 use std::hash::Hash;
 
 use ika::{
-    draw::{Corners, FillRule, LineCap, Path, StrokeOptions},
+    draw::{Corners, FillRule, Path},
     gpu::{
         canvas::Canvas,
-        scene::{Backdrop, Brush, Material},
+        scene::{Backdrop, Material},
     },
 };
 use lyon_path::math::point;
-use panko::{Affine2, Color, Vec2, vec2};
+use panko::{Color, Vec2, vec2};
 use panko_geometry::Rect;
 
 use crate::{
@@ -72,86 +72,12 @@ pub fn draw_text_overlay<A: Copy + Eq + Hash, T: Theme>(
     None
 }
 
-fn shade_color(base: Color, lift: f32) -> Color {
-    let [r, g, b, a] = base.to_array();
-    let mix = |c: f32| {
-        if lift >= 0.0 {
-            c + (1.0 - c) * lift
-        } else {
-            c * (1.0 + lift)
-        }
-    };
-    Color::new(mix(r), mix(g), mix(b), a)
-}
-
 fn draw_handle(canvas: &Canvas, anchor: CaretAnchor, kind: HandleKind, color: Color) {
-    // Draw the 2dp AOSP caret/edge stem connecting the teardrop tip to the line top.
-    if anchor.top.distance_squared(anchor.bottom) > 1.0 {
-        let mut stem = Path::builder();
-        stem.begin(point(anchor.top.x, anchor.top.y));
-        stem.line_to(point(anchor.bottom.x, anchor.bottom.y));
-        stem.end(false);
-        canvas.stroke(
-            &stem.build(),
-            color,
-            StrokeOptions::default()
-                .with_line_width(2.0)
-                .with_line_cap(LineCap::Round),
-        );
-    }
-
-    let path = teardrop_path(anchor, kind);
-    // Soft AOSP Material elevation shadow (~3dp key + ambient contact shadow).
-    canvas.blur(2.5, || {
-        canvas.save();
-        canvas.translate(vec2(0.0, 2.0));
-        canvas.fill(
-            &path,
-            Color::<f32>::BLACK.alpha_multiply(0.28),
-            FillRule::NonZero,
-        );
-        canvas.restore();
-    });
-    canvas.save();
-    canvas.translate(vec2(0.0, 0.75));
-    canvas.fill(
-        &path,
-        Color::<f32>::BLACK.alpha_multiply(0.14),
-        FillRule::NonZero,
-    );
-    canvas.restore();
-
-    // Subtle top-lit Material shading along the teardrop axis.
-    let center = anchor.handle_center(kind);
-    let r = HANDLE_VISUAL_SIZE * 0.5;
-    let light_start = center - vec2(0.0, r);
-    let light_end = center + vec2(0.0, r);
-    let axis = Brush::linear_axis(light_start, light_end, Affine2::IDENTITY);
-    let stops = [
-        (0.0_f32, shade_color(color, 0.14)),
-        (0.45_f32, color),
-        (1.0_f32, shade_color(color, -0.14)),
-    ]
-    .into_iter()
-    .map(|(t, c)| {
-        let [r, g, b, a] = c.to_array();
-        [r, g, b, a, t]
-    })
-    .collect();
-    canvas.fill_brush(
-        &path,
-        Brush::linear(stops, axis, Default::default()),
-        FillRule::NonZero,
-        None,
-    );
-    canvas.stroke(
-        &path,
-        Color::<f32>::WHITE.alpha_multiply(0.32),
-        StrokeOptions::default().with_line_width(0.85),
-    );
+    // Compose paints a single tinted shape. The blinking caret belongs to the field.
+    canvas.fill(&teardrop_path(anchor, kind), color, FillRule::NonZero);
 }
 
-/// Build an AOSP Material 22dp teardrop anchored with its sharp tip at `anchor.bottom`,
+/// Build a Compose teardrop anchored with its sharp tip at `anchor.bottom`,
 /// properly oriented for horizontal (LTR/RTL), rotated, and vertical text.
 fn teardrop_path(anchor: CaretAnchor, kind: HandleKind) -> Path {
     let r = match kind {
@@ -253,12 +179,10 @@ fn draw_floating_toolbar<A: Copy + Eq + Hash, T: Theme>(
     style.radius = (size.y * 0.5).min(style.radius.max(12.0));
     frame.menu_surface(panel, None, None, &style);
 
-    let button_h = (size.y - 8.0).max(28.0);
-    let button_y = panel.top() + (size.y - button_h) * 0.5;
     let mut x = panel.left() + TOOLBAR_INSET_X * scale_x;
     for (item, w) in items.iter().zip(widths) {
         let bw = w * scale_x;
-        let rect = Rect::from_xywh(x, button_y, bw, button_h);
+        let rect = Rect::from_xywh(x, panel.top(), bw, panel.height());
         frame.draw(
             Button::new(item.label, item.action)
                 .style(ButtonStyle::TEXT)
@@ -266,6 +190,9 @@ fn draw_floating_toolbar<A: Copy + Eq + Hash, T: Theme>(
                 .font(font),
             rect,
         );
+        if let Some(target) = frame.last_target(item.action) {
+            target.tab_stop = false;
+        }
         x += bw + TOOLBAR_GAP * scale_x;
     }
     panel

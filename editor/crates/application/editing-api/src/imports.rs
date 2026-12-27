@@ -15,7 +15,7 @@ use crate::protocol::{
     SetClipPropertiesRequest,
 };
 use panko_core::Time;
-use shrimply_asset::{Asset, AssetSnapshot};
+use shrimply_asset::{Asset, AssetSnapshot, FileReference};
 use shrimply_project_document::project::{
     AudioItem, AudioSource, ItemAddress, ItemKind, Project, ProjectChanges, ProjectItem,
     SequenceScopeId, TrackAddress as ModelTrackAddress, VideoItemContent,
@@ -515,15 +515,24 @@ fn prepare_import_sources(
     let mut regular = Vec::new();
     let mut imported = Vec::with_capacity(entries.len());
     for entry in entries {
-        let path = Path::new(&entry.source);
-        validate_shared_source(path, project_path)?;
-        if !link && is_ebi(path) {
-            let info = import_ebi(prepared, path, copy_root, project_path, default_duration)?;
-            imported.push(Some(Box::new(info)));
-        } else {
-            regular.push(path);
-            imported.push(None);
-        }
+        let info = match FileReference::parse(&entry.source) {
+            FileReference::Project(path) => {
+                if let Some(asset) = prepared.project.asset_files.get(path) {
+                    validate_shared_source_as(asset.path(), Path::new(path), project_path)?;
+                }
+                inspect_bin_file(&prepared.project, path, default_duration)?
+            }
+            FileReference::Local(path) => {
+                validate_shared_source(path, project_path)?;
+                if link || !is_ebi(path) {
+                    regular.push(path);
+                    imported.push(None);
+                    continue;
+                }
+                import_ebi(prepared, path, copy_root, project_path, default_duration)?
+            }
+        };
+        imported.push(Some(Box::new(info)));
     }
     let mut staged = if regular.is_empty() {
         Vec::new()
@@ -638,14 +647,12 @@ pub fn inspect_bin_file(
     path: &str,
     default_duration: Time,
 ) -> Result<native::MediaInfo, String> {
-    if let Some(asset) = project.asset_files.get(path) {
-        native::inspect_asset(
-            asset.clone().with_project_path(path),
-            project.canvas_size,
-            default_duration,
-        )
-    } else {
+    if let Some(asset) = Asset::from_project(&project.asset_files, path) {
+        native::inspect_asset(asset, project.canvas_size, default_duration)
+    } else if project.text_files.get(path).is_some() {
         native::inspect_project_ebi(project, path, default_duration)
+    } else {
+        Err(format!("unknown project file {path:?}"))
     }
 }
 

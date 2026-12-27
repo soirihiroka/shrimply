@@ -42,6 +42,95 @@ fn surface_format(frame: &ffmpeg::frame::Video) -> Option<Pixel> {
 }
 
 impl Renderer {
+    #[cfg(any(target_os = "linux", windows))]
+    fn try_import_cuda_video(
+        &mut self,
+        frame: &ffmpeg::frame::Video,
+        [width, height]: [u32; 2],
+        rgba_bytes: usize,
+        (y_pitch, uv_pitch, uv_h): (usize, usize, usize),
+        color: &VideoColor,
+        p010: bool,
+    ) -> Result<Option<(Buffer, Submission)>, String> {
+        let y_len = (y_pitch * height as usize) as u64;
+        let uv_offset = y_len.next_multiple_of(self.device.min_storage_align);
+        let uv_len = (uv_pitch * uv_h) as u64;
+        let total = uv_offset
+            .checked_add(uv_len)
+            .ok_or("CUDA shared video buffer overflow")?;
+        let Some(transfer) = self.cuda_input.acquire_input(
+            &self.device.device,
+            frame,
+            [y_pitch, uv_pitch],
+            [0, uv_offset],
+            total,
+        )?
+        else {
+            return Ok(None);
+        };
+        let _ = self.flush_frame_encoder();
+        let output = self.allocate(rgba_bytes)?;
+        let mut encoder =
+            self.device
+                .device
+                .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                    label: Some("Ika CUDA video -> RGBA"),
+                });
+        let (y_keep, uv_keep);
+        let mut args = self.arguments("video_420_to_rgba")?;
+        if transfer.storage_capable {
+            y_keep = None;
+            uv_keep = None;
+            args.set_raw_buffer_slice("y_plane", &transfer.buffer, 0, y_len)?
+                .set_raw_buffer_slice("uv_plane", &transfer.buffer, uv_offset, uv_len)?;
+        } else {
+            let y = self.allocate(y_len as usize)?;
+            let uv = self.allocate(uv_len as usize)?;
+            encoder.copy_buffer_to_buffer(&transfer.buffer, 0, y.raw(), 0, y_len);
+            encoder.copy_buffer_to_buffer(&transfer.buffer, uv_offset, uv.raw(), 0, uv_len);
+            args.set_buffer("y_plane", &y)?
+                .set_buffer("uv_plane", &uv)?;
+            y_keep = Some(y);
+            uv_keep = Some(uv);
+        }
+        args.set_val("y_pitch", y_pitch as u32)?
+            .set_val("uv_pitch", uv_pitch as u32)?
+            .set_val("width", width)?
+            .set_val("height", height)?
+            .set_buffer("output", &output)?
+            .set_val("p010", u32::from(p010))?
+            .set_val("planar", 0u32)?
+            .set_val("coefficients", color.coefficients)?
+            .set_val("full_range", u32::from(color.full_range))?
+            .set_val("chroma_offset", color.chroma_offset)?;
+        self.encode_batch_extents(
+            &mut encoder,
+            [(&args, [width as usize, height as usize, 1])],
+        );
+        let state = SubmissionState::pending();
+        let state_done = state.clone();
+        let keepalive = (output.clone(), y_keep, uv_keep);
+        let _submit = shrimply_profiling::measure("Video transfer / Vulkan video submit");
+        let index = self.cuda_input.commit_input(
+            transfer.slot,
+            &self.device.queue,
+            transfer.acquire,
+            encoder.finish(),
+            transfer.release,
+            move || {
+                state_done.mark_done();
+                wgpu_util::defer_drop(keepalive);
+            },
+        )?;
+        state.set_index(index);
+        self.reset_uniform_cursor();
+        shrimply_profiling::increment("Video transfer / CUDA to Vulkan");
+        Ok(Some((
+            output,
+            Submission::from_state(self.device.clone(), state),
+        )))
+    }
+
     fn video_planes(
         &mut self,
         source: &VideoFrame,
@@ -51,30 +140,6 @@ impl Renderer {
         let frame = source.native();
         let width = frame.width() as usize;
         let height = frame.height() as usize;
-        #[cfg(any(target_os = "linux", windows))]
-        {
-            let y_len = y_pitch * height;
-            let uv_len = uv_pitch * uv_h;
-            if let Some(shared) =
-                self.cuda_input
-                    .prepare(&self.device.device, frame, (y_len + uv_len) as u64)
-            {
-                self.cuda_input.read_decoder(frame, [y_pitch, uv_pitch])?;
-                let y = self.allocate(y_len)?;
-                let uv = self.allocate(uv_len)?;
-                let mut encoder =
-                    self.device
-                        .device
-                        .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                            label: Some("Ika CUDA import"),
-                        });
-                encoder.copy_buffer_to_buffer(&shared, 0, y.raw(), 0, y_len as u64);
-                encoder.copy_buffer_to_buffer(&shared, y_len as u64, uv.raw(), 0, uv_len as u64);
-                self.cuda_input.submit(&self.device.queue, encoder)?;
-                shrimply_profiling::increment("Video transfer / CUDA to Vulkan");
-                return Ok((y, uv));
-            }
-        }
         let downloaded = source.download()?;
         let frame = downloaded.as_ref().unwrap_or(frame);
         if frame.format() != format {
@@ -238,7 +303,7 @@ impl Renderer {
             .is_none_or(|t| t.size != [width, height])
         {
             let usage = wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST;
-            let y_texture = wgpu_util::texture_2d(
+            let y_texture = ika::gpu::texture_2d_with_mips(
                 &self.device.device,
                 "Ika NV12 Y upload",
                 [width, height],
@@ -247,7 +312,7 @@ impl Renderer {
                 wgpu::TextureFormat::R8Unorm,
                 usage,
             );
-            let uv_texture = wgpu_util::texture_2d(
+            let uv_texture = ika::gpu::texture_2d_with_mips(
                 &self.device.device,
                 "Ika NV12 UV upload",
                 [uv_w, uv_h],
@@ -374,6 +439,19 @@ impl Renderer {
             if format == Pixel::YUV420P {
                 uv_pitch = (width.div_ceil(2) as usize).next_multiple_of(4);
             }
+            #[cfg(any(target_os = "linux", windows))]
+            if format != Pixel::YUV420P
+                && let Some(imported) = self.try_import_cuda_video(
+                    frame,
+                    [width, height],
+                    rgba_bytes,
+                    (y_pitch, uv_pitch, uv_h),
+                    &color,
+                    p010,
+                )?
+            {
+                return Ok(imported);
+            }
             let (y_buf, uv_buf) = self.video_planes(source, (y_pitch, uv_pitch, uv_h), format)?;
             let output = self.allocate(rgba_bytes)?;
             let mut args = self.arguments("video_420_to_rgba")?;
@@ -493,7 +571,7 @@ impl Renderer {
             .ok_or("Video readback submission failed")?;
         self.reset_uniform_cursor();
         if let Err(error) =
-            wgpu_util::map_buffer_sync(&self.device.device, &staging, Some(submission))
+            ika::gpu::map_buffer_sync(&self.device.device, &staging, Some(submission))
         {
             self.export_staging = None;
             return Err(error);

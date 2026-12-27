@@ -1,7 +1,7 @@
 mod track_add_actions;
 pub use track_add_actions::{
     TrackAddAction, TrackAddMenuEntry, TrackAddSettings, insert_track_add, prepare_track_add,
-    track_add_menu,
+    track_add_menu, track_span,
 };
 pub mod edit;
 pub mod project_menu;

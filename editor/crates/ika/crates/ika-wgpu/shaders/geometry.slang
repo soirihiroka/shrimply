@@ -133,6 +133,10 @@ float4 shade(Vertex input) {
         return shade_image(bicubic(input.uv, premultiplied), draw, opacity);
     }
     if (mode == 4u) {
+        // TRANSPARENT_BORDER keeps extrapolated mesh UVs from smearing edge texels.
+        if ((draw.image.x & 0x200u) != 0u && any(input.uv != saturate(input.uv))) {
+            return float4(0.0);
+        }
         let sample_color = image.SampleGrad(image_sampler, input.uv, uv_dx, uv_dy);
         return shade_image(premultiplied ? sample_color : premultiply_rgba(sample_color), draw, opacity);
     }

@@ -1,0 +1,283 @@
+//! Convert imported models and optional poses to renderable triangle meshes.
+use ika_3d_core::asset::{AlphaMode, Material3d, SceneAsset, Texture3d, TextureRef};
+use ika_3d_core::import::{ImportOptions, load_bytes, load_path_with};
+use ika_3d_core::math::zup_to_yup_mat4;
+use ika_3d_core::pose::{Pose, evaluate_scene_primitives};
+use panko::{Color, Mat3, Mat4, Vec3};
+use shrimply_asset::{Asset, AssetSnapshot};
+use shrimply_scene_3d::{MeshMaterial, ObjMesh, TextureAtlas, TextureMapping};
+
+const TEXTURE_GUTTER: u32 = 1;
+
+pub fn load_model(asset: &AssetSnapshot) -> Result<ObjMesh, String> {
+    load_model_tracked(asset, &mut Vec::new())
+}
+
+pub(super) fn load_model_tracked(
+    asset: &AssetSnapshot,
+    dependencies: &mut Vec<AssetSnapshot>,
+) -> Result<ObjMesh, String> {
+    let path = asset.path();
+    let name = path.file_stem().and_then(|s| s.to_str()).unwrap_or("model");
+    let ext = path.extension().and_then(|s| s.to_str());
+    let loaded = if asset.asset().has_bound_reader() {
+        let bytes = asset.read()?;
+        load_bytes(&bytes, name, ext, ImportOptions::default(), None)
+    } else {
+        let parent = path.parent().unwrap_or_else(|| std::path::Path::new("."));
+        let mut layers = Vec::new();
+        let dependencies = std::cell::RefCell::new(dependencies);
+        let scene = load_path_with(
+            path,
+            ImportOptions::default(),
+            &|relative| {
+                let sidecar = Asset::new(parent.join(relative)).watch_snapshot()?;
+                let bytes = sidecar.read();
+                dependencies.borrow_mut().push(sidecar);
+                bytes
+            },
+            Some(&mut layers),
+        );
+        for id in layers {
+            // Anonymous and package-internal layers have no independent file to watch.
+            let layer = std::path::Path::new(&id);
+            if layer != path && layer.is_file() {
+                dependencies
+                    .borrow_mut()
+                    .push(Asset::new(layer).snapshot()?);
+            }
+        }
+        scene
+    }
+    .map_err(|e| format!("could not load {}: {e}", path.display()))?;
+    asset.verify_current()?;
+    obj_mesh_from_scene_asset(&loaded, None, true, true)
+}
+
+/// Convert any `ika_3d_core::SceneAsset` (optionally deformed by a KineFX/physics `Pose`)
+/// into the flat GPU triangle/atlas `ObjMesh` consumed by `ika-3d`'s ray-tracer & rasterizer.
+pub(super) fn obj_mesh_from_scene_asset(
+    asset: &SceneAsset,
+    pose: Option<&Pose>,
+    convert_to_yup: bool,
+    normalize_unit_sphere: bool,
+) -> Result<ObjMesh, String> {
+    let (texture_atlas, atlas_regions) = pack_textures(&asset.textures)?;
+    let basis = if convert_to_yup {
+        zup_to_yup_mat4()
+    } else {
+        Mat4::IDENTITY
+    };
+
+    let mut positions = Vec::new();
+    let mut normals = Vec::new();
+    let mut tangents = Vec::new();
+    let mut tex_coords_0 = Vec::new();
+    let mut tex_coords_1 = Vec::new();
+    let mut colors = Vec::new();
+    let mut materials = Vec::new();
+    let mut face_normals = Vec::new();
+    let mut triangles = Vec::new();
+
+    for eval in evaluate_scene_primitives(asset, pose, false) {
+        let world = basis * eval.node_world;
+        let nmat = world.normal_matrix();
+        let linear = Mat3::from_mat4(world);
+        let det_sign = if linear.determinant() < 0.0 {
+            -1.0
+        } else {
+            1.0
+        };
+        let prim = eval.primitive;
+        let pos_slice = eval.positions();
+        let nrm_slice = eval.normals();
+        let tan_slice = eval.tangents();
+        {
+            let mat = prim
+                .material
+                .and_then(|mi| asset.materials.get(mi))
+                .map(|m| convert_material(m, &atlas_regions))
+                .unwrap_or_default();
+
+            for tri in prim.indices.as_chunks::<3>().0 {
+                let idxs = [tri[0] as usize, tri[1] as usize, tri[2] as usize];
+                if idxs.iter().any(|&i| i >= pos_slice.len()) {
+                    continue;
+                }
+                let wp = idxs.map(|i| world.transform_point3(pos_slice[i]));
+                let Some(fnrm) = (wp[1] - wp[0]).cross(wp[2] - wp[0]).try_normalize() else {
+                    continue;
+                };
+                let first = u32::try_from(positions.len())
+                    .map_err(|_| "3D model vertex count exceeds GPU limits".to_owned())?;
+                for c in 0..3 {
+                    let i = idxs[c];
+                    let wn = nrm_slice
+                        .get(i)
+                        .map(|&n| (nmat * n).try_normalize().unwrap_or(fnrm))
+                        .unwrap_or(fnrm);
+                    let wt = tan_slice
+                        .get(i)
+                        .map(|t| {
+                            let d = (linear * Vec3::new(t.x, t.y, t.z)).normalize_or_zero();
+                            [d.x, d.y, d.z, t.w * det_sign]
+                        })
+                        .unwrap_or([1.0, 0.0, 0.0, 1.0]);
+                    positions.push(wp[c].extend(1.0).to_array());
+                    normals.push(wn.extend(0.0).to_array());
+                    tangents.push(wt);
+                    tex_coords_0.push(
+                        prim.uv0
+                            .get(i)
+                            .map(|uv| [uv.x, uv.y, 0.0, 0.0])
+                            .unwrap_or([0.0; 4]),
+                    );
+                    tex_coords_1.push(
+                        prim.uv1
+                            .get(i)
+                            .map(|uv| [uv.x, uv.y, 0.0, 0.0])
+                            .unwrap_or([0.0; 4]),
+                    );
+                    colors.push(prim.colors.get(i).copied().unwrap_or(Color::WHITE));
+                }
+                face_normals.push(fnrm.extend(0.0).to_array());
+                triangles.push([first, first + 1, first + 2, 0]);
+                materials.push(mat);
+            }
+        }
+    }
+
+    if triangles.is_empty() {
+        return Err("3D model contains no nondegenerate triangles".into());
+    }
+
+    let first = Vec3::new(positions[0][0], positions[0][1], positions[0][2]);
+    let (min, max) = positions
+        .iter()
+        .skip(1)
+        .fold((first, first), |(lo, hi), p| {
+            let v = Vec3::new(p[0], p[1], p[2]);
+            (lo.min(v), hi.max(v))
+        });
+    let center = (min + max) * 0.5;
+    let radius = positions
+        .iter()
+        .map(|p| Vec3::new(p[0], p[1], p[2]).distance(center))
+        .fold(0.0f32, f32::max);
+    if !radius.is_finite() || radius <= 0.0 {
+        return Err("3D model has a zero-radius bounding sphere".into());
+    }
+    if normalize_unit_sphere {
+        for p in &mut positions {
+            let v = (Vec3::new(p[0], p[1], p[2]) - center) / radius;
+            *p = v.extend(1.0).to_array();
+        }
+    }
+
+    Ok(ObjMesh {
+        positions,
+        normals,
+        tangents,
+        tex_coords_0,
+        tex_coords_1,
+        colors,
+        materials,
+        texture_atlas,
+        face_normals,
+        triangles,
+        source_center: center,
+        source_radius: radius,
+    })
+}
+
+fn convert_material(mat: &Material3d, atlas_regions: &[[f32; 4]]) -> MeshMaterial {
+    let map_ref = |r: Option<TextureRef>| {
+        r.and_then(|tr| {
+            let atlas = *atlas_regions.get(tr.texture)?;
+            let [u, v] = tr.wrap();
+            Some(TextureMapping {
+                atlas,
+                transform: tr.transform(),
+                settings: [1, u32::from(tr.uv_set.min(1)), u, v],
+                rotation_filter: [tr.rotation, u32::from(tr.nearest) as f32, 0.0, 0.0],
+            })
+        })
+        .unwrap_or_default()
+    };
+    let alpha_cutoff = if mat.alpha_mode == AlphaMode::Mask {
+        mat.alpha_cutoff
+    } else {
+        0.0
+    };
+    MeshMaterial {
+        base_color_factor: mat.base_color,
+        metallic_roughness_normal_alpha: [
+            mat.metallic,
+            mat.roughness,
+            mat.normal_scale,
+            alpha_cutoff,
+        ],
+        flags: [
+            1,
+            match mat.alpha_mode {
+                AlphaMode::Opaque => 0,
+                AlphaMode::Mask => 1,
+                AlphaMode::Blend => 2,
+            },
+            u32::from(mat.double_sided),
+            0,
+        ],
+        base_color_texture: map_ref(mat.base_color_texture),
+        metallic_roughness_texture: map_ref(mat.metallic_roughness_texture),
+        normal_texture: map_ref(mat.normal_texture),
+    }
+}
+
+fn pack_textures(textures: &[Texture3d]) -> Result<(TextureAtlas, Vec<[f32; 4]>), String> {
+    if textures.is_empty() {
+        return Ok((TextureAtlas::default(), Vec::new()));
+    }
+    let layout = panko::math::atlas::Atlas::pack(
+        textures.iter().map(|t| [t.width, t.height]),
+        TEXTURE_GUTTER,
+        u32::MAX,
+    )?;
+    let [width, height] = layout.size;
+    let total = layout.pixels()?;
+    let mut pixels = vec![Color::TRANSPARENT; total];
+    let mut regions = Vec::with_capacity(textures.len());
+    for (index, tex) in textures.iter().enumerate() {
+        let [left, top, ..] = layout.tiles[index];
+        if tex.width == 0 || tex.height == 0 {
+            regions.push([0.0; 4]);
+            continue;
+        }
+        for ty in top - TEXTURE_GUTTER..=top + tex.height {
+            for tx in left - TEXTURE_GUTTER..=left + tex.width {
+                let sx = tx.saturating_sub(left).min(tex.width - 1);
+                let sy = ty.saturating_sub(top).min(tex.height - 1);
+                let base = ((sy * tex.width + sx) * 4) as usize;
+                let px = if base + 3 < tex.rgba8.len() {
+                    Color::new(
+                        tex.rgba8[base],
+                        tex.rgba8[base + 1],
+                        tex.rgba8[base + 2],
+                        tex.rgba8[base + 3],
+                    )
+                } else {
+                    Color::WHITE
+                };
+                pixels[(ty * width + tx) as usize] = px;
+            }
+        }
+        regions.push(layout.region(index, [0., 0., 1., 1.]));
+    }
+    Ok((
+        TextureAtlas {
+            pixels,
+            width,
+            height,
+        },
+        regions,
+    ))
+}

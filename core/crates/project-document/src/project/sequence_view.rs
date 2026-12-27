@@ -179,6 +179,9 @@ impl Serialize for Project {
 
 impl<'de> Deserialize<'de> for Project {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        Self::deserialize(deserializer)
+        // Timeline references serialize only their manifest key, even over local IPC.
+        let mut project = Self::deserialize(deserializer)?;
+        project.bind_project_files();
+        Ok(project)
     }
 }

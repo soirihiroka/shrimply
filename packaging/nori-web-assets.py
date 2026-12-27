@@ -1,9 +1,47 @@
 """Stage fonts, licenses and optional audio model data for the web editor."""
 
 from hashlib import sha256
+from http.client import HTTPException
 from pathlib import Path
 from sys import argv
-from urllib.request import urlopen
+from time import sleep
+from urllib.error import HTTPError
+from urllib.request import Request, urlopen
+
+FONT_MIRRORS = (
+    "https://cdn.jsdelivr.net/gh/google/fonts@main/ofl/{remote}",
+    "https://raw.githubusercontent.com/google/fonts/main/ofl/{remote}",
+)
+
+
+def fetch_verified(name: str, remote: str, digest: str) -> bytes:
+    last_error: Exception | None = None
+    attempts = 4
+    for attempt in range(attempts):
+        retry_after_delay = 0
+        for template in FONT_MIRRORS:
+            url = template.format(remote=remote)
+            req = Request(url, headers={"User-Agent": "shrimply-web-assets"})
+            try:
+                with urlopen(req, timeout=60) as response:
+                    data = response.read()
+                if sha256(data).hexdigest() != digest:
+                    raise ValueError(
+                        f"Unexpected font resource checksum for {name} from {url}"
+                    )
+                return data
+            except HTTPError as err:
+                last_error = err
+                if err.code in (408, 429) or err.code >= 500:
+                    header = err.headers.get("Retry-After") if err.headers else None
+                    if header and header.isdigit():
+                        retry_after_delay = max(retry_after_delay, min(int(header), 15))
+            except (OSError, HTTPException, ValueError) as err:
+                last_error = err
+        if attempt + 1 < attempts:
+            sleep(max(retry_after_delay, min(2**attempt, 10)))
+    raise RuntimeError(f"Failed to download {name}: {last_error}") from last_error
+
 
 for name, remote, digest in (
     ("web-font.ttf", "notosans/NotoSans%5Bwdth,wght%5D.ttf", "bfb7bb691513f12e734dc346c03a03f784912432d7e3fa8e56efcf906fe86b3d"),
@@ -18,11 +56,7 @@ for name, remote, digest in (
     path = Path(argv[1]) / name
     if path.exists() and sha256(path.read_bytes()).hexdigest() == digest:
         continue
-    with urlopen(f"https://raw.githubusercontent.com/google/fonts/main/ofl/{remote}", timeout=60) as response:
-        data = response.read()
-    if sha256(data).hexdigest() != digest:
-        raise ValueError(f"Unexpected font resource checksum for {name}")
-    path.write_bytes(data)
+    path.write_bytes(fetch_verified(name, remote, digest))
 
 # Serve model weights separately so ordinary projects do not download them.
 # Two halves of the current 35 MiB model fit the 25 MiB per-file Pages limit.

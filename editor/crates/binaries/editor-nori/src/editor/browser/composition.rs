@@ -607,7 +607,6 @@ impl Video {
                     self.request_id = self.request_id.wrapping_add(1);
                     let request_id = self.request_id;
                     let position = state.position;
-                    let project_fps = project.fps;
                     performance::record_render_event(
                         collector,
                         RenderEvent::Requested {
@@ -623,7 +622,6 @@ impl Video {
                                 request_id,
                                 position,
                                 elapsed: started.elapsed(),
-                                project_fps,
                             },
                         );
                     });
@@ -1026,6 +1024,9 @@ impl Composition<'_> {
             };
             let item = held.as_ref();
             let sample_time = item.playback_sample_time(now);
+            if project::generated_item_time(item, sample_time).is_none() {
+                continue;
+            }
             let endpoint_audio = (morph.is_some() || before.is_some())
                 .then(|| audio::analysis(project, self.sources, sample_time, self.decoded_audio))
                 .transpose()?;
@@ -1643,7 +1644,7 @@ impl Composition<'_> {
                                     *visited = true;
                                     source.placement = raster::affine_matrix(canvas.local_to_device()) * matrix;
                                     let result = self.expressions.scene_sample(&evaluation, sample_time, &settings.connections)
-                                        .and_then(|sample| source.render(self.gpu, project, item, sample, self.mode));
+                                        .and_then(|sample| source.render(self.gpu, project, item, sample, self.mode, self.expressions));
                                     if let Err(error) = result {
                                         if exporting {
                                             return Err(error);
@@ -1679,9 +1680,8 @@ impl Composition<'_> {
                     }
                     VideoItemContent::Background(background) => {
                         use shrimply_visual_core::background;
-                        let Some(time) = project::generated_item_time(item, sample_time) else {
-                            return Ok(());
-                        };
+                        let time = project::generated_item_time(item, sample_time)
+                            .expect("active generated source time");
                         layers.count += 1;
                         canvas.save();
                         canvas.concat(matrix);

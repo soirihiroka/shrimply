@@ -168,7 +168,12 @@ pub fn request_inspection(
     default_visual_duration: Time,
 ) -> Arc<Inspection> {
     static ACTIVE: OnceLock<Mutex<HashMap<InspectionKey, Weak<Inspection>>>> = OnceLock::new();
-    static CACHE: OnceLock<Mutex<HashMap<InspectionKey, Arc<MediaInfo>>>> = OnceLock::new();
+    const MAX_INSPECTION_CACHE: usize = 256;
+    type InspectionCache = (
+        HashMap<InspectionKey, Arc<MediaInfo>>,
+        std::collections::VecDeque<InspectionKey>,
+    );
+    static CACHE: OnceLock<Mutex<InspectionCache>> = OnceLock::new();
     let key = InspectionKey {
         path,
         canvas_width: canvas_size.width,
@@ -198,6 +203,7 @@ pub fn request_inspection(
                 let cached = cache
                     .lock()
                     .expect("inspection cache poisoned")
+                    .0
                     .get(&request)
                     .cloned();
                 if let Some(info) = cached
@@ -212,10 +218,17 @@ pub fn request_inspection(
                 default_visual_duration,
             )?);
             if reusable && !shrimply_dependency_queue::pending() {
-                cache
-                    .lock()
-                    .expect("inspection cache poisoned")
-                    .insert(request.clone(), info.clone());
+                let mut guard = cache.lock().expect("inspection cache poisoned");
+                if guard.0.insert(request.clone(), info.clone()).is_none() {
+                    guard.1.push_back(request.clone());
+                    while guard.0.len() > MAX_INSPECTION_CACHE {
+                        if let Some(old) = guard.1.pop_front() {
+                            guard.0.remove(&old);
+                        } else {
+                            break;
+                        }
+                    }
+                }
             }
             Ok(info)
         },
@@ -282,7 +295,9 @@ pub fn file_kind(path: &Path) -> Option<FileKind> {
         #[cfg(not(target_arch = "wasm32"))]
         "blend" if shrimply_blender_core::SUPPORTED => FileKind::Visual(Blender),
         "psd" | "kra" => FileKind::Visual(LayeredImage),
-        "obj" | "glb" => FileKind::Visual(Obj),
+        "obj" | "glb" | "gltf" | "vrm" | "fbx" | "usd" | "usda" | "usdc" | "usdz" => {
+            FileKind::Visual(Obj)
+        }
         "ply" => FileKind::Visual(Gaussian),
         "vtt" | "srt" => FileKind::Vtt,
         extension if ika::image::RASTER_EXTENSIONS.contains(&extension) => FileKind::Visual(Image),
@@ -387,19 +402,10 @@ fn project_ebi_source(
     {
         return Err(format!("{entry:?} needs an Ebi source extension"));
     }
-    let text = project
-        .text_files
-        .get(entry)
-        .ok_or_else(|| format!("project text file {entry:?} does not exist"))?;
-    let bytes: std::sync::Arc<[u8]> = text.as_bytes().into();
-    let mut asset = Asset::default();
-    asset.bind_reader(bytes.len() as u64, move || {
-        Ok(Box::new(std::io::Cursor::new(bytes.clone())))
-    });
-    #[cfg(not(target_arch = "wasm32"))]
     let sources = project.project_sources();
+    let asset = sources.project_file(entry)?;
     #[cfg(target_arch = "wasm32")]
-    let sources = BrowserSources(project.project_sources());
+    let sources = BrowserSources(sources);
     Ok((asset.snapshot()?, sources))
 }
 
@@ -712,7 +718,7 @@ pub fn inspect_asset(
                     .map_err(|error| format!("could not parse {}: {error}", path.display()))?;
                 snapshot.verify_current()?;
             } else {
-                shrimply_scene_3d::load_model(&snapshot)?;
+                ika_3d::load_model(&snapshot)?;
             }
             Ok(MediaInfo::single_visual(
                 source,

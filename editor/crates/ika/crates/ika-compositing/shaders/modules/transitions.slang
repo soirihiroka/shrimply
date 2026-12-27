@@ -2,6 +2,7 @@ import abi;
 import color;
 import common;
 import math;
+import noise_bits;
 
 float reveal_alpha(float position, float extent, float visibility, float softness) {
   float edge = visibility * (extent + softness * 2.0f) - softness;
@@ -32,9 +33,9 @@ float iris_alpha(float x, float y, uint width_u, uint height_u, float visibility
 
 float dissolve_alpha(uint x, uint y, float visibility, uint grain_size) {
   uint grain = max(grain_size, 1u);
-  uint hash = (x / grain) * 0x8da6b343u ^ (y / grain) * 0xd8163841u ^ 19u;
+  uint hash = (x / grain) * PIXEL_X_STRIDE ^ (y / grain) * PIXEL_Y_STRIDE ^ 19u;
   hash ^= hash >> 13;
-  hash *= 0x85ebca6bu;
+  hash *= MURMUR3_FIRST_MULTIPLIER;
   hash ^= hash >> 16;
   return float(hash & 0x00ffffffu) / float(0x00ffffffu) <= visibility ? 1.0f : 0.0f;
 }

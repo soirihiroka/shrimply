@@ -329,10 +329,7 @@ mod native {
                     && if let Some(files) = files {
                         prepared.validate_dependencies(files).is_ok()
                     } else {
-                        let parent = path
-                            .parent()
-                            .filter(|p| !p.as_os_str().is_empty())
-                            .unwrap_or(Path::new("."));
+                        let parent = ebi_lang::FileSources::entry_directory(path);
                         prepared
                             .validate_dependencies(&ebi_lang::FileSources::new(parent)?)
                             .is_ok()

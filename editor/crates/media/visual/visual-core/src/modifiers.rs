@@ -178,6 +178,10 @@ pub fn pixel_effect(
             block_width: e.u(&m.block_width, 1.0, 512.0),
             block_height: e.u(&m.block_height, 1.0, 512.0),
         },
+        E::Dots(m) => PixelEffect::Dots {
+            size: e.sc(&m.size, 1.0, 512.0),
+            background: e.resolve(&m.background_color).to_rgba_u32(),
+        },
         E::Sharpen(m) => PixelEffect::Sharpen {
             amount: e.sc(&m.amount, 0.0, 2.0),
             radius: e.u(&m.radius, 0.0, 20.0),
@@ -339,7 +343,9 @@ pub fn plan(item: &VideoItem) -> Result<Plan<'_>, String> {
     item.visit_modifier_stages(&item.modifiers, |index, before, after| {
         let effect = &item.modifiers[index].effect;
         match effect {
-            ModifierEffect::Vectorize(_) | ModifierEffect::Scene3d(_) => {}
+            ModifierEffect::Inochi2D(_)
+            | ModifierEffect::Vectorize(_)
+            | ModifierEffect::Scene3d(_) => {}
             // Native paths can be drawn directly into the requested grid.
             // Browser layers and Ebi are already drawn to an existing target.
             ModifierEffect::Rasterize(r)

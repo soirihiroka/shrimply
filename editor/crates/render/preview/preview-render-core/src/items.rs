@@ -81,6 +81,56 @@ pub(super) struct Scope {
 }
 
 impl Scene {
+    /// Delay all non-visibility dependencies until the clip is actually visible.
+    /// Failed producers stay local to their consumers, preserving property fallback.
+    fn prepare_signals(
+        &mut self,
+        project: &Project,
+        evaluation: &mut VisualEvaluation,
+        item: &VideoItem,
+        visibility_only: bool,
+    ) -> bool {
+        let mut waiting = false;
+        evaluation.visit_signal_scenes(item, visibility_only, |producer, files| {
+            if self.expressions.frame_scenes.contains_key(&producer.id) {
+                return;
+            }
+            let strict = self.strict_sources;
+            let revision = self
+                .ebi_source_mut(
+                    project,
+                    producer,
+                    (producer.start, producer.end),
+                    Some(files),
+                )
+                .and_then(|source| {
+                    source.signal_revision(
+                        producer,
+                        project.canvas_size,
+                        project.fps,
+                        strict,
+                        files,
+                    )
+                });
+            let prepared = match revision {
+                Ok((Some(scene), changed)) => {
+                    if changed {
+                        self.request_frame();
+                    }
+                    Ok(scene)
+                }
+                Ok((None, _)) => {
+                    waiting = true;
+                    return;
+                }
+                Err(error) => Err(error),
+            };
+            self.expressions.frame_scenes.insert(producer.id, prepared);
+        });
+        self.signal_pending |= waiting;
+        !waiting
+    }
+
     pub(super) fn items<'a>(
         &mut self,
         project: &'a Project,
@@ -199,11 +249,20 @@ impl Scene {
                         ..
                     })
                 );
-            let evaluation =
-                VisualEvaluation::for_item_with_audio(project, &item, sample_time, item_audio);
+            let timing_item = motion_blur_source.as_deref().unwrap_or(&item);
+            let mut evaluation = VisualEvaluation::for_item_with_audio(
+                project,
+                timing_item,
+                sample_time,
+                item_audio,
+            );
             if !ignore_visibility
-                && !resolve_bool(&item.visibility, &evaluation, &mut self.expressions)
+                && (!self.prepare_signals(project, &mut evaluation, timing_item, true)
+                    || !resolve_bool(&item.visibility, &evaluation, &mut self.expressions))
             {
+                continue;
+            }
+            if !self.prepare_signals(project, &mut evaluation, timing_item, false) {
                 continue;
             }
             let content_time = if branch == CaptureBranch::Item && snap_content {
@@ -229,20 +288,22 @@ impl Scene {
                     };
                     time
                 }
-                VideoItemContent::Background(_)
-                | VideoItemContent::Shape(_)
-                | VideoItemContent::Text(_)
-                | VideoItemContent::Paint(_) => {
-                    if shrimply_project_document::project::generated_item_time(&item, sample_time)
-                        .is_none()
+                _ => {
+                    if shrimply_project_document::project::generated_item_time(
+                        timing_item,
+                        sample_time,
+                    )
+                    .is_none()
                     {
                         continue;
                     }
                     Time::ZERO
                 }
-                _ => Time::ZERO,
             };
             let mut lane = scope.lane;
+            let clip_span = project
+                .projected_item_times(&address)
+                .unwrap_or((item.start, item.end));
             let children = if let VideoItemContent::FoldedSequence(reference) = item.content {
                 let Some((sequence, time)) = shrimply_visual_core::sequence::resolve(
                     project,
@@ -281,6 +342,7 @@ impl Scene {
                     &item,
                     address.clone(),
                     source_time,
+                    clip_span,
                     self.requested_accuracy,
                     media::Plane::Content(lane),
                 ) {
@@ -307,6 +369,7 @@ impl Scene {
                         &source,
                         address.clone(),
                         source_time,
+                        clip_span,
                         self.requested_accuracy,
                         media::Plane::Alpha(lane),
                     )

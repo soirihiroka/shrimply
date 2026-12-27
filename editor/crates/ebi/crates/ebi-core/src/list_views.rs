@@ -264,6 +264,50 @@ impl ListViews {
     pub fn is_empty(&self) -> bool {
         self.views.is_empty()
     }
+    pub fn active_transition_key(
+        &self,
+        element: &Element,
+        time: Fraction,
+    ) -> Result<Option<u64>, String> {
+        if self.views.is_empty() {
+            return Ok(None);
+        }
+        use std::hash::{Hash, Hasher};
+        fn visit(
+            lists: &ListViews,
+            element: &Element,
+            time: Fraction,
+            hasher: &mut std::collections::hash_map::DefaultHasher,
+            any: &mut bool,
+        ) -> Result<(), String> {
+            if let Some(s) = lists.selection(&element.id, time)?
+                && s.active
+            {
+                *any = true;
+                element.id.hash(hasher);
+                s.progress.hash(hasher);
+                s.appearance.hash(hasher);
+                0u8.hash(hasher);
+                for item in elements(s.from)? {
+                    item.id.hash(hasher);
+                }
+                1u8.hash(hasher);
+                for item in elements(s.to)? {
+                    item.id.hash(hasher);
+                }
+            }
+            if let Some(children) = element.geometry.children() {
+                for child in children {
+                    visit(lists, child, time, hasher, any)?;
+                }
+            }
+            Ok(())
+        }
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        let mut any = false;
+        visit(self, element, time, &mut hasher, &mut any)?;
+        Ok(any.then(|| hasher.finish()))
+    }
     pub fn elements(&self) -> impl Iterator<Item = &Element> {
         self.catalog.values()
     }

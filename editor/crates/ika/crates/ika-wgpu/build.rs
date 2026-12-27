@@ -49,6 +49,18 @@ fn compile() {
         ("stroke", &["stroke_vertex", "stroke_fragment"][..], true),
         ("transparency", &["vertex", "fragment"][..], true),
         (
+            "mipgen",
+            &[
+                "vertex",
+                "resolve_scene",
+                "atlas_straight",
+                "atlas_premul",
+                "downsample_premul",
+                "downsample_straight",
+            ][..],
+            true,
+        ),
+        (
             "waveform",
             &[
                 "waveform",
@@ -62,6 +74,7 @@ fn compile() {
         ),
         ("audio_scope", &["analyze_audio", "draw_audio"][..], true),
         ("backdrop_blur", &["vertex", "fragment"][..], true),
+        ("scene_raytrace", &["raytrace_main"][..], true),
         ("material_glass", material_entries, false),
         ("material_shadow", material_entries, false),
         ("material_waveform", material_entries, false),
@@ -86,12 +99,26 @@ fn compile() {
             gl.compile(&source, Target::Wgsl, entries);
         }
         if emit_bindings {
-            modules.push_str(&generate_wgpu_module(
+            let mut module_src = generate_wgpu_module(
                 module,
                 &artifacts.filename,
                 &artifacts.abi,
                 &artifacts.reflection,
-            ));
+            );
+            if module == "scene_raytrace" && !wasm {
+                let sw = std::fs::read_to_string(output.join(&artifacts.filename))
+                    .expect("read scene_raytrace.wgsl");
+                let hw = shrimply_slang_build::ray_query::lower_hw_ray_query_wgsl(&sw, true);
+                std::fs::write(output.join("scene_raytrace_hw_rt.wgsl"), hw)
+                    .expect("write scene_raytrace_hw_rt.wgsl");
+                shrimply_slang_build::ray_query::inject_hw_rt_module_consts(
+                    &mut module_src,
+                    "scene_raytrace_hw_rt.wgsl",
+                    "SCENE_TLAS_BINDING",
+                    "BVH_NODES_BINDING",
+                );
+            }
+            modules.push_str(&module_src);
         }
         if let Some(name) = module.strip_prefix("material_") {
             builtins.push((name.to_ascii_uppercase(), artifacts.filename, portable));

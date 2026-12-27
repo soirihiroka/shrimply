@@ -1,8 +1,9 @@
+use crate::compositor::RasterLayer;
 use crate::gpu::{Buffer, ImportedFrame, Renderer, Submission};
-use shrimply_preview_render_core::{DecodedImage, Layer, Raster, Source};
+use shrimply_preview_render_core::{DecodedImage, FramePlan, Layer, Raster, Source};
 use shrimply_render_core::{
-    CubeLut, LayerBlendMode, LayerKind, Nv12LayerParams, Region, RetainedLayers, VideoSampleMethod,
-    aligned_rgba_region, math::Mat3, normal_rgba_layer, place_canvas_region,
+    CubeLut, LayerBlendMode, LayerKind, Region, RetainedLayers, VideoSampleMethod,
+    aligned_rgba_region, math::Mat3, normal_texel_layer, place_canvas_region,
 };
 use shrimply_visual_frame::{GpuFrame, VideoFrame};
 use std::collections::{HashMap, HashSet};
@@ -63,23 +64,60 @@ impl<K: Eq + Hash + Clone, V> FrameCache<K, V> {
     }
 }
 
-/// Byte- and entry-bounded LRU cache for uploaded GPU source assets.
-pub(crate) struct LruCache<K, V> {
-    entries: HashMap<K, (V, usize, u64)>,
+pub(crate) type CacheTag = (u128, (panko_core::Time, panko_core::Time));
+
+struct CacheEntry<V> {
+    value: V,
+    bytes: usize,
+    stamp: u64,
+    items: HashMap<u128, (panko_core::Time, panko_core::Time)>,
+}
+
+/// Byte- and entry-bounded playhead-proximity cache for uploaded GPU source assets.
+pub(crate) struct TimelineCache<K, V> {
+    entries: HashMap<K, CacheEntry<V>>,
     total_bytes: usize,
     max_bytes: usize,
     max_entries: usize,
+    unique_item: bool,
     clock: u64,
+    playhead_clock: u64,
+    playhead: panko_core::Time,
+    forward: bool,
+    version: u64,
 }
 
-impl<K: Eq + Hash + Clone, V> LruCache<K, V> {
-    pub(crate) fn new(max_bytes: usize, max_entries: usize) -> Self {
+impl<K: Eq + Hash + Clone, V> TimelineCache<K, V> {
+    pub(crate) fn new(max_bytes: usize, max_entries: usize, unique_item: bool) -> Self {
         Self {
             entries: HashMap::new(),
             total_bytes: 0,
             max_bytes,
             max_entries,
+            unique_item,
             clock: 0,
+            playhead_clock: 0,
+            playhead: panko_core::Time::ZERO,
+            forward: false,
+            version: 0,
+        }
+    }
+
+    pub(crate) fn set_playhead(&mut self, playhead: panko_core::Time, forward: bool) {
+        if self.playhead != playhead {
+            self.playhead = playhead;
+            self.playhead_clock = self.clock;
+        }
+        self.forward = forward;
+    }
+
+    pub(crate) fn version(&self) -> u64 {
+        self.version
+    }
+
+    pub(crate) fn collect_items(&self, out: &mut Vec<u128>) {
+        for entry in self.entries.values() {
+            out.extend(entry.items.keys().copied());
         }
     }
 
@@ -87,16 +125,116 @@ impl<K: Eq + Hash + Clone, V> LruCache<K, V> {
         self.entries.contains_key(key)
     }
 
-    pub(crate) fn get(&mut self, key: &K) -> Option<&V> {
+    pub(crate) fn get(&mut self, key: &K, tag: Option<CacheTag>) -> Option<&V> {
+        if !self.entries.contains_key(key) {
+            return None;
+        }
+        if let Some((id, _)) = tag
+            && self.unique_item
+            && !self.entries[key].items.contains_key(&id)
+        {
+            self.detach_item(id);
+        }
         let entry = self.entries.get_mut(key)?;
         self.clock = self.clock.wrapping_add(1);
-        entry.2 = self.clock;
-        Some(&entry.0)
+        entry.stamp = self.clock;
+        if let Some((id, span)) = tag
+            && entry.items.insert(id, span).is_none()
+        {
+            self.version = self.version.wrapping_add(1);
+        }
+        Some(&entry.value)
     }
 
     pub(crate) fn clear(&mut self) {
+        if self.entries.values().any(|e| !e.items.is_empty()) {
+            self.version = self.version.wrapping_add(1);
+        }
         self.entries.clear();
         self.total_bytes = 0;
+    }
+
+    fn entry_rank(&self, entry: &CacheEntry<V>) -> (u8, panko_core::Time, u64) {
+        entry
+            .items
+            .values()
+            .map(|&span| {
+                shrimply_preview_render_core::eviction_rank(
+                    Some(span),
+                    self.playhead,
+                    self.forward,
+                    entry.stamp,
+                )
+            })
+            .min()
+            .unwrap_or_else(|| {
+                shrimply_preview_render_core::eviction_rank(
+                    None,
+                    self.playhead,
+                    self.forward,
+                    entry.stamp,
+                )
+            })
+    }
+
+    pub(crate) fn prune_items(
+        &mut self,
+        mut keep: impl FnMut(
+            u128,
+            (panko_core::Time, panko_core::Time),
+        ) -> Option<(panko_core::Time, panko_core::Time)>,
+    ) {
+        let mut changed = false;
+        for entry in self.entries.values_mut() {
+            let before = entry.items.len();
+            entry.items.retain(|&id, span| {
+                if let Some(next_span) = keep(id, *span) {
+                    *span = next_span;
+                    true
+                } else {
+                    false
+                }
+            });
+            changed |= entry.items.len() != before;
+        }
+        if changed {
+            self.version = self.version.wrapping_add(1);
+        }
+    }
+
+    fn detach_item(&mut self, item_id: u128) {
+        let mut changed = false;
+        for entry in self.entries.values_mut() {
+            changed |= entry.items.remove(&item_id).is_some();
+        }
+        if changed {
+            self.version = self.version.wrapping_add(1);
+        }
+    }
+
+    fn evict_one(&mut self, min_rank: Option<(u8, panko_core::Time, u64)>) -> bool {
+        let Some((victim, victim_rank)) = self
+            .entries
+            .iter()
+            .map(|(k, entry)| (k, self.entry_rank(entry)))
+            .max_by_key(|(_, rank)| *rank)
+            .map(|(k, rank)| (k.clone(), rank))
+        else {
+            return false;
+        };
+        if let Some(min_rank) = min_rank
+            && victim_rank <= min_rank
+        {
+            return false;
+        }
+        if let Some(removed) = self.entries.remove(&victim) {
+            self.total_bytes = self.total_bytes.saturating_sub(removed.bytes);
+            if !removed.items.is_empty() {
+                self.version = self.version.wrapping_add(1);
+            }
+            return true;
+        }
+        false
     }
 
     pub(crate) fn configure(&mut self, max_bytes: usize, max_entries: usize) {
@@ -105,64 +243,146 @@ impl<K: Eq + Hash + Clone, V> LruCache<K, V> {
         while !self.entries.is_empty()
             && (self.entries.len() > self.max_entries || self.total_bytes > self.max_bytes)
         {
-            let Some(oldest) = self
-                .entries
-                .iter()
-                .min_by_key(|(_, (_, _, stamp))| *stamp)
-                .map(|(k, _)| k.clone())
-            else {
+            if !self.evict_one(None) {
                 break;
-            };
-            if let Some((_, evicted_bytes, _)) = self.entries.remove(&oldest) {
-                self.total_bytes = self.total_bytes.saturating_sub(evicted_bytes);
             }
         }
     }
 
-    pub(crate) fn insert(&mut self, key: K, value: V, bytes: usize) {
-        if let Some((_, old_bytes, _)) = self.entries.remove(&key) {
-            self.total_bytes = self.total_bytes.saturating_sub(old_bytes);
+    fn can_fit(&self, bytes: usize) -> bool {
+        self.max_entries > 0 && bytes <= self.max_bytes
+    }
+
+    fn speculative_min_rank(&self, tag: Option<CacheTag>) -> (u8, panko_core::Time, u64) {
+        if self.forward {
+            // During forward playback, stamp=0 (age=u64::MAX) ensures speculative inserts
+            // only evict strictly worse (tier, distance) entries and never thrash same-cut clips.
+            shrimply_preview_render_core::eviction_rank(
+                tag.map(|(_, span)| span),
+                self.playhead,
+                true,
+                0,
+            )
+        } else {
+            // When paused/scrubbing, protect active clips (tier 0) and entries touched at
+            // the current playhead (`stamp >= playhead_clock`), while allowing stale clips
+            // from earlier scrub positions to be evicted for upcoming pre-warming.
+            (1, panko_core::Time::ZERO, u64::MAX - self.playhead_clock)
         }
-        if self.max_entries == 0 || bytes > self.max_bytes {
-            return;
+    }
+
+    pub(crate) fn can_admit(
+        &self,
+        key: &K,
+        bytes: usize,
+        tag: Option<CacheTag>,
+        speculative: bool,
+    ) -> bool {
+        if !self.can_fit(bytes) {
+            return false;
         }
+        if !speculative {
+            return true;
+        }
+        let existing_bytes = self.entries.get(key).map_or(0, |e| e.bytes);
+        let base_len = self
+            .entries
+            .len()
+            .saturating_sub(usize::from(self.entries.contains_key(key)));
+        let base_bytes = self.total_bytes.saturating_sub(existing_bytes);
+        if base_len < self.max_entries && base_bytes.saturating_add(bytes) <= self.max_bytes {
+            return true;
+        }
+        let min_rank = self.speculative_min_rank(tag);
+        let mut evictable_count = 0usize;
+        let mut evictable_bytes = 0usize;
+        for (k, entry) in &self.entries {
+            if k != key && self.entry_rank(entry) > min_rank {
+                evictable_count += 1;
+                evictable_bytes = evictable_bytes.saturating_add(entry.bytes);
+            }
+        }
+        base_len.saturating_sub(evictable_count) < self.max_entries
+            && base_bytes
+                .saturating_sub(evictable_bytes)
+                .saturating_add(bytes)
+                <= self.max_bytes
+    }
+
+    pub(crate) fn insert(
+        &mut self,
+        key: K,
+        value: V,
+        bytes: usize,
+        tag: Option<CacheTag>,
+        speculative: bool,
+    ) -> bool {
+        if !self.can_admit(&key, bytes, tag, speculative) {
+            return false;
+        }
+        let mut items = HashMap::new();
+        if let Some(old) = self.entries.remove(&key) {
+            self.total_bytes = self.total_bytes.saturating_sub(old.bytes);
+            items = old.items;
+        }
+        let min_rank = speculative.then(|| self.speculative_min_rank(tag));
         while !self.entries.is_empty()
             && (self.entries.len() >= self.max_entries
                 || self.total_bytes.saturating_add(bytes) > self.max_bytes)
         {
-            let Some(oldest) = self
-                .entries
-                .iter()
-                .min_by_key(|(_, (_, _, stamp))| *stamp)
-                .map(|(k, _)| k.clone())
-            else {
+            if !self.evict_one(min_rank) {
                 break;
-            };
-            if let Some((_, evicted_bytes, _)) = self.entries.remove(&oldest) {
-                self.total_bytes = self.total_bytes.saturating_sub(evicted_bytes);
+            }
+        }
+        if let Some((id, span)) = tag {
+            if self.unique_item {
+                self.detach_item(id);
+            }
+            if items.insert(id, span).is_none() {
+                self.version = self.version.wrapping_add(1);
             }
         }
         self.clock = self.clock.wrapping_add(1);
-        self.entries.insert(key, (value, bytes, self.clock));
+        self.entries.insert(
+            key,
+            CacheEntry {
+                value,
+                bytes,
+                stamp: self.clock,
+                items,
+            },
+        );
         self.total_bytes = self.total_bytes.saturating_add(bytes);
+        true
     }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 struct SampledImage {
-    raster: u64,
+    buffer_id: u64,
     inverse: [u32; 9],
     target: [u32; 2],
-    sample_method: u32,
+    sample_method: VideoSampleMethod,
+}
+
+#[derive(PartialEq, Eq)]
+pub(super) struct StillFrame {
+    layers: Box<[(SampledImage, u32, LayerBlendMode)]>,
+    background: u32,
 }
 
 pub(super) struct Sources {
-    images: LruCache<u64, Buffer>,
-    backgrounds: LruCache<Vec<u8>, Buffer>,
+    pub(super) last_still: Option<(StillFrame, Buffer, Submission)>,
+    images: TimelineCache<u64, Buffer>,
+    backgrounds: TimelineCache<Vec<u8>, Buffer>,
     sampled_images: RetainedLayers<SampledImage, Buffer>,
+    sample_time: Option<panko_core::Time>,
+    candidate: Option<StillFrame>,
+    previous_candidate: Option<StillFrame>,
     previous_samples: HashSet<SampledImage>,
     frame_samples: HashSet<SampledImage>,
     videos: FrameCache<usize, Rc<ImportedFrame>>,
+    raster_frames: FrameCache<u64, Buffer>,
     live_rgba: FrameCache<u64, Buffer>,
     luts: FrameCache<usize, (Weak<CubeLut>, Buffer)>,
     budget_gen: u64,
@@ -172,15 +392,25 @@ impl Default for Sources {
     fn default() -> Self {
         let b = ika_video_render::device::gpu_cache_budget();
         Self {
-            images: LruCache::new(
+            last_still: None,
+            images: TimelineCache::new(
                 b.image_cache_bytes,
                 b.image_cache_entries.max(IMAGE_CACHE_ENTRIES),
+                true,
             ),
-            backgrounds: LruCache::new(b.background_cache_bytes, BACKGROUND_CACHE_ENTRIES),
+            backgrounds: TimelineCache::new(
+                b.background_cache_bytes,
+                BACKGROUND_CACHE_ENTRIES,
+                true,
+            ),
             sampled_images: RetainedLayers::default(),
+            sample_time: None,
+            candidate: None,
+            previous_candidate: None,
             previous_samples: HashSet::new(),
             frame_samples: HashSet::new(),
             videos: FrameCache::default(),
+            raster_frames: FrameCache::default(),
             live_rgba: FrameCache::default(),
             luts: FrameCache::default(),
             budget_gen: ika_video_render::device::gpu_cache_budget_generation(),
@@ -189,7 +419,32 @@ impl Default for Sources {
 }
 
 impl Sources {
-    pub(super) fn begin_frame(&mut self) {
+    pub(super) fn cache_versions(&self) -> (u64, u64) {
+        (self.images.version(), self.backgrounds.version())
+    }
+
+    pub(super) fn collect_cached_items(&self, out: &mut Vec<u128>) {
+        self.images.collect_items(out);
+        self.backgrounds.collect_items(out);
+    }
+
+    pub(super) fn set_playhead(&mut self, time: panko_core::Time, forward: bool) {
+        self.images.set_playhead(time, forward);
+        self.backgrounds.set_playhead(time, forward);
+    }
+
+    pub(super) fn prune_items(
+        &mut self,
+        mut keep: impl FnMut(
+            u128,
+            (panko_core::Time, panko_core::Time),
+        ) -> Option<(panko_core::Time, panko_core::Time)>,
+    ) {
+        self.images.prune_items(&mut keep);
+        self.backgrounds.prune_items(&mut keep);
+    }
+
+    pub(super) fn sync_budget(&mut self) {
         let generation = ika_video_render::device::gpu_cache_budget_generation();
         if self.budget_gen != generation {
             let b = ika_video_render::device::gpu_cache_budget();
@@ -199,11 +454,29 @@ impl Sources {
             );
             self.backgrounds
                 .configure(b.background_cache_bytes, BACKGROUND_CACHE_ENTRIES);
+            if ika_video_render::device::vram_pressure()
+                == ika_video_render::device::MemoryPressure::Critical
+            {
+                self.last_still = None;
+                self.sampled_images.clear();
+            }
             self.budget_gen = generation;
         }
-        std::mem::swap(&mut self.previous_samples, &mut self.frame_samples);
+    }
+
+    pub(super) fn begin_frame(&mut self, time: panko_core::Time, forward: bool) {
+        self.set_playhead(time, forward);
+        self.sync_budget();
+        // A second render at the same position is not evidence of a hold.
+        if self.sample_time.replace(time) != Some(time) {
+            std::mem::swap(&mut self.previous_samples, &mut self.frame_samples);
+            self.previous_candidate = self.candidate.take();
+        } else {
+            self.candidate = None;
+        }
         self.frame_samples.clear();
         self.videos.begin_frame();
+        self.raster_frames.begin_frame();
         self.live_rgba.begin_frame();
         self.luts.begin_frame();
     }
@@ -213,6 +486,7 @@ impl Sources {
             // Dropping an in-flight import would wait on the GPU.
             used || !frame.completed().expect("poll imported video frame")
         });
+        self.raster_frames.retain_used();
         self.live_rgba.retain_used();
         self.luts
             .retain_with(|_, (lut, _), used| used && lut.strong_count() > 0);
@@ -284,12 +558,14 @@ impl Sources {
         &mut self,
         renderer: &mut Renderer,
         source: &Source,
+        tag: Option<CacheTag>,
         submissions: &mut Vec<Submission>,
     ) -> Result<Buffer, String> {
         match source {
-            Source::Image(image) => self.image(renderer, image),
+            Source::Image(image) => self.image(renderer, image, tag),
+            Source::RasterFrame(image) => self.raster_frame(renderer, image),
             Source::Video(video) => self.video(renderer, video),
-            Source::Background(uniforms) => self.background(renderer, uniforms, submissions),
+            Source::Background(uniforms) => self.background(renderer, uniforms, tag, submissions),
             _ => unreachable!("expected a raster input"),
         }
     }
@@ -298,28 +574,151 @@ impl Sources {
         &mut self,
         renderer: &mut Renderer,
         uniforms: &shrimply_render_core::background_shader::BackgroundUniforms,
+        tag: Option<CacheTag>,
         submissions: &mut Vec<Submission>,
     ) -> Result<Buffer, String> {
         let key = uniforms.as_bytes().to_vec();
-        if let Some(cached) = self.backgrounds.get(&key) {
+        if let Some(cached) = self.backgrounds.get(&key, tag) {
             return Ok(cached.clone());
         }
-        let (buffer, sub) = renderer.background(uniforms)?;
+        // Solid colors are encoded as a constant gradient. Reuse the already
+        // compiled canvas clear instead of compiling every procedural generator.
+        let (buffer, sub) = if uniforms.common.kind
+            == shrimply_render_core::background_shader::BackgroundKind::ColorGradient
+            && uniforms.gradient.mode == 0
+        {
+            let color = shrimply_render_core::Color::from_srgba(uniforms.gradient.color_a);
+            renderer
+                .composite_buffers(
+                    &[],
+                    uniforms.common.width,
+                    uniforms.common.height,
+                    color.to_rgba_u32(),
+                )?
+                .into_parts()
+        } else {
+            renderer.background(uniforms)?
+        };
         submissions.push(sub);
         let bytes = buffer.len();
-        self.backgrounds.insert(key, buffer.clone(), bytes);
+        self.backgrounds
+            .insert(key, buffer.clone(), bytes, tag, false);
         Ok(buffer)
     }
 
-    pub(super) fn image(&mut self, renderer: &Renderer, image: &Raster) -> Result<Buffer, String> {
+    fn raster_frame(&mut self, renderer: &Renderer, image: &Raster) -> Result<Buffer, String> {
+        Ok(self
+            .raster_frames
+            .get_or_try_insert(image.identity(), || renderer.upload(&image.rgba8()?))?
+            .clone())
+    }
+
+    pub(super) fn warm_image(
+        &mut self,
+        renderer: &Renderer,
+        image: &Raster,
+        tag: CacheTag,
+    ) -> Result<bool, String> {
+        let identity = image.identity();
+        if self.images.get(&identity, Some(tag)).is_some() {
+            return Ok(true);
+        }
+        let rgba = image.rgba8()?;
+        if !self
+            .images
+            .can_admit(&identity, rgba.len(), Some(tag), true)
+        {
+            return Ok(false);
+        }
+        let _upload = shrimply_profiling::measure("Vulkan rendering / Upload image");
+        let buffer = renderer.upload(rgba.as_ref())?;
+        let bytes = buffer.len();
+        let inserted = self.images.insert(identity, buffer, bytes, Some(tag), true);
+        if inserted {
+            // Start the queued write now, even during an empty section of the timeline.
+            renderer.queue().submit([]);
+        }
+        Ok(inserted)
+    }
+
+    fn image(
+        &mut self,
+        renderer: &Renderer,
+        image: &Raster,
+        tag: Option<CacheTag>,
+    ) -> Result<Buffer, String> {
         let id = image.identity();
-        if let Some(cached) = self.images.get(&id) {
+        if let Some(cached) = self.images.get(&id, tag) {
             return Ok(cached.clone());
         }
+        let _upload = shrimply_profiling::measure("Vulkan rendering / Upload image");
         let buffer = renderer.upload(image.rgba8()?.as_ref())?;
         let bytes = buffer.len();
-        self.images.insert(id, buffer.clone(), bytes);
+        self.images.insert(id, buffer.clone(), bytes, tag, false);
         Ok(buffer)
+    }
+
+    fn still_sample(
+        &mut self,
+        layer: &Layer,
+        (p, buffer): &RasterLayer,
+        target: [u32; 2],
+    ) -> Option<SampledImage> {
+        if p.kind != LayerKind::Rgba || !normal_texel_layer(p) {
+            return None;
+        }
+        match &layer.source {
+            Source::Image(image)
+                if [p.source_width, p.source_height] == image.size()
+                    && (!layer.has_effects()
+                        || self.images.get(&image.identity(), layer.cache_tag())?.id()
+                            == buffer.id()) => {}
+            Source::LayeredImage(_) | Source::Background(_) if !layer.has_effects() => {}
+            _ => return None,
+        }
+        // A flattened document gets a new immutable buffer for every distinct
+        // evaluated layer stack, including changed visibility or animation cels.
+        Some(SampledImage {
+            buffer_id: buffer.id(),
+            inverse: p.inverse.to_cols_array().map(f32::to_bits),
+            target,
+            sample_method: p.sample_method,
+        })
+    }
+
+    // Only keep pixels if the evaluated composite held across timeline positions.
+    pub(super) fn held_frame(&mut self, key: Option<StillFrame>) -> Option<StillFrame> {
+        if self.previous_candidate == key {
+            return key;
+        }
+        self.candidate = key;
+        None
+    }
+
+    pub(super) fn still_frame(
+        &mut self,
+        plan: &FramePlan,
+        layers: &[RasterLayer],
+        target: [u32; 2],
+        background: u32,
+    ) -> Option<StillFrame> {
+        let (_, _, bytes) = crate::effects::rgba_counts(target.into(), "Still frame").ok()?;
+        if layers.is_empty()
+            || plan.layers.len() != layers.len()
+            || !RetainedLayers::<SampledImage, Buffer>::can_retain(bytes, layers.len())
+        {
+            return None;
+        }
+        let layers = plan
+            .layers
+            .iter()
+            .zip(layers)
+            .map(|(layer, rendered)| {
+                let sample = self.still_sample(layer, rendered, target)?;
+                Some((sample, rendered.0.opacity.to_bits(), rendered.0.blend_mode))
+            })
+            .collect::<Option<_>>()?;
+        Some(StillFrame { layers, background })
     }
 
     /// Rasterize stable stills into their clipped canvas region once per transform.
@@ -327,7 +726,7 @@ impl Sources {
         &mut self,
         renderer: &mut Renderer,
         source: &[Layer],
-        layers: &mut [(Nv12LayerParams, Buffer)],
+        layers: &mut [RasterLayer],
         target: [u32; 2],
         submissions: &mut Vec<Submission>,
     ) -> Result<(), String> {
@@ -336,27 +735,15 @@ impl Sources {
         }
         let mut retained_bytes = 0usize;
         let mut retained_layers = 0;
-        for (layer, (parameters, buffer)) in source.iter().zip(layers) {
-            if !normal_rgba_layer(parameters) {
-                continue;
-            }
-            let Source::Image(image) = &layer.source else {
+        for (layer, rendered) in source.iter().zip(layers) {
+            let Some(key) = self.still_sample(layer, rendered, target) else {
                 continue;
             };
+            let (parameters, buffer) = rendered;
+            if parameters.opacity <= 0. || aligned_rgba_region(parameters, target).is_some() {
+                continue;
+            }
             let source_size = [parameters.source_width, parameters.source_height];
-            if layer.has_effects()
-                || parameters.opacity <= 0.
-                || source_size != image.size()
-                || aligned_rgba_region(parameters, target).is_some()
-            {
-                continue;
-            }
-            let key = SampledImage {
-                raster: image.identity(),
-                inverse: parameters.inverse.to_cols_array().map(f32::to_bits),
-                target,
-                sample_method: parameters.sample_method as u32,
-            };
             self.frame_samples.insert(key);
             let cached = self.sampled_images.get(Some(&key));
             let region = match &cached {
@@ -371,11 +758,7 @@ impl Sources {
                     region
                 }
             };
-            let [width, height] = region.size;
-            let pitch = width as usize * size_of::<u32>();
-            let Some(bytes) = pitch.checked_mul(height as usize) else {
-                continue;
-            };
+            let (_, _, bytes) = crate::effects::rgba_counts(region.size.into(), "Still image")?;
             if !RetainedLayers::<SampledImage, Buffer>::can_retain(
                 retained_bytes.saturating_add(bytes),
                 retained_layers + 1,
@@ -385,7 +768,10 @@ impl Sources {
             retained_bytes += bytes;
             retained_layers += 1;
             let samples = match cached {
-                Some((samples, _)) => samples,
+                Some((samples, _)) => {
+                    shrimply_profiling::increment("Preview / Filtered images reused");
+                    samples
+                }
                 None => {
                     let mut input = *parameters;
                     input.opacity = 1.;
@@ -404,7 +790,7 @@ impl Sources {
             parameters.inverse = Mat3::IDENTITY;
             place_canvas_region(parameters, region);
             parameters.sample_method = VideoSampleMethod::Nearest;
-            parameters.rgba_pitch = pitch as u32;
+            parameters.rgba_pitch = region.size[0] * size_of::<u32>() as u32;
             *buffer = samples;
         }
         Ok(())
@@ -432,7 +818,7 @@ impl Sources {
         image: &DecodedImage,
     ) -> Result<Buffer, String> {
         match image {
-            DecodedImage::Raster(image) => self.image(renderer, image),
+            DecodedImage::Raster(image) => self.raster_frame(renderer, image),
             DecodedImage::Video(video) => self.video(renderer, video),
         }
     }

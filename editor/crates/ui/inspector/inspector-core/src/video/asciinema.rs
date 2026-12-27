@@ -1,5 +1,5 @@
 use shrimply_project_document::project::{
-    AsciinemaCursorStyle, AsciinemaItem, AsciinemaTheme, VideoItem, VideoItemContent,
+    AsciinemaCursorStyle, AsciinemaItem, CodeTheme, VideoItem, VideoItemContent,
 };
 
 use crate::present::{SectionBuilder, fields, json_fields, num};
@@ -20,16 +20,23 @@ pub(crate) fn card(asciinema: &AsciinemaItem, rt: InspectorRuntime) -> Inspector
         .scalar_width(9);
 
     b.add(
-        InspectorControl::new(ControlKind::Selector, THEME_PATH, "Color scheme")
+        InspectorControl::new(ControlKind::Selector, THEME_PATH, "Code theme")
             .value(asciinema.theme.as_str())
             .choices(
-                AsciinemaTheme::ALL
+                CodeTheme::ALL
                     .iter()
                     .map(|t| t.as_str().to_owned())
                     .collect(),
-                AsciinemaTheme::ALL
+                CodeTheme::ALL
                     .iter()
-                    .map(|t| t.label().to_owned())
+                    .map(|t| {
+                        if *t == CodeTheme::Auto {
+                            "Auto (Recording)"
+                        } else {
+                            t.label()
+                        }
+                        .to_owned()
+                    })
                     .collect(),
             )
             .immediate_commit("edit-asciinema-theme"),
@@ -65,7 +72,10 @@ pub(crate) fn card(asciinema: &AsciinemaItem, rt: InspectorRuntime) -> Inspector
                         .iter()
                         .map(|s| s.as_str().to_owned())
                         .collect(),
-                    vec!["Block".to_owned(), "Bar".to_owned(), "Underline".to_owned()],
+                    AsciinemaCursorStyle::ALL
+                        .iter()
+                        .map(|s| s.label().to_owned())
+                        .collect(),
                 )
                 .immediate_commit("edit-asciinema-cursor-style"),
         )

@@ -198,6 +198,10 @@ fn card(
             .iter()
             .filter(|f| !descriptor.is_linked_auto(&f.id))
         {
+            if feature.id == "pick_screen" && (has_file || live_state::recording(item_id).is_some())
+            {
+                continue;
+            }
             if let Some(c) = feature_control(
                 live,
                 media,

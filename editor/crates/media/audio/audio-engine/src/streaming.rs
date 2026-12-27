@@ -324,7 +324,6 @@ pub async fn prepare_offline(
     if pending.is_empty() {
         return Ok(());
     }
-    let mut copies = HashMap::<_, std::sync::Arc<tempfile::NamedTempFile>>::new();
     for item in project
         .audio_items_mut()
         .filter(|item| pending.contains(&item.id))
@@ -352,23 +351,10 @@ pub async fn prepare_offline(
             item.track_id = 0;
             item.modifiers
                 .retain(|modifier| pneuma::enabled(modifier).is_none());
-        } else if item.file.remote() {
-            let snapshot = item.file.snapshot()?;
-            let length = snapshot.len();
-            let temp = match copies.entry(snapshot) {
-                Entry::Occupied(entry) => entry.get().clone(),
-                Entry::Vacant(entry) => {
-                    let (temp, _) = entry
-                        .key()
-                        .stage_copy_async(tempfile::NamedTempFile::new, || {
-                            cancelled.load(Ordering::Acquire)
-                        })
-                        .await?;
-                    entry.insert(std::sync::Arc::new(temp)).clone()
-                }
-            };
+        } else {
             item.file
-                .bind_reader(length, move || Ok(Box::new(temp.reopen()?)));
+                .stage_remote(|| cancelled.load(Ordering::Acquire))
+                .await?;
         }
     }
     Ok(())

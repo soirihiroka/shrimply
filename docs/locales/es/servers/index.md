@@ -8,7 +8,7 @@ GPU.
 | Servidor | Sección de configuración | Propósito | Puerto predeterminado | Inicio de sesión |
 | --- | --- | --- | --- | --- |
 | [Servidor de proyectos](project-server.md) | Servidores de proyectos | Proyectos compartidos, historial de revisiones, medios sincronizados y retransmisión de captura en vivo | `27486` | Usuario y contraseña |
-| [Servidor de cómputo](compute-server.md) | Servidores de inferencia | Voz a texto, texto a voz, conversión de voz, OCR en vista previa, segmentación SAM 2, seguimiento de cámara 3D y generación de vídeo | `8787` | Ninguno (red de confianza o proxy) |
+| [Servidor de cómputo](compute-server.md) | Servidores de inferencia | Voz a texto, texto a voz, conversión de voz, OCR en vista previa, segmentación SAM 2, seguimiento de cámara 3D y generación de vídeo | `27487` | Ninguno (red de confianza o proxy) |
 
 ## Qué servidor ejecutar
 

@@ -1,7 +1,7 @@
 use crate::{Graphics, fonts, js_err};
 use ebi_core::{Diagnostic, Fraction, Type, Value, Viewport, text::utf16_at_byte};
 use ebi_data::{font::WebFont, inspect};
-use ebi_lang::Prepared;
+use ebi_lang::{Prepared, source::is_google_font_resource};
 use ebi_render::TextureBake;
 use ebi_runtime::SourceRuntime;
 use serde_json::{Value as Json, json};
@@ -165,7 +165,9 @@ impl Evaluator {
         let (mut requested, mut video_requested, mut fonts_requested) =
             (BTreeSet::new(), BTreeSet::new(), BTreeSet::new());
         let mut budget = self.engine.limits.data.max_bytes;
-        for _ in 0..ASYNC_PREPARE_BUDGET {
+        let mut attempts = 0;
+        while attempts < ASYNC_PREPARE_BUDGET {
+            attempts += 1;
             let (result, bake) = TextureBake::capture(|| {
                 self.sources.take_missing();
                 self.sources.take_missing_video();
@@ -183,6 +185,7 @@ impl Evaluator {
                 }
                 return result.map_err(|d| self.diagnostic(d));
             }
+            let mut fonts_only = videos.is_empty() && bake.is_none() && !missing.is_empty();
             for video in videos {
                 track_resource(
                     &mut video_requested,
@@ -198,13 +201,21 @@ impl Evaluator {
                 };
                 gpu.bake(bake).await?;
             }
+            // Font lookups populate a separate cache. Only count preparation
+            // retries that aren't waiting on a new Google Fonts file.
             for url in missing {
-                track_resource(
-                    &mut requested,
-                    &url,
-                    "Ebi resources exceed the browser download budget",
-                )?;
+                if !is_google_font_resource(&url) {
+                    fonts_only = false;
+                    track_resource(
+                        &mut requested,
+                        &url,
+                        "Ebi resources exceed the browser download budget",
+                    )?;
+                }
                 budget = budget.saturating_sub(self.sources.fetch(url, budget).await?);
+            }
+            if fonts_only {
+                attempts -= 1;
             }
         }
         Err(JsError::new("Ebi preparation exceeded its asynchronous resource budget").into())

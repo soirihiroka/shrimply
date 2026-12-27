@@ -54,14 +54,11 @@ fn start_tts_task(
                 .await
                 .map_err(|e| e.to_string())??;
         }
-        let req = shrimply_tts::speech_request(&model, &settings)?;
+        let req = shrimply_tts::speech_request(&model, &settings).await?;
         let speech = shrimply_tts::synthesize(&url, &token, &req, |m| progress(m)).await?;
         #[cfg(not(target_arch = "wasm32"))]
-        let audio = tokio::task::spawn_blocking(move || {
-            shrimply_audio_engine::GeneratedAudio::save(&dir, &req.filename, &speech.wav)
-        })
-        .await
-        .map_err(|e| e.to_string())??;
+        let audio =
+            shrimply_audio_engine::GeneratedAudio::save(&dir, &req.filename, speech.wav).await?;
         #[cfg(target_arch = "wasm32")]
         let audio = shrimply_audio_engine::GeneratedAudio::from_wav(&req.filename, speech.wav)?;
         Ok(TtsGeneration {

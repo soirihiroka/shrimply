@@ -46,8 +46,8 @@ mod desktop {
     use crate::{
         CompositeAccuracy, ProjectInvalidation,
         worker::{
-            EventReceiver, PlaybackRenderObserver, RenderResourceConfig, VideoCommand,
-            VideoCommandSender, VideoEvent,
+            EventReceiver, PlaybackRenderObserver, PlaybackTiming, RenderResourceConfig,
+            VideoCommand, VideoCommandSender, VideoEvent,
         },
     };
     use shrimply_components_nori::MediaStatus;
@@ -97,13 +97,13 @@ mod desktop {
         project: Rc<RefCell<Project>>,
         player_state: SharedPlayerState,
         displayed_position: Cell<Option<Time>>,
+        pending_presentation: Cell<Option<(PlaybackTiming, Time)>>,
         media_status: MediaStatus<ItemAddress>,
         toolbar: RefCell<toolbar::Toolbar>,
         expected_revision: Cell<u64>,
         latest_revision: Rc<Cell<u64>>,
         pipeline: RefCell<pipeline::Pipeline>,
         stopped: Cell<bool>,
-        record_performance: bool,
         visible: Cell<bool>,
         scope_target: RefCell<Option<Arc<ItemAddress>>>,
         rgb_scope: Cell<bool>,
@@ -216,7 +216,6 @@ mod desktop {
         ) -> Self {
             let pref = preferences_store::snapshot(&preferences);
             let config = resource_config(&pref);
-            let record_performance = playback_performance.is_some();
             let observer = playback_performance.map(|perf| -> PlaybackRenderObserver {
                 Arc::new(move |event| playback_performance::record_render_event(&perf, event))
             });
@@ -229,13 +228,13 @@ mod desktop {
                     project: project.clone(),
                     player_state: player_state.clone(),
                     displayed_position: Cell::new(None),
+                    pending_presentation: Cell::new(None),
                     media_status: MediaStatus::default(),
                     toolbar: RefCell::default(),
                     expected_revision: Cell::new(snapshot.revision),
                     latest_revision: Rc::new(Cell::new(snapshot.revision)),
                     pipeline: RefCell::default(),
                     stopped: Cell::new(false),
-                    record_performance,
                     visible: Cell::new(true),
                     scope_target: RefCell::default(),
                     rgb_scope: Cell::default(),
@@ -259,6 +258,7 @@ mod desktop {
                     return;
                 }
                 if !read_only {
+                    shrimply_visual_core::inochi::set_server_urls(&pref.compute_server_urls);
                     shrimply_audio_engine::pneuma::set_server_urls(&pref.compute_server_urls);
                     media.text_selection_enabled.set(pref.preview_ocr_enabled);
                     media
@@ -355,6 +355,30 @@ mod desktop {
             true
         }
 
+        pub fn presentation_pending(&self) -> bool {
+            self.inner.pending_presentation.get().is_some()
+        }
+
+        pub fn frame_presented(&self) -> Option<(PlaybackTiming, Time)> {
+            let (timing, position) = self.inner.pending_presentation.take()?;
+            if let Some(observer) = &self.inner.video_tx.playback_observer {
+                shrimply_profiling::record(
+                    "Preview / Worker ready to presentation",
+                    timing.ready.elapsed(),
+                );
+                observer(playback_performance::RenderEvent::Completed {
+                    request_id: timing.request_id,
+                    position,
+                    elapsed: timing.requested.elapsed(),
+                });
+            }
+            Some((timing, position))
+        }
+
+        pub fn preview_extent(&self) -> Option<[u32; 2]> {
+            self.inner.preview_extent.get()
+        }
+
         pub fn poll(&self, surface: &mut Surface) -> PreviewMediaUpdate<F> {
             let status = &self.inner.media_status;
             let mut update = PreviewMediaUpdate {
@@ -426,6 +450,7 @@ mod desktop {
                         position,
                         revision,
                         excluded_item_id,
+                        playback,
                         ..
                     }
                     | VideoEvent::Clear {
@@ -433,6 +458,7 @@ mod desktop {
                         position,
                         revision,
                         excluded_item_id,
+                        playback,
                         ..
                     } => {
                         let ok = surface.presented(
@@ -443,6 +469,10 @@ mod desktop {
                         );
                         if ok {
                             self.inner.displayed_position.set(Some(*position));
+                            // A newer picture can replace this one before the next redraw.
+                            self.inner
+                                .pending_presentation
+                                .set(playback.map(|timing| (timing, *position)));
                         }
                         ok
                     }
@@ -503,6 +533,13 @@ mod desktop {
             }
             self.flush_live_base(surface);
             let player = player_state::snapshot(&self.inner.player_state);
+            if !update.running
+                || !update.errors.is_empty()
+                || (self.inner.displayed_position.get() == Some(player.position)
+                    && render_loading == Some(false))
+            {
+                player_state::set_preview_pending(&self.inner.player_state, false);
+            }
             // Nearby seeks and playback frames can share a generation. An older
             // picture is useful, but the newest position is still outstanding.
             if update.visual.is_some()
@@ -632,6 +669,7 @@ mod desktop {
             } else {
                 self.inner.pipeline.borrow_mut().clear();
                 self.inner.media_status.update(&Default::default());
+                player_state::set_preview_pending(&self.inner.player_state, false);
             }
         }
 
@@ -670,6 +708,9 @@ mod desktop {
                 playing,
                 Instant::now(),
             ) {
+                if !playing {
+                    player_state::set_preview_pending(&self.inner.player_state, true);
+                }
                 self.render(position, accuracy);
             }
         }
@@ -726,7 +767,7 @@ mod desktop {
                             || project_change.is_some_and(|c| c.video || c.audio))
                     {
                         let prev_pos = last_position.get();
-                        if media.inner.record_performance
+                        if media.inner.video_tx.playback_observer.is_some()
                             && snapshot.playing
                             && natural_playback
                             && pos_changed

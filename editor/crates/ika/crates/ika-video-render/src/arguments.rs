@@ -3,6 +3,12 @@ use crate::{Buffer, device::pod_bytes, renderer::KernelEntry};
 pub(super) enum BindingValue {
     Unset,
     Buffer(Buffer),
+    #[cfg(any(target_os = "linux", windows))]
+    BufferSlice {
+        buffer: wgpu::Buffer,
+        offset: u64,
+        size: u64,
+    },
     Texture(wgpu::TextureView),
     Sampler(wgpu::Sampler),
 }
@@ -36,6 +42,22 @@ impl Arguments {
 
     pub fn set_buffer(&mut self, name: &str, buffer: &Buffer) -> Result<&mut Self, String> {
         self.set_opt_buffer(name, Some(buffer))
+    }
+
+    #[cfg(any(target_os = "linux", windows))]
+    pub(crate) fn set_raw_buffer_slice(
+        &mut self,
+        name: &str,
+        buffer: &wgpu::Buffer,
+        offset: u64,
+        size: u64,
+    ) -> Result<&mut Self, String> {
+        *self.slot(name)? = BindingValue::BufferSlice {
+            buffer: buffer.clone(),
+            offset,
+            size,
+        };
+        Ok(self)
     }
 
     pub fn set_opt_buffer(

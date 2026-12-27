@@ -14,6 +14,7 @@ import android.os.Bundle
 import android.provider.OpenableColumns
 import android.view.View
 import android.view.WindowInsets
+import android.view.WindowInsetsAnimation
 import android.view.WindowInsetsController
 import android.webkit.MimeTypeMap
 import android.widget.Toast
@@ -30,13 +31,17 @@ import java.util.concurrent.CompletableFuture
 
 // Each winit event loop owns one activity and one process.
 open class NoriActivity : NativeActivity() {
-    private val projects by lazy { File(filesDir, "projects").apply { mkdirs() } }
+    // Rust resolves /data/user/0 to /data/data before publishing a save.
+    // Both the project binding and export lookup must use the same paths.
+    private val projects by lazy { File(filesDir, "projects").apply { mkdirs() }.canonicalFile }
     private val outputs = java.util.concurrent.ConcurrentHashMap<File, Uri>()
     private val clipboard by lazy { requireNotNull(getSystemService(ClipboardManager::class.java)) }
     private var pending: CompletableFuture<String?>? = null
     @Volatile private var nextDialog: String? = null
     @Volatile private var fullscreen = false
     @Volatile private var windowInsets = IntArray(7)
+    private var login: NoriLogin? = null
+    external fun loginEdit(data: String)
     private var backCallback: OnBackInvokedCallback? = null
 
     val motion by lazy { NoriMotion(this) }
@@ -48,8 +53,32 @@ open class NoriActivity : NativeActivity() {
         window.setDecorFitsSystemWindows(false)
         val decor = window.decorView
         window.applySystemBarsAppearance(resources.configuration.isNightModeActive)
+        // As in Compose WindowInsets.android.kt, onApply receives the destination
+        // before the first animated frame. Resize Nori from the live IME edge.
+        var imeAnimation: WindowInsetsAnimation? = null
+        decor.setWindowInsetsAnimationCallback(object : WindowInsetsAnimation.Callback(
+            WindowInsetsAnimation.Callback.DISPATCH_MODE_CONTINUE_ON_SUBTREE
+        ) {
+            override fun onPrepare(animation: WindowInsetsAnimation) {
+                if (animation.typeMask and WindowInsets.Type.ime() != 0) imeAnimation = animation
+            }
+
+            override fun onProgress(
+                insets: WindowInsets,
+                runningAnimations: MutableList<WindowInsetsAnimation>,
+            ): WindowInsets {
+                if (imeAnimation != null) dispatchInsets(decor, insets)
+                return insets
+            }
+
+            override fun onEnd(animation: WindowInsetsAnimation) {
+                if (animation !== imeAnimation) return
+                imeAnimation = null
+                decor.requestApplyInsets()
+            }
+        })
         decor.setOnApplyWindowInsetsListener { view, insets ->
-            dispatchInsets(view, insets)
+            if (imeAnimation == null) dispatchInsets(view, insets)
             view.onApplyWindowInsets(insets)
         }
         decor.addOnLayoutChangeListener { view, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom ->
@@ -172,16 +201,30 @@ open class NoriActivity : NativeActivity() {
     // Called from Rust. Picker requests wait on a worker, never the event or UI thread.
     fun nori(action: String, data: String): String? {
         when (action) {
+            "localProject" -> return localProject(checkedName(JSONObject(data).getString("name"))).path
             "dark" -> return resources.configuration.isNightModeActive.toString()
             "accent" -> return hexColor(android.R.color.system_accent1_500)
             "materialPalette" -> return materialPalette()
             "touchSettings" -> return touchSettings()
-            "insets" -> {
-                val resolved = window.decorView.rootWindowInsets?.let {
-                    resolveInsets(it, window.decorView.width)
-                } ?: windowInsets
-                return resolved.joinToString(",")
+            "login" -> runOnUiThread {
+                if (data.isEmpty()) {
+                    login?.close()
+                    login = null
+                } else {
+                    val state = JSONObject(data)
+                    if (login?.session != state.getLong("session")) {
+                        login?.close()
+                        login = NoriLogin(this, state.getLong("session"))
+                    }
+                    login?.update(state)
+                }
             }
+            "loginKeyboard" -> runOnUiThread { login?.showKeyboard() }
+            "loginCommit" -> runOnUiThread {
+                login?.close(commit = true)
+                login = null
+            }
+            "insets" -> return windowInsets.joinToString(",")
             "systemBars" -> runOnUiThread {
                 window.applySystemBarsAppearance(data != "light")
                 val immersive = data == "fullscreen"
@@ -254,7 +297,8 @@ open class NoriActivity : NativeActivity() {
                 setResult(RESULT_OK, Intent().putExtra("dialog", data))
             }
             "copy" -> clipboard.setPrimaryClip(ClipData.newPlainText("Shrimply", data))
-            "paste" -> return clipboard.primaryClip?.getItemAt(0)?.text?.toString()
+            "paste" -> return clipboard.primaryClip?.takeIf { it.itemCount > 0 }
+                ?.getItemAt(0)?.coerceToText(this)?.toString()
             "imagePath" -> return File.createTempFile("preview-", ".png",
                 File(cacheDir, "exports/preview-images").apply { mkdirs() }).path
             "copyImage" -> {
@@ -300,7 +344,9 @@ open class NoriActivity : NativeActivity() {
 
     private fun resolveInsets(insets: WindowInsets, viewWidth: Int): IntArray {
         // Transient bars overlay the preview. Never resize playback on a swipe.
-        if (fullscreen && !isInMultiWindowMode) return IntArray(7)
+        if (fullscreen && !isInMultiWindowMode) {
+            return intArrayOf(0, 0, 0, insets.getInsets(WindowInsets.Type.ime()).bottom, 0, 0, 0)
+        }
         if (Build.VERSION.SDK_INT >= 35) {
             val caption = insets.getInsets(WindowInsets.Type.captionBar())
             val bars = insets.getInsets(NON_CAPTION_INSET_TYPES)
@@ -398,7 +444,7 @@ open class NoriActivity : NativeActivity() {
             File(projects, documentId(uri)).also {
                 check(it.mkdir()) { "A local copy already exists. Open it or choose another name." }
             }
-        } else java.nio.file.Files.createTempDirectory(cacheDir.toPath(), "export-").toFile()
+        } else java.nio.file.Files.createTempDirectory(cacheDir.toPath(), "export-").toFile().canonicalFile
         val file = File(directory, name)
         if (persistent) {
             requireNotNull(binding(file)).writeText(JSONObject().put("name", name).put("uri", uri).toString())
@@ -464,9 +510,17 @@ open class NoriActivity : NativeActivity() {
     private fun displayName(uri: Uri): String {
         val name = contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
             ?.use { if (it.moveToFirst()) it.getString(0) else null } ?: error("Missing file name")
+        return checkedName(name)
+    }
+
+    private fun checkedName(name: String): String {
         require(name.isNotBlank() && File(name).name == name && name != "." && name != "..")
         return name
     }
+
+    // Give each editable project its own directory for media, journals and locks.
+    private fun localProject(name: String) =
+        File(java.nio.file.Files.createTempDirectory(projects.toPath(), "local-").toFile(), name)
 
     private fun importDocument(uri: Uri): File {
         ProjectDocumentsProvider.sourceFile(this, uri)?.let { return it }
@@ -486,7 +540,7 @@ open class NoriActivity : NativeActivity() {
         // Keep the original binding and its unsynced edits intact.
         val independentCopy = database && File(projects, documentId(uri)).exists()
         val target = if (database && !independentCopy) saveDocument(uri, "shrimplydb", name)
-            else File(java.nio.file.Files.createTempDirectory(projects.toPath(), "import-").toFile(), name)
+            else localProject(name)
         try {
             requireNotNull(contentResolver.openInputStream(uri)).use { input ->
                 target.outputStream().use { output -> input.copyTo(output) }

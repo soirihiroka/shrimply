@@ -9,6 +9,7 @@ text-mesh = ["shrimply-scene-3d-modifiers/text-mesh"]
 
 [dependencies]
 hashbrown.workspace = true
+shrimply-asset.workspace = true
 shrimply-project-types.workspace = true
 panko.workspace = true
 serde = { workspace = true, features = ["derive"] }

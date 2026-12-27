@@ -255,7 +255,7 @@ pub struct ExternalDependency {
 /// Bound the number of retained RGBA frames before dispatching any more
 /// decoders or recursively recording a nested modifier stack.
 pub fn check_input_budget([width, height]: [u32; 2], count: usize) -> Result<(), String> {
-    let budget = ika::gpu::wgpu_util::gpu_cache_budget();
+    let budget = ika::gpu::memory::gpu_cache_budget();
     let bytes = (u64::from(width) * u64::from(height)).saturating_mul(4);
     if count > budget.buffer_pool_count
         || bytes.saturating_mul(count as u64) > budget.buffer_pool_bytes
@@ -730,7 +730,7 @@ pub fn scaled(mut effect: PixelEffect, scale: panko::Vec2) -> PixelEffect {
         }
         Diffraction { radius, .. } | ApertureBlur { radius, .. } => *radius *= factor,
         LightSweep { width, .. } => *width *= factor,
-        FilmGrain { size, .. } => *size *= factor,
+        Dots { size, .. } | FilmGrain { size, .. } => *size *= factor,
         _ => {}
     }
     effect
@@ -762,10 +762,12 @@ pub fn resample_passes(
         params.address_mode = TextureAddressMode::ClampToEdge;
         params
     };
-    [
-        pass(size, grid, VideoSampleMethod::Bilinear),
-        pass(grid, size, method),
-    ]
+    let downsample = if method == VideoSampleMethod::Nearest {
+        VideoSampleMethod::Nearest
+    } else {
+        VideoSampleMethod::Bilinear
+    };
+    [pass(size, grid, downsample), pass(grid, size, method)]
 }
 
 pub fn resample_filter(

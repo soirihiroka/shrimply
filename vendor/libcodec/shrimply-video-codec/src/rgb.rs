@@ -11,6 +11,9 @@ pub struct RgbFrameConverter {
     scratch: Option<Video>,
 }
 
+// SAFETY: `SwsContext` has no thread affinity and is exclusively owned by `RgbFrameConverter`.
+unsafe impl Send for RgbFrameConverter {}
+
 impl RgbFrameConverter {
     pub fn new(format: Pixel) -> Result<Self, String> {
         let context = unsafe { sys::sws_alloc_context() };

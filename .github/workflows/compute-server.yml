@@ -104,7 +104,7 @@ jobs:
           docker run --detach --name server-smoke "${SERVER_IMAGE}:${IMAGE_TAG}"
           trap 'docker logs server-smoke; docker rm --force server-smoke' EXIT
           timeout 300 bash <<'SH'
-            until docker exec server-smoke curl -fso /dev/null http://localhost:8787/; do
+            until docker exec server-smoke curl -fso /dev/null http://localhost:27487/; do
               [[ "$(docker inspect --format "{{.State.Status}}" server-smoke)" == running ]] || exit 1
               sleep 2
             done
@@ -112,13 +112,14 @@ jobs:
           docker exec -e EXPECTED_SHA="${GITHUB_SHA}" -e CUDA_VERSION -e PYTHONPATH=/app/src server-smoke \
             /app/.venv/bin/python -c '
           import os, urllib.request, msgspec, torch, torchvision, torchaudio, pycolmap
+          from env import SERVER_PORT
           from api.tts import qwen
           from api.stt import worker as stt_worker
           from api.sam2 import worker as sam2_worker
           from diffusers import MiniMaxH3Transformer3DModel, WanPipeline
           assert pycolmap.has_cuda, "PyCOLMAP was built without CUDA"
           assert torch.version.cuda == os.environ["CUDA_VERSION"], torch.version.cuda
-          with urllib.request.urlopen("http://127.0.0.1:8787/", timeout=3) as response:
+          with urllib.request.urlopen(f"http://127.0.0.1:{SERVER_PORT}/", timeout=3) as response:
               status = msgspec.msgpack.decode(response.read())
           assert status["status"] == "ok", status
           assert status["server"]["git_hash"] == os.environ["EXPECTED_SHA"], status

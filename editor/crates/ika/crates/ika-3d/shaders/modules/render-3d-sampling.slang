@@ -3,6 +3,7 @@
 module render_3d_sampling;
 
 import render_3d_abi;
+import noise_bits;
 
 public static const float RAY_MINIMUM = 0.001;
 public static const float RAY_MAXIMUM = 100000.0;
@@ -10,12 +11,6 @@ public static const float PI = 3.14159265358979323846;
 public static const uint MINIMUM_VARIANCE_SAMPLES = 2u;
 
 static const float GOLDEN_ANGLE = 2.39996322972865332;
-static const uint PIXEL_HASH_X = 0x9e3779b9u;
-static const uint PIXEL_HASH_Y = 0x85ebca6bu;
-static const uint SAMPLE_HASH = 0xc2b2ae35u;
-static const uint HASH_MULTIPLIER_A = 0x7feb352du;
-static const uint HASH_MULTIPLIER_B = 0x846ca68bu;
-static const float UINT_TO_UNIT_FLOAT = 1.0 / 4294967296.0;
 static const float3 LINEAR_LUMINANCE_WEIGHTS = float3(0.2126, 0.7152, 0.0722);
 static const float MINIMUM_ADAPTIVE_MEAN = 0.02;
 
@@ -84,23 +79,15 @@ public bool point_light_sample(
     return true;
 }
 
-public uint hash_finalize(uint state) {
-    state ^= state >> 16;
-    state *= HASH_MULTIPLIER_A;
-    state ^= state >> 15;
-    state *= HASH_MULTIPLIER_B;
-    return state ^ (state >> 16);
-}
-
 public uint random_seed(uint2 pixel, uint sample_index) {
-    return hash_finalize(pixel.x * PIXEL_HASH_X ^ pixel.y * PIXEL_HASH_Y ^ sample_index * SAMPLE_HASH);
+    return mix_bits(coordinate_seed(pixel.x, pixel.y, sample_index));
 }
 
 public float random_float(inout uint state) {
     state ^= state << 13;
     state ^= state >> 17;
     state ^= state << 5;
-    return float(state) * UINT_TO_UNIT_FLOAT;
+    return float(state) * UINT32_TO_UNIT;
 }
 
 public float2 random_disk(inout uint state) {

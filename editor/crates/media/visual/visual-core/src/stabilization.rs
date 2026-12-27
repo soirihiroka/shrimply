@@ -36,15 +36,47 @@ CREATE TABLE IF NOT EXISTS stabilization_chunks (
     updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );";
 
+const MAX_MEMORY_CHUNKS: usize = 64;
+
+#[derive(Default)]
+struct ChunkMemory {
+    map: HashMap<CacheKey, Arc<StabilizationChunk>>,
+    order: std::collections::VecDeque<CacheKey>,
+}
+
+impl ChunkMemory {
+    fn get(&self, key: &CacheKey) -> Option<&Arc<StabilizationChunk>> {
+        self.map.get(key)
+    }
+
+    fn insert(&mut self, key: CacheKey, chunk: Arc<StabilizationChunk>) {
+        if self.map.insert(key.clone(), chunk).is_none() {
+            self.order.push_back(key);
+            while self.map.len() > MAX_MEMORY_CHUNKS {
+                if let Some(old) = self.order.pop_front() {
+                    self.map.remove(&old);
+                } else {
+                    break;
+                }
+            }
+        }
+    }
+
+    fn remove(&mut self, key: &CacheKey) {
+        if self.map.remove(key).is_some() {
+            self.order.retain(|k| k != key);
+        }
+    }
+}
+
 static JOBS: LazyLock<AnalysisRegistry<CacheKey, Option<String>>> =
-    LazyLock::new(AnalysisRegistry::new);
-static MEMORY: LazyLock<Mutex<HashMap<CacheKey, Arc<StabilizationChunk>>>> =
-    LazyLock::new(|| Mutex::new(HashMap::new()));
+    LazyLock::new(|| AnalysisRegistry::with_max_terminal(256));
+static MEMORY: LazyLock<Mutex<ChunkMemory>> = LazyLock::new(|| Mutex::new(ChunkMemory::default()));
 static DBS: LazyLock<Mutex<HashMap<PathBuf, DbConnection>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 static GENERATION_LOCK: Mutex<()> = Mutex::new(());
 
-fn lock_memory() -> std::sync::MutexGuard<'static, HashMap<CacheKey, Arc<StabilizationChunk>>> {
+fn lock_memory() -> std::sync::MutexGuard<'static, ChunkMemory> {
     MEMORY.lock().expect("video stabilization memory lock died")
 }
 

@@ -13,7 +13,7 @@ use shrimply_project_evaluation::{
 };
 
 mod geometry;
-use geometry::ShapeDraw;
+use geometry::{Primitive, ShapeDraw};
 
 pub fn prepare(
     canvas_size: CanvasSize,
@@ -94,9 +94,17 @@ impl GeneratedVisual for PreparedShape {
     }
 
     fn draw_on(&self, canvas: &Canvas, operations: &[VectorOperation]) -> Result<(), String> {
+        let shaky = effects::shaky_paths(operations);
+        if self.transition.is_none()
+            && shaky.is_empty()
+            && let Some(primitive) = self.shape.primitive()
+        {
+            return self.draw_primitive(canvas, operations, primitive);
+        }
+
         let mut work = effects::SHAKY_WORK_BUDGET;
         let base_path = geometry::path(&self.shape);
-        let path = draw::shake(&base_path, &effects::shaky_paths(operations), &mut work)?;
+        let path = draw::shake(&base_path, &shaky, &mut work)?;
         generated::draw_ika_operations(canvas, operations, &mut || {
             canvas.save();
             canvas.translate(self.content_offset);
@@ -138,6 +146,80 @@ impl GeneratedVisual for PreparedShape {
 }
 
 impl PreparedShape {
+    fn draw_primitive(
+        &self,
+        canvas: &Canvas,
+        operations: &[VectorOperation],
+        primitive: Primitive,
+    ) -> Result<(), String> {
+        let shape = &self.shape;
+        let origin = self.content_offset;
+        let shadow = shape.shadow_color.into();
+        let fill = shape.fill.into();
+        let outline = shape.outline_color.into();
+        let bounds = draw::rect_size(shape.size.to_array()).translate(origin.to_array().into());
+        let radius = shape.size * 0.5;
+        let center = origin + radius;
+        // Scaling a circle outline would vary its width around a nonuniform ellipse.
+        let path = std::cell::OnceCell::new();
+        let stroke_path = || path.get_or_init(|| draw::ellipse(center, radius));
+        let disk = |color: Color<f32>| {
+            if !color.is_transparent() {
+                canvas.save();
+                canvas.transform(panko::Affine2::from_scale_angle_translation(
+                    radius, 0., center,
+                ));
+                canvas.circle(panko::Vec2::ZERO, 1., color);
+                canvas.restore();
+            }
+        };
+        generated::draw_ika_operations(canvas, operations, &mut || {
+            generated::with_shadow(
+                canvas,
+                shadow,
+                shape.shadow_offset,
+                shape.shadow_width,
+                shape.shadow_blur,
+                || match primitive {
+                    Primitive::Box(corners) => {
+                        let half = shape.shadow_width * 0.5;
+                        canvas.rect(
+                            bounds.inflate(half, half),
+                            corners.outset(half).antialiased(),
+                            shadow,
+                        );
+                    }
+                    Primitive::Ellipse if shape.shadow_width > 0. => effects::silhouette(
+                        canvas,
+                        stroke_path(),
+                        shadow,
+                        Some(FillRule::NonZero),
+                        shape.shadow_width,
+                    ),
+                    Primitive::Ellipse => disk(shadow),
+                },
+            );
+            match primitive {
+                Primitive::Box(corners) => {
+                    let corners = corners.antialiased();
+                    canvas.rect(bounds, corners, fill);
+                    canvas.outline(bounds, corners, shape.outline_width, outline);
+                }
+                Primitive::Ellipse => {
+                    disk(fill);
+                    if shape.outline_width > 0. && shape.outline_color.a != 0 {
+                        canvas.stroke(
+                            stroke_path(),
+                            outline,
+                            effects::stroke_opts(shape.outline_width),
+                        );
+                    }
+                }
+            }
+            Ok(())
+        })
+    }
+
     pub fn morph_scene(&self) -> Option<crate::vector_morph::MorphScene> {
         let s = &self.shape;
         let path = crate::vector_morph::translated_morph_path(

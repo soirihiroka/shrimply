@@ -10,6 +10,7 @@ use std::{
 pub(super) struct State {
     collector: playback_performance::SharedCollector,
     updates: async_channel::Receiver<()>,
+    drawn_clip_cache: Arc<[(u128, playback_performance::ClipCacheState)]>,
     _lifetime: Rc<()>,
     player: std::rc::Weak<RefCell<player_state::PlayerState>>,
 }
@@ -46,17 +47,17 @@ impl State {
                         ..
                     })
                 );
-                if playing_changed {
-                    if snapshot.playing {
-                        playback_performance::begin_playback(
-                            &listener_collector,
-                            snapshot.position,
-                        );
-                    } else {
-                        playback_performance::end_playback(&listener_collector, snapshot.position);
-                    }
-                } else if position_changed && snapshot.playing && !natural_playback {
-                    playback_performance::seek_playback(&listener_collector, snapshot.position);
+                let speed_changed = matches!(event, player_state::PlayerEvent::State(change) if change.playback_speed);
+                if snapshot.playing
+                    && (playing_changed || speed_changed || position_changed && !natural_playback)
+                {
+                    playback_performance::begin_playback(
+                        &listener_collector,
+                        playing_changed.then_some(snapshot.position),
+                        snapshot.playback_speed,
+                    );
+                } else if playing_changed {
+                    playback_performance::end_playback(&listener_collector, snapshot.position);
                 }
                 if matches!(event, player_state::PlayerEvent::Project(change) if change.video) {
                     playback_performance::set_project(
@@ -69,10 +70,15 @@ impl State {
             },
         );
         if initial.playing {
-            playback_performance::begin_playback(&collector, initial.position);
+            playback_performance::begin_playback(
+                &collector,
+                Some(initial.position),
+                initial.playback_speed,
+            );
         }
         Self {
             updates: playback_performance::subscribe(&collector),
+            drawn_clip_cache: Arc::default(),
             collector,
             _lifetime: lifetime,
             player: weak_player,
@@ -97,6 +103,20 @@ impl State {
 
     pub(super) fn snapshot(&self) -> Arc<playback_performance::Snapshot> {
         playback_performance::snapshot(&self.collector)
+    }
+
+    pub(super) fn mark_clip_cache_drawn(
+        &mut self,
+        clip_cache: &Arc<[(u128, playback_performance::ClipCacheState)]>,
+    ) {
+        if !Arc::ptr_eq(&self.drawn_clip_cache, clip_cache) {
+            self.drawn_clip_cache = Arc::clone(clip_cache);
+        }
+    }
+
+    pub(super) fn clip_cache_changed(&self, snapshot: &playback_performance::Snapshot) -> bool {
+        !Arc::ptr_eq(&self.drawn_clip_cache, &snapshot.clip_cache)
+            && self.drawn_clip_cache != snapshot.clip_cache
     }
 
     pub(super) fn updated(&self) -> bool {

@@ -57,10 +57,11 @@ pub(super) async fn list_tts_models(
 ) -> Result<Value, String> {
     let pref = preferences::snapshot(preferences);
     let server_urls = pref.compute_server_urls;
-    let models = run_cancellable("TTS model discovery", &canceled, move || {
-        all_tts_models(&server_urls)
-    })
-    .await?;
+    let label = "TTS model discovery";
+    let task = shrimply_dependency_queue::enqueue(label, move |_| async move {
+        all_tts_models(&server_urls).await
+    });
+    let models = poll_task(label, &canceled, None::<fn()>, task).await?;
     let default_model = select_model(
         &models,
         |m| m.id.as_str(),
@@ -113,17 +114,14 @@ fn all_stt_models(server_urls: &[String]) -> Result<Vec<String>, String> {
     Ok(models)
 }
 
-fn all_tts_models(server_urls: &[String]) -> Result<Vec<shrimply_tts::TtsModel>, String> {
+async fn all_tts_models(server_urls: &[String]) -> Result<Vec<shrimply_tts::TtsModel>, String> {
     if server_urls.is_empty() {
         return Err("Configure an Inference Server in Preferences".into());
     }
     let mut models = Vec::new();
     let mut last_error = None;
     for server_url in server_urls {
-        match shrimply_rpc::block_on(shrimply_tts::models(server_url))
-            .map_err(|e| e.to_string())
-            .and_then(|r| r)
-        {
+        match shrimply_tts::models(server_url).await {
             Ok(list) => {
                 let host = shrimply_compute_client::server_display_name(server_url);
                 for mut model in list {
@@ -488,23 +486,27 @@ pub(super) async fn generate_tts(
     ));
     let (worker_job, worker_path, worker_request) =
         (active_job.clone(), project_path.clone(), request.clone());
-    let (audio, settings) = run_with_cancel_hook(
-        "TTS generation",
+    let files = project.asset_files.clone();
+    let label = "TTS generation";
+    let task = shrimply_dependency_queue::enqueue(label, move |_| {
+        prepare_generated_tts(
+            worker_path,
+            files,
+            pref.compute_server_urls,
+            pref.last_tts_model,
+            worker_request,
+            worker_job,
+        )
+    });
+    let (audio, settings) = poll_task(
+        label,
         &canceled,
-        move || {
+        Some(move || {
             if let Some(job) = active_job.lock().expect("TTS job lock").as_ref() {
                 job.cancel();
             }
-        },
-        move || {
-            prepare_generated_tts(
-                worker_path,
-                pref.compute_server_urls,
-                pref.last_tts_model,
-                worker_request,
-                worker_job,
-            )
-        },
+        }),
+        task,
     )
     .await?;
     ensure_project_unchanged(
@@ -555,8 +557,9 @@ pub(super) async fn generate_tts(
     )
 }
 
-fn prepare_generated_tts(
+async fn prepare_generated_tts(
     project_path: PathBuf,
+    files: Arc<std::collections::BTreeMap<String, Asset>>,
     server_urls: Vec<String>,
     preferred_model: String,
     request: GenerateTtsRequest,
@@ -564,7 +567,7 @@ fn prepare_generated_tts(
 ) -> Result<(GeneratedOpus, shrimply_tts::TtsSettings), String> {
     use shrimply_tts::{InputDefinition, InputPurpose, TtsValue};
 
-    let models = all_tts_models(&server_urls)?;
+    let models = all_tts_models(&server_urls).await?;
     let model = select_model(
         &models,
         |m| m.id.as_str(),
@@ -598,20 +601,9 @@ fn prepare_generated_tts(
             (InputDefinition::Select { .. }, TtsInputValue::Select { value }) => {
                 TtsValue::Select { value }
             }
-            (InputDefinition::Audio { .. }, TtsInputValue::Audio { path }) => {
-                let path = PathBuf::from(&path)
-                    .canonicalize()
-                    .map_err(|e| format!("could not resolve TTS audio input {path:?}: {e}"))?;
-                if !path.is_file() {
-                    return Err(format!(
-                        "TTS audio input is not a regular file: {}",
-                        path.display()
-                    ));
-                }
-                TtsValue::Audio {
-                    value: Asset::new(path),
-                }
-            }
+            (InputDefinition::Audio { .. }, TtsInputValue::Audio { path }) => TtsValue::Audio {
+                value: shrimply_asset::FileReference::parse(&path).resolve(&files)?,
+            },
             (InputDefinition::Toggle { .. }, TtsInputValue::Toggle { value }) => {
                 TtsValue::Toggle { value }
             }
@@ -633,19 +625,17 @@ fn prepare_generated_tts(
         settings.inputs.insert(key, value);
     }
     shrimply_tts::set_text(&mut settings, &model, request.text);
-    let speech_request = shrimply_tts::speech_request(&model, &settings)?;
-    let speech = shrimply_rpc::block_on(shrimply_tts::synthesize(
-        &server_url,
-        &cancellation,
-        &speech_request,
-        |_| !cancellation.is_cancelled(),
-    ))
-    .map_err(|e| e.to_string())??;
+    let request = shrimply_tts::speech_request(&model, &settings).await?;
+    let speech = shrimply_tts::synthesize(&server_url, &cancellation, &request, |_| {
+        !cancellation.is_cancelled()
+    })
+    .await?;
     let audio = GeneratedOpus::save(
         &shrimply_path_core::project_directory_for(&project_path),
-        &speech_request.filename,
-        &speech.wav,
-    )?;
+        &request.filename,
+        speech.wav,
+    )
+    .await?;
     shrimply_tts::apply_speed_factor(&mut settings, &model, speech.speed_factor);
     Ok((audio, settings))
 }

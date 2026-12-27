@@ -1,3 +1,4 @@
+use std::collections::VecDeque;
 use std::ptr;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
@@ -23,6 +24,7 @@ const PLAYBACK_RESTART_INTERVAL: Duration = Duration::from_secs(1);
 pub struct DecodeControl {
     generation: u64,
     latest_generation: Arc<AtomicU64>,
+    retired: Option<Arc<std::sync::atomic::AtomicBool>>,
 }
 
 impl DecodeControl {
@@ -30,11 +32,21 @@ impl DecodeControl {
         Self {
             generation,
             latest_generation,
+            retired: None,
         }
+    }
+
+    pub fn with_retired(mut self, retired: Arc<std::sync::atomic::AtomicBool>) -> Self {
+        self.retired = Some(retired);
+        self
     }
 
     pub fn superseded(&self) -> bool {
         self.latest_generation.load(Ordering::Acquire) != self.generation
+            || self
+                .retired
+                .as_ref()
+                .is_some_and(|retired| retired.load(Ordering::Acquire))
     }
 }
 
@@ -97,6 +109,14 @@ enum Session {
     Braw(Box<crate::braw::BrawSession>),
     #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     Vendor(Box<crate::vendor::VendorSession>),
+}
+
+static HW_FALLBACK_GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Monotonic counter incremented whenever FFmpeg had a hardware decode context
+/// attached (e.g. CUDA/NVDEC) but fell back to a software frame (typically VRAM OOM).
+pub fn hw_fallback_generation() -> u64 {
+    HW_FALLBACK_GENERATION.load(std::sync::atomic::Ordering::Acquire)
 }
 
 pub fn braw_uses_sdk_sidecar(source: &AssetSnapshot) -> bool {
@@ -412,6 +432,22 @@ impl VideoDecoderSession {
         dispatch_session!(&self.0, d => d.next_frame_time())
     }
 
+    pub fn set_exact_trail_limit(&mut self, limit: usize) {
+        if let Session::Ffmpeg(d) = &mut self.0 {
+            d.exact_trail_limit = limit;
+            if limit == 0 {
+                d.exact_trail.clear();
+            }
+        }
+    }
+
+    pub fn take_exact_trail(&mut self) -> Vec<(Time, Time, Arc<VideoFrame>)> {
+        match &mut self.0 {
+            Session::Ffmpeg(d) => d.exact_trail.drain(..).collect(),
+            _ => Vec::new(),
+        }
+    }
+
     /// Fill the demuxer's existing pending packet slot without advancing
     /// the decoder. A subsequent seek discards it with the rest of the cursor.
     pub fn prefetch_raw_packet(&mut self) -> Result<(), String> {
@@ -512,6 +548,8 @@ struct FfmpegSession {
     pending_packet: bool,
     scratch_packet: ffmpeg::Packet,
     preroll_cutoff_ts: Option<i64>,
+    drain_after_ts: Option<i64>,
+    drain_sync: bool,
     skipping_nonref: bool,
     input_eof: bool,
     eof_sent: bool,
@@ -525,6 +563,8 @@ struct FfmpegSession {
     last_catch_up: Option<Instant>,
     active_request: Option<DecodeRequestState>,
     nonadvancing_frames: usize,
+    exact_trail: VecDeque<(Time, Time, Arc<VideoFrame>)>,
+    exact_trail_limit: usize,
 }
 
 impl FfmpegSession {
@@ -709,6 +749,8 @@ impl FfmpegSession {
             pending_packet: false,
             scratch_packet: ffmpeg::Packet::empty(),
             preroll_cutoff_ts: None,
+            drain_after_ts: None,
+            drain_sync: false,
             skipping_nonref: false,
             input_eof: false,
             eof_sent: false,
@@ -722,6 +764,8 @@ impl FfmpegSession {
             last_catch_up: None,
             active_request: None,
             nonadvancing_frames: 0,
+            exact_trail: VecDeque::new(),
+            exact_trail_limit: 0,
         })
     }
 
@@ -792,7 +836,7 @@ impl FfmpegSession {
             if self.frame_index != 0 || self.seek_target.is_some() {
                 self.seek(Time::ZERO)?;
             }
-            let first = match self.next_frame(controls)? {
+            let first = match self.next_frame_with_sync(controls, true)? {
                 NextFrame::Frame(frame) => frame,
                 NextFrame::EndOfStream => return Ok(DecodeOutcome::Frame(None)),
                 NextFrame::Superseded => return Ok(DecodeOutcome::Superseded(None)),
@@ -827,7 +871,7 @@ impl FfmpegSession {
                 .ok_or("video decoder frame seek timestamp is out of range")?;
             self.seek_timestamp(position, timestamp, true)?;
             let outcome = 'read: {
-                let mut frame = match self.next_frame(controls)? {
+                let mut frame = match self.next_frame_with_sync(controls, index == 0)? {
                     NextFrame::Frame(frame) => frame,
                     NextFrame::EndOfStream if index > preroll => {
                         preroll = preroll.saturating_add(preroll / 2);
@@ -856,7 +900,7 @@ impl FfmpegSession {
                     ordinal = target - 1;
                 }
                 while ordinal < target {
-                    frame = match self.next_frame(controls)? {
+                    frame = match self.next_frame_with_sync(controls, ordinal + 1 >= target)? {
                         NextFrame::Frame(frame) => frame,
                         NextFrame::EndOfStream => break 'read DecodeOutcome::Frame(None),
                         NextFrame::Superseded => break 'read DecodeOutcome::Superseded(None),
@@ -931,6 +975,7 @@ impl FfmpegSession {
         self.decoder_eof = false;
         self.nonadvancing_frames = 0;
         self.active_request = None;
+        self.exact_trail.clear();
     }
 
     fn frame_at(
@@ -940,6 +985,7 @@ impl FfmpegSession {
         controls: DecodeControls<'_>,
     ) -> Result<DecodeOutcome, String> {
         let _measurement = shrimply_profiling::measure("Video decode / Interactive total");
+        self.exact_trail.clear();
         if self.cancel_if_superseded(controls) {
             return Ok(DecodeOutcome::Superseded(cached));
         }
@@ -985,7 +1031,7 @@ impl FfmpegSession {
         let target = decode_to_target.then_some(position);
         let _packet_loop = shrimply_profiling::measure("Video decode / Interactive packet loop");
         loop {
-            let frame = match self.next_frame(controls)? {
+            let frame = match self.next_frame_with_sync(controls, !decode_to_target)? {
                 NextFrame::Frame(frame) => frame,
                 NextFrame::EndOfStream => {
                     return self.eof_frame(
@@ -1021,6 +1067,7 @@ impl FfmpegSession {
         mode: DecodeMode,
     ) -> Result<DecodeOutcome, String> {
         let _measurement = shrimply_profiling::measure("Video decode / Exact total");
+        self.exact_trail.clear();
         if self.cancel_if_superseded(controls) {
             return Ok(DecodeOutcome::Superseded(cached));
         }
@@ -1134,58 +1181,156 @@ impl FfmpegSession {
             .frame_duration
             .scaled(panko_core::fraction_from_integer(16))
             .max(Time::from_fraction(1, 2));
-        if is_cfr && position > margin {
+        let trail_cutoff = if is_cfr && position > margin {
             let cutoff = position.saturating_sub(margin);
             self.preroll_cutoff_ts = Some(source_time_to_stream_timestamp(
                 cutoff,
                 self.stream_time_base,
                 self.stream_start_time,
             ));
-        }
-        let _fill = shrimply_profiling::measure("Video decode / Exact fill");
-        let outcome = loop {
-            let frame = match self.next_frame(controls) {
-                Ok(NextFrame::Frame(frame)) => frame,
-                Ok(NextFrame::EndOfStream) => {
-                    break self.eof_frame(
-                        position,
-                        candidate,
-                        "exact request reached end-of-stream",
-                        true,
-                    );
-                }
-                Ok(NextFrame::Superseded) => break Ok(DecodeOutcome::Superseded(candidate)),
-                Err(error) => break Err(error),
-            };
-            if frame.0 <= position {
-                if playback_started
-                    .is_some_and(|started| started.elapsed() >= PLAYBACK_DECODE_BUDGET)
-                    && frame.0.saturating_add(Time::from_fraction(1, 10)) < position
-                    && last_visible_time.is_none_or(|visible| frame.0 > visible)
-                {
-                    // Publish forward progress while the decoder chases the clock.
-                    // A restarted GOP can initially yield frames we already showed.
-                    self.clear_active();
-                    shrimply_profiling::increment(
-                        "Video decode / Playback partial fills published",
-                    );
-                    break Ok(DecodeOutcome::Progress(frame));
-                }
-                candidate = Some(frame.clone());
-                if let Some(request) = self.active_request.as_mut() {
-                    request.best_before = Some(frame);
-                }
-                continue;
-            }
-
-            if candidate.is_none() {
-                candidate = Some(frame.clone());
-            }
-            self.lookahead = Some(frame);
-            self.finish_exact(position);
-            break Ok(DecodeOutcome::Frame(candidate));
+            Some(cutoff)
+        } else {
+            None
         };
+        if !mode.continuous() {
+            // Pipeline GOP preroll across frame threads, then drain synchronously once input
+            // passes the target so random scrubs do not decode extra frames past lookahead.
+            self.drain_after_ts = Some(source_time_to_stream_timestamp(
+                position,
+                self.stream_time_base,
+                self.stream_start_time,
+            ));
+        }
+        let collect_trail = self.exact_trail_limit > 0 && !mode.continuous();
+        let _fill = shrimply_profiling::measure("Video decode / Exact fill");
+        let outcome = (|| -> Result<DecodeOutcome, String> {
+            let mut trail_prev: Option<DecodedVisual> = None;
+            let mut raw_candidate: Option<(Time, ffmpeg::frame::Video)> = None;
+            let mut scratch = ffmpeg::frame::Video::empty();
+            loop {
+                let (frame_pos, ready_frame) =
+                    match self.next_raw_frame(controls, &mut scratch, false)? {
+                        RawNextFrame::Lookahead(frame) => (frame.0, Some(frame)),
+                        RawNextFrame::Raw(frame_pos) => (frame_pos, None),
+                        RawNextFrame::EndOfStream => {
+                            if let Some((cand_pos, cand_raw)) = raw_candidate.take() {
+                                candidate = Some((cand_pos, self.wrap_decoded_frame(cand_raw)?));
+                            }
+                            return self.eof_frame(
+                                position,
+                                candidate,
+                                "exact request reached end-of-stream",
+                                true,
+                            );
+                        }
+                        RawNextFrame::Superseded => {
+                            if let Some((cand_pos, cand_raw)) = raw_candidate.take() {
+                                let wrapped = self.wrap_video_frame(cand_raw)?;
+                                if self.lookahead.is_some() {
+                                    self.previous_decoded_frame = Arc::downgrade(&wrapped);
+                                } else {
+                                    self.previous_decoded_frame = std::mem::replace(
+                                        &mut self.last_decoded_frame,
+                                        Arc::downgrade(&wrapped),
+                                    );
+                                }
+                                candidate = Some((cand_pos, wrapped));
+                            }
+                            return Ok(DecodeOutcome::Superseded(candidate));
+                        }
+                    };
+                if frame_pos <= position {
+                    let publish_progress = playback_started
+                        .is_some_and(|started| started.elapsed() >= PLAYBACK_DECODE_BUDGET)
+                        && frame_pos.saturating_add(Time::from_fraction(1, 10)) < position
+                        && last_visible_time.is_none_or(|visible| frame_pos > visible);
+                    let need_trail = collect_trail
+                        && !self.skipping_nonref
+                        && trail_cutoff.is_none_or(|c| frame_pos >= c);
+                    if ready_frame.is_none() && !publish_progress && !need_trail {
+                        trail_prev = None;
+                        candidate = None;
+                        if let Some((old_pos, old_frame)) = raw_candidate.as_mut() {
+                            *old_pos = frame_pos;
+                            std::mem::swap(old_frame, &mut scratch);
+                            // Return the displaced surface to the decoder pool immediately.
+                            unsafe { sys::av_frame_unref(scratch.as_mut_ptr()) };
+                        } else {
+                            raw_candidate = Some((
+                                frame_pos,
+                                std::mem::replace(&mut scratch, ffmpeg::frame::Video::empty()),
+                            ));
+                        }
+                        continue;
+                    }
+                    raw_candidate = None;
+                    if publish_progress {
+                        // Publish forward progress while the decoder chases the clock.
+                        // A restarted GOP can initially yield frames we already showed.
+                        let frame = match ready_frame {
+                            Some(frame) => frame,
+                            None => (frame_pos, self.wrap_decoded_frame(scratch)?),
+                        };
+                        self.clear_active();
+                        shrimply_profiling::increment(
+                            "Video decode / Playback partial fills published",
+                        );
+                        return Ok(DecodeOutcome::Progress(frame));
+                    }
+                    let frame = match ready_frame {
+                        Some(frame) => frame,
+                        None => {
+                            let raw =
+                                std::mem::replace(&mut scratch, ffmpeg::frame::Video::empty());
+                            (frame_pos, self.wrap_decoded_frame(raw)?)
+                        }
+                    };
+                    if collect_trail {
+                        if self.skipping_nonref {
+                            trail_prev = None;
+                        } else {
+                            if let Some(prev) = trail_prev.as_ref()
+                                && trail_cutoff.is_none_or(|c| prev.0 >= c)
+                                && frame.0 > prev.0
+                            {
+                                if self.exact_trail.len() >= self.exact_trail_limit {
+                                    self.exact_trail.pop_front();
+                                }
+                                self.exact_trail
+                                    .push_back((prev.0, frame.0, prev.1.clone()));
+                            }
+                            trail_prev = Some(frame.clone());
+                        }
+                    }
+                    candidate = Some(frame.clone());
+                    if let Some(request) = self.active_request.as_mut() {
+                        request.best_before = Some(frame);
+                    }
+                    continue;
+                }
+
+                if let Some((cand_pos, cand_raw)) = raw_candidate.take() {
+                    candidate = Some((cand_pos, self.wrap_decoded_frame(cand_raw)?));
+                }
+                let frame = match ready_frame {
+                    Some(frame) => frame,
+                    None => (frame_pos, self.wrap_decoded_frame(scratch)?),
+                };
+                if candidate.is_none() {
+                    candidate = Some(frame.clone());
+                }
+                self.lookahead = Some(frame);
+                self.finish_exact(position);
+                return Ok(DecodeOutcome::Frame(candidate));
+            }
+        })();
+        if outcome.is_err() {
+            self.clear_active();
+        }
         self.clear_preroll();
+        if !matches!(outcome, Ok(DecodeOutcome::Frame(Some(_)))) {
+            self.exact_trail.clear();
+        }
         outcome
     }
 
@@ -1274,6 +1419,8 @@ impl FfmpegSession {
 
     fn clear_preroll(&mut self) {
         self.preroll_cutoff_ts = None;
+        self.drain_after_ts = None;
+        self.drain_sync = false;
         if self.skipping_nonref {
             self.decoder
                 .set_skip_frame(sys::AVDiscard::AVDISCARD_DEFAULT);
@@ -1329,44 +1476,94 @@ impl FfmpegSession {
     }
 
     pub fn next_frame(&mut self, controls: DecodeControls<'_>) -> Result<NextFrame, String> {
-        let result = self.next_frame_inner(controls);
+        self.next_frame_with_sync(controls, false)
+    }
+
+    fn next_frame_with_sync(
+        &mut self,
+        controls: DecodeControls<'_>,
+        synchronous: bool,
+    ) -> Result<NextFrame, String> {
+        let mut frame = ffmpeg::frame::Video::empty();
+        let result = match self.next_raw_frame(controls, &mut frame, synchronous) {
+            Ok(RawNextFrame::Lookahead(visual)) => Ok(NextFrame::Frame(visual)),
+            Ok(RawNextFrame::Raw(position)) => self
+                .wrap_decoded_frame(frame)
+                .map(|wrapped| NextFrame::Frame((position, wrapped))),
+            Ok(RawNextFrame::EndOfStream) => Ok(NextFrame::EndOfStream),
+            Ok(RawNextFrame::Superseded) => Ok(NextFrame::Superseded),
+            Err(error) => Err(error),
+        };
         if result.is_err() {
             self.clear_active();
         }
         result
     }
 
-    fn next_frame_inner(&mut self, controls: DecodeControls<'_>) -> Result<NextFrame, String> {
+    fn wrap_video_frame(&self, decoded: ffmpeg::frame::Video) -> Result<Arc<VideoFrame>, String> {
+        #[cfg(target_os = "android")]
+        let frame = if let Some(pool) = &self.android_pool
+            && decoded.format() == ffmpeg::format::Pixel::MEDIACODEC
+        {
+            VideoFrame::from_android(decoded, pool.clone())?
+        } else {
+            VideoFrame::new(decoded)?
+        };
+        #[cfg(not(target_os = "android"))]
+        let frame = VideoFrame::new(decoded)?;
+        Ok(Arc::new(frame))
+    }
+
+    fn wrap_decoded_frame(
+        &mut self,
+        decoded: ffmpeg::frame::Video,
+    ) -> Result<Arc<VideoFrame>, String> {
+        let frame = self.wrap_video_frame(decoded)?;
+        self.previous_decoded_frame =
+            std::mem::replace(&mut self.last_decoded_frame, Arc::downgrade(&frame));
+        Ok(frame)
+    }
+
+    fn next_raw_frame(
+        &mut self,
+        controls: DecodeControls<'_>,
+        out: &mut ffmpeg::frame::Video,
+        synchronous: bool,
+    ) -> Result<RawNextFrame, String> {
         if self.cancel_if_superseded(controls) {
-            return Ok(NextFrame::Superseded);
+            return Ok(RawNextFrame::Superseded);
         }
         if let Some(frame) = self.lookahead.take() {
-            return Ok(NextFrame::Frame(frame));
+            return Ok(RawNextFrame::Lookahead(frame));
         }
         let mut send_was_blocked = false;
         loop {
-            match self.receive_frame()? {
-                ReceiveState::Frame(frame) => {
+            match self.receive_raw_frame(out, synchronous || self.drain_sync)? {
+                RawReceiveState::Frame(position) => {
                     if self.cancel_if_superseded(controls) {
-                        self.lookahead = Some(frame);
-                        return Ok(NextFrame::Superseded);
+                        let wrapped = self.wrap_decoded_frame(std::mem::replace(
+                            out,
+                            ffmpeg::frame::Video::empty(),
+                        ))?;
+                        self.lookahead = Some((position, wrapped));
+                        return Ok(RawNextFrame::Superseded);
                     }
-                    return Ok(NextFrame::Frame(frame));
+                    return Ok(RawNextFrame::Raw(position));
                 }
-                ReceiveState::EndOfStream => return Ok(NextFrame::EndOfStream),
-                ReceiveState::NeedInput if send_was_blocked => {
+                RawReceiveState::EndOfStream => return Ok(RawNextFrame::EndOfStream),
+                RawReceiveState::NeedInput if send_was_blocked => {
                     shrimply_profiling::increment("Video decode / Fatal send errors");
                     return Err(
                         "video decoder made no progress: send and receive both returned EAGAIN"
                             .to_string(),
                     );
                 }
-                ReceiveState::NeedInput => {}
+                RawReceiveState::NeedInput => {}
             }
 
             while !self.pending_packet && !self.input_eof {
                 if self.cancel_if_superseded(controls) {
-                    return Ok(NextFrame::Superseded);
+                    return Ok(RawNextFrame::Superseded);
                 }
                 self.read_packet()?;
             }
@@ -1392,14 +1589,27 @@ impl FfmpegSession {
                         self.skipping_nonref = want_skip;
                     }
                 }
+                let packet_passed_target = self.drain_after_ts.is_some_and(|target_ts| {
+                    self.scratch_packet
+                        .dts()
+                        .or_else(|| self.scratch_packet.pts())
+                        .is_some_and(|ts| ts > target_ts)
+                });
                 shrimply_profiling::increment("Video decode / Video packets offered");
-                match self.decoder.submit(Some(&self.scratch_packet)) {
+                let submit_res = {
+                    let _m = shrimply_profiling::measure("Video decode / Submit packet");
+                    self.decoder.submit(Some(&self.scratch_packet))
+                };
+                match submit_res {
                     Ok(()) => {
                         self.pending_packet = false;
                         self.unref_scratch_packet();
+                        if packet_passed_target {
+                            self.drain_sync = true;
+                        }
                         shrimply_profiling::increment("Video decode / Video packets accepted");
                         if self.cancel_if_superseded(controls) {
-                            return Ok(NextFrame::Superseded);
+                            return Ok(RawNextFrame::Superseded);
                         }
                     }
                     Err(ffmpeg::Error::Other { errno }) if errno == libc::EAGAIN => {
@@ -1430,7 +1640,7 @@ impl FfmpegSession {
                     self.eof_sent = true;
                     self.decoder_eof = true;
                     shrimply_profiling::increment("Video decode / Decoder EOF");
-                    return Ok(NextFrame::EndOfStream);
+                    return Ok(RawNextFrame::EndOfStream);
                 }
                 Err(error) => {
                     shrimply_profiling::increment("Video decode / Fatal send errors");
@@ -1440,17 +1650,21 @@ impl FfmpegSession {
         }
     }
 
-    fn receive_frame(&mut self) -> Result<ReceiveState, String> {
+    fn receive_raw_frame(
+        &mut self,
+        out: &mut ffmpeg::frame::Video,
+        synchronous: bool,
+    ) -> Result<RawReceiveState, String> {
         if self.decoder_eof {
-            return Ok(ReceiveState::EndOfStream);
+            return Ok(RawReceiveState::EndOfStream);
         }
 
         let _measurement = shrimply_profiling::measure("Video decode / Receive frame");
-        match self.decoder.receive() {
-            Ok(decoded) => {
+        match self.decoder.receive_into(out, synchronous) {
+            Ok(()) => {
                 shrimply_profiling::increment("Video decode / Decoded frames received");
                 let position = frame_time(
-                    &decoded,
+                    out,
                     self.stream_time_base,
                     self.stream_start_time,
                     self.frame_index,
@@ -1474,30 +1688,17 @@ impl FfmpegSession {
                 }
                 self.last_decoded_position = Some(position);
                 self.frame_index += 1;
-                self.record_first_frame(&decoded);
-                #[cfg(target_os = "android")]
-                let frame = if let Some(pool) = &self.android_pool
-                    && decoded.format() == ffmpeg::format::Pixel::MEDIACODEC
-                {
-                    VideoFrame::from_android(decoded, pool.clone())?
-                } else {
-                    VideoFrame::new(decoded)?
-                };
-                #[cfg(not(target_os = "android"))]
-                let frame = VideoFrame::new(decoded)?;
-                let frame = Arc::new(frame);
-                self.previous_decoded_frame =
-                    std::mem::replace(&mut self.last_decoded_frame, Arc::downgrade(&frame));
-                Ok(ReceiveState::Frame((position, frame)))
+                self.record_first_frame(out);
+                Ok(RawReceiveState::Frame(position))
             }
             Err(ffmpeg::Error::Other { errno }) if errno == libc::EAGAIN => {
                 shrimply_profiling::increment("Video decode / Receive frame EAGAIN");
-                Ok(ReceiveState::NeedInput)
+                Ok(RawReceiveState::NeedInput)
             }
             Err(ffmpeg::Error::Eof) => {
                 self.decoder_eof = true;
                 shrimply_profiling::increment("Video decode / Decoder EOF");
-                Ok(ReceiveState::EndOfStream)
+                Ok(RawReceiveState::EndOfStream)
             }
             Err(error) => {
                 shrimply_profiling::increment("Video decode / Fatal receive errors");
@@ -1509,6 +1710,7 @@ impl FfmpegSession {
     // Read at most one packet during prefetch, even on interleaved audio tails.
     fn read_packet(&mut self) -> Result<(), String> {
         self.unref_scratch_packet();
+        let _m = shrimply_profiling::measure("Video decode / Read packet");
         match self.scratch_packet.read(&mut self.input) {
             Ok(()) => {
                 shrimply_profiling::increment("Video decode / Demux packets read");
@@ -1579,13 +1781,27 @@ impl FfmpegSession {
         unsafe {
             let context = self.decoder.info().as_ptr();
             let raw_frame = frame.as_ptr();
+            if !(*context).hw_device_ctx.is_null()
+                && hw_ctx.is_none()
+                && matches!(
+                    frame.format(),
+                    ffmpeg::format::Pixel::YUV420P
+                        | ffmpeg::format::Pixel::YUVJ420P
+                        | ffmpeg::format::Pixel::NV12
+                )
+            {
+                HW_FALLBACK_GENERATION.fetch_add(1, std::sync::atomic::Ordering::Release);
+            }
             tracing::info!(
                 codec = self.decoder_name,
                 codec_id = ?self.decoder.info().id(),
                 flags = (*context).flags,
                 low_delay = ((*context).flags & sys::AV_CODEC_FLAG_LOW_DELAY as i32) != 0,
                 frame_format = ?frame.format(),
-                hardware_surface = hw_ctx.is_some(),
+                // MediaCodec carries its surface buffer in data[3] without an AVHWFramesContext.
+                hardware_surface = hw_ctx.is_some()
+                    || (frame.format() == ffmpeg::format::Pixel::MEDIACODEC
+                        && !(*raw_frame).data[3].is_null()),
                 software_format = ?software_format,
                 coded_width = (*context).coded_width,
                 coded_height = (*context).coded_height,
@@ -1636,14 +1852,22 @@ pub enum NextFrame {
     Superseded,
 }
 
-enum ReceiveState {
-    Frame(DecodedVisual),
+enum RawNextFrame {
+    Lookahead(DecodedVisual),
+    Raw(Time),
+    EndOfStream,
+    Superseded,
+}
+
+enum RawReceiveState {
+    Frame(Time),
     NeedInput,
     EndOfStream,
 }
 
 fn startup_pressure(error: &str) -> bool {
-    error.to_ascii_lowercase().contains("out of memory")
+    let lower = error.to_ascii_lowercase();
+    lower.contains("out of memory") || lower.contains("cannot allocate memory")
 }
 
 fn index_covers_timestamp(stream: &ffmpeg::Stream<'_>, target: i64) -> bool {

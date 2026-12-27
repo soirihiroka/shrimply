@@ -232,33 +232,46 @@ impl VideoSource<'_> {
         gpu: &mut Gpu,
         extent: Vec2,
         content: Vec2,
+        shared: Vec2,
         scale: f32,
         prefs: &preferences::PreferencesSnapshot,
     ) -> Result<Option<(wgpu::TextureView, ImageSampling)>, String> {
         if let Some(media) = self.media {
             media.set_preview_extent(Some(
-                (extent * scale)
+                (extent.max(shared) * scale)
                     .round()
                     .max(Vec2::ONE)
                     .as_uvec2()
                     .to_array(),
             ));
         }
-        let sampling = self.frame.map_or(ImageSampling::Linear, |frame| {
-            surface::video_sampling(
+        let (sampling, levels) = self.frame.map_or((ImageSampling::Linear, 1), |frame| {
+            let size = [frame.width, frame.height];
+            let sampling = surface::video_sampling(
                 content,
                 scale,
-                [frame.width, frame.height],
+                size,
                 prefs.preview_upsample_method,
                 prefs.preview_downsample_method,
-            )
+            );
+            // The larger view sets the render resolution, the smaller one
+            // needs the deepest mip. Unpack their shared frame just once.
+            let levels = if prefs.preview_downsample_method
+                == preferences::PreviewDownsampleMethod::Trilinear
+            {
+                let smallest = if shared.min_element() > 0.0 {
+                    content.min(shared)
+                } else {
+                    content
+                };
+                shrimply_preview_render_core::math::preview_mip_levels(size, smallest * scale)
+            } else {
+                1
+            };
+            (sampling, levels)
         });
         Ok(gpu
-            .video_view(
-                self.frame,
-                sampling == ImageSampling::Trilinear,
-                self.stream,
-            )?
+            .video_view(self.frame, levels, self.stream)?
             .map(|image| (image, sampling)))
     }
 }
@@ -285,7 +298,7 @@ impl Editor {
         let view = panel_layout.get();
         let (rail_visible, guides) = playback_visibility(runtime, &render_prefs);
         let tools = runtime.derive(&render_prefs, timeline::ToolState::from_preferences);
-        let mut timeline = Scene::new(
+        let timeline = Scene::new(
             session.project.clone(),
             session.player_state.clone(),
             session.selection_state.clone(),
@@ -299,8 +312,11 @@ impl Editor {
             session.playback_performance.clone(),
         );
         #[cfg(not(target_arch = "wasm32"))]
-        timeline.set_wake(wake.clone());
-        timeline.set_recording_available(true, cfg!(target_arch = "wasm32"));
+        let timeline = {
+            let mut timeline = timeline;
+            timeline.set_wake(wake.clone());
+            timeline
+        };
         let inspector = InspectorController::new(
             session.project.clone(),
             session.player_state.clone(),
@@ -414,7 +430,6 @@ impl Editor {
             || !self.retiring.is_empty()
             || (self.scopes_visible && self.scope.pending())
             || self.inspection.as_ref().is_some_and(|i| i.video.is_some())
-            || shrimply_editor_state::live_state::is_recording()
             || shrimply_project_document::project::has_unpublished_edits();
         #[cfg(target_arch = "wasm32")]
         let native = false;
@@ -434,14 +449,13 @@ impl Editor {
         bounds: &Layout,
         toasts: &mut nori_ui::ToastOverlay,
     ) -> (bool, Option<String>) {
-        let update = self.session.poll(true);
-        let mut redraw = update.title.is_some();
+        let update = self.session.poll();
+        let mut redraw = update.playback_changed || update.title.is_some();
         if let Some(title) = update.title {
             self.title = Rc::new(title);
         }
-        let state = player_state::snapshot(&self.session.player_state);
         let now = Instant::now();
-        let (platform_redraw, platform_error) = self.poll_platform(bounds, state, now);
+        let (platform_redraw, platform_error) = self.poll_platform(bounds, now);
         redraw |= platform_redraw;
         if bounds.scopes.is_some() && self.scope.is_console() {
             redraw |= self.console.refresh();
@@ -469,6 +483,7 @@ impl Editor {
         let (inspector_redraw, inspector_error) =
             self.inspection.as_mut().map_or((false, None), |i| {
                 i.poll(
+                    &self.session.player_state,
                     #[cfg(target_arch = "wasm32")]
                     &self.media,
                 )
@@ -494,28 +509,9 @@ impl Editor {
     }
 
     #[cfg(not(target_arch = "wasm32"))]
-    fn poll_platform(
-        &mut self,
-        bounds: &Layout,
-        state: player_state::Snapshot,
-        now: Instant,
-    ) -> (bool, Vec<String>) {
-        self.retiring.retain(|worker| !worker.poll_stopped());
+    pub(crate) fn poll_preview(&mut self) -> (bool, Vec<String>) {
         let media = self.media.poll(&mut self.surface);
         let mut redraw = media.toolbar_changed;
-        if self
-            .meter
-            .update(self.session.audio_levels.take_peaks(), now)
-        {
-            self.layers.meter.invalidate();
-            redraw |= bounds.meter.is_some();
-        }
-        redraw |= self
-            .inspection
-            .as_mut()
-            .and_then(|i| i.video.as_mut())
-            .is_some_and(|video| video.poll());
-        redraw |= self.scopes_visible && self.scope.pending();
         if let Some(event) = media.visual {
             redraw = true;
             match event {
@@ -532,21 +528,36 @@ impl Editor {
                 _ => {}
             }
         }
+        (redraw, media.errors)
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn poll_platform(&mut self, bounds: &Layout, now: Instant) -> (bool, Vec<String>) {
+        self.retiring.retain(|worker| !worker.poll_stopped());
+        let (mut redraw, mut errors) = self.poll_preview();
+        if self
+            .meter
+            .update(self.session.audio_levels.take_peaks(), now)
+        {
+            self.layers.meter.invalidate();
+            redraw |= bounds.meter.is_some();
+        }
+        redraw |= self
+            .inspection
+            .as_mut()
+            .and_then(|i| i.video.as_mut())
+            .is_some_and(|video| video.poll());
+        redraw |= self.scopes_visible && self.scope.pending();
         let imported = self.inspector.poll_bin_import();
-        redraw |= imported.is_some() || state.playing || self.surface.frame_pending();
+        redraw |= imported.is_some() || self.surface.frame_pending();
         redraw |= self.timeline.poll_external_content();
-        let mut errors = media.errors;
         errors.extend(imported.and_then(Result::err));
         (redraw, errors)
     }
 
     #[cfg(target_arch = "wasm32")]
-    fn poll_platform(
-        &mut self,
-        bounds: &Layout,
-        state: player_state::Snapshot,
-        now: Instant,
-    ) -> (bool, Option<String>) {
+    fn poll_platform(&mut self, bounds: &Layout, now: Instant) -> (bool, Option<String>) {
+        let state = player_state::snapshot(&self.session.player_state);
         let mut redraw = false;
         if bounds.meter.is_some()
             && (!state.playing || self.media.video.needs_frame(state))
@@ -1025,7 +1036,7 @@ impl Editor {
                 stream: None,
             },
             #[cfg(not(target_arch = "wasm32"))]
-            minimum_extent: self
+            shared_extent: self
                 .inspection
                 .as_ref()
                 .filter(|i| i.shared)
@@ -1066,7 +1077,7 @@ pub struct ProjectPreview<'a> {
     #[cfg(not(target_arch = "wasm32"))]
     video: VideoSource<'a>,
     #[cfg(not(target_arch = "wasm32"))]
-    minimum_extent: Vec2,
+    shared_extent: Vec2,
     surface: &'a mut Surface,
     preview_text: Option<&'a mut PreviewTextEdit>,
     fullscreen: bool,
@@ -1103,8 +1114,9 @@ impl ProjectPreview<'_> {
         #[cfg(not(target_arch = "wasm32"))]
         let image = self.video.view(
             gpu,
-            layout.fit.content_rect.size().max(self.minimum_extent),
+            content.max(layout.fit.content_rect.size()),
             content,
+            self.shared_extent,
             scale,
             prefs,
         )?;

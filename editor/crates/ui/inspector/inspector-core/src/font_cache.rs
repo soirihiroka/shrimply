@@ -20,6 +20,7 @@ const CACHE_DATABASE_NAME: &str = "google-fonts.sqlite3";
 const DATABASE_VERSION: i64 = 1;
 #[cfg(not(target_arch = "wasm32"))]
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(20);
+#[cfg(target_arch = "wasm32")]
 const MAX_RESPONSE_BYTES: usize = 256 * 1024 * 1024;
 const GOOGLE_FONTS_CSS_ENDPOINT: &str = "https://fonts.googleapis.com/css2";
 
@@ -250,9 +251,8 @@ mod installed {
                         response.status()
                     ));
                 }
-                let data =
-                    shrimply_compute_client::read_limited(response, MAX_RESPONSE_BYTES).await?;
-                let font = FontFace::new(data.clone(), 0, MAX_RESPONSE_BYTES)
+                let data = response.bytes().await.map_err(|e| e.to_string())?.to_vec();
+                let font = FontFace::new(data.clone(), 0, usize::MAX)
                     .map_err(|e| format!("{}: {e}", face.filename))?;
                 faces.push(DownloadedFace {
                     metadata: face.clone(),
@@ -289,9 +289,9 @@ mod installed {
                     .map_err(|e| format!("could not download {} preview: {e}", family.name))?;
                 if response.status().is_success()
                     && let Ok(face) = FontFace::new(
-                        shrimply_compute_client::read_limited(response, MAX_RESPONSE_BYTES).await?,
+                        response.bytes().await.map_err(|e| e.to_string())?.to_vec(),
                         0,
-                        MAX_RESPONSE_BYTES,
+                        usize::MAX,
                     )
                 {
                     return Ok(face);
@@ -357,7 +357,7 @@ mod installed {
         })?;
         blobs
             .into_iter()
-            .filter_map(|data| FontFace::new(data, 0, MAX_RESPONSE_BYTES).ok())
+            .filter_map(|data| FontFace::new(data, 0, usize::MAX).ok())
             .find(|face| face.covers('A'))
             .ok_or_else(|| format!("cached font {name} has no usable Latin preview face"))
     }
@@ -477,7 +477,7 @@ mod installed {
                 .ok_or("cached font has an invalid filename")?,
         );
         let web_font = matches!(data.get(..4), Some(b"wOFF" | b"wOF2"));
-        let data = catalog::sfnt(data, MAX_RESPONSE_BYTES)?;
+        let data = catalog::sfnt(data, usize::MAX)?;
         let filename = if web_font {
             filename.with_extension(match data.get(..4) {
                 Some(b"OTTO") => "sfnt.otf",
@@ -641,7 +641,7 @@ mod installed {
             if !response.status().is_success() {
                 return Err(format!("Google Fonts returned {}", response.status()));
             }
-            let css = shrimply_compute_client::read_limited(response, MAX_RESPONSE_BYTES).await?;
+            let css = response.bytes().await.map_err(|e| e.to_string())?.to_vec();
             let css = std::str::from_utf8(&css)
                 .map_err(|e| format!("Google Fonts CSS is not UTF-8: {e}"))?;
             let faces = parse_css_faces(css, requested)?;

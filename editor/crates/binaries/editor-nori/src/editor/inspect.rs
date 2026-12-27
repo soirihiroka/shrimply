@@ -166,15 +166,13 @@ impl Inspection {
 
     pub fn poll(
         &mut self,
+        timeline: &player_state::SharedPlayerState,
         #[cfg(target_arch = "wasm32")] main: &browser::Media,
     ) -> (bool, Option<String>) {
         if matches!(self.target, InspectorTarget::Track(_)) || self.range.is_none() {
             return (false, None);
         }
-        let mut redraw = player_state::snapshot(&self.state).playing;
-        if redraw {
-            player_state::tick(&self.state);
-        }
+        let mut redraw = !Rc::ptr_eq(timeline, &self.state) && player_state::tick(&self.state);
         #[cfg(not(target_arch = "wasm32"))]
         let error = {
             if let Some(result) = self.pending.as_ref().and_then(|p| p.get()) {
@@ -294,7 +292,7 @@ impl Inspection {
                 stream: None,
             }
         };
-        source.view(gpu, size, size, scale, prefs)
+        source.view(gpu, size, size, Vec2::ZERO, scale, prefs)
     }
 }
 
@@ -320,34 +318,104 @@ impl Editor {
             .map(|i| (&i.target, i.revision, i.ebi_duration))
             != target.map(|t| (t, state.revision, duration))
         {
-            let previous = self
-                .inspection
-                .as_ref()
-                .filter(|i| {
-                    target == Some(&i.target) && !matches!(i.target, InspectorTarget::Track(_))
-                })
-                .map(|i| player_state::current_time(&i.state));
-            #[cfg(not(target_arch = "wasm32"))]
-            {
-                self.timeline.inspect_waveform(None);
-                if let Some(old) = self.inspection.take() {
-                    retire(old.video, &mut self.retiring);
+            let refreshed_in_place =
+                if let (Some(target), Some(existing)) = (target, self.inspection.as_mut())
+                    && &existing.target == target
+                    && existing.is_video()
+                {
+                    let original = self.session.project.borrow();
+                    if let InspectorTarget::Track(track) = target {
+                        existing.revision = state.revision;
+                        existing.ebi_duration = duration;
+                        existing.range = preview::track_range(&original, track);
+                        true
+                    } else if let Some(mut new_source) =
+                        preview::source_project(&original, target, duration)
+                    {
+                        // Preserve the isolated project's single-item track/item UUIDs so the
+                        // inspection worker's CaptureTarget::Item stays bound across edits.
+                        let same_capture =
+                            match target {
+                                InspectorTarget::Transition { .. } => true,
+                                _ => {
+                                    let old_ids =
+                                        existing.project.borrow().video_tracks.first().and_then(
+                                            |t| t.items.first().map(|item| (t.id, item.id)),
+                                        );
+                                    if let (Some((track_id, item_id)), Some(track)) =
+                                        (old_ids, new_source.video_tracks.first_mut())
+                                        && let Some(item) = track.items.first_mut()
+                                    {
+                                        track.id = track_id;
+                                        item.id = item_id;
+                                        true
+                                    } else {
+                                        false
+                                    }
+                                }
+                            };
+                        if same_capture && existing.range.is_some() {
+                            let new_end = preview::transition_duration(&original, target)
+                                .unwrap_or_else(|| new_source.duration());
+                            let fps = original.fps;
+                            drop(original);
+                            *existing.project.borrow_mut() = new_source;
+                            existing.revision = state.revision;
+                            existing.ebi_duration = duration;
+                            existing.range = Some([Time::ZERO, new_end]);
+                            player_state::refresh_project(
+                                &existing.state,
+                                player_state::ProjectChange {
+                                    frame_rate: Some(fps),
+                                    duration: Some(new_end),
+                                    video: true,
+                                    ..Default::default()
+                                },
+                            );
+                            let pos = player_state::current_time(&existing.state);
+                            if pos > new_end {
+                                player_state::seek_step(&existing.state, new_end);
+                            }
+                            true
+                        } else {
+                            false
+                        }
+                    } else {
+                        false
+                    }
+                } else {
+                    false
+                };
+            if !refreshed_in_place {
+                let previous = self
+                    .inspection
+                    .as_ref()
+                    .filter(|i| {
+                        target == Some(&i.target) && !matches!(i.target, InspectorTarget::Track(_))
+                    })
+                    .map(|i| player_state::current_time(&i.state));
+                #[cfg(not(target_arch = "wasm32"))]
+                {
+                    self.timeline.inspect_waveform(None);
+                    if let Some(old) = self.inspection.take() {
+                        retire(old.video, &mut self.retiring);
+                    }
                 }
-            }
-            self.inspection = target.map(|target| {
-                Inspection::new(
-                    &self.session,
-                    target,
-                    state,
-                    duration,
-                    #[cfg(target_arch = "wasm32")]
-                    &self.media.sources,
-                )
-            });
-            if let (Some(position), Some(inspection)) = (previous, &self.inspection)
-                && let Some([start, end]) = inspection.range
-            {
-                player_state::seek_step(&inspection.state, position.clamp(start, end));
+                self.inspection = target.map(|target| {
+                    Inspection::new(
+                        &self.session,
+                        target,
+                        state,
+                        duration,
+                        #[cfg(target_arch = "wasm32")]
+                        &self.media.sources,
+                    )
+                });
+                if let (Some(position), Some(inspection)) = (previous, &self.inspection)
+                    && let Some([start, end]) = inspection.range
+                {
+                    player_state::seek_step(&inspection.state, position.clamp(start, end));
+                }
             }
             self.layers.inspector.invalidate();
         }
@@ -396,11 +464,16 @@ impl Editor {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
+fn retire_media(media: &PreviewMedia<VideoFrame>, retiring: &mut Vec<PreviewMedia<VideoFrame>>) {
+    if !media.poll_stopped() {
+        retiring.push(media.clone());
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 fn retire(video: Option<Video>, retiring: &mut Vec<PreviewMedia<VideoFrame>>) {
-    if let Some(video) = video
-        && !video.media.poll_stopped()
-    {
-        retiring.push(video.media);
+    if let Some(video) = video {
+        retire_media(&video.media, retiring);
     }
 }
 
@@ -539,13 +612,13 @@ mod revision {
             let Some(playback) = self.playback.as_mut() else {
                 return false;
             };
-            player_state::tick(&playback.state);
+            let changed = player_state::tick(&playback.state);
             if let Some(error) = playback.audio.take_failure() {
                 player_state::set_playing(&playback.state, false);
                 self.error = Some(error);
                 return true;
             }
-            playback.video.poll() || player_state::snapshot(&playback.state).playing
+            playback.video.poll() || changed || player_state::snapshot(&playback.state).playing
         }
     }
 
@@ -582,7 +655,7 @@ mod revision {
                 video,
                 surface,
                 preview_text: None,
-                minimum_extent: Vec2::ZERO,
+                shared_extent: Vec2::ZERO,
                 fullscreen: false,
             }
         }
@@ -592,7 +665,6 @@ mod revision {
         fn drop(&mut self) {
             player_state::set_playing(&self.state, false);
             self.video.frame = None;
-            self.video.media.stop_and_wait();
         }
     }
 }

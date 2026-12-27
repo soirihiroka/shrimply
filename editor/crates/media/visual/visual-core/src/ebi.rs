@@ -1,9 +1,9 @@
 //! Shared native Ebi source for all preview/export backends.
-pub use ebi_core::Viewport;
+pub use ebi_core::{Animation, Viewport};
+pub use ebi_runtime::ebi_lang::Prepared;
 pub use ebi_runtime::ebi_render::{VideoBackend, VideoFrame, VideoMode};
 use ebi_runtime::{
     Runtime, Snapshot,
-    ebi_lang::Prepared,
     ebi_render::{Options, Recording, Renderer, Scene},
 };
 use shrimply_asset::Asset;
@@ -76,6 +76,20 @@ fn wait_for_preparation(
     Ok(state)
 }
 
+#[derive(PartialEq, Eq)]
+pub enum PrewarmState {
+    Waiting,
+    Recordable,
+    Ready,
+    Failed,
+}
+
+impl PrewarmState {
+    pub fn finished(self) -> bool {
+        matches!(self, Self::Ready | Self::Failed)
+    }
+}
+
 pub enum Status {
     Empty,
     Loading,
@@ -97,6 +111,20 @@ mod tests;
 
 use frame::sample_time;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum WarmOutcome {
+    Empty,
+    Recorded,
+    Failed,
+}
+
+struct Prewarmed {
+    fingerprint: String,
+    canvas: CanvasSize,
+    position: Time,
+    outcome: WarmOutcome,
+}
+
 pub struct Source {
     file: Asset,
     project_file: Option<String>,
@@ -115,12 +143,13 @@ pub struct Source {
     scene: Option<(String, CanvasSize, Scene)>,
     scene_prep: Option<frame::ScenePrep>,
     scene_error: Option<(String, CanvasSize, String)>,
+    prewarmed: Option<Prewarmed>,
     generation: u64,
     warned_revision: u64,
     error: Option<String>,
+    error_changed: bool,
     export: Option<Arc<Prepared>>,
     feedback: Option<feedback::Feedback>,
-    inspection: Option<Arc<inspection::FrameSource>>,
 }
 
 impl Source {
@@ -172,12 +201,13 @@ impl Source {
             scene: None,
             scene_prep: None,
             scene_error: None,
+            prewarmed: None,
             generation,
             warned_revision: 0,
             error: None,
+            error_changed: false,
             export: None,
             feedback: None,
-            inspection: None,
         };
         source.set_waker(None);
         Ok(source)
@@ -215,11 +245,23 @@ impl Source {
         {
             return true;
         }
-        self.runtime.snapshot().generation != self.generation
+        self.revision_changed()
+    }
+
+    pub fn revision_changed(&self) -> bool {
+        self.runtime.generation() != self.generation
+    }
+
+    pub fn exchange_export(&mut self, revision: Option<Arc<Prepared>>) -> Option<Arc<Prepared>> {
+        std::mem::replace(&mut self.export, revision)
     }
 
     pub fn take_error(&mut self) -> Option<String> {
-        self.error.take()
+        if std::mem::take(&mut self.error_changed) {
+            self.error.clone()
+        } else {
+            None
+        }
     }
 
     pub fn poll(
@@ -273,21 +315,25 @@ impl Source {
             }
             self.project_files = files.cloned();
             self.export = None;
+            self.prewarmed = None;
         }
         let viewport = reflection::viewport(canvas.width, canvas.height, rate);
         if self.viewport != viewport {
             self.export = None;
+            self.prewarmed = None;
             self.runtime.set_viewport(viewport.clone())?;
             self.viewport = viewport;
         }
         let time_extent = generated_time_viewport(item).seconds;
         if self.time_extent != time_extent {
             self.export = None;
+            self.prewarmed = None;
             self.runtime.set_time_extent(Some(time_extent))?;
             self.time_extent = time_extent;
         }
         if self.parameters != settings.parameters {
             self.export = None;
+            self.prewarmed = None;
             self.runtime.set_inputs(settings.parameters.clone())?;
             self.parameters = settings.parameters.clone();
         }
@@ -317,20 +363,102 @@ impl Source {
             .map(|(prepared, _)| prepared)
     }
 
-    pub fn is_scene_ready(&self, canvas: CanvasSize) -> bool {
-        let state = self.runtime.snapshot();
-        let Some(prepared) = state.prepared.as_deref() else {
-            return !state.preparing && state.diagnostic.is_some();
-        };
-        self.scene_matches(&prepared.fingerprint, canvas)
-            || self
-                .scene_error
-                .as_ref()
-                .is_some_and(|(fp, size, _)| *size == canvas && fp == &prepared.fingerprint)
+    pub fn prepared_animation(&self) -> Option<(&str, &Animation)> {
+        self.scene
+            .as_ref()
+            .map(|(fp, _, scene)| (fp.as_str(), scene.animation()))
     }
 
-    /// Non-blocking lookahead warm-up for an upcoming Ebi clip during continuous playback.
-    pub fn prewarm_in_project(
+    pub fn prewarm_state(&self, canvas: CanvasSize) -> PrewarmState {
+        use PrewarmState::*;
+        let state = self.runtime.snapshot();
+        if state.preparing {
+            return Waiting;
+        }
+        let Some(prepared) = state.prepared.as_deref() else {
+            return if state.diagnostic.is_some() {
+                Failed
+            } else {
+                Waiting
+            };
+        };
+        let fingerprint = &prepared.fingerprint;
+        if self
+            .scene_error
+            .as_ref()
+            .is_some_and(|(fp, size, _)| *size == canvas && fp == fingerprint)
+        {
+            return Failed;
+        }
+        let built = self.scene_matches(fingerprint, canvas);
+        if let Some(warm) = &self.prewarmed
+            && warm.canvas == canvas
+            && &warm.fingerprint == fingerprint
+            && (warm.outcome == WarmOutcome::Empty || built)
+        {
+            return if warm.outcome == WarmOutcome::Failed {
+                Failed
+            } else {
+                Ready
+            };
+        }
+        let prepared_scene = built
+            || self.scene_prep.as_ref().is_some_and(|prep| {
+                &prep.fingerprint == fingerprint && prep.canvas == canvas && prep.task.has_result()
+            });
+        // Wait for the video waker instead of spinning on missing frames.
+        if !prepared_scene
+            || (self.renderer.video_missing_frame()
+                && self.renderer.video_pending()
+                && !self.renderer.video_changed())
+        {
+            Waiting
+        } else {
+            Recordable
+        }
+    }
+
+    fn poll_prewarm_scene(
+        &mut self,
+        item: &VideoItem,
+        position: Time,
+        canvas: CanvasSize,
+        rate: ebi_core::Fraction,
+        files: Option<&ProjectSources>,
+    ) -> Result<Option<(Arc<Prepared>, ebi_core::Fraction)>, String> {
+        let (prepared_export, refreshed_state) =
+            self.refresh_project_inner(item, canvas, rate, false, files)?;
+        let prepared = match prepared_export {
+            Some(prepared) => prepared,
+            None => {
+                let state = refreshed_state.unwrap_or_else(|| self.runtime.snapshot());
+                if state.preparing {
+                    return Ok(None);
+                }
+                let Some(prepared) = state.prepared else {
+                    return Ok(None);
+                };
+                prepared
+            }
+        };
+        let Some(time) = sample_time(item, position, &prepared) else {
+            self.prewarmed = Some(Prewarmed {
+                fingerprint: prepared.fingerprint.clone(),
+                canvas,
+                position,
+                outcome: WarmOutcome::Empty,
+            });
+            return Ok(None);
+        };
+        if !self.poll_scene(&prepared, canvas, Some((position, time)))? {
+            return Ok(None);
+        }
+        Ok(Some((prepared, time)))
+    }
+
+    /// Strictly non-blocking background preparation launch/poll for upcoming Ebi clips.
+    /// Never runs synchronous frame recording on the foreground prepare path.
+    pub fn start_prewarm_in_project(
         &mut self,
         item: &VideoItem,
         position: Time,
@@ -338,94 +466,164 @@ impl Source {
         rate: ebi_core::Fraction,
         files: Option<&ProjectSources>,
     ) -> Result<(), String> {
-        let (prepared_export, refreshed_state) =
-            self.refresh_project_inner(item, canvas, rate, false, files)?;
-        let prepared = match prepared_export {
-            Some(prepared) => prepared,
-            None => {
-                let state = refreshed_state.unwrap_or_else(|| self.runtime.snapshot());
-                let Some(prepared) = state.prepared else {
-                    return Ok(());
-                };
-                prepared
-            }
-        };
-        if sample_time(item, position, &prepared).is_some() {
-            self.poll_scene(&prepared, canvas)?;
-        }
+        let _ = self.poll_prewarm_scene(item, position, canvas, rate, files)?;
         Ok(())
     }
 
-    pub fn poll_in_project(
+    /// Finish prewarming scenes that need a live decoder or were built on demand.
+    pub fn finish_prewarm_in_project(
         &mut self,
         item: &VideoItem,
-        SceneSample { position, inputs }: SceneSample,
+        position: Time,
+        canvas: CanvasSize,
+        rate: ebi_core::Fraction,
+        files: Option<&ProjectSources>,
+    ) -> Result<bool, String> {
+        let Some((prepared, time)) =
+            self.poll_prewarm_scene(item, position, canvas, rate, files)?
+        else {
+            return Ok(false);
+        };
+        if self.prewarmed.as_ref().is_some_and(|warm| {
+            warm.canvas == canvas
+                && warm.position == position
+                && warm.fingerprint == prepared.fingerprint
+                && warm.outcome != WarmOutcome::Empty
+        }) {
+            return Ok(false);
+        }
+        let result = self.record_frame(&prepared, time, VideoMode::Playback, &Default::default());
+        // If embedded video is still decoding asynchronously, leave prewarmed unset
+        // (prewarm_state stays Waiting until the video waker triggers video_changed),
+        // but return Ok(true) since record_frame ran so the worker yields to playback frames.
+        if result.is_ok() && self.renderer.video_missing_frame() && self.renderer.video_pending() {
+            return Ok(true);
+        }
+        self.prewarmed = Some(Prewarmed {
+            fingerprint: prepared.fingerprint.clone(),
+            canvas,
+            position,
+            outcome: if result.is_ok() {
+                WarmOutcome::Recorded
+            } else {
+                WarmOutcome::Failed
+            },
+        });
+        result.map(|_| true)
+    }
+
+    /// Select the revision once for both linked outputs and rendering. Export
+    /// keeps its first complete revision until the source configuration changes.
+    fn poll_revision(
+        &mut self,
+        item: &VideoItem,
         canvas: CanvasSize,
         rate: ebi_core::Fraction,
         strict: bool,
         files: Option<&ProjectSources>,
-    ) -> Result<Status, String> {
-        self.inspection = None;
+    ) -> Result<Option<Arc<Prepared>>, String> {
         if !strict {
             self.export = None;
         }
         let (prepared_export, refreshed_state) =
             self.refresh_project_inner(item, canvas, rate, strict, files)?;
-        if let Some(prepared) = prepared_export {
-            if !self.poll_scene(&prepared, canvas)? {
+        if let Some(prepared) = prepared_export.or_else(|| self.export.clone()) {
+            return Ok(Some(prepared));
+        }
+        let state = refreshed_state.unwrap_or_else(|| self.runtime.snapshot());
+        if strict && state.preparing {
+            self.error = None;
+            return Ok(None);
+        }
+        if state.revision != self.warned_revision
+            && let Some(prepared) = &state.prepared
+        {
+            for warning in &prepared.performance {
+                tracing::warn!(code=%warning.code,source=%warning.source,line=warning.span.line,message=%warning.message,"Ebi preparation performance");
+            }
+            self.warned_revision = state.revision;
+        }
+        if state.generation != self.generation || state.preparing && self.error.is_some() {
+            self.generation = state.generation;
+            self.error_changed = true;
+            self.error = state
+                .diagnostic
+                .as_ref()
+                .filter(|_| !state.preparing)
+                .map(ToString::to_string);
+        }
+        if strict && let Some(error) = &self.error {
+            return Err(error.clone());
+        }
+        if strict {
+            self.export = state.prepared.clone();
+        }
+        Ok(state.prepared)
+    }
+
+    pub fn signal_revision(
+        &mut self,
+        item: &VideoItem,
+        canvas: CanvasSize,
+        rate: ebi_core::Fraction,
+        strict: bool,
+        files: &ProjectSources,
+    ) -> Result<(Option<Arc<Prepared>>, bool), String> {
+        let generation = self.generation;
+        let prepared = self.poll_revision(item, canvas, rate, strict, Some(files))?;
+        if prepared.is_none()
+            && let Some(error) = &self.error
+        {
+            return Err(error.clone());
+        }
+        Ok((prepared, generation != self.generation))
+    }
+
+    pub fn poll_in_project(
+        &mut self,
+        item: &VideoItem,
+        sample: SceneSample,
+        canvas: CanvasSize,
+        rate: ebi_core::Fraction,
+        strict: bool,
+        files: Option<&ProjectSources>,
+    ) -> Result<Status, String> {
+        if let Some(prepared) = self.poll_revision(item, canvas, rate, strict, files)? {
+            self.record_revision(item, sample, canvas, strict, prepared)
+        } else if !strict && let Some(error) = self.error.clone() {
+            Ok(Status::Failed(self.feedback(canvas, error, None)?))
+        } else {
+            Ok(Status::Loading)
+        }
+    }
+
+    pub fn record_revision(
+        &mut self,
+        item: &VideoItem,
+        SceneSample { position, inputs }: SceneSample,
+        canvas: CanvasSize,
+        strict: bool,
+        prepared: Arc<Prepared>,
+    ) -> Result<Status, String> {
+        if let VideoItemContent::Ebi(settings) = &item.content
+            && settings.prepared_export::<Prepared>()?.is_some()
+        {
+            if !self.poll_scene(&prepared, canvas, None)? {
                 return Ok(Status::Loading);
             }
             return self
                 .record_frame(&prepared, position.seconds, VideoMode::Export, &inputs)
                 .map(Status::Ready);
         }
-        let mut latest_state = None;
-        let prepared = if let Some(prepared) = self.export.as_ref().filter(|_| strict).cloned() {
-            prepared
-        } else {
-            let state = refreshed_state.unwrap_or_else(|| self.runtime.snapshot());
-            if strict && state.preparing {
-                return Ok(Status::Loading);
-            }
-            if state.revision != self.warned_revision
-                && let Some(prepared) = &state.prepared
-            {
-                for warning in &prepared.performance {
-                    tracing::warn!(code=%warning.code,source=%warning.source,line=warning.span.line,message=%warning.message,"Ebi preparation performance");
-                }
-                self.warned_revision = state.revision;
-            }
-            if state.generation != self.generation {
-                self.generation = state.generation;
-                self.error = state
-                    .diagnostic
-                    .as_ref()
-                    .filter(|_| !state.preparing)
-                    .map(ToString::to_string);
-            }
-            if strict && let Some(error) = &state.diagnostic {
-                return Err(error.to_string());
-            }
-            let Some(prepared) = state.prepared.clone() else {
-                return if !state.preparing
-                    && let Some(error) = &state.diagnostic
-                {
-                    Ok(Status::Failed(self.feedback(
-                        canvas,
-                        error.to_string(),
-                        None,
-                    )?))
-                } else {
-                    Ok(Status::Loading)
-                };
-            };
-            if strict {
-                self.export = Some(prepared.clone());
-            }
-            latest_state = Some(state);
-            prepared
-        };
         let Some(time) = sample_time(item, position, &prepared) else {
+            if !strict {
+                self.prewarmed = Some(Prewarmed {
+                    fingerprint: prepared.fingerprint.clone(),
+                    canvas,
+                    position,
+                    outcome: WarmOutcome::Empty,
+                });
+            }
             return Ok(Status::Empty);
         };
         let mode = if strict {
@@ -433,7 +631,7 @@ impl Source {
         } else {
             self.video_mode
         };
-        if !self.poll_scene(&prepared, canvas)? {
+        if !self.poll_scene(&prepared, canvas, None)? {
             return Ok(Status::Loading);
         }
         let frame = self.record_frame(&prepared, time, mode, &inputs)?;
@@ -441,28 +639,46 @@ impl Source {
             return Ok(Status::Loading);
         }
         if !strict
-            && let Some(state) = latest_state.as_ref()
-            && !state.preparing
-            && let Some(error) = &state.diagnostic
+            && !self.prewarmed.as_ref().is_some_and(|warm| {
+                warm.canvas == canvas
+                    && warm.fingerprint == prepared.fingerprint
+                    && warm.outcome == WarmOutcome::Recorded
+            })
         {
-            return Ok(Status::Ready(self.feedback(
+            self.prewarmed = Some(Prewarmed {
+                fingerprint: prepared.fingerprint.clone(),
                 canvas,
-                error.to_string(),
-                Some(frame),
-            )?));
+                position,
+                outcome: WarmOutcome::Recorded,
+            });
         }
-        self.inspection = Some(inspection::FrameSource::new(
-            item,
-            prepared.clone(),
-            time,
-            self.viewport.clone(),
-            &self.observation,
-        ));
+        if !strict && let Some(error) = self.error.clone() {
+            return Ok(Status::Ready(self.feedback(canvas, error, Some(frame))?));
+        }
         Ok(Status::Ready(frame))
     }
 
-    pub fn inspection(&self) -> Option<Arc<inspection::FrameSource>> {
-        self.inspection.clone()
+    /// Only the inspector needs a token. Never attach a newer revision to a
+    /// recording if the source advanced between presentation and inspection.
+    pub fn inspection(
+        &self,
+        item: &VideoItem,
+        position: Time,
+    ) -> Option<Arc<inspection::FrameSource>> {
+        let state = self.runtime.snapshot();
+        if state.generation != self.generation || state.diagnostic.is_some() {
+            return None;
+        }
+        let prepared = state.prepared?;
+        let time = sample_time(item, position, &prepared)?;
+        Some(inspection::FrameSource::new(
+            item,
+            prepared,
+            time,
+            self.viewport.clone(),
+            &self.observation,
+            state.revision,
+        ))
     }
 
     fn feedback(

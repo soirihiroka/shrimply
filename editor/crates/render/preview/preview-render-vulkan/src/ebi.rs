@@ -1,10 +1,13 @@
 //! Ebi's WebGPU output sharing the exact same wgpu::Device as ika-video-render.
 use super::{Buffer, Renderer, Scene, Submission};
-use ika::gpu::{canvas::Canvas, scene::ImageSampling};
+use ika::gpu::{
+    canvas::Canvas,
+    scene::{ImageSampling, MAX_BATCH_ENCODINGS},
+};
 use shrimply_preview_render_core::{Layer, Source as LayerSource};
 use shrimply_render_core::RetainedLayers;
 use shrimply_visual_core::{
-    ebi::gpu::Renderer as EbiGpuRenderer,
+    ebi::gpu::{Frame as EbiFrame, Renderer as EbiGpuRenderer},
     generated::{self, CanvasExtent, CanvasKey, GeneratedFrame, Region, Source},
 };
 use shrimply_visual_frame::GpuFrame;
@@ -100,7 +103,12 @@ impl Drawing<'_> {
                     if let LayerSource::Generated(frame) = &layer.source {
                         frame.draw_on(canvas, opacity)?;
                     } else {
-                        let pixels = sources.raster(renderer, &layer.source, submissions)?;
+                        let pixels = sources.raster(
+                            renderer,
+                            &layer.source,
+                            layer.cache_tag(),
+                            submissions,
+                        )?;
                         // All textures in this display list must survive until encoding.
                         let view = if textures < super::gpu::UNPACK_POOL_SLOTS {
                             renderer.unpack_to_texture(&pixels, [width, height], false)
@@ -117,6 +125,70 @@ impl Drawing<'_> {
     }
 }
 
+fn ensure_output<'a>(renderer: &Renderer, output: &'a mut Option<Output>) -> &'a mut Output {
+    output.get_or_insert_with(|| Output {
+        ebi: EbiGpuRenderer::new(renderer.device().clone(), renderer.queue().clone()),
+        canvases: RetainedLayers::default(),
+        enqueued_animations: std::collections::HashSet::new(),
+        batch_gen: u64::MAX,
+        targets_in_batch: 0,
+        encodings_in_batch: 0,
+    })
+}
+
+pub(super) fn warmup(renderer: &Renderer, output: &mut Option<Output>) {
+    ensure_output(renderer, output);
+}
+
+const MAX_ENQUEUED_ANIMATIONS: usize = 128;
+
+pub(super) fn invalidate(output: &mut Option<Output>) {
+    if let Some(state) = output.as_mut() {
+        state.enqueued_animations.clear();
+        state.canvases.clear();
+    }
+}
+
+pub(super) fn trim_if_critical(output: &mut Option<Output>) {
+    if ika_video_render::device::vram_pressure()
+        == ika_video_render::device::MemoryPressure::Critical
+        && let Some(state) = output.as_mut()
+    {
+        state.canvases.clear();
+        state.ebi.trim_critical();
+    }
+}
+
+pub(super) fn poll_compiled_pipelines(output: &mut Option<Output>) -> bool {
+    let Some(state) = output.as_mut() else {
+        return false;
+    };
+    if state.ebi.poll_compiled_pipelines() {
+        ika::gpu::wgpu_util::flush_pipeline_cache_async();
+        true
+    } else {
+        false
+    }
+}
+
+pub(super) fn enqueue_animation_pipelines(
+    renderer: &Renderer,
+    output: &mut Option<Output>,
+    fingerprint: &str,
+    animation: &shrimply_visual_core::ebi::Animation,
+    wake: Option<std::sync::Arc<dyn Fn() + Send + Sync>>,
+) -> bool {
+    let state = ensure_output(renderer, output);
+    if state.enqueued_animations.contains(fingerprint) {
+        return false;
+    }
+    if state.enqueued_animations.len() >= MAX_ENQUEUED_ANIMATIONS {
+        state.enqueued_animations.clear();
+    }
+    state.enqueued_animations.insert(fingerprint.to_owned());
+    state.ebi.enqueue_animation_pipelines(animation, wake)
+}
+
 pub(super) fn render_generated(
     renderer: &mut Renderer,
     output: &mut Option<Output>,
@@ -124,30 +196,13 @@ pub(super) fn render_generated(
     extent: CanvasExtent,
     submissions: &mut Vec<Submission>,
 ) -> Result<(Buffer, Region, bool), String> {
-    let state = output.get_or_insert_with(|| Output {
-        ebi: EbiGpuRenderer::new(renderer.device().clone(), renderer.queue().clone()),
-        canvases: RetainedLayers::default(),
-        batch_gen: u64::MAX,
-        uses_in_batch: 0,
-    });
+    let state = ensure_output(renderer, output);
     let key = drawing.key(extent);
     if let Some(((buffer, ready), region)) = state.canvases.get(key.as_ref()) {
         // A retained canvas can be the final output even while its producer is in flight.
         submissions.push(ready);
         return Ok((buffer, region, false));
     }
-    let batch_gen = renderer.batch_generation();
-    if state.batch_gen != batch_gen {
-        state.batch_gen = batch_gen;
-        state.uses_in_batch = 0;
-    }
-    if state.uses_in_batch >= shrimply_visual_core::ebi::gpu::TARGET_RING_SLOTS {
-        // Flush any queued pack_texture_view before wrapping around Ebi's target ring.
-        let _ = renderer.flush_frame_encoder();
-        state.batch_gen = renderer.batch_generation();
-        state.uses_in_batch = 0;
-    }
-    state.uses_in_batch += 1;
     let (view, region, opaque) = match drawing {
         Drawing::Frame(
             frame @ GeneratedFrame {
@@ -155,6 +210,12 @@ pub(super) fn render_generated(
                 ..
             },
         ) => {
+            let frame = EbiFrame::new(
+                visual,
+                frame.render_size,
+                frame.canvas_size,
+                &frame.operations,
+            )?;
             let frames = visual.video_frames();
             let owned = frames.len() > super::gpu::UNPACK_POOL_SLOTS;
             let mut inputs = Vec::with_capacity(frames.len());
@@ -168,29 +229,20 @@ pub(super) fn render_generated(
                 };
                 inputs.push((input.frame.id(), view));
             }
+            let size = frame.out_size;
+            state.reserve_batch(renderer, size, frame.encodings());
             let (view, opaque) = {
                 let _m = shrimply_profiling::measure("Vulkan rendering / Ebi render_premultiplied");
                 renderer.encode_with_batch("Ika Ebi frame", |encoder| {
-                    state.ebi.encode_premultiplied(
-                        encoder,
-                        visual,
-                        frame.render_size,
-                        frame.canvas_size,
-                        &frame.operations,
-                        inputs,
-                    )
+                    state.ebi.encode_premultiplied(encoder, frame, inputs)
                 })?
             };
-            let size = frame.render_size;
-            (
-                view,
-                Region::full([size.width.max(1), size.height.max(1)]),
-                opaque,
-            )
+            (view, Region::full(size), opaque)
         }
         drawing => {
             drawing.record(&mut state.ebi.canvas, renderer, submissions)?;
             let region = generated::canvas_region(&state.ebi.canvas, extent)?;
+            state.reserve_batch(renderer, region.size, 1);
             let view = renderer.encode_with_batch("Ika canvas frame", |encoder| {
                 state.ebi.encode_canvas_region(encoder, region)
             })?;
@@ -213,6 +265,28 @@ pub(super) fn render_generated(
 pub(super) struct Output {
     ebi: EbiGpuRenderer,
     canvases: RetainedLayers<Key, (Buffer, Submission)>,
+    enqueued_animations: std::collections::HashSet<String>,
     batch_gen: u64,
-    uses_in_batch: usize,
+    targets_in_batch: usize,
+    encodings_in_batch: usize,
+}
+
+impl Output {
+    fn reserve_batch(&mut self, renderer: &Renderer, size: [u32; 2], encodings: usize) {
+        if self.batch_gen == renderer.batch_generation() {
+            if self.encodings_in_batch + encodings <= MAX_BATCH_ENCODINGS
+                && self.targets_in_batch < self.ebi.main_ring_slots(size)
+            {
+                self.targets_in_batch += 1;
+                self.encodings_in_batch += encodings;
+                return;
+            }
+            // Queue uploads must not wrap before the previous draws have been submitted.
+            let _ = renderer.flush_frame_encoder();
+        }
+        self.batch_gen = renderer.batch_generation();
+        self.ebi.begin_batch();
+        self.targets_in_batch = 1;
+        self.encodings_in_batch = encodings;
+    }
 }

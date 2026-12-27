@@ -5,6 +5,7 @@ from huggingface_hub.constants import HF_HUB_CACHE
 import torch
 
 from api import gpu, resource
+from api.face import landmarker
 from api.ocr import (
     DETECTOR as OCR_DETECTOR,
     DETECTOR_REVISION as OCR_DETECTOR_REVISION,
@@ -17,6 +18,7 @@ from api.sam2.protocol import MODEL_IDS as SAM2_MODEL_IDS
 from api.stt.protocol import MODEL_IDS as STT_MODEL_IDS
 from api.tracking_3d.protocol import MODEL_IDS as TRACKING_3D_MODEL_IDS
 from api.tts.protocol import MODEL_IDS as TTS_MODEL_IDS
+from api.tts.yukkuri.synth import WEIGHTS_PATH as YUKKURI_WEIGHTS_PATH
 from api.video_generation.protocol import MODEL_IDS as VIDEO_GENERATION_MODEL_IDS
 import env
 
@@ -70,6 +72,8 @@ def _video_generation_installed(model_id: str) -> bool:
 
 
 def _tts_installed(model_id: str) -> bool:
+    if model_id == "shrimply/open-yukkuri":
+        return YUKKURI_WEIGHTS_PATH.is_file()
     if model_id == "IndexTeam/IndexTTS-2":
         return all(_hf_repo_cached(r) for r in ("IndexTeam/IndexTTS-2", "amphion/MaskGCT", *_INDEX_TTS_SHARED_REPOS))
     if model_id == "IndexTeam/IndexTTS-2.5":
@@ -110,6 +114,7 @@ def server_status(version: str, git_hash: str) -> dict[str, Any]:
         *(f"stt:{m}" for m in STT_MODEL_IDS if _stt_installed(m)),
         *(f"tts:{m}" for m in TTS_MODEL_IDS if _tts_installed(m)),
         *(f"sam2:{m}" for m in SAM2_MODEL_IDS if _hf_repo_cached(m)),
+        *([landmarker.CAPABILITY] if landmarker.WEIGHTS.is_file() else []),
         *([f"ocr:{OCR_MODEL}"] if _ocr_installed() else []),
         *(f"pneuma:{m.name}" for m in pneuma),
         *(f"video-generation:{m}" for m in VIDEO_GENERATION_MODEL_IDS if cuda and _video_generation_installed(m)),
@@ -123,6 +128,7 @@ def server_status(version: str, git_hash: str) -> dict[str, Any]:
             *(f"stt:{m}" for m in STT_MODEL_IDS),
             *(f"tts:{m}" for m in TTS_MODEL_IDS),
             *(f"sam2:{m}" for m in SAM2_MODEL_IDS),
+            landmarker.CAPABILITY,
             f"ocr:{OCR_MODEL}",
             *(f"pneuma:{m.name}" for m in pneuma),
             *(f"video-generation:{m}" for m in VIDEO_GENERATION_MODEL_IDS if cuda),

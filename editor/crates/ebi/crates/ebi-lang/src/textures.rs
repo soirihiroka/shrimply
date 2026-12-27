@@ -6,7 +6,9 @@ use crate::{
 use ebi_core::math::mesh_shader::{Input, Stage};
 use ebi_core::{
     BindingKind, FnCapabilities, FnCapability, FunctionParameter, ListLength, Signature, Type,
-    Unit, code::values::Native, math::texture::Op,
+    Unit,
+    code::values::Native,
+    math::{scene_texture::Op as SceneTextureOp, texture::Op},
 };
 use std::sync::OnceLock;
 
@@ -20,6 +22,10 @@ pub(crate) enum ShaderTarget {
 
 pub(crate) fn register(out: &mut Vec<Builtin>) {
     out.push(configuration_builtin(Native::Texture(Op::Texture)));
+    out.push(configuration_builtin(Native::Texture(Op::QrCode)));
+    out.push(configuration_builtin(Native::SceneTexture(
+        SceneTextureOp::SceneTexture,
+    )));
     let (material, material_documentation) = ebi_core::material::Op::Shader.declaration();
     let targets = [
         (
@@ -202,6 +208,7 @@ pub(crate) fn input_layout(ty: &Type) -> Option<Input> {
         Type::Bool => Input::Bool,
         Type::Color => Input::Color,
         Type::Texture => Input::Texture,
+        Type::SceneTexture => Input::SceneTexture,
         Type::String | Type::StringLiteral(_) => Input::String,
         Type::Record(fields) => Input::Record(
             fields
@@ -239,6 +246,7 @@ pub(crate) enum ShaderType {
     Bool,
     Color,
     Texture,
+    SceneTexture,
     List(usize),
     Context,
     Record(Vec<(String, ShaderType)>),
@@ -262,6 +270,7 @@ impl From<Input> for ShaderType {
             Input::Bool => Self::Bool,
             Input::Color => Self::Color,
             Input::Texture => Self::Texture,
+            Input::SceneTexture => Self::SceneTexture,
             Input::String => Self::String,
             Input::Array(item) | Input::DynamicList(item) => Self::Array(item),
             Input::Optional(item) => Self::Optional(Box::new((*item).into())),
@@ -284,8 +293,14 @@ pub(crate) fn methods() -> &'static [Builtin] {
     METHODS.get_or_init(|| {
         Op::ALL
             .into_iter()
-            .filter(|operation| !matches!(operation, Op::Texture | Op::Shader))
+            .filter(|operation| !matches!(operation, Op::Texture | Op::Shader | Op::QrCode))
             .map(|op| configuration_builtin(Native::Texture(op)))
+            .chain(
+                SceneTextureOp::ALL
+                    .into_iter()
+                    .filter(|operation| *operation != SceneTextureOp::SceneTexture)
+                    .map(|op| configuration_builtin(Native::SceneTexture(op))),
+            )
             .collect()
     })
 }

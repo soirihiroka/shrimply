@@ -18,14 +18,17 @@ pub enum Kind {
     Svg,
     Video,
     Asciinema,
+    Inochi2D,
 }
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Fit {
-    #[default]
-    Fill,
-    Cover,
-    Contain,
+define_string_enum! {
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+    #[serde(rename_all = "snake_case")]
+    pub enum Fit ("media fit") {
+        #[default]
+        Fill => "fill",
+        Cover => "cover",
+        Contain => "contain",
+    }
 }
 
 /// A path through the normalized SVG tree, relative to its document root.
@@ -46,6 +49,29 @@ pub enum Source {
     Kernel(Arc<crate::math::texture::shader::Kernel>),
     Video(Arc<Video>),
     Asciinema(Arc<Asciinema>),
+    Inochi2D(Arc<Inochi2D>),
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Inochi2D {
+    pub bytes: Arc<Vec<u8>>,
+    pub physics: bool,
+    pub keys: Box<[ParameterKey]>,
+    pub switches: Box<[PhysicsSwitch]>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ParameterKey {
+    pub at: crate::Fraction,
+    pub name: Box<str>,
+    pub value: panko::Vec2,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PhysicsSwitch {
+    pub at: crate::Fraction,
+    pub node: Box<str>,
+    pub enabled: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -62,7 +88,7 @@ pub struct Video {
 pub struct Asciinema {
     pub bytes: Arc<Vec<u8>>,
     #[serde(default)]
-    pub bytes_fingerprint: String,
+    bytes_fingerprint: String,
     pub duration: crate::Fraction,
     pub offset: crate::Fraction,
     pub rate: crate::Fraction,
@@ -71,13 +97,37 @@ pub struct Asciinema {
 }
 
 impl Asciinema {
-    pub fn content_fingerprint(&self) -> String {
-        if self.bytes_fingerprint.is_empty() {
-            crate::digest(&self.bytes)
-        } else {
-            self.bytes_fingerprint.clone()
-        }
+    pub fn style_key(style: &ika::asciinema::Style) -> impl Serialize + '_ {
+        let font = style.font.as_ref().map(|f| match f {
+            ika::fonts::Font::Asset(b) => (Some(crate::digest(b)), None),
+            ika::fonts::Font::Family(names) => (None, Some(names)),
+        });
+        (
+            style.theme,
+            font,
+            style.font_size.to_bits(),
+            style.line_height.to_bits(),
+            style.padding.to_bits(),
+            style.show_cursor,
+            style.cursor_style,
+            style.cursor_blink,
+        )
     }
+
+    pub fn recording(&self) -> Result<Arc<ika::asciinema::Recording>, String> {
+        recording(&self.bytes_fingerprint, &self.bytes)
+    }
+}
+
+fn recording(key: &String, bytes: &[u8]) -> Result<Arc<ika::asciinema::Recording>, String> {
+    static RECORDINGS: crate::cache::SharedCache<String, ika::asciinema::Recording> =
+        crate::cache::SharedCache::new(crate::reactive::MAX_REACTIVE_BYTES, 64);
+    if let Some(hit) = RECORDINGS.get(key) {
+        return Ok(hit);
+    }
+    let parsed = Arc::new(ika::asciinema::Recording::parse(bytes)?);
+    let bytes = parsed.retained_bytes();
+    Ok(RECORDINGS.insert(key.clone(), parsed, bytes))
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -90,6 +140,25 @@ pub struct Asset {
     pub height: u32,
 }
 impl Asset {
+    pub fn from_puppet(puppet: Arc<Inochi2D>) -> Result<Self, String> {
+        if !puppet.bytes.starts_with(b"TRNSRTS\0") {
+            return Err("Expected an Inochi2D .inp or .inx file".into());
+        }
+        let fingerprint = crate::digest_json(&(
+            crate::digest(&puppet.bytes),
+            puppet.physics,
+            &puppet.keys,
+            &puppet.switches,
+        ))?;
+        // Square layout viewport. The renderer fits the rest bounds without stretching the rig.
+        Ok(Self {
+            kind: Kind::Inochi2D,
+            source: Source::Inochi2D(puppet),
+            fingerprint,
+            width: 1024,
+            height: 1024,
+        })
+    }
     pub fn from_video(
         video: impl Into<Arc<Video>>,
         [width, height]: [u32; 2],
@@ -108,37 +177,35 @@ impl Asset {
         })
     }
     pub fn from_asciinema(
-        asciinema: impl Into<Arc<Asciinema>>,
-        [width, height]: [u32; 2],
+        bytes: Arc<Vec<u8>>,
+        offset: crate::Fraction,
+        rate: crate::Fraction,
+        repeat: bool,
+        style: ika::asciinema::Style,
     ) -> Result<Self, String> {
-        let mut asciinema = asciinema.into();
-        if width == 0 || height == 0 || asciinema.duration <= crate::Fraction::from(0) {
-            return Err("asciinema requires positive dimensions and duration".into());
-        }
-        if asciinema.bytes_fingerprint.is_empty() {
-            let mut owned = (*asciinema).clone();
-            owned.bytes_fingerprint = crate::digest(&owned.bytes);
-            asciinema = Arc::new(owned);
-        }
-        let font_digest = asciinema.style.font.as_ref().map(|f| match f {
-            ika::fonts::Font::Asset(b) => format!("asset:{}", crate::digest(b)),
-            ika::fonts::Font::Family(names) => format!("family:{}", names.join(",")),
-        });
+        let bytes_fingerprint = crate::digest(&bytes);
+        let recording = recording(&bytes_fingerprint, &bytes)?;
+        let [width, height] = recording
+            .estimated_size(&style)
+            .map(|side| side.round().max(1.) as u32);
+        let duration = recording.duration_fraction();
         let fingerprint = crate::digest_json(&(
-            &asciinema.bytes_fingerprint,
-            asciinema.duration,
-            asciinema.offset,
-            asciinema.rate,
-            asciinema.repeat,
-            asciinema.style.theme,
-            font_digest,
-            asciinema.style.font_size.to_bits(),
-            asciinema.style.line_height.to_bits(),
-            asciinema.style.padding.to_bits(),
-            asciinema.style.show_cursor,
-            asciinema.style.cursor_style,
-            asciinema.style.cursor_blink,
+            &bytes_fingerprint,
+            duration,
+            offset,
+            rate,
+            repeat,
+            Asciinema::style_key(&style),
         ))?;
+        let asciinema = Arc::new(Asciinema {
+            bytes_fingerprint,
+            bytes,
+            duration,
+            offset,
+            rate,
+            repeat,
+            style,
+        });
         Ok(Self {
             kind: Kind::Asciinema,
             source: Source::Asciinema(asciinema),
@@ -227,10 +294,19 @@ impl<'de> Deserialize<'de> for Asset {
             Source::Texture(texture) => Self::from_texture(texture),
             Source::Kernel(kernel) => Self::from_kernel(kernel),
             Source::Shader(_) => unreachable!("renderer-only shader"),
+            Source::Inochi2D(puppet) => {
+                Self::from_puppet(puppet).map_err(serde::de::Error::custom)?
+            }
             Source::Video(video) => Self::from_video(video, [raw.width, raw.height])
                 .map_err(serde::de::Error::custom)?,
-            Source::Asciinema(ac) => Self::from_asciinema(ac, [raw.width, raw.height])
-                .map_err(serde::de::Error::custom)?,
+            Source::Asciinema(ac) => Self::from_asciinema(
+                ac.bytes.clone(),
+                ac.offset,
+                ac.rate,
+                ac.repeat,
+                ac.style.clone(),
+            )
+            .map_err(serde::de::Error::custom)?,
         };
         if (raw.kind, raw.width, raw.height) != (asset.kind, asset.width, asset.height) {
             return Err(serde::de::Error::custom(

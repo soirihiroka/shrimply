@@ -197,7 +197,7 @@ pub(crate) const MATERIAL_EXPRESSIVE: StyleSpec = StyleSpec {
         inset: 10.,
     },
     sheet: SheetStyle {
-        navigation: FAST_SPATIAL,
+        navigation: math::MATERIAL_PAGE,
         // A square slot puts the button and the dialog corner on the same center.
         header_height: 2. * MATERIAL_DIALOG_RADIUS,
         dismiss: DismissPlacement::Header(MATERIAL_NAV),
@@ -278,6 +278,7 @@ pub(crate) const MATERIAL_EXPRESSIVE: StyleSpec = StyleSpec {
         minimum_width: 112.0,
         opening_scale: 0.8,
         motion: FAST_SPATIAL,
+        page_motion: math::MATERIAL_PAGE,
         exit: FAST_EFFECTS,
         ..DropdownStyle::BASE
     },

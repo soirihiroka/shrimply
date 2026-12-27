@@ -6,7 +6,13 @@ use ffmpeg_next::{format::Pixel, frame::Video, sys};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 #[cfg(windows)]
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
-use std::{ffi::c_void, sync::LazyLock};
+use std::{
+    ffi::c_void,
+    sync::{
+        Arc, LazyLock,
+        atomic::{AtomicBool, Ordering},
+    },
+};
 use wgpu::hal::api::Vulkan;
 
 pub(super) struct Driver {
@@ -24,6 +30,8 @@ pub(super) struct Driver {
     copy: unsafe extern "system" fn(*const Copy2d, *mut c_void) -> i32,
     clear: unsafe extern "system" fn(u64, u8, usize, *mut c_void) -> i32,
     sync: unsafe extern "system" fn(*mut c_void) -> i32,
+    stream_create: unsafe extern "system" fn(*mut *mut c_void, u32) -> i32,
+    stream_destroy: unsafe extern "system" fn(*mut c_void) -> i32,
     free: unsafe extern "system" fn(u64) -> i32,
     destroy: unsafe extern "system" fn(usize) -> i32,
     _library: libloading::Library,
@@ -48,6 +56,8 @@ static DRIVER: LazyLock<Result<Driver, String>> = LazyLock::new(|| {
             copy: *library.get(b"cuMemcpy2DAsync_v2\0")?,
             clear: *library.get(b"cuMemsetD8Async\0")?,
             sync: *library.get(b"cuStreamSynchronize\0")?,
+            stream_create: *library.get(b"cuStreamCreate\0")?,
+            stream_destroy: *library.get(b"cuStreamDestroy_v2\0")?,
             free: *library.get(b"cuMemFree_v2\0")?,
             destroy: *library.get(b"cuDestroyExternalMemory\0")?,
             _library: library,
@@ -145,11 +155,69 @@ struct Copy2d {
     height: usize,
 }
 
+const INPUT_RING_SLOTS: usize = 6;
+const CU_STREAM_NON_BLOCKING: u32 = 1;
+
+struct InputSlot {
+    shared: Shared,
+    done: Arc<AtomicBool>,
+    in_flight: Option<wgpu::SubmissionIndex>,
+}
+
+impl InputSlot {
+    fn wait_idle(&mut self) {
+        if !self.done.load(Ordering::Acquire)
+            && let Some(index) = self.in_flight.take()
+        {
+            let _ = self.shared.device.poll(wgpu::PollType::Wait {
+                submission_index: Some(index),
+                timeout: None,
+            });
+            self.done.store(true, Ordering::Release);
+        }
+    }
+}
+
+impl Drop for InputSlot {
+    fn drop(&mut self) {
+        self.wait_idle();
+    }
+}
+
+pub struct InputTransfer {
+    pub slot: usize,
+    pub buffer: wgpu::Buffer,
+    pub storage_capable: bool,
+    pub acquire: wgpu::CommandBuffer,
+    pub release: wgpu::CommandBuffer,
+}
+
+struct CudaStream {
+    _device: HardwareDevice,
+    context: usize,
+    handle: usize,
+}
+
+impl Drop for CudaStream {
+    fn drop(&mut self) {
+        let _ = with_context(self.context, |driver| {
+            check(
+                unsafe { (driver.stream_destroy)(self.handle as *mut c_void) },
+                "Destroy CUDA transfer stream",
+            )
+        });
+    }
+}
+
 /// Cached transfer storage for one direction. Device setup can fail on hybrid
 /// machines. Remember that outcome instead of trying to import every frame.
 #[derive(Default)]
 pub struct Transfer {
+    stream: Option<CudaStream>,
     shared: Option<Result<Shared, String>>,
+    ring: Vec<InputSlot>,
+    ring_failed: bool,
+    next_slot: usize,
     reported: bool,
 }
 
@@ -159,6 +227,7 @@ struct Shared {
     memory: usize,
     address: u64,
     buffer: wgpu::Buffer,
+    storage_capable: bool,
     device: wgpu::Device,
 }
 
@@ -191,6 +260,31 @@ fn cuda_frames(frame: &Video) -> Option<&sys::AVHWFramesContext> {
 }
 
 impl Transfer {
+    fn ensure_stream(&mut self, frames: &sys::AVHWFramesContext) -> Result<*mut c_void, String> {
+        let ctx = context(frames);
+        if let Some(existing) = &self.stream {
+            if existing.context == ctx {
+                return Ok(existing.handle as *mut c_void);
+            }
+            self.stream = None;
+        }
+        let retained = unsafe { HardwareDevice::retain(frames.device_ref)? };
+        let handle = with_context(ctx, |driver| {
+            let mut stream = std::ptr::null_mut();
+            check(
+                unsafe { (driver.stream_create)(&mut stream, CU_STREAM_NON_BLOCKING) },
+                "Create CUDA transfer stream",
+            )?;
+            Ok(stream as usize)
+        })?;
+        self.stream = Some(CudaStream {
+            _device: retained,
+            context: ctx,
+            handle,
+        });
+        Ok(handle as *mut c_void)
+    }
+
     pub fn prepare(
         &mut self,
         device: &wgpu::Device,
@@ -207,7 +301,7 @@ impl Transfer {
         }
         self.shared
             .get_or_insert_with(|| {
-                let shared = Shared::new(device, frames, size);
+                let shared = Shared::new(device, frames, size, false);
                 if let Err(error) = &shared {
                     tracing::warn!(%error, "CUDA/Vulkan sharing unavailable, using host transfer");
                 }
@@ -218,12 +312,140 @@ impl Transfer {
             .map(|s| s.buffer.clone())
     }
 
-    pub fn read_decoder(&mut self, frame: &Video, pitches: [usize; 2]) -> Result<(), String> {
-        self.copy(frame, pitches, false)
+    /// Acquire a ring slot, copy the CUDA NV12/P010 planes into it on a non-blocking
+    /// CUDA stream, and return acquire/release Vulkan barriers for asynchronous use.
+    pub fn acquire_input(
+        &mut self,
+        device: &wgpu::Device,
+        frame: &Video,
+        pitches: [usize; 2],
+        plane_offsets: [u64; 2],
+        total_size: u64,
+    ) -> Result<Option<InputTransfer>, String> {
+        if self.ring_failed {
+            return Ok(None);
+        }
+        let Some(frames) = cuda_frames(frame) else {
+            return Ok(None);
+        };
+        let ctx = context(frames);
+        if self
+            .ring
+            .first()
+            .is_some_and(|s| &s.shared.device != device || s.shared.context != ctx)
+        {
+            self.ring.clear();
+            self.next_slot = 0;
+        }
+        let len = self.ring.len();
+        let mut free = (0..len)
+            .map(|i| (self.next_slot + i) % len)
+            .find(|&idx| self.ring[idx].done.load(Ordering::Acquire));
+        if free.is_none() && len > 0 {
+            // Drain completed submission callbacks before allocating or waiting.
+            let _ = device.poll(wgpu::PollType::Poll);
+            free = (0..len)
+                .map(|i| (self.next_slot + i) % len)
+                .find(|&idx| self.ring[idx].done.load(Ordering::Acquire));
+        }
+        let slot_index = match free {
+            Some(idx) => idx,
+            None if len < INPUT_RING_SLOTS => match Shared::new(device, frames, total_size, true) {
+                Ok(shared) => {
+                    self.ring.push(InputSlot {
+                        shared,
+                        done: Arc::new(AtomicBool::new(true)),
+                        in_flight: None,
+                    });
+                    len
+                }
+                Err(error) => {
+                    tracing::warn!(%error, "CUDA/Vulkan sharing unavailable, using host transfer");
+                    self.ring.clear();
+                    self.ring_failed = true;
+                    return Ok(None);
+                }
+            },
+            None => {
+                let idx = self.next_slot % len;
+                self.ring[idx].wait_idle();
+                idx
+            }
+        };
+        if self.ring[slot_index].shared.buffer.size() < total_size {
+            self.ring[slot_index].wait_idle();
+            match Shared::new(device, frames, total_size, true) {
+                Ok(shared) => self.ring[slot_index].shared = shared,
+                Err(error) => {
+                    tracing::warn!(%error, "CUDA/Vulkan sharing resize failed, using host transfer");
+                    self.ring.clear();
+                    self.ring_failed = true;
+                    return Ok(None);
+                }
+            }
+        }
+        self.next_slot = (slot_index + 1) % self.ring.len().max(1);
+        let stream = self.ensure_stream(frames)?;
+        let shared = &self.ring[slot_index].shared;
+        {
+            let _m = shrimply_profiling::measure("Video transfer / CUDA copy and sync");
+            copy_planes(shared, frame, pitches, plane_offsets, false, stream)?;
+        }
+        if !self.reported {
+            tracing::info!(direction = "CUDA to Vulkan", "Shared video transfer");
+            self.reported = true;
+        }
+        let acquire = shared.barrier(true)?;
+        let release = shared.barrier(false)?;
+        Ok(Some(InputTransfer {
+            slot: slot_index,
+            buffer: shared.buffer.clone(),
+            storage_capable: shared.storage_capable,
+            acquire,
+            release,
+        }))
+    }
+
+    pub fn commit_input(
+        &mut self,
+        slot_index: usize,
+        queue: &wgpu::Queue,
+        acquire: wgpu::CommandBuffer,
+        work: wgpu::CommandBuffer,
+        release: wgpu::CommandBuffer,
+        on_done: impl FnOnce() + Send + 'static,
+    ) -> Result<Option<wgpu::SubmissionIndex>, String> {
+        let slot = self
+            .ring
+            .get_mut(slot_index)
+            .ok_or("Invalid CUDA ring slot")?;
+        slot.done.store(false, Ordering::Release);
+        let index = queue.submit([acquire, work, release]);
+        slot.in_flight = index.clone();
+        let done = slot.done.clone();
+        if index.is_some() {
+            queue.on_submitted_work_done(move || {
+                done.store(true, Ordering::Release);
+                on_done();
+            });
+        } else {
+            done.store(true, Ordering::Release);
+            on_done();
+        }
+        Ok(index)
     }
 
     pub fn write_encoder(&mut self, frame: &mut Video, pitches: [usize; 2]) -> Result<(), String> {
-        self.copy(frame, pitches, true)
+        let y_len = pitches[0] as u64 * frame.height() as u64;
+        let frames = cuda_frames(frame).ok_or("Invalid CUDA frame")?;
+        let stream = self.ensure_stream(frames)?;
+        let shared = self.active()?;
+        copy_planes(shared, frame, pitches, [0, y_len], true, stream)?;
+        if !self.reported {
+            tracing::info!(direction = "Vulkan to CUDA", "Shared video transfer");
+            self.reported = true;
+        }
+        Ok(())
     }
 
     fn active(&self) -> Result<&Shared, String> {
@@ -253,86 +475,80 @@ impl Transfer {
             .map(|_| ())
             .map_err(|error| format!("Wait for shared video buffer: {error}"))
     }
+}
 
-    fn copy(&mut self, frame: &Video, pitches: [usize; 2], encode: bool) -> Result<(), String> {
-        let shared = self.active()?;
-        let frames = cuda_frames(frame).ok_or("Invalid CUDA frame")?;
-        let raw = unsafe { &*frame.as_ptr() };
-        let mut offset = 0u64;
-        let mut copies = [Copy2d::default(), Copy2d::default()];
-        for (i, pitch) in pitches.into_iter().enumerate() {
-            let width = usize::try_from(unsafe {
-                sys::av_image_get_linesize(frames.sw_format, raw.width, i as i32)
-            })
-            .map_err(|_| "Invalid CUDA row size")?;
-            let height = if i == 0 {
-                frame.height()
-            } else {
-                frame.height().div_ceil(2)
-            } as usize;
-            if raw.data[i].is_null()
-                || raw.linesize[i] < width as i32
-                || pitch < width
-                || context(frames) != shared.context
-            {
-                return Err("Invalid CUDA video plane".into());
-            }
-            const DEVICE: u32 = 2; // CU_MEMORYTYPE_DEVICE
-            let mut src = Plane {
-                kind: DEVICE,
-                device: raw.data[i] as u64,
-                pitch: raw.linesize[i] as usize,
-                ..Default::default()
-            };
-            let mut dst = Plane {
-                kind: DEVICE,
-                device: shared.address + offset,
-                pitch,
-                ..Default::default()
-            };
-            if encode {
-                std::mem::swap(&mut src, &mut dst);
-            }
-            copies[i] = Copy2d {
-                src,
-                dst,
-                width,
-                height,
-            };
-            offset = pitch
-                .checked_mul(height)
-                .and_then(|bytes| offset.checked_add(bytes as u64))
-                .ok_or("Invalid CUDA plane size")?;
-            if offset > shared.buffer.size() {
-                return Err("Shared video buffer too small".into());
-            }
+fn copy_planes(
+    shared: &Shared,
+    frame: &Video,
+    pitches: [usize; 2],
+    plane_offsets: [u64; 2],
+    encode: bool,
+    stream: *mut c_void,
+) -> Result<(), String> {
+    let frames = cuda_frames(frame).ok_or("Invalid CUDA frame")?;
+    let raw = unsafe { &*frame.as_ptr() };
+    let mut copies = [Copy2d::default(), Copy2d::default()];
+    for (i, (pitch, offset)) in pitches.into_iter().zip(plane_offsets).enumerate() {
+        let width = usize::try_from(unsafe {
+            sys::av_image_get_linesize(frames.sw_format, raw.width, i as i32)
+        })
+        .map_err(|_| "Invalid CUDA row size")?;
+        let height = if i == 0 {
+            frame.height()
+        } else {
+            frame.height().div_ceil(2)
+        } as usize;
+        if raw.data[i].is_null()
+            || raw.linesize[i] < width as i32
+            || pitch < width
+            || context(frames) != shared.context
+        {
+            return Err("Invalid CUDA video plane".into());
         }
-        with_context(shared.context, |driver| {
-            let stream = std::ptr::null_mut();
-            let result = copies.iter().try_for_each(|copy| {
-                check(
-                    unsafe { (driver.copy)(copy, stream) },
-                    "Copy CUDA video plane",
-                )
-            });
-            // Release the frame or submit Vulkan work only after both copies finish.
-            check(
-                unsafe { (driver.sync)(stream) },
-                "Wait for CUDA video planes",
-            )?;
-            result
-        })?;
-        if !self.reported {
-            let direction = if encode {
-                "Vulkan to CUDA"
-            } else {
-                "CUDA to Vulkan"
-            };
-            tracing::info!(direction, "Shared video transfer");
-            self.reported = true;
+        let plane_bytes = pitch
+            .checked_mul(height)
+            .and_then(|bytes| offset.checked_add(bytes as u64))
+            .ok_or("Invalid CUDA plane size")?;
+        if plane_bytes > shared.buffer.size() {
+            return Err("Shared video buffer too small".into());
         }
-        Ok(())
+        const DEVICE: u32 = 2; // CU_MEMORYTYPE_DEVICE
+        let mut src = Plane {
+            kind: DEVICE,
+            device: raw.data[i] as u64,
+            pitch: raw.linesize[i] as usize,
+            ..Default::default()
+        };
+        let mut dst = Plane {
+            kind: DEVICE,
+            device: shared.address + offset,
+            pitch,
+            ..Default::default()
+        };
+        if encode {
+            std::mem::swap(&mut src, &mut dst);
+        }
+        copies[i] = Copy2d {
+            src,
+            dst,
+            width,
+            height,
+        };
     }
+    with_context(shared.context, |driver| {
+        let result = copies.iter().try_for_each(|copy| {
+            check(
+                unsafe { (driver.copy)(copy, stream) },
+                "Copy CUDA video plane",
+            )
+        });
+        // Wait only on this dedicated non-blocking stream before Vulkan reads the buffer.
+        check(
+            unsafe { (driver.sync)(stream) },
+            "Wait for CUDA video planes",
+        )?;
+        result
+    })
 }
 
 impl Shared {
@@ -354,7 +570,9 @@ impl Shared {
                 .as_hal::<Vulkan>()
                 .ok_or("Missing Vulkan video buffer")?;
             let family = hal.queue_family_index();
-            let access = vk::AccessFlags::TRANSFER_READ | vk::AccessFlags::TRANSFER_WRITE;
+            let access = vk::AccessFlags::TRANSFER_READ
+                | vk::AccessFlags::TRANSFER_WRITE
+                | vk::AccessFlags::SHADER_READ;
             let barrier = vk::BufferMemoryBarrier::default()
                 .buffer(buffer.raw_handle())
                 .size(vk::WHOLE_SIZE);
@@ -390,6 +608,7 @@ impl Shared {
         device: &wgpu::Device,
         frames: &sys::AVHWFramesContext,
         size: u64,
+        prefer_storage: bool,
     ) -> Result<Self, String> {
         #[cfg(target_os = "linux")]
         use ash::khr::external_memory_fd as external;
@@ -415,25 +634,29 @@ impl Shared {
             return Err("CUDA and Vulkan selected different GPUs".into());
         }
         let retained = unsafe { HardwareDevice::retain(frames.device_ref)? };
-        let usage = vk::BufferUsageFlags::TRANSFER_SRC | vk::BufferUsageFlags::TRANSFER_DST;
-        let query = vk::PhysicalDeviceExternalBufferInfo::default()
-            .handle_type(handle_type)
-            .usage(usage);
-        let mut properties = vk::ExternalBufferProperties::default();
-        unsafe {
-            instance.get_physical_device_external_buffer_properties(
-                physical,
-                &query,
-                &mut properties,
-            )
+        let base_usage = vk::BufferUsageFlags::TRANSFER_SRC | vk::BufferUsageFlags::TRANSFER_DST;
+        let exportable = |u: vk::BufferUsageFlags| {
+            let query = vk::PhysicalDeviceExternalBufferInfo::default()
+                .handle_type(handle_type)
+                .usage(u);
+            let mut props = vk::ExternalBufferProperties::default();
+            unsafe {
+                instance
+                    .get_physical_device_external_buffer_properties(physical, &query, &mut props)
+            };
+            props
+                .external_memory_properties
+                .external_memory_features
+                .contains(vk::ExternalMemoryFeatureFlags::EXPORTABLE)
         };
-        if !properties
-            .external_memory_properties
-            .external_memory_features
-            .contains(vk::ExternalMemoryFeatureFlags::EXPORTABLE)
-        {
+        let storage_usage = base_usage | vk::BufferUsageFlags::STORAGE_BUFFER;
+        let (usage, storage_capable) = if prefer_storage && exportable(storage_usage) {
+            (storage_usage, true)
+        } else if exportable(base_usage) {
+            (base_usage, false)
+        } else {
             return Err("Vulkan transfer buffers cannot be exported".into());
-        }
+        };
         let mut external_info =
             vk::ExternalMemoryBufferCreateInfo::default().handle_types(handle_type);
         let info = vk::BufferCreateInfo::default()
@@ -543,13 +766,20 @@ impl Shared {
         })?;
         drop(hal);
         // wgpu owns the VkBuffer and its dedicated allocation from this point on.
+        let wgpu_usage = if storage_capable {
+            wgpu::BufferUsages::STORAGE
+                | wgpu::BufferUsages::COPY_SRC
+                | wgpu::BufferUsages::COPY_DST
+        } else {
+            wgpu::BufferUsages::COPY_SRC | wgpu::BufferUsages::COPY_DST
+        };
         let buffer = unsafe {
             device.create_buffer_from_hal::<Vulkan>(
                 wgpu::hal::vulkan::Buffer::from_raw_managed(raw, memory, 0, requirements.size),
                 &wgpu::BufferDescriptor {
                     label: Some("CUDA/Vulkan shared video planes"),
                     size,
-                    usage: wgpu::BufferUsages::COPY_SRC | wgpu::BufferUsages::COPY_DST,
+                    usage: wgpu_usage,
                     mapped_at_creation: false,
                 },
             )
@@ -560,6 +790,7 @@ impl Shared {
             memory: external,
             address,
             buffer,
+            storage_capable,
             device: device.clone(),
         })
     }

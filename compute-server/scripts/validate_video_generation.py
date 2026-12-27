@@ -10,6 +10,7 @@ import av
 import numpy as np
 from pydantic import TypeAdapter
 
+from env import SERVER_PORT
 from api.media import atomic_path
 from api.protocol import decode_event, encode_event, ratio
 from api.video_generation.protocol import (
@@ -149,7 +150,7 @@ def verify(path: Path, metadata: GenerationResult, width: int, height: int) -> N
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("case", choices=["base-t2va", "sketch-fl2va", "base-ref2va"])
-    parser.add_argument("--server", default="http://127.0.0.1:8787")
+    parser.add_argument("--server", default=f"http://127.0.0.1:{SERVER_PORT}")
     parser.add_argument("--output-directory", type=Path, required=True)
     parser.add_argument("--image", type=Path, required=True)
     parser.add_argument("--reference-video", type=Path, required=True)

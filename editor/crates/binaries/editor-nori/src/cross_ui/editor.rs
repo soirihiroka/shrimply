@@ -38,6 +38,7 @@ pub struct PreparedSaveAs {
 
 #[derive(Default)]
 pub struct SessionUpdate {
+    pub playback_changed: bool,
     pub audio_playback_stopped: Option<String>,
     pub recording_error: Option<String>,
     pub version_notice: Option<String>,
@@ -69,6 +70,8 @@ pub struct EditorSession {
     commit_status: Rc<RefCell<project::CommitStatus>>,
     project_metadata: RefCell<(String, Vec<String>)>,
     title_dirty: Rc<Cell<bool>>,
+    pub persist_view_state: bool,
+    view_state_dirty: Cell<bool>,
     #[cfg(not(target_arch = "wasm32"))]
     sync_error: RefCell<Option<String>>,
     #[cfg(not(target_arch = "wasm32"))]
@@ -136,13 +139,6 @@ impl EditorSession {
                     ..Default::default()
                 },
             );
-        } else if let Some(redo) = action.history() {
-            shrimply_editor_state::change_history(
-                &self.project,
-                &self.player_state,
-                &self.selection_state,
-                redo,
-            );
         } else {
             return Ok(Some(action));
         }
@@ -189,6 +185,7 @@ impl EditorSession {
             shrimply_blender_core::set_binary(preference.blender_binary);
             shrimply_browser_core::set_binary(preference.chrome_binary);
             shrimply_audio_engine::pneuma::set_server_urls(&preference.compute_server_urls);
+            shrimply_visual_core::inochi::set_server_urls(&preference.compute_server_urls);
             let audio_levels = Arc::new(shrimply_audio_engine::AudioLevels::default());
             let audio_player = connect_audio(&project, &player_state, audio_levels.clone())?;
             let editing = attached::Editor::new(
@@ -228,6 +225,8 @@ impl EditorSession {
             commit_status,
             project_metadata: RefCell::new(meta),
             title_dirty,
+            persist_view_state: true,
+            view_state_dirty: Cell::new(false),
             #[cfg(not(target_arch = "wasm32"))]
             sync_error: RefCell::new(None),
             #[cfg(not(target_arch = "wasm32"))]
@@ -237,7 +236,7 @@ impl EditorSession {
         })
     }
 
-    pub fn poll(&self, advance_playback: bool) -> SessionUpdate {
+    pub fn poll(&self) -> SessionUpdate {
         #[cfg(not(target_arch = "wasm32"))]
         let version_notice = {
             let editing = self.editing.borrow();
@@ -261,9 +260,7 @@ impl EditorSession {
         #[cfg(target_arch = "wasm32")]
         project::poll_autosave();
         project::poll_commit_status();
-        if advance_playback {
-            player_state::tick(&self.player_state);
-        }
+        let playback_changed = player_state::tick(&self.player_state);
 
         #[cfg(not(target_arch = "wasm32"))]
         let audio_playback_stopped = {
@@ -295,13 +292,19 @@ impl EditorSession {
                     metadata.1.clone(),
                 );
             }
-            let position = player_state::current_time(&self.player_state);
-            if project.cursor_position.unwrap_or(project::Time::ZERO) != position {
-                project.cursor_position = Some(position);
+            let player = player_state::snapshot(&self.player_state);
+            if self.persist_view_state
+                && project.cursor_position.unwrap_or(project::Time::ZERO) != player.position
+            {
+                project.cursor_position = Some(player.position);
+                self.view_state_dirty.set(true);
+            }
+            if !player.playing && !player.scrubbing && self.view_state_dirty.replace(false) {
                 project::save_view_state(&project);
             }
         }
         SessionUpdate {
+            playback_changed,
             #[cfg(not(target_arch = "wasm32"))]
             audio_playback_stopped,
             #[cfg(target_arch = "wasm32")]
@@ -395,6 +398,9 @@ impl EditorSession {
     #[cfg(not(target_arch = "wasm32"))]
     pub fn close(&self, save: bool) -> Result<(), String> {
         if save {
+            if self.view_state_dirty.replace(false) {
+                project::save_view_state(&self.project.borrow());
+            }
             project::shutdown_history()?;
         } else {
             project::discard_history();

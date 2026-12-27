@@ -1,4 +1,4 @@
-//! MediaCodec adapter for the shared export pipeline and Vulkan compositor.
+//! MediaCodec adapter for the shared export pipeline and wgpu compositor.
 use crate::video::{self as core, ExportSettings, ExportVideoCodec, VideoBackend};
 use core::settings::VideoEncoder;
 use ffmpeg_next::{
@@ -120,10 +120,6 @@ struct Backend {
 }
 
 impl VideoBackend for Backend {
-    fn name(&self) -> &'static str {
-        "android-vulkan-mediacodec"
-    }
-
     fn validate(&self, _project: &Project, settings: &ExportSettings) -> Result<(), String> {
         core::settings::validate_rate_control(settings)
     }

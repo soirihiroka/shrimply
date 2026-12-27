@@ -24,10 +24,10 @@ pub use optical_flow::OpticalFlow;
 
 use crate::device::{Device, checked_rgba_bytes, pod_bytes, write_buffer_padded};
 use ika_compositing::{
-    Region,
+    Region, VideoSampleMethod,
+    native::{LayerKind, Nv12LayerParams, TextureAddressMode},
     wgpu_util::{self, Stage},
 };
-use shrimply_render_core::{LayerKind, Nv12LayerParams, TextureAddressMode};
 use std::{
     collections::HashMap,
     num::NonZeroU64,
@@ -59,8 +59,13 @@ impl SubmissionState {
         })
     }
 
-    fn mark_done(&self) {
+    pub(crate) fn mark_done(&self) {
         self.done.store(true, Ordering::Release);
+    }
+
+    #[cfg(any(target_os = "linux", windows))]
+    pub(crate) fn set_index(&self, index: Option<wgpu::SubmissionIndex>) {
+        *self.index.lock().expect("submission index lock poisoned") = index;
     }
 
     pub(crate) fn attach_submit<K: Send + 'static>(
@@ -68,18 +73,20 @@ impl SubmissionState {
         device: &Device,
         command_buffers: impl IntoIterator<Item = wgpu::CommandBuffer>,
         keepalive: K,
-    ) {
+    ) -> bool {
         let index = device.queue.submit(command_buffers);
         *self.index.lock().expect("submission index lock poisoned") = index.clone();
         if index.is_some() {
             let state = self.clone();
             device.queue.on_submitted_work_done(move || {
-                drop(keepalive);
                 state.mark_done();
+                wgpu_util::defer_drop(keepalive);
             });
+            true
         } else {
-            drop(keepalive);
             self.mark_done();
+            wgpu_util::defer_drop(keepalive);
+            false
         }
     }
 }
@@ -204,7 +211,7 @@ impl Frame {
     }
 }
 
-const UNIFORM_ARENA_SLOTS: usize = 3;
+const UNIFORM_ARENA_SLOTS: usize = 8;
 
 struct UniformSlot {
     buffer: wgpu::Buffer,
@@ -338,7 +345,7 @@ impl UnpackSlot {
         size: [u32; 2],
         mip_level_count: u32,
     ) -> Self {
-        let texture = wgpu_util::texture_2d(
+        let texture = ika::gpu::texture_2d_with_mips(
             device,
             "Ika preview texture",
             size,
@@ -369,6 +376,21 @@ impl UnpackSlot {
             mip_views,
             mip_bind_groups,
         }
+    }
+}
+
+/// One retained preview stream. A pooled scratch view can be overwritten by
+/// another stream while this one is paused.
+pub struct PreviewTexture {
+    buffer_id: u64,
+    slot: UnpackSlot,
+}
+
+impl PreviewTexture {
+    pub fn view_for(&self, buffer: &Buffer, size: [u32; 2]) -> Option<wgpu::TextureView> {
+        let texture = self.slot.full_view.texture();
+        (self.buffer_id == buffer.id() && [texture.width(), texture.height()] == size)
+            .then(|| self.slot.full_view.clone())
     }
 }
 
@@ -517,6 +539,10 @@ impl Renderer {
         &self.device.device
     }
 
+    pub fn trim_buffer_pool(&self) {
+        self.device.trim_buffer_pool();
+    }
+
     pub fn queue(&self) -> &wgpu::Queue {
         &self.device.queue
     }
@@ -525,14 +551,17 @@ impl Renderer {
     pub fn clear_video_contexts(&mut self) {
         #[cfg(any(target_os = "linux", windows))]
         {
-            self.cuda_input = Default::default();
-            self.cuda_output = Default::default();
+            let cuda_input = std::mem::take(&mut self.cuda_input);
+            let cuda_output = std::mem::take(&mut self.cuda_output);
+            wgpu_util::defer_slow_drop((cuda_input, cuda_output));
         }
         #[cfg(target_os = "android")]
-        self.android_images.clear();
+        wgpu_util::defer_drop(std::mem::take(&mut self.android_images));
         #[cfg(windows)]
-        self.windows_images.clear();
-        self.nv12_upload = None;
+        wgpu_util::defer_drop(std::mem::take(&mut self.windows_images));
+        if let Some(nv12) = self.nv12_upload.take() {
+            wgpu_util::defer_drop(nv12);
+        }
     }
     pub fn retire_native_transfers(&mut self) -> Result<(), String> {
         Ok(())
@@ -542,12 +571,14 @@ impl Renderer {
         if self.device.warmed.load(Ordering::Acquire) {
             return Ok(());
         }
-        // Pre-warm only the lean core kernels; compile the heavy fallback
-        // `composite_layer` uber-shader (FSR/NIS/xBRZ/motion blur) lazily on demand.
+        // Compile the general composite_layer fallback (NIS, xBRZ, motion blur)
+        // only when a layer actually requires it.
         for name in [
             "clear_canvas",
             "composite_layer_rgba_normal",
             "composite_layer_rgba",
+            "composite_layer_rgba_scaled",
+            "point_pipeline",
             "video_420_to_rgba",
             "video_nv12_texture_to_rgba",
         ] {
@@ -558,7 +589,7 @@ impl Renderer {
         let _ = self.device.compositor();
         let _ = self.device.unpack_pipelines();
         self.device.warmed.store(true, Ordering::Release);
-        wgpu_util::flush_pipeline_cache();
+        wgpu_util::flush_pipeline_cache_async();
         Ok(())
     }
 
@@ -884,8 +915,9 @@ impl Renderer {
                     .iter()
                     .min_by_key(|(_, entry)| entry.last_used)
                     .map(|(&k, _)| k)
+                && let Some(old) = self.unpack_pool.remove(&oldest)
             {
-                self.unpack_pool.remove(&oldest);
+                wgpu_util::defer_drop(old);
             }
             self.unpack_clock = self.unpack_clock.wrapping_add(1);
             let clock = self.unpack_clock;
@@ -929,23 +961,46 @@ impl Renderer {
         size: [u32; 2],
         mipmaps: bool,
     ) -> wgpu::TextureView {
-        let size = [size[0].max(1), size[1].max(1)];
-        let mip_level_count = if mipmaps {
-            size[0].max(size[1]).ilog2() + 1
-        } else {
-            1
-        };
+        let levels = if mipmaps { u32::MAX } else { 1 };
+        self.unpack_preview(&mut None, buffer, size, levels)
+    }
+
+    /// Reuse a stream's target in queue order. Non-mipped draws explicitly
+    /// sample level zero, so the inspector can share a larger mip chain.
+    pub fn unpack_preview(
+        &mut self,
+        stream: &mut Option<PreviewTexture>,
+        buffer: &Buffer,
+        size: [u32; 2],
+        levels: u32,
+    ) -> wgpu::TextureView {
+        let size = size.map(|axis| axis.max(1));
+        let levels = levels.clamp(1, size[0].max(size[1]).ilog2() + 1);
+        if let Some(target) = stream {
+            let texture = target.slot.full_view.texture();
+            if texture.mip_level_count() >= levels
+                && let Some(view) = target.view_for(buffer, size)
+            {
+                return view;
+            }
+            if [texture.width(), texture.height()] != size || texture.mip_level_count() != levels {
+                *stream = None;
+            }
+        }
         let unpack_bg = self.prepare_unpack_bg(buffer, size[0]);
-        let slot = UnpackSlot::new(
-            &self.device.device,
-            self.device.unpack_pipelines(),
-            &self.linear_sampler,
-            size,
-            mip_level_count,
-        );
-        let full_view = slot.full_view.clone();
-        self.submit_unpack_slot(buffer, &unpack_bg, &slot);
-        full_view
+        let target = stream.get_or_insert_with(|| PreviewTexture {
+            buffer_id: buffer.id(),
+            slot: UnpackSlot::new(
+                &self.device.device,
+                self.device.unpack_pipelines(),
+                &self.linear_sampler,
+                size,
+                levels,
+            ),
+        });
+        target.buffer_id = buffer.id();
+        self.submit_unpack_slot(buffer, &unpack_bg, &target.slot);
+        target.slot.full_view.clone()
     }
 
     pub(crate) fn upload_mipmapped_texture(
@@ -958,7 +1013,7 @@ impl Renderer {
     ) -> wgpu::TextureView {
         let [w, h] = [size[0].max(1), size[1].max(1)];
         let levels = w.max(h).ilog2() + 1;
-        let texture = wgpu_util::texture_2d(
+        let texture = ika::gpu::texture_2d_with_mips(
             &self.device.device,
             label,
             [w, h],
@@ -1115,6 +1170,19 @@ impl Renderer {
                         arguments::BindingValue::Buffer(buf) => {
                             wgpu_util::bg_buf(spec.binding, buf.raw())
                         }
+                        #[cfg(any(target_os = "linux", windows))]
+                        arguments::BindingValue::BufferSlice {
+                            buffer,
+                            offset,
+                            size,
+                        } => wgpu_util::bg_entry(
+                            spec.binding,
+                            wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                                buffer,
+                                offset: *offset,
+                                size: NonZeroU64::new(*size),
+                            }),
+                        ),
                         arguments::BindingValue::Texture(view) => {
                             wgpu_util::bg_tex(spec.binding, view)
                         }
@@ -1333,6 +1401,19 @@ impl Renderer {
                 }
                 bounds
             };
+            // Ordinary still-image upscaling must not compile the full NV12,
+            // motion blur and pixel-art pipeline at the first accurate frame.
+            let normal_affine = params.blend_mode == panko::LayerBlendMode::Normal
+                && params.clipping_base == 0
+                && has_affine_bounds(params);
+            let scaled_rgba = normal_affine
+                && params.motion_sample_count == 0
+                && matches!(
+                    params.sample_method,
+                    VideoSampleMethod::Lanczos2
+                        | VideoSampleMethod::Lanczos3
+                        | VideoSampleMethod::Fsr1Easu
+                );
             let use_fast_rgba = params.kind != LayerKind::Nv12
                 && matches!(
                     params.address_mode,
@@ -1340,20 +1421,20 @@ impl Renderer {
                         | TextureAddressMode::ClampToEdge
                         | TextureAddressMode::DefaultPixel
                 )
-                && matches!(
-                    params.sample_method,
-                    shrimply_render_core::VideoSampleMethod::Nearest
-                        | shrimply_render_core::VideoSampleMethod::Bilinear
-                        | shrimply_render_core::VideoSampleMethod::Bicubic
-                        | shrimply_render_core::VideoSampleMethod::Mitchell
-                        | shrimply_render_core::VideoSampleMethod::Anime4k
-                        | shrimply_render_core::VideoSampleMethod::Anime4kSrgan
-                );
+                && (scaled_rgba
+                    || matches!(
+                        params.sample_method,
+                        VideoSampleMethod::Nearest
+                            | VideoSampleMethod::Bilinear
+                            | VideoSampleMethod::Bicubic
+                            | VideoSampleMethod::Mitchell
+                            | VideoSampleMethod::Anime4k
+                            | VideoSampleMethod::Anime4kSrgan
+                    ));
             let mut args = if use_fast_rgba && params.motion_sample_count == 0 {
-                let normal = params.blend_mode == panko::LayerBlendMode::Normal
-                    && params.clipping_base == 0
-                    && has_affine_bounds(params);
-                let mut args = self.arguments(if normal {
+                let mut args = self.arguments(if scaled_rgba {
+                    "composite_layer_rgba_scaled"
+                } else if normal_affine {
                     "composite_layer_rgba_normal"
                 } else {
                     "composite_layer_rgba"
@@ -1361,7 +1442,7 @@ impl Renderer {
                 args.set_buffer("rgba", buffer)?
                     .set_buffer("output", &output)?;
                 let mut p = *params;
-                if !normal {
+                if !normal_affine {
                     let clip = p
                         .clipping_base
                         .checked_sub(1)

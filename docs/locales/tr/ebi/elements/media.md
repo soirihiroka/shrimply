@@ -1,6 +1,6 @@
 # Görüntü ve Video
 
-Bit eşlemleri, SVG'leri, prosedürel [Dokuları](../graphics/textures.md) veya [2B piksel gölgelendiricilerini](../graphics/shaders.md#2d-pixel-shaders) görüntülemek için `<Image>`, bir sahne içinde video kliplerini katmanlamak içinse `<Video>` kullanın. Her ikisi de yuvarlatılmış kırpma, `fit` modları ve katman başına [GPU piksel `Effect`leri](../graphics/materials-and-effects.md#gpu-pixel-effects) destekler.
+Bit eşlemleri, SVG'leri, prosedürel [Dokuları](../graphics/textures.md) veya [2B piksel gölgelendiricilerini](../graphics/shaders.md#2d-pixel-shaders) görüntülemek için `<Image>`, bir sahne içinde video kliplerini katmanlamak için `<Video>`, taranabilir ISO/IEC 18004 QR kodları oluşturmak içinse `<QrCode>` kullanın. Üçü de yuvarlatılmış kırpma, `fit` modları ve katman başına [GPU piksel `Effect`leri](../graphics/materials-and-effects.md#gpu-pixel-effects) destekler.
 
 ```ebi-demo-open
 let flowers = "https://cdn.jsdelivr.net/gh/mdn/shared-assets@bce59dcddb61940e27bb690b1298b1b311a4a7cf/videos/flower.mp4"
@@ -82,3 +82,47 @@ Bir `<Video>` katmanı zaman çizelgesine yerleştirildiğinde oynatmaya başlar
     effects={[Effect.color_correction(exposure=0.3, saturation=0.8)]}/>
 wait(4s)
 ```
+
+## QR Kodu
+
+Doğrudan bir sahneye keskin ve taranabilir bir ISO/IEC 18004 QR kodu yerleştirmek için `<QrCode>`, birleştirme, filtreler veya 3B materyaller için bunu bir `Texture` olarak üretmek içinse [`Texture.qr_code`](../graphics/textures.md#creating-and-loading-textures) kullanın.
+
+```ebi-demo-open
+mut hue = 220deg
+sig accent = Oklch(0.32, 0.14, hue)
+let qr = <QrCode data="https://shrimply.dev" ec="H" dark={accent} light="light1"
+    width={148pt} rounded-lg x_align={Align.Center} y_align={Align.Center}/>
+
+qr
+animate(hue, to=340deg, duration=1.8s, ease="smootherstep")
+animate(hue, to=220deg, duration=1.8s, ease="smootherstep")
+```
+
+```ebi-signature
+QrCode(
+    data: String,
+    ec: "L" | "M" | "Q" | "H" = "M",
+    quiet_zone: Number = 4,
+    dark: Color = Color("#000000"),
+    light: Color = Color("#ffffff"),
+    module_size: Number = 1,
+    version?: Number,
+    mask?: Number,
+    boost_ec: Bool = false,
+    fit: "contain" | "fill" | "cover" = "contain"
+): Element
+```
+
+| `ec` | Kurtarma kapasitesi | Tipik kullanım |
+| --- | --- | --- |
+| `"L"` | ~%7 | Baskı veya ekran kontrastı temiz olduğunda en küçük sembol. |
+| `"M"` | ~%15 (varsayılan) | Yoğunluk ve dayanıklılık arasında genel amaçlı denge. |
+| `"Q"` | ~%25 | Gürültüye veya küçük ekran boyutlarına karşı daha yüksek tolerans. |
+| `"H"` | ~%30 | Maksimum yedeklilik; ortaya rozet veya logo yerleştirirken kullanışlıdır. |
+
+- `quiet_zone`, açık renkli kenar boşluğunun genişliğini modül cinsinden ayarlar (varsayılan `4`, kenarlıksız için `0`).
+- `dark` ve `light` herhangi bir `Color` değerini (veya XML etiketlerinde `dark="blue5"` ve `light="transparent"` gibi kısa renk dizgelerini) kabul eder.
+- `module_size`, her kare modülün piksel boyutunu ayarlar (varsayılan `1`; en yakın komşu örneklemesiyle keskin biçimde ölçeklenir).
+- Otomatik en küçük boyutlandırma ve en uygun maske seçimi için `version` (`1..40`) ile `mask` (`0..7`) parametrelerini atlayın; seçilen sürüme hâlâ sığıyorsa hata düzeltme düzeyini otomatik olarak yükseltmek için `boost_ec=true` (veya etiketlerde yalın `boost_ec`) geçin.
+- `fit` varsayılan olarak `"contain"` değerini alır, böylece kare olmayan sınırlar içinde modüller kare kalır.
+- Tüm QR seçenekleri tepkisel sinyalleri kabul eder ve `Texture.qr_code` önbelleğini paylaşır.

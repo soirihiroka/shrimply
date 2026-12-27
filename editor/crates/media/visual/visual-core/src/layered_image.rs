@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use hashbrown::HashMap;
-use panko::Mat3;
+use panko::{Mat3, math::noise::MURMUR3_FIRST_MULTIPLIER};
 use shrimply_layered_image_loader::LayeredImage;
 use shrimply_project_document::project::{CanvasSize, LayeredImageItem};
 use shrimply_project_evaluation::{
@@ -11,8 +11,6 @@ use shrimply_project_evaluation::{
 pub use shrimply_layered_image_loader::{Cel, DecodedLayer, LayerEntry, LayerLayout};
 
 use crate::generated::{GeneratedFrame, GeneratedVisual, Source, VectorOperation};
-
-const LAYER_NOISE_MULTIPLIER: u32 = 0x85eb_ca6b;
 
 struct SvgLayer(Option<Arc<ika::svg::Svg>>);
 
@@ -179,7 +177,7 @@ pub fn prepare(
         if matches!(cel, Cel::Paint(_)) && layer_parent == Mat3::IDENTITY {
             params.address_mode = shrimply_render_core::TextureAddressMode::DefaultPixel;
         }
-        params.noise_seed = (index as u32).wrapping_mul(LAYER_NOISE_MULTIPLIER);
+        params.noise_seed = (index as u32).wrapping_mul(MURMUR3_FIRST_MULTIPLIER);
         params.clipping_base = clipped_to.map_or(0, |idx| idx as u32 + 1);
         layers.push(Layer {
             source: index,

@@ -9,7 +9,7 @@ serveur GPU, consultez [Google AI](google-ai.md).
 ## Connecter un serveur d’inférence
 
 Lancez un [serveur de calcul](../../servers/compute-server.md) et ajoutez son
-URL (par exemple `http://127.0.0.1:8787`) dans **Paramètres → Serveurs →
+URL (par exemple `http://127.0.0.1:27487`) dans **Paramètres → Serveurs →
 Serveurs d’inférence**, puis sélectionnez l’appareil actif sous **Calcul**.
 
 ## Parole et voix

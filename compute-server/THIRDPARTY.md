@@ -34,3 +34,13 @@ COMPONENT: SALAD visual place recognition
 SOURCE: https://github.com/Dominic101/salad
 LICENSE: GNU General Public License version 3
 AUTHOR: Sergio Izquierdo and Javier Civera
+
+COMPONENT: eSpeak NG grapheme-to-phoneme engine (via espeakng-loader and phonemizer-fork)
+SOURCE: https://github.com/espeak-ng/espeak-ng
+LICENSE: GNU General Public License version 3
+AUTHOR: eSpeak NG contributors
+
+COMPONENT: MediaPipe full-range face detector, 478-point face mesh, canonical geometry and 52 expression blendshapes
+SOURCE: https://huggingface.co/Comfy-Org/mediapipe and https://github.com/google-ai-edge/mediapipe
+LICENSE: Apache License 2.0 (see src/api/face/LICENSE)
+AUTHOR: Google, weights repackaged by Comfy-Org

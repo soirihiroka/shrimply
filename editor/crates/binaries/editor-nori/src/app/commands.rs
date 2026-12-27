@@ -1090,14 +1090,18 @@ impl App {
         path: &Path,
     ) {
         use shrimply_project_document::project::DATABASE_EXTENSION;
-        let extension = match action {
-            PathAction::SaveAs(ext) => ext,
-            _ => DATABASE_EXTENSION,
+        let (extension, mode) = match action {
+            PathAction::SaveAs(ext) => (ext, nori_sys::Selection::Save),
+            #[cfg(target_os = "android")]
+            PathAction::New(_) | PathAction::ImportProject(_) => {
+                (DATABASE_EXTENSION, nori_sys::Selection::LocalProject)
+            }
+            _ => (DATABASE_EXTENSION, nori_sys::Selection::Save),
         };
         let dialog = nori_sys::FileDialog::new()
             .set_title(title)
             .add_filter("Shrimply", &[extension]);
-        self.choose_file(action, dialog, nori_sys::Selection::Save, Some(path));
+        self.choose_file(action, dialog, mode, Some(path));
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -1233,11 +1237,12 @@ impl App {
             }
             _ => {}
         }
-        let Some(action) = self
-            .active_editor()?
-            .session
-            .activate_project_menu(action)?
-        else {
+        let editor = self.active_editor()?;
+        if let Some(redo) = action.history() {
+            editor.timeline.change_history(redo);
+            return Ok(());
+        }
+        let Some(action) = editor.session.activate_project_menu(action)? else {
             return Ok(());
         };
         match action {
@@ -1538,6 +1543,20 @@ impl App {
                 }
             }
 
+            #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+            Command::PasteText(request) => {
+                self.pop_modal();
+                self.active_editor()?
+                    .timeline
+                    .paste_text_at(&request.target, request.text.clone())?;
+            }
+            #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+            Command::PasteMedia(request) => {
+                self.pop_modal();
+                self.active_editor()?
+                    .timeline
+                    .paste_media_at(&request.target, &request.link)?;
+            }
             #[cfg(not(target_arch = "wasm32"))]
             Command::ConfirmRemux(batch) => {
                 self.active_editor()?
@@ -1768,13 +1787,18 @@ impl App {
                     .as_ref()
                     .ok_or("The add item menu is closed")?;
                 let (key, position) = (request.key, request.position);
-                if self
+                match self
                     .active_editor()?
                     .timeline
                     .activate_track_add_at(key, action, position, input)?
-                    == TrackAddOutcome::Import
                 {
-                    self.open_path(PathAction::ImportTrack);
+                    TrackAddOutcome::Import => self.open_path(PathAction::ImportTrack),
+                    TrackAddOutcome::Unchanged => {
+                        return Err(
+                            "Cannot add a clip here. Choose an empty frame on the track.".into(),
+                        );
+                    }
+                    TrackAddOutcome::Changed => {}
                 }
             }
             Command::DeleteTracks => {
@@ -1904,6 +1928,13 @@ impl App {
                     self.ui.dialog = None;
                 }
             }
+            PathAction::Puppet {
+                target,
+                modifier_id,
+            } => self
+                .active_editor()?
+                .inspector
+                .set_puppet(&target, modifier_id, &path)?,
             PathAction::GenerationMedia {
                 target,
                 model,
@@ -2199,18 +2230,13 @@ impl App {
             return false;
         };
         let requests = editor.timeline.take_requests();
-        #[cfg(target_arch = "wasm32")]
-        if let Some(request) = requests.audio_record.or(requests.video_record) {
+        if let Some(request) = requests.track_record {
+            #[cfg(target_arch = "wasm32")]
             self.record(request);
-            return true;
-        }
-        #[cfg(not(target_arch = "wasm32"))]
-        if let Some(request) = requests.audio_record
-            && let Err(error) = editor
-                .timeline
-                .toggle_audio_recording_at(request.key, request.position)
-        {
-            self.ui.toasts.push(error);
+            #[cfg(not(target_arch = "wasm32"))]
+            if let Err(error) = editor.timeline.toggle_recording(request) {
+                self.ui.toasts.push(error);
+            }
             return true;
         }
         if self.ui.dialog.is_some() {
@@ -2369,10 +2395,6 @@ impl App {
 
 fn context_supported(action: ContextMenuAction) -> bool {
     use ContextMenuAction::*;
-    #[cfg(not(target_arch = "wasm32"))]
-    if matches!(action, RecordVideo | SelectRecordingSource(_)) {
-        return false;
-    }
     !matches!(action, Transcribe | RemoveSilences)
 }
 

@@ -5,6 +5,8 @@ pub mod compute;
 #[cfg(feature = "gpu")]
 mod gpu;
 #[cfg(feature = "gpu")]
+pub mod memory;
+#[cfg(feature = "gpu")]
 pub mod wgpu_util;
 #[cfg(feature = "gpu")]
 pub use gpu::{Compositor, PixelPipeline};

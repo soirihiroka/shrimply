@@ -50,7 +50,7 @@ pub(crate) fn target_type() -> Type {
 }
 
 animations! {
-    TransformTo => "Element.transform_to", "Morph Paths or empty Boxes into target shapes, keeping the original identities. Lists pair in order unless match_shapes is true.", Smootherstep,
+    TransformTo => "Element.transform_to", "Morph Paths, Outlines, or empty Boxes into target shapes, keeping the original identities. Lists pair in order unless match_shapes is true.", Smootherstep,
         to: target_type(), extra: [opt("match_shapes", Type::Bool)];
     TransformFromCopy => "Element.transform_from_copy", "Reveal each destination by morphing a copy of a source shape. The source stays visible.", Smootherstep,
         from: target_type(), extra: [opt("match_shapes", Type::Bool)];
@@ -256,21 +256,19 @@ fn motion(
                 kind == Kind::GrowFromCenter,
             )
         }
-        Kind::ScaleTo => {
-            let to = a.req("to")?;
-            if to.number()?.value <= 0.into() {
-                return Err("scale must be positive".into());
-            }
-            (Property::Scale, to.clone(), None)
-        }
         Kind::ExpandX => enter_exit(Property::StretchX, Value::scalar(1), true),
-        Kind::StretchXTo => {
+        Kind::ScaleTo | Kind::StretchXTo => {
             let to = a.req("to")?;
             let n = to.number()?;
+            let (property, label) = if kind == Kind::ScaleTo {
+                (Property::Scale, "scale")
+            } else {
+                (Property::StretchX, "horizontal scale")
+            };
             if !math::finite(&n.value) || n.value < 0.into() {
-                return Err("horizontal scale must be finite and nonnegative".into());
+                return Err(format!("{label} must be finite and nonnegative"));
             }
-            (Property::StretchX, to.clone(), None)
+            (property, to.clone(), None)
         }
         Kind::Ripple => {
             if !matches!(element.geometry.as_ref(), Geometry::Box { .. }) {

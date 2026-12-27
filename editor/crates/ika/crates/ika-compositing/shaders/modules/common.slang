@@ -1,4 +1,5 @@
 import math;
+import noise_bits;
 
 uint2 mirror_pixel(uint2 pixel, uint2 size, bool horizontal, bool vertical) {
   return uint2(horizontal ? size.x - 1u - pixel.x : pixel.x, vertical ? size.y - 1u - pixel.y : pixel.y);
@@ -27,13 +28,8 @@ float smoothstep_exact(float edge0, float edge1, float value) {
 
 float hash_unit(int x, int y, uint seed) {
   uint hash =
-      uint(x) * 0x8da6b343u + uint(y) * 0xd8163841u + seed * 0xcb1ab31fu;
-  hash ^= hash >> 16;
-  hash *= 0x7feb352du;
-  hash ^= hash >> 15;
-  hash *= 0x846ca68bu;
-  hash ^= hash >> 16;
-  return float(hash) / 4294967296.0f;
+      uint(x) * PIXEL_X_STRIDE + uint(y) * PIXEL_Y_STRIDE + seed * PIXEL_SEED_STRIDE;
+  return float(mix_bits(hash)) * UINT32_TO_UNIT;
 }
 
 float streak_wipe_alpha(float2 point, float2 canvas_size, float visibility,

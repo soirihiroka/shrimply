@@ -1,6 +1,6 @@
 # इमेज और वीडियो
 
-बिटमैप, SVG, प्रोसीजरल [टेक्सचर](../graphics/textures.md), या [2D पिक्सेल शेडर](../graphics/shaders.md#2d-pixel-shaders) प्रदर्शित करने के लिए `<Image>` का उपयोग करें, और किसी सीन के भीतर वीडियो क्लिप की परतें लगाने के लिए `<Video>` का उपयोग करें। दोनों गोलाकार क्लिपिंग, `fit` मोड और प्रति-लेयर [GPU पिक्सेल `Effect`](../graphics/materials-and-effects.md#gpu-pixel-effects) का समर्थन करते हैं।
+बिटमैप, SVG, प्रोसीजरल [टेक्सचर](../graphics/textures.md), या [2D पिक्सेल शेडर](../graphics/shaders.md#2d-pixel-shaders) प्रदर्शित करने के लिए `<Image>` का उपयोग करें, किसी सीन के भीतर वीडियो क्लिप की परतें लगाने के लिए `<Video>` का उपयोग करें, और स्कैन करने योग्य ISO/IEC 18004 QR कोड रेंडर करने के लिए `<QrCode>` का उपयोग करें। तीनों गोलाकार क्लिपिंग, `fit` मोड और प्रति-लेयर [GPU पिक्सेल `Effect`](../graphics/materials-and-effects.md#gpu-pixel-effects) का समर्थन करते हैं।
 
 ```ebi-demo-open
 let flowers = "https://cdn.jsdelivr.net/gh/mdn/shared-assets@bce59dcddb61940e27bb690b1298b1b311a4a7cf/videos/flower.mp4"
@@ -82,3 +82,47 @@ hand.rotate_to(-125deg, duration=900ms, ease="smootherstep")
     effects={[Effect.color_correction(exposure=0.3, saturation=0.8)]}/>
 wait(4s)
 ```
+
+## QR कोड
+
+किसी सीन में सीधे स्पष्ट, स्कैन करने योग्य ISO/IEC 18004 QR कोड रखने के लिए `<QrCode>` का उपयोग करें, या कम्पोज़िटिंग, फ़िल्टर या 3D मटेरियल के लिए इसे `Texture` के रूप में जेनरेट करने हेतु [`Texture.qr_code`](../graphics/textures.md#creating-and-loading-textures) का उपयोग करें।
+
+```ebi-demo-open
+mut hue = 220deg
+sig accent = Oklch(0.32, 0.14, hue)
+let qr = <QrCode data="https://shrimply.dev" ec="H" dark={accent} light="light1"
+    width={148pt} rounded-lg x_align={Align.Center} y_align={Align.Center}/>
+
+qr
+animate(hue, to=340deg, duration=1.8s, ease="smootherstep")
+animate(hue, to=220deg, duration=1.8s, ease="smootherstep")
+```
+
+```ebi-signature
+QrCode(
+    data: String,
+    ec: "L" | "M" | "Q" | "H" = "M",
+    quiet_zone: Number = 4,
+    dark: Color = Color("#000000"),
+    light: Color = Color("#ffffff"),
+    module_size: Number = 1,
+    version?: Number,
+    mask?: Number,
+    boost_ec: Bool = false,
+    fit: "contain" | "fill" | "cover" = "contain"
+): Element
+```
+
+| `ec` | रिकवरी क्षमता | सामान्य उपयोग |
+| --- | --- | --- |
+| `"L"` | ~7% | जब प्रिंट या डिस्प्ले का कॉन्ट्रास्ट साफ़ हो, तब सबसे छोटा सिंबल। |
+| `"M"` | ~15% (डिफ़ॉल्ट) | घनत्व और मजबूती का सामान्य संतुलन। |
+| `"Q"` | ~25% | नॉइज़ या छोटे स्क्रीन आकार के लिए अधिक सहनशीलता। |
+| `"H"` | ~30% | अधिकतम रिडंडेंसी, केंद्र में बैज या लोगो ओवरले करने के लिए उपयोगी। |
+
+- `quiet_zone` मॉड्यूल में हल्के बॉर्डर की चौड़ाई सेट करता है (डिफ़ॉल्ट `4`, बिना बॉर्डर के लिए `0`)।
+- `dark` और `light` कोई भी `Color` स्वीकार करते हैं (या XML टैग में `dark="blue5"` और `light="transparent"` जैसे शॉर्टहैंड कलर स्ट्रिंग)।
+- `module_size` प्रत्येक वर्गाकार मॉड्यूल का पिक्सेल आकार सेट करता है (डिफ़ॉल्ट `1`, जो नियरेस्ट-नेबर सैंपलिंग के साथ स्पष्ट रूप से स्केल होता है)।
+- स्वचालित न्यूनतम आकार और इष्टतम मास्क चयन के लिए `version` (`1..40`) और `mask` (`0..7`) को छोड़ दें; यदि चुने गए संस्करण में फ़िट हो सके तो एरर करेक्शन को स्वतः अपग्रेड करने के लिए `boost_ec=true` (या टैग में केवल `boost_ec`) पास करें।
+- `fit` का डिफ़ॉल्ट `"contain"` है ताकि गैर-वर्गाकार सीमाओं के भीतर मॉड्यूल वर्गाकार बने रहें।
+- सभी QR विकल्प रिएक्टिव सिग्नल स्वीकार करते हैं और `Texture.qr_code` कैश साझा करते हैं।

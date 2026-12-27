@@ -1,3 +1,4 @@
+import noise_bits;
 import material_noise;
 import scene_geometry;
 #include "surface_parameters.slang"
@@ -43,7 +44,7 @@ float paper_strands(float2 local, float pixel_size, float spacing, uint seed) {
 }
 
 float paper_texture(float2 local, float pixel_size, uint seed) {
-    let salt = seed * 0x9e3779b9u;
+    let salt = seed * GOLDEN_RATIO_32;
     let long = paper_strands(local, pixel_size, 2.7, salt ^ 17u);
     let fine = paper_strands(local, pixel_size, 1.3, salt ^ 43u);
     let cell_size = 1.35;

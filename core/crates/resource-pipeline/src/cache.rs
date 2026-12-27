@@ -42,6 +42,10 @@ impl<K: Eq + Hash + Clone, V, R: Clone> Cache<K, V, R> {
     pub fn usage(&self) -> (usize, usize) {
         (self.bytes, self.entries.len())
     }
+    /// Whether a new key can be inserted without evicting another entry.
+    pub fn has_room_for(&self, bytes: usize) -> bool {
+        self.entries.len() < self.max_entries && bytes <= self.max_bytes - self.bytes
+    }
     fn trim(&mut self, max_bytes: usize, max_entries: usize) {
         while self.entries.len() > max_entries || self.bytes > max_bytes {
             let (_, oldest) = self.ages.pop_first().expect("cached LRU age");
@@ -95,6 +99,16 @@ impl<K: Eq + Hash + Clone, V, R: Clone> Cache<K, V, R> {
         self.entries.clear();
         self.ages.clear();
         self.bytes = 0;
+    }
+    /// Clear all cached entries while preserving configured capacity limits,
+    /// returning removed values so callers can defer their drop.
+    pub fn take_values(&mut self) -> Vec<R> {
+        self.ages.clear();
+        self.bytes = 0;
+        std::mem::take(&mut self.entries)
+            .into_values()
+            .map(|entry| entry.value)
+            .collect()
     }
     /// Drop exactly one invalidated resource without scanning unrelated entries.
     pub fn remove(&mut self, key: &K) -> Option<R> {

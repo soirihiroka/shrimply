@@ -47,6 +47,7 @@ pub mod color_grading;
 pub mod corner_pin;
 pub mod crop;
 pub mod dithering;
+pub mod inochi;
 pub mod mask;
 #[cfg(feature = "preview")]
 mod preview;
@@ -60,7 +61,7 @@ pub mod vectorize;
 
 pub use catalog::{
     alpha_outline, anamorphic_streaks, bokeh_blur, bulge_pinch, camera_shake, channel_mixer,
-    chroma_key, color_correction, colorize_duotone, directional_blur, displacement_map,
+    chroma_key, color_correction, colorize_duotone, directional_blur, displacement_map, dots,
     drop_shadow, echo, edge_detection, emboss, erode_dilate, film_grain, fisheye, gaussian_blur,
     glitch, glow_bloom, halation, halftone, hsv, invert, kaleidoscope, kuwahara, lens_distortion,
     lens_flare, light_leaks, light_rays, light_sweep, luma_key, mirror, opacity, path_offset,
@@ -92,6 +93,7 @@ pub enum VisualKind {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ModifierSource {
     Other,
+    Video,
     Image,
     Paint,
     Text,
@@ -202,6 +204,8 @@ impl ModifierContract {
 #[serde(tag = "stage", content = "effect", rename_all = "snake_case")]
 pub enum ModifierEffect {
     Scene3d(Box<scene_3d::Scene3dModifierEffect>),
+    #[serde(rename = "inochi2d")]
+    Inochi2D(Box<inochi::Inochi2DModifier>),
     Vectorize(vectorize::VectorizeModifier),
     Vector(Box<VectorModifierEffect>),
     Rasterize(rasterize::RasterizeModifier),
@@ -244,6 +248,7 @@ define_modifier_enum! {
         Sharpen(sharpen::SharpenModifier),
         Vignette(vignette::VignetteModifier),
         PixelateMosaic(pixelate_mosaic::PixelateMosaicModifier),
+        Dots(dots::DotsModifier),
         Posterize(posterize::PosterizeModifier),
         Threshold(threshold::ThresholdModifier),
         FilmGrain(film_grain::FilmGrainModifier),
@@ -296,6 +301,7 @@ define_modifier_enum! {
 impl_modifier_model_enum!(
     ModifierEffect,
     Scene3d,
+    Inochi2D,
     Vectorize,
     Vector,
     Rasterize,
@@ -351,7 +357,7 @@ impl_preview_dispatch!(
         TextureBounds, Crop, CornerPin, Fisheye, Twirl, BulgePinch, Kaleidoscope,
         LensDistortion, RadialBlur, ZoomBlur, DirectionalBlur, Emboss, WaveRipple,
         LensFlare, AnamorphicStreaks, Starburst, LightRays, LightLeaks, LightSweep, BokehBlur, TiltShift,
-        Sam2, TransparentFill, ChromaticAberration, PixelateMosaic, Vignette,
+        Sam2, TransparentFill, ChromaticAberration, PixelateMosaic, Dots, Vignette,
         ScanlinesCrt, ErodeDilate, DisplacementMap,
     ],
     provider_only: [Mask],
@@ -410,6 +416,7 @@ impl ModifierEffect {
         scene_3d::Scene3dModifierEffect::CATALOG
             .iter()
             .map(|new| Self::scene_3d(new()))
+            .chain((!cfg!(target_arch = "wasm32")).then(|| Self::Inochi2D(Default::default())))
             .chain(std::iter::once_with(|| Self::Vectorize(Default::default())))
             .chain(
                 VectorModifierEffect::CATALOG
@@ -427,6 +434,13 @@ impl ModifierEffect {
     pub fn contract(&self) -> ModifierContract {
         match self {
             Self::Scene3d(_) => ModifierContract::SCENE_3D,
+            Self::Inochi2D(_) => ModifierContract {
+                raster: true,
+                source: Some(ModifierSource::Video),
+                requires_pristine: true,
+                output: ModifierOutput::Vector,
+                ..ModifierContract::EMPTY
+            },
             Self::Vectorize(_) => ModifierContract::VECTORIZE,
             Self::Vector(effect) => match &**effect {
                 VectorModifierEffect::Transform(_) | VectorModifierEffect::Opacity(_) => {
@@ -472,7 +486,7 @@ impl ModifierEffect {
         match self {
             Self::Vector(effect) => effect.preview_target_mut(),
             Self::Raster(effect) => effect.preview_target_mut(),
-            Self::Scene3d(_) | Self::Vectorize(_) | Self::Rasterize(_) => None,
+            Self::Scene3d(_) | Self::Inochi2D(_) | Self::Vectorize(_) | Self::Rasterize(_) => None,
         }
     }
 
@@ -485,7 +499,7 @@ impl ModifierEffect {
         match self {
             Self::Vector(effect) => effect.preview_provider(target, builder),
             Self::Raster(effect) => effect.preview_provider(target, builder),
-            Self::Scene3d(_) | Self::Vectorize(_) | Self::Rasterize(_) => None,
+            Self::Scene3d(_) | Self::Inochi2D(_) | Self::Vectorize(_) | Self::Rasterize(_) => None,
         }
     }
 }
@@ -506,6 +520,12 @@ impl ModifierLifecycle {
 
     pub fn apply(&mut self, index: usize, contract: ModifierContract) -> Result<(), String> {
         if !contract.accepts(self.state) {
+            if contract.source == Some(ModifierSource::Video) {
+                return Err(format!(
+                    "modifier {} requires Inochi2D to be the first enabled modifier on a video",
+                    index + 1
+                ));
+            }
             if contract.requires_pristine {
                 return Err(format!(
                     "modifier {} requires Vectorize to be the first enabled modifier on an image",

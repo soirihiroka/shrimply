@@ -45,7 +45,7 @@ impl<'a> TextField<'a> {
         }
     }
 
-    crate::setters!(font: FontId, placeholder: &'a str);
+    crate::setters!(font: FontId, trailing: f32, placeholder: &'a str);
     crate::setters!(some foreground: Color, background: Color);
     crate::setters!(flag
         /// Focus this input when its persistent entry first mounts.
@@ -153,6 +153,13 @@ impl<'a> TextField<'a> {
                     easing: nori::animation::ease_out_cubic,
                 },
             );
+            self.focus_progress = Some(focus);
+            // A populated field must never paint its value under an expanded label.
+            let raised = if self.entry.text().is_empty() {
+                raised
+            } else {
+                1.
+            };
             if let Some(fill) = entry.filled_row {
                 // Extend the lower corners past the clip for the flat baseline.
                 let mut container = bounds;
@@ -265,20 +272,23 @@ impl<'a> TextField<'a> {
             frame.controls.request_focus(action);
         }
         self.focused = mount || frame.controls.focused() == Some(action);
-        let focus_timing = nori_theme::Timing {
-            duration: Duration::from_millis(if self.focused { 180 } else { 140 }),
-            easing: nori::animation::ease_out_cubic,
-        };
-        let (focus_progress, _, _) = frame.control_transitions(
-            action,
-            label,
-            nori_theme::ButtonState {
-                selected: self.focused,
-                ..Default::default()
-            },
-            [focus_timing; 3],
-        );
-        self.focus_progress = Some(if mount { 1.0 } else { focus_progress });
+        // A row already owns the transition for this action and label.
+        if self.focus_progress.is_none() {
+            let focus_timing = nori_theme::Timing {
+                duration: Duration::from_millis(if self.focused { 180 } else { 140 }),
+                easing: nori::animation::ease_out_cubic,
+            };
+            let (focus_progress, _, _) = frame.control_transitions(
+                action,
+                label,
+                nori_theme::ButtonState {
+                    selected: self.focused,
+                    ..Default::default()
+                },
+                [focus_timing; 3],
+            );
+            self.focus_progress = Some(if mount { 1.0 } else { focus_progress });
+        }
         self.entry.geometry = Some(EntryGeometry {
             bounds,
             content: self.text_bounds(bounds, &frame.theme),
@@ -431,8 +441,15 @@ impl<A: Copy + Eq + Hash, T: Theme> Component<A, T> for TextField<'_> {
             }
             cursor_alpha
         };
+        let material = style.filled_row.is_some() || style.focused_background.is_some();
         let centered_caret = self.alert_style.is_some() || glass_search;
-        let (selection_bg, selection_fg, caret) = if centered_caret {
+        let (selection_bg, selection_fg, caret) = if material {
+            (
+                palette.primary.alpha_multiply(0.4),
+                self.foreground.unwrap_or(palette.foreground),
+                style.focused_label,
+            )
+        } else if centered_caret {
             let accent = frame.colors().primary;
             if palette.dark {
                 (
@@ -491,7 +508,7 @@ impl<A: Copy + Eq + Hash, T: Theme> Component<A, T> for TextField<'_> {
                 selection_bg,
                 selection_fg,
                 caret,
-                centered_caret,
+                centered_caret: centered_caret || material,
             },
         );
         if let Some(at) = self.entry.touch_deadline() {

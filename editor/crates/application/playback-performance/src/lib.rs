@@ -2,7 +2,7 @@ use async_channel::{Receiver, Sender, TrySendError};
 use panko_core::{Fraction, Time, fraction_denominator, fraction_numerator};
 use rangemap::{RangeMap, RangeSet};
 use shrimply_project_document::project::{FoldedSequence, Project, VideoItem, VideoItemContent};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::hash::Hasher;
 use std::ops::Range;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -12,7 +12,7 @@ use std::time::Duration;
 use std::{sync::mpsc, thread};
 use uuid::Uuid;
 
-pub use shrimply_profiling::RenderEvent;
+pub use shrimply_profiling::{ClipCacheState, RenderEvent};
 
 const SLOW_FPS: u128 = 10;
 
@@ -40,6 +40,17 @@ pub struct PerformanceRange {
 pub struct Snapshot {
     pub visual_ranges: Vec<TimeRange>,
     pub performance_ranges: Vec<PerformanceRange>,
+    pub clip_cache: Arc<[(u128, ClipCacheState)]>,
+}
+
+impl Snapshot {
+    pub fn clip_cache_state(&self, item_id: Uuid) -> Option<ClipCacheState> {
+        let key = item_id.as_u128();
+        self.clip_cache
+            .binary_search_by_key(&key, |&(id, _)| id)
+            .ok()
+            .map(|index| self.clip_cache[index].1)
+    }
 }
 
 #[derive(Clone)]
@@ -55,45 +66,43 @@ pub struct SharedCollector {
 }
 
 enum Command {
-    Begin(u64, Time),
-    Seek(u64, Time),
+    Begin(u64, Option<Time>, bool),
     End(u64, Time),
     Render(u64, RenderEvent),
+    ClipCache(Arc<[(u128, ClipCacheState)]>),
     Project(Arc<Project>),
 }
 
 struct Session {
     id: u64,
-    start: Option<u64>,
-    end: Option<u64>,
-    pending: Option<(u64, PerformanceLevel)>,
-    requests: BTreeSet<u64>,
+    normal_speed: bool,
+    next: Option<u64>,
+    // Playback requests have increasing IDs. Ignore callbacks from older sessions
+    // and from pictures superseded by a more recent presentation.
+    first_pending: Option<u64>,
+    last_presented: Option<u64>,
 }
 
 impl Session {
-    fn new(id: u64, frame: u64) -> Self {
-        Self {
-            id,
-            start: Some(frame),
-            end: Some(frame.saturating_add(1)),
-            pending: None,
-            requests: BTreeSet::new(),
-        }
-    }
-
-    fn finish(
+    // At normal speed every position before the new playhead was due.
+    // A late presentation can distinguish a delay from a skipped picture.
+    fn advance(
         &mut self,
-        end: u64,
+        frame: u64,
         runs: &mut RangeMap<u64, PerformanceLevel>,
         coverage: &RangeSet<u64>,
     ) -> bool {
-        let pending = self.pending.take().or_else(|| {
-            (!self.requests.is_empty()).then(|| (self.start.unwrap_or(end), PerformanceLevel::Slow))
-        });
-        self.start = None;
-        self.end = None;
-        self.requests.clear();
-        pending.is_some_and(|(start, level)| insert_clipped(runs, coverage, start..end, level))
+        if !self.normal_speed {
+            return false;
+        }
+        let next = self.next.get_or_insert(frame);
+        if frame <= *next {
+            return false;
+        }
+        let missed = *next..frame;
+        shrimply_profiling::add_to_counter("Preview / Missed playback deadlines", frame - *next);
+        *next = frame;
+        insert_clipped(runs, coverage, missed, PerformanceLevel::Slow)
     }
 }
 
@@ -140,13 +149,20 @@ pub fn subscribe(c: &SharedCollector) -> Receiver<()> {
     rx
 }
 
-pub fn begin_playback(c: &SharedCollector, position: Time) {
+pub fn begin_playback(c: &SharedCollector, position: Option<Time>, speed: Fraction) {
     let session = c
         .next_session
         .fetch_add(1, Ordering::AcqRel)
         .wrapping_add(1);
     c.active_session.store(session, Ordering::Release);
-    send(c, Command::Begin(session, position));
+    send(
+        c,
+        Command::Begin(
+            session,
+            position,
+            speed == shrimply_project_document::project::default_playback_speed(),
+        ),
+    );
 }
 
 pub fn end_playback(c: &SharedCollector, position: Time) {
@@ -156,14 +172,11 @@ pub fn end_playback(c: &SharedCollector, position: Time) {
     }
 }
 
-pub fn seek_playback(c: &SharedCollector, position: Time) {
-    let session = c.active_session.load(Ordering::Acquire);
-    if session != 0 {
-        send(c, Command::Seek(session, position));
-    }
-}
-
 pub fn record_render_event(c: &SharedCollector, event: RenderEvent) {
+    if let RenderEvent::ClipCacheUpdated { states } = event {
+        send(c, Command::ClipCache(states));
+        return;
+    }
     let session = c.active_session.load(Ordering::Acquire);
     if session != 0 {
         send(c, Command::Render(session, event));
@@ -193,28 +206,26 @@ fn collector(
     let mut ranges = merge_ranges(elements.values().map(|&(r, _)| r));
     let mut coverage = frame_ranges(&ranges, fps);
     let mut runs: RangeMap<u64, PerformanceLevel> = RangeMap::new();
+    let mut clip_cache: Arc<[(u128, ClipCacheState)]> = Arc::default();
     let mut session: Option<Session> = None;
-    publish(&snapshot, &subscribers, fps, &ranges, &runs);
+    publish(&snapshot, &subscribers, fps, &ranges, &runs, &clip_cache);
 
     move |commands| {
         let mut changed = false;
         for command in commands {
             match command {
-                Command::Begin(id, pos) => session = Some(Session::new(id, frame_at(pos, fps))),
-                Command::Seek(id, pos) => {
-                    if let Some(s) = session.as_mut().filter(|s| s.id == id) {
-                        let frame = frame_at(pos, fps);
-                        let frame_end = frame.saturating_add(1);
-                        let end = s.end.unwrap_or(frame_end);
-                        changed |= s.finish(end, &mut runs, &coverage);
-                        (s.start, s.end) = (Some(frame), Some(frame_end));
-                    }
+                Command::Begin(id, position, normal_speed) => {
+                    session = Some(Session {
+                        id,
+                        normal_speed,
+                        next: position.map(|pos| frame_at(pos, fps)),
+                        first_pending: None,
+                        last_presented: None,
+                    });
                 }
                 Command::End(id, pos) => {
                     if let Some(mut s) = session.take_if(|s| s.id == id) {
-                        let pos_end = frame_at(pos, fps).saturating_add(1);
-                        let end = s.end.unwrap_or(pos_end).max(pos_end);
-                        changed |= s.finish(end, &mut runs, &coverage);
+                        changed |= s.advance(frame_at(pos, fps), &mut runs, &coverage);
                     }
                 }
                 Command::Render(
@@ -225,43 +236,53 @@ fn collector(
                     },
                 ) => {
                     if let Some(s) = session.as_mut().filter(|s| s.id == id) {
-                        let frame = frame_at(position, fps);
-                        let frame_end = frame.saturating_add(1);
-                        s.requests.insert(request_id);
-                        s.start.get_or_insert(frame);
-                        if let Some((start, level)) = s.pending {
-                            changed |=
-                                insert_clipped(&mut runs, &coverage, start..frame_end, level);
-                        }
-                        s.end = Some(frame_end);
+                        changed |= s.advance(frame_at(position, fps), &mut runs, &coverage);
+                        s.first_pending.get_or_insert(request_id);
                     }
                 }
                 Command::Render(
-                    _,
+                    id,
                     RenderEvent::Completed {
                         request_id,
                         position,
                         elapsed,
-                        project_fps,
                     },
                 ) => {
-                    let Some(s) = session.as_mut() else {
+                    let Some(s) = session.as_mut().filter(|s| s.id == id) else {
                         continue;
                     };
-                    if !s.requests.remove(&request_id) {
+                    if s.first_pending.is_none_or(|first| request_id < first) {
                         continue;
                     }
-                    let frame = frame_at(position, project_fps);
-                    s.requests.retain(|id| *id > request_id);
-                    let level = classify(elapsed, project_fps);
-                    if let Some((start, previous)) =
-                        s.pending.or_else(|| s.start.map(|start| (start, level)))
-                    {
-                        changed |= insert_clipped(&mut runs, &coverage, start..frame, previous);
+                    s.first_pending = request_id.checked_add(1);
+                    let frame = frame_at(position, fps);
+                    if s.last_presented.replace(frame) == Some(frame) {
+                        continue;
                     }
-                    changed |=
-                        insert_clipped(&mut runs, &coverage, frame..frame.saturating_add(1), level);
-                    s.pending = Some((frame, level));
+                    shrimply_profiling::record("Preview / Request to presentation", elapsed);
+                    let expired = s.normal_speed && s.next.is_some_and(|next| frame < next);
+                    let mut level = classify(elapsed, fps);
+                    if expired && level == PerformanceLevel::Fast {
+                        level = PerformanceLevel::Low;
+                    }
+                    if level != PerformanceLevel::Fast {
+                        shrimply_profiling::increment("Preview / Late presentations");
+                        if !expired && s.normal_speed {
+                            shrimply_profiling::increment("Preview / Missed playback deadlines");
+                        }
+                    }
+                    let end = frame.saturating_add(1);
+                    changed |= insert_clipped(&mut runs, &coverage, frame..end, level);
+                    if let Some(next) = &mut s.next {
+                        *next = (*next).max(end);
+                    }
+                }
+                Command::ClipCache(next) => {
+                    let next = normalize_clip_cache(next);
+                    if clip_cache != next {
+                        clip_cache = next;
+                        changed = true;
+                    }
                 }
                 Command::Project(next) => {
                     let next_elements = visual_elements(&next);
@@ -293,8 +314,9 @@ fn collector(
                     }
                     runs = clipped;
                     if let Some(s) = &mut session {
-                        (s.start, s.end, s.pending) = (None, None, None);
-                        s.requests.clear();
+                        s.next = None;
+                        s.first_pending = None;
+                        s.last_presented = None;
                     }
                     changed = true;
                 }
@@ -302,9 +324,18 @@ fn collector(
             }
         }
         if changed {
-            publish(&snapshot, &subscribers, fps, &ranges, &runs);
+            publish(&snapshot, &subscribers, fps, &ranges, &runs, &clip_cache);
         }
     }
+}
+
+fn normalize_clip_cache(states: Arc<[(u128, ClipCacheState)]>) -> Arc<[(u128, ClipCacheState)]> {
+    if states.windows(2).all(|pair| pair[0].0 < pair[1].0) {
+        return states;
+    }
+    let mut entries = states.to_vec();
+    shrimply_profiling::normalize_clip_cache(&mut entries);
+    entries.into()
 }
 
 fn publish(
@@ -313,6 +344,7 @@ fn publish(
     fps: Fraction,
     visual_ranges: &[TimeRange],
     runs: &RangeMap<u64, PerformanceLevel>,
+    clip_cache: &Arc<[(u128, ClipCacheState)]>,
 ) {
     *snapshot.write().expect("snapshot lock") = Arc::new(Snapshot {
         visual_ranges: visual_ranges.to_vec(),
@@ -324,6 +356,7 @@ fn publish(
                 level,
             })
             .collect(),
+        clip_cache: Arc::clone(clip_cache),
     });
     subscribers
         .lock()

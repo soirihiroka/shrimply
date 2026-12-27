@@ -72,6 +72,10 @@ budget_sets! {
     type_environments: BTreeMap<String, crate::Type>,
     plans: crate::plan::Animation,
     textures: crate::math::texture::Texture,
+    scene_textures: crate::math::scene_texture::SceneTexture,
+    models: crate::math::model_3d::Model3D,
+    poses: crate::math::model_3d::Pose3D,
+    physics: crate::math::model_3d::Physics3D,
     curves: crate::curve::Curve,
 }
 
@@ -213,6 +217,21 @@ impl Cursor<'_> {
             |c, e| c.take(e + size_of::<(usize, usize)>() + text.len()),
         )
     }
+    fn charge_scene_texture(
+        &mut self,
+        scene_tex: &Arc<crate::math::scene_texture::SceneTexture>,
+        depth: usize,
+    ) -> Result<(), String> {
+        self.charge_once(
+            |b| &mut b.scene_textures,
+            scene_tex,
+            |c, extra| {
+                c.take(size_of_val(scene_tex.as_ref()).saturating_add(extra))?;
+                c.element(&scene_tex.content, depth)
+            },
+        )
+    }
+
     fn charge_texture(
         &mut self,
         texture: &Arc<crate::math::texture::Texture>,
@@ -221,6 +240,33 @@ impl Cursor<'_> {
             |b| &mut b.textures,
             texture,
             |c, e| c.take(e + size_of_val(texture.as_ref()) + texture.retained_bytes()),
+        )
+    }
+    fn charge_model_3d(
+        &mut self,
+        model: &Arc<crate::math::model_3d::Model3D>,
+    ) -> Result<(), String> {
+        self.charge_once(
+            |b| &mut b.models,
+            model,
+            |c, e| c.take(e + model.retained_bytes()),
+        )
+    }
+    fn charge_pose_3d(&mut self, pose: &Arc<crate::math::model_3d::Pose3D>) -> Result<(), String> {
+        self.charge_once(
+            |b| &mut b.poses,
+            pose,
+            |c, e| c.take(e + pose.retained_bytes()),
+        )
+    }
+    fn charge_physics_3d(
+        &mut self,
+        physics: &Arc<crate::math::model_3d::Physics3D>,
+    ) -> Result<(), String> {
+        self.charge_once(
+            |b| &mut b.physics,
+            physics,
+            |c, e| c.take(e + physics.retained_bytes()),
         )
     }
     fn charge_paint(&mut self, paint: &crate::Paint, err: &str) -> Result<(), String> {
@@ -345,6 +391,18 @@ impl Cursor<'_> {
         }
         if let Some(p) = &value.layout.plot {
             self.take(p.source_bytes())?;
+            if let crate::math::projection::Plot::Scene(scene) = p.as_ref() {
+                for st in scene.scene_textures() {
+                    self.charge_scene_texture(st, depth - 1)?;
+                }
+                for ms in scene.model_series() {
+                    let inst = ms.instance;
+                    self.charge_model_3d(&inst.model)?;
+                    if let Some(pose) = &inst.pose {
+                        self.charge_pose_3d(pose)?;
+                    }
+                }
+            }
         }
         if let Some(f) = &value.layout.latex {
             self.take(size_of_val(f.as_ref()))?;
@@ -394,6 +452,13 @@ impl Cursor<'_> {
                             crate::media::Source::Video(v) => {
                                 c.take(size_of_val(v) + v.revision.len())
                             }
+                            crate::media::Source::Inochi2D(p) => c.take(
+                                p.bytes.len()
+                                    + std::mem::size_of_val(&*p.keys)
+                                    + std::mem::size_of_val(&*p.switches)
+                                    + p.keys.iter().map(|k| k.name.len()).sum::<usize>()
+                                    + p.switches.iter().map(|s| s.node.len()).sum::<usize>(),
+                            ),
                             crate::media::Source::Asciinema(ac) => {
                                 c.take(size_of_val(ac.as_ref()) + ac.bytes.len())
                             }
@@ -479,6 +544,10 @@ impl Cursor<'_> {
         self.budget.observe_depth(depth);
         match value {
             Value::Texture(t) => self.charge_texture(t)?,
+            Value::SceneTexture(s) => self.charge_scene_texture(s, depth - 1)?,
+            Value::Model3D(m) => self.charge_model_3d(m)?,
+            Value::Pose3D(p) => self.charge_pose_3d(p)?,
+            Value::Physics3D(w) => self.charge_physics_3d(w)?,
             Value::Shader(k) => self.take(k.bytes())?,
             Value::Curve(c) => self.charge_once(
                 |b| &mut b.curves,

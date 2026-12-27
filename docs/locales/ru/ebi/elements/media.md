@@ -1,6 +1,6 @@
 # Изображение и видео
 
-Используйте `<Image>` для отображения растровых изображений, SVG, процедурных [текстур](../graphics/textures.md) или [2D-пиксельных шейдеров](../graphics/shaders.md#2d-pixel-shaders), а `<Video>` — для добавления видеоклипов слоями в сцену. Оба элемента поддерживают скруглённую обрезку, режимы `fit` и послойные [пиксельные GPU-эффекты `Effect`](../graphics/materials-and-effects.md#gpu-pixel-effects).
+Используйте `<Image>` для отображения растровых изображений, SVG, процедурных [текстур](../graphics/textures.md) или [2D-пиксельных шейдеров](../graphics/shaders.md#2d-pixel-shaders), `<Video>` — для добавления видеоклипов слоями в сцену, а `<QrCode>` — для рендеринга сканируемых QR-кодов стандарта ISO/IEC 18004. Все три элемента поддерживают скруглённую обрезку, режимы `fit` и послойные [пиксельные GPU-эффекты `Effect`](../graphics/materials-and-effects.md#gpu-pixel-effects).
 
 ```ebi-demo-open
 let flowers = "https://cdn.jsdelivr.net/gh/mdn/shared-assets@bce59dcddb61940e27bb690b1298b1b311a4a7cf/videos/flower.mp4"
@@ -82,3 +82,47 @@ hand.rotate_to(-125deg, duration=900ms, ease="smootherstep")
     effects={[Effect.color_correction(exposure=0.3, saturation=0.8)]}/>
 wait(4s)
 ```
+
+## QR-код
+
+Используйте `<QrCode>`, чтобы разместить чёткий сканируемый QR-код ISO/IEC 18004 непосредственно в сцене, или [`Texture.qr_code`](../graphics/textures.md#creating-and-loading-textures), чтобы сгенерировать его в виде `Texture` для композитинга, фильтров или 3D-материалов.
+
+```ebi-demo-open
+mut hue = 220deg
+sig accent = Oklch(0.32, 0.14, hue)
+let qr = <QrCode data="https://shrimply.dev" ec="H" dark={accent} light="light1"
+    width={148pt} rounded-lg x_align={Align.Center} y_align={Align.Center}/>
+
+qr
+animate(hue, to=340deg, duration=1.8s, ease="smootherstep")
+animate(hue, to=220deg, duration=1.8s, ease="smootherstep")
+```
+
+```ebi-signature
+QrCode(
+    data: String,
+    ec: "L" | "M" | "Q" | "H" = "M",
+    quiet_zone: Number = 4,
+    dark: Color = Color("#000000"),
+    light: Color = Color("#ffffff"),
+    module_size: Number = 1,
+    version?: Number,
+    mask?: Number,
+    boost_ec: Bool = false,
+    fit: "contain" | "fill" | "cover" = "contain"
+): Element
+```
+
+| `ec` | Уровень восстановления | Типичное применение |
+| --- | --- | --- |
+| `"L"` | ~7% | Наименьший символ при чистом контрасте печати или экрана. |
+| `"M"` | ~15% (по умолчанию) | Универсальный баланс плотности и устойчивости. |
+| `"Q"` | ~25% | Повышенная устойчивость к шуму или малым размерам на экране. |
+| `"H"` | ~30% | Максимальная избыточность — удобно при наложении значка или логотипа по центру. |
+
+- `quiet_zone` задаёт ширину светлой рамки в модулях (по умолчанию `4`, `0` — без рамки).
+- `dark` и `light` принимают любой `Color` (или строковое сокращение цвета, например `dark="blue5"` и `light="transparent"` в XML-тегах).
+- `module_size` задаёт размер каждого квадратного модуля в пикселях (по умолчанию `1`, что чётко масштабируется при семплировании по ближайшему соседу).
+- Не указывайте `version` (`1..40`) и `mask` (`0..7`) для автоматического выбора минимального размера и оптимальной маски; передайте `boost_ec=true` (или просто `boost_ec` в тегах), чтобы автоматически повысить уровень коррекции ошибок, если он помещается в выбранную версию.
+- `fit` по умолчанию равен `"contain"`, поэтому модули остаются квадратными внутри неквадратной области.
+- Все параметры QR принимают реактивные сигналы и используют общий кэш `Texture.qr_code`.

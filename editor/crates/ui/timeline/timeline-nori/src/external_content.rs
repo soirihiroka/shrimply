@@ -16,9 +16,14 @@ pub(crate) fn clipboard_directory() -> PathBuf {
 pub const MAX_CLIPBOARD_IMAGE_BYTES: usize = 100 * 1024 * 1024;
 pub(crate) use shrimply_media_import::OwnedFile;
 
-pub enum ExternalText {
-    Text(String),
-    ImageUrl(String),
+#[cfg(not(target_os = "android"))]
+mod link;
+#[cfg(not(target_os = "android"))]
+pub use link::MediaLink;
+
+fn is_pixabay_page(url: &url::Url) -> bool {
+    matches!(url.host_str(), Some("pixabay.com" | "www.pixabay.com"))
+        && !url.path().starts_with("/get/")
 }
 
 pub struct RemuxPrompt {
@@ -37,18 +42,6 @@ pub fn remux_prompt() -> RemuxPrompt {
         confirm: shrimply_i18n::text("Remux"),
         cancel: shrimply_i18n::text("Cancel"),
     }
-}
-
-fn image_url(text: &str) -> Option<&str> {
-    text.lines()
-        .map(str::trim)
-        .find(|line| line.starts_with("https://") || line.starts_with("http://"))
-}
-
-pub fn classify_external_text(text: String) -> ExternalText {
-    image_url(&text)
-        .map(str::to_owned)
-        .map_or(ExternalText::Text(text), ExternalText::ImageUrl)
 }
 
 /// A file offer may be valid for a path field or the launcher even when the
@@ -119,8 +112,18 @@ impl ClipboardContent {
 
     pub fn text(text: String, file_list: bool) -> Result<Self, String> {
         let mut paths = uri_paths(&text);
-        if paths.is_empty() && (!file_list || image_url(&text).is_some()) {
-            return Ok(Self::Text(text));
+        if paths.is_empty() {
+            if !file_list {
+                return Ok(Self::Text(text));
+            }
+            // URI lists may include comments or a desktop copy/cut header.
+            if let Some(url) = text
+                .lines()
+                .map(str::trim)
+                .find(|line| shrimply_asset::remote::is_url(line))
+            {
+                return Ok(Self::Text(url.to_owned()));
+            }
         }
         if file_list {
             paths.retain(|path| crate::import::file_kind(path).is_some());
@@ -222,6 +225,17 @@ fn store_clipboard_bytes(
 }
 
 impl crate::scene::Scene {
+    pub(crate) fn paste_destination(
+        &self,
+        paste: &crate::scene::ClipboardPaste,
+    ) -> Result<Destination, String> {
+        let placement = self.check_paste(paste)?;
+        Ok(crate::import_queue::destination(
+            &self.project.borrow(),
+            placement,
+        ))
+    }
+
     pub fn paste_content(
         &mut self,
         paste: &crate::scene::ClipboardPaste,
@@ -229,15 +243,27 @@ impl crate::scene::Scene {
     ) -> Result<Option<ImportStart>, String> {
         match content {
             ClipboardContent::Text(text) => {
-                self.paste_text_at(paste, text)?;
+                let line = text.trim();
+                // Pixabay item pages are ordinary text. Only direct file links
+                // reach the media prompt, and HTML must not be fetched as an image.
+                if shrimply_asset::remote::is_url(line)
+                    && !line.contains(char::is_whitespace)
+                    && let Ok(url) = url::Url::parse(line)
+                    && !is_pixabay_page(&url)
+                {
+                    self.external.imports.enqueue_image(
+                        line.to_owned(),
+                        self.paste_destination(paste)?,
+                        self.default_visual_duration(),
+                    )?;
+                } else {
+                    self.paste_text_at(paste, text)?;
+                }
                 Ok(None)
             }
-            ClipboardContent::Files { files, owned } => {
-                let placement = self.check_paste(paste)?;
-                let destination =
-                    crate::import_queue::destination(&self.project.borrow(), placement);
-                self.enqueue_files(files, owned, destination).map(Some)
-            }
+            ClipboardContent::Files { files, owned } => self
+                .enqueue_files(files, owned, self.paste_destination(paste)?)
+                .map(Some),
         }
     }
 
@@ -290,6 +316,8 @@ impl crate::scene::Scene {
             self.default_visual_duration(),
             preparation,
         );
+        // Commit a ready hover inspection before the next input event.
+        self.poll_external_content();
         Ok(())
     }
 }

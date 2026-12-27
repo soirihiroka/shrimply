@@ -466,7 +466,7 @@ impl App {
             match phase {
                 TouchPhase::Begin => {
                     self.ui.touch_code =
-                        Some((id, pos, Instant::now() + nori::input::LONG_PRESS_DELAY))
+                        Some((id, pos, Instant::now() + nori::input::long_press_delay()))
                 }
                 TouchPhase::Move
                     if self

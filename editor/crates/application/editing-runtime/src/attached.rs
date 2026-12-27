@@ -139,7 +139,6 @@ pub fn load_snapshot(path: &Path, bridge: Bridge) -> Result<Project, String> {
         revision.ok_or("Missing shared revision")?;
         media.bind(&mut snapshot.project)?;
     }
-    snapshot.project.bind_project_files();
     project::restore_editor_view(path, &mut snapshot.project);
     Ok(snapshot.project)
 }
@@ -508,12 +507,11 @@ impl Editor {
                 })
                 .and_then(|v| serde_json::from_value::<SessionState>(v).map_err(text))
                 .and_then(|mut state| {
-                    if let Some(media) = &worker_media
-                        && let Some(project) = &mut state.project
-                    {
-                        media.bind(project)?;
-                    }
-                    if worker_media.is_none() {
+                    if let Some(media) = &worker_media {
+                        if let Some(project) = &mut state.project {
+                            media.bind(project)?;
+                        }
+                    } else {
                         if started >= next_label || state.project.is_some() {
                             local_label = local::branch_label(&target)?;
                             next_label = started + INVENTORY_INTERVAL;

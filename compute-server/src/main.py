@@ -14,6 +14,7 @@ from fastapi.responses import Response
 from gradio import Server
 
 from api import gpu, log_request, resource, respond, respond_error
+from api.face import handle_request as handle_face_request
 from api.ocr import handle_request as handle_ocr_request
 from api.pneuma import handle_request as handle_pneuma_request, models as pneuma_models
 from api.protocol import ModelsResponse
@@ -118,6 +119,7 @@ def create_app(host: str = env.SERVER_HOST, port: int = env.SERVER_PORT) -> Serv
         ("/speech", handle_tts_request),
         ("/pneuma/conversions", handle_pneuma_request),
         ("/video-generations", handle_video_generation_request),
+        ("/face/capture", handle_face_request),
         ("/sam2/analyses", handle_sam2_request),
         ("/ocr", handle_ocr_request),
         ("/3dtracking/analyses", handle_tracking_3d_request),

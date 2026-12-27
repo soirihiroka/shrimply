@@ -2,6 +2,7 @@
 mod accessibility;
 pub(crate) use shrimply_preview_interaction_nori::surface::paint_toolbar::Action as PaintAction;
 mod code;
+use panko::code_theme::CodeTheme;
 pub(crate) mod drag;
 mod dropdown;
 pub(crate) use dropdown::Anchor as MenuAnchor;
@@ -16,6 +17,8 @@ use crate::cross_ui::editor::{LoadEvent, ProjectLoader, VersionChoice};
 use crate::inspect;
 #[cfg(not(target_arch = "wasm32"))]
 use nori_winit::accessibility as access;
+#[cfg(not(target_arch = "wasm32"))]
+mod benchmark;
 #[cfg(target_arch = "wasm32")]
 mod browser;
 mod caption;
@@ -186,6 +189,7 @@ pub(super) struct ActiveTextTouch {
     pub(super) origin: Vec2,
 }
 
+#[cfg_attr(target_os = "android", derive(serde::Deserialize))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum TextToolbarAction {
     Cut,
@@ -229,6 +233,8 @@ pub enum Screen {
 }
 
 pub enum Event {
+    #[cfg(target_os = "android")]
+    LoginEdit(settings::form::LoginEdit),
     #[cfg(target_os = "linux")]
     WaylandDrag(nori_sys::clipboard::FileDrag),
     #[cfg(target_arch = "wasm32")]
@@ -337,6 +343,10 @@ enum Command {
     #[cfg(not(target_arch = "wasm32"))]
     ConfirmRemux(shrimply_timeline_nori::import_queue::BatchId),
     #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+    PasteText(Rc<clipboard::LinkPaste>),
+    #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+    PasteMedia(Rc<clipboard::LinkPaste>),
+    #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
     ShowDump(PathBuf),
     #[cfg(not(target_arch = "wasm32"))]
     MediaFileSync(Arc<MediaFileSync>, MediaSyncAction),
@@ -407,6 +417,11 @@ enum PathAction {
     #[cfg(not(target_arch = "wasm32"))]
     MediaSync(Arc<MediaFileSync>, MediaSyncAction),
     #[cfg(not(target_arch = "wasm32"))]
+    Puppet {
+        target: shrimply_inspector_core::InspectorTarget,
+        modifier_id: uuid::Uuid,
+    },
+    #[cfg(not(target_arch = "wasm32"))]
     GenerationMedia {
         target: shrimply_inspector_core::InspectorTarget,
         model: u64,
@@ -433,6 +448,7 @@ pub struct Choice {
 enum AppearanceSelection {
     Style(Style),
     ColorScheme(Option<bool>),
+    CodeTheme(CodeTheme),
 }
 
 impl Choice {
@@ -578,6 +594,7 @@ pub struct Dialog {
     pub(crate) focus_order: Vec<FocusTarget>,
     pub(crate) settings_section: Option<(usize, Option<usize>)>,
     pub(crate) modal_bounds: Option<nori_ui::canvas::Rect>,
+    pub(crate) sheet_swipe: Option<nori_ui::modal::SheetSwipe>,
     pub(crate) opened_at: Option<Instant>,
     pub(crate) closed_at: Option<Instant>,
     pub(crate) form: Option<Box<settings::form::Form>>,
@@ -638,6 +655,7 @@ impl Dialog {
             focus_order: Vec::new(),
             settings_section: None,
             modal_bounds: None,
+            sheet_swipe: None,
             opened_at: None,
             closed_at: None,
             form: None,
@@ -726,6 +744,7 @@ pub type TextField = nori_ui::text_entry::TextEntry;
 
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) struct Appearance {
+    code_theme: CodeTheme,
     style: Style,
     accent_override: Option<Color<u8>>,
     dark_override: Option<bool>,
@@ -776,7 +795,10 @@ impl Appearance {
                 .flatten(),
             glass: self.glass,
         };
-        shrimply_components_nori::theme::activate_with(self.style, self.dark(), colors)
+        let mut theme =
+            shrimply_components_nori::theme::activate_with(self.style, self.dark(), colors);
+        theme.code_theme = self.code_theme;
+        theme
     }
 }
 
@@ -951,14 +973,27 @@ pub(crate) struct WindowState {
     #[cfg(target_os = "android")]
     android_back_intercept: Option<bool>,
     #[cfg(target_os = "android")]
+    android_login: Option<settings::form::LoginState>,
+    #[cfg(target_os = "android")]
     android_system_bars: Option<&'static str>,
     #[cfg(target_os = "android")]
     android_caption_exclusions: Vec<[i32; 4]>,
 }
 
 #[cfg(target_os = "android")]
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum BackTarget {
+    Menu(Instant, usize),
+    Dialog(Option<Instant>, nori_ui::NavigationPage, Option<About>),
+    Fullscreen,
+    Blocked,
+}
+
+#[cfg(target_os = "android")]
 #[derive(Clone, Copy)]
 pub(crate) struct BackGesture {
+    target: BackTarget,
+    start_progress: f32,
     progress: f32,
     swipe_edge: u8,
     initial_y: f32,
@@ -971,7 +1006,7 @@ impl BackGesture {
     // AOSP MaterialBackAnimationHelper.CANCEL_DURATION_DEFAULT = 100ms
     const CANCEL_DURATION: Duration = Duration::from_millis(100);
 
-    pub(crate) fn preview(self) -> Option<nori_ui::BackPreview> {
+    fn preview(self) -> Option<nori_ui::BackPreview> {
         let progress = if let Some((started, from)) = self.cancel {
             let t = started.elapsed().div_duration_f64(Self::CANCEL_DURATION) as f32;
             if t >= 1.0 {
@@ -1111,6 +1146,8 @@ pub struct App {
     error: Option<String>,
     exit_status: u8,
     #[cfg(not(target_arch = "wasm32"))]
+    benchmark: Option<Box<benchmark::Run>>,
+    #[cfg(not(target_arch = "wasm32"))]
     inspector_backend: bool,
     #[cfg(not(target_arch = "wasm32"))]
     waiters: Vec<automation::Waiter>,
@@ -1127,6 +1164,8 @@ pub fn run(
 ) -> Result<u8, String> {
     shrimply_process_reporting::diagnostics::init_editor();
     #[cfg(not(target_arch = "wasm32"))]
+    let benchmark = benchmark::Run::from_env()?;
+    #[cfg(not(target_arch = "wasm32"))]
     let (path, editing, inspect) = {
         #[cfg(target_os = "android")]
         let path = nori_sys::android::call("project", "")?.map(PathBuf::from);
@@ -1134,7 +1173,10 @@ pub fn run(
         let path = launcher::project_path_argument()?;
         let inspect = std::env::var_os("SHRIMPLY_NORI_INSPECT").is_some();
         let editing = path.is_some()
-            && (cfg!(target_os = "android") || launcher::is_editor_child() || inspect);
+            && (cfg!(target_os = "android")
+                || launcher::is_editor_child()
+                || inspect
+                || benchmark.is_some());
         if let Ok(cache_dir) = shrimply_path_core::cache_directory() {
             ika::gpu::wgpu_util::set_default_pipeline_cache_dir(cache_dir.join("wgpu-pipelines"));
         }
@@ -1185,17 +1227,20 @@ pub fn run(
             .and_then(|value| panko::parse_css_color(&value))
             .filter(|color| color.a == 255)
     });
-    let apply_gpu_budget = |snap: &preferences::PreferencesSnapshot| {
-        let gib = snap.gpu_host_memory_gib;
-        let bytes = gib
-            .numer()
+    let gib_to_bytes = |gib: panko_core::Fraction| {
+        gib.numer()
             .zip(gib.denom())
             .filter(|&(n, d)| *n > 0 && *d > 0)
             .map(|(n, d)| {
                 (u128::from(*n).saturating_mul(1024 * 1024 * 1024) / u128::from(*d))
                     .min(u128::from(u64::MAX)) as u64
-            });
-        ika::gpu::wgpu_util::set_user_gpu_memory_budget_bytes(bytes);
+            })
+    };
+    if let Some(host_bytes) = gib_to_bytes(preferences::physical_system_memory_gib()) {
+        ika::gpu::memory::register_host_memory_bytes(host_bytes);
+    }
+    let apply_gpu_budget = move |snap: &preferences::PreferencesSnapshot| {
+        ika::gpu::memory::set_user_gpu_memory_budget_bytes(gib_to_bytes(snap.gpu_host_memory_gib));
         #[cfg(target_arch = "wasm32")]
         ika::video::set_decoder_limit(snap.temporal_decoder_pool_size as usize);
     };
@@ -1223,6 +1268,10 @@ pub fn run(
     let (appearance, set_appearance) = reactive.create_signal(Appearance {
         style,
         accent_override,
+        code_theme: preferences::nori_appearance(&preferences, NoriAppearance::CodeTheme)
+            .as_deref()
+            .and_then(CodeTheme::from_name)
+            .unwrap_or_default(),
         dark_override: match color_scheme.as_deref() {
             Some("light") => Some(false),
             Some("dark") => Some(true),
@@ -1312,6 +1361,8 @@ pub fn run(
         export: None,
         error: None,
         exit_status: 0,
+        #[cfg(not(target_arch = "wasm32"))]
+        benchmark,
         #[cfg(not(target_arch = "wasm32"))]
         inspector_backend: inspect,
         #[cfg(not(target_arch = "wasm32"))]
@@ -1693,6 +1744,16 @@ impl App {
         } else {
             Duration::ZERO
         };
+        // A frame can finish while the window waits for its next drawable.
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.ui.presenter.is_none()
+            && let Screen::Editor(editor) = &mut self.screen
+            && editor.is_preview_playing()
+        {
+            for error in editor.poll_preview().1 {
+                self.ui.toasts.push(error);
+            }
+        }
         let (canvas, clear) = reaction.track(|| {
             let theme = self
                 .appearance()
@@ -1741,7 +1802,10 @@ impl App {
             self.sync_android_chrome();
             // Register the next animation pulse before a swapchain wait can
             // carry us past vsync. Idle frames never schedule a successor.
-            if self.ui.controls.animating || self.ui.touch_scroll.animating() {
+            if self.ui.controls.animating
+                || self.ui.touch_scroll.animating()
+                || self.ui.back_gesture.is_some_and(|g| g.animating())
+            {
                 self.request_android_frame();
             }
         }
@@ -1754,17 +1818,33 @@ impl App {
         let recording_time = frame_start.elapsed().saturating_sub(acquire_time);
         let native = self.window_host().surface_handle();
         let first_or_retry = self.ui.last_frame.is_none() || self.ui.retry_present;
+        // Winit gates Wayland redraws on the previous frame callback. That
+        // callback can stall even as the transport and preview keep advancing.
+        // Pace the editor locally, including the transition out of loading.
+        #[cfg(target_os = "linux")]
+        let notify_compositor = self.ui.presenter.is_some()
+            || !matches!(self.screen, Screen::Loading(_) | Screen::Editor(_));
+        #[cfg(not(target_os = "linux"))]
+        let notify_compositor = true;
         let notify = || {
-            // Some Wayland compositors only acknowledge the first buffer after
-            // another commit. Start throttling once the window has presented.
-            if !first_or_retry {
+            if notify_compositor && !first_or_retry {
                 native.pre_present_notify();
             }
         };
         let presented = if let Some(presenter) = &mut self.ui.presenter {
             presenter.present_with(&mut gpu.renderer, &canvas, clear, notify)
         } else {
-            gpu.present(&canvas, clear, notify)
+            gpu.present(&canvas, clear, notify, || {
+                #[cfg(not(target_arch = "wasm32"))]
+                if let Screen::Editor(editor) = &self.screen
+                    && editor.layers.preview_drawn
+                {
+                    let frame = editor.media.frame_presented();
+                    if let Some(run) = &mut self.benchmark {
+                        run.present(editor, frame, native.has_focus());
+                    }
+                }
+            })
         };
         #[cfg(target_arch = "wasm32")]
         if matches!(presented, Ok(true)) {
@@ -1805,6 +1885,8 @@ impl App {
             self.window().request_redraw();
         }
         self.update_ime();
+        #[cfg(target_os = "android")]
+        self.sync_login();
         if self.ui.gesture.is_none()
             && self.ui.drag.is_idle()
             && self.ui.active_dropdown().is_none()
@@ -1839,6 +1921,10 @@ impl App {
             return Ok(());
         }
         if let Screen::Editor(editor) = &mut self.screen {
+            #[cfg(any(target_os = "linux", windows, target_os = "macos"))]
+            if editor.timeline.recording_track() {
+                return Err("Stop track recording before closing the editor".into());
+            }
             editor.finish_text(true)?;
             if let Err((path, error)) = editor.code.close(&editor.inspector) {
                 self.ui.dialog = Some(
@@ -2028,6 +2114,12 @@ impl App {
         #[cfg(not(target_arch = "wasm32"))]
         let active_job =
             active_job || self.capture.is_some() || !self.waiters.is_empty() || loading_project;
+        #[cfg(not(target_arch = "wasm32"))]
+        if matches!(&self.screen, Screen::Editor(editor) if editor.timeline.recording_track())
+            || shrimply_editor_state::live_state::is_recording()
+        {
+            return Some(ACTIVE_POLL);
+        }
         if self.ui.occluded {
             return active_job.then_some(EDITOR_IDLE_POLL);
         }
@@ -2110,6 +2202,16 @@ impl App {
             nori_sys::android::request_frame();
             self.ui.android_frame_pending = true;
         }
+    }
+
+    // Coalesce meter and playhead redraws from both ticks and direct signal
+    // invalidations. A completed video frame is already paced by the transport.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    fn pace_playback_redraw(&self) -> bool {
+        self.ui.presenter.is_none()
+            && matches!(&self.screen, Screen::Editor(editor)
+                if player_state::snapshot(&editor.session.player_state).playing
+                    && !(editor.layers.preview_drawn && editor.media.presentation_pending()))
     }
 
     fn tick(&mut self, event_loop: &ActiveEventLoop) {
@@ -2215,6 +2317,25 @@ impl App {
             if let Some(error) = recording_error {
                 self.alert("Shrimply", error);
                 redraw = true;
+            }
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(run) = &mut self.benchmark {
+            match run.tick(
+                &self.screen,
+                self.ui
+                    .dialog
+                    .as_ref()
+                    .map(|dialog| dialog.message.as_str()),
+            ) {
+                Ok(false) => {}
+                result => {
+                    // Pending wake events can still tick before the event loop exits.
+                    self.benchmark = None;
+                    self.error = result.err();
+                    event_loop.exit();
+                    return;
+                }
             }
         }
         #[cfg(not(target_arch = "wasm32"))]
@@ -2333,6 +2454,11 @@ impl App {
             self.ui.refresh_interval
         };
         let frame_due = self.ui.last_frame.map_or(now, |last| last + frame_interval);
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        if redraw && now < frame_due && self.pace_playback_redraw() {
+            paced = true;
+            redraw = false;
+        }
         #[cfg(target_os = "android")]
         if redraw || paced {
             self.request_android_frame();
@@ -2359,20 +2485,22 @@ impl App {
             event_loop.set_control_flow(ControlFlow::Poll);
             return;
         }
-        #[cfg(not(target_arch = "wasm32"))]
-        let playback = (!self.ui.occluded
-            && matches!(&self.screen, Screen::Editor(editor) if player_state::snapshot(&editor.session.player_state).playing || editor.inspection.as_ref().is_some_and(|i| player_state::snapshot(&i.state).playing)))
-            .then_some(frame_due.max(now + Duration::from_millis(1)));
-        // Browser timer callbacks also run after input and redraw. Preserve the
-        // project's frame deadline across those wakeups instead of drifting by
-        // another display interval every time the event queue goes idle.
-        #[cfg(target_arch = "wasm32")]
+        // Anchor both players to their own clocks. A redraw for an older
+        // picture must not move the next playback tick by a refresh interval.
         let playback = match &self.screen {
-            Screen::Editor(editor) => std::iter::once(&editor.session.player_state)
-                .chain(editor.inspection.as_ref().map(|i| &i.state))
-                .filter_map(|state| player_state::next_update(state, FRAME))
-                .min()
-                .map(|delay| Instant::now() + delay),
+            Screen::Editor(editor) if !self.ui.occluded || cfg!(target_arch = "wasm32") => {
+                let main = &editor.session.player_state;
+                let inspection = editor
+                    .inspection
+                    .as_ref()
+                    .map(|i| &i.state)
+                    .filter(|state| !Rc::ptr_eq(main, state));
+                std::iter::once(main)
+                    .chain(inspection)
+                    .filter_map(|state| player_state::next_update(state, frame_interval))
+                    .min()
+                    .map(|delay| Instant::now() + delay)
+            }
             _ => None,
         };
 
@@ -2385,6 +2513,8 @@ impl App {
         let scheduled = [
             (!self.ui.occluded).then_some(deadline).flatten(),
             child_deadline,
+            #[cfg(not(target_arch = "wasm32"))]
+            self.benchmark.as_ref().map(|run| run.deadline),
         ]
         .into_iter()
         .flatten()
@@ -2639,6 +2769,8 @@ impl ApplicationHandler<Event> for App {
                 }
             }
             #[cfg(target_os = "android")]
+            Event::LoginEdit(edit) => self.login_edit(edit),
+            #[cfg(target_os = "android")]
             Event::Back => self.navigate_back(event_loop),
             #[cfg(target_os = "android")]
             Event::BackProgress(progress, swipe_edge, touch_y) => {
@@ -2648,18 +2780,22 @@ impl ApplicationHandler<Event> for App {
                 } else {
                     touch_y
                 };
-                let starting = self.ui.back_gesture.is_none_or(|g| g.cancel.is_some());
-                if starting {
-                    self.cancel_touch_scroll();
-                    self.ui.cancel_controls();
-                }
-                let initial_y = self
-                    .ui
-                    .back_gesture
-                    .filter(|g| g.cancel.is_none())
-                    .map_or(logical_y, |g| g.initial_y);
+                let target = self.back_target().unwrap_or(BackTarget::Blocked);
+                let (target, initial_y, start_progress) = match self.ui.back_gesture {
+                    Some(g) if g.cancel.is_none() => (g.target, g.initial_y, g.start_progress),
+                    previous => {
+                        self.cancel_input();
+                        let start = previous
+                            .filter(|g| g.target == target)
+                            .and_then(BackGesture::preview)
+                            .map_or(0., |b| b.progress);
+                        (target, logical_y, start)
+                    }
+                };
                 self.ui.back_gesture = Some(BackGesture {
-                    progress,
+                    target,
+                    start_progress,
+                    progress: start_progress + (1. - start_progress) * progress,
                     swipe_edge,
                     initial_y,
                     touch_y: logical_y,
@@ -2944,6 +3080,16 @@ impl App {
                 self.activate(Action::Window(window::Command::Close), event_loop)
             }
             WindowEvent::RedrawRequested => {
+                #[cfg(any(target_os = "linux", target_os = "macos"))]
+                if self
+                    .ui
+                    .last_frame
+                    .is_some_and(|last| last.elapsed() < self.ui.refresh_interval)
+                    && self.pace_playback_redraw()
+                {
+                    self.ui.deferred_redraw = true;
+                    return;
+                }
                 self.redraw(event_loop);
                 return;
             }
@@ -3145,50 +3291,88 @@ impl App {
     }
 
     #[cfg(target_os = "android")]
-    fn can_navigate_back(&self) -> bool {
-        self.ui.active_dropdown().is_some()
-            || self.ui.dialog.is_some()
-            || matches!(&self.screen, Screen::Editor(editor) if editor.fullscreen)
+    fn back_target(&self) -> Option<BackTarget> {
+        if self.ui.exiting_dialog.is_some() || self.pending_file_op {
+            return Some(BackTarget::Blocked);
+        }
+        if let Some(popup) = &self.ui.dropdown {
+            return Some(if popup.closed.is_some() || popup.pages.leaving.is_some() {
+                BackTarget::Blocked
+            } else {
+                BackTarget::Menu(popup.opened, popup.pages.depth())
+            });
+        }
+        if let Some(d) = &self.ui.dialog {
+            return Some(
+                if d.slide.exiting() || d.form.as_ref().is_some_and(|f| f.pending) {
+                    BackTarget::Blocked
+                } else {
+                    BackTarget::Dialog(d.opened_at, d.navigation, d.about)
+                },
+            );
+        }
+        matches!(&self.screen, Screen::Editor(editor) if editor.fullscreen)
+            .then_some(BackTarget::Fullscreen)
+    }
+
+    #[cfg(target_os = "android")]
+    pub(crate) fn back_preview(&mut self) -> Option<nori_ui::BackPreview> {
+        let gesture = self.ui.back_gesture?;
+        let preview = gesture.preview();
+        if preview.is_none() {
+            self.ui.back_gesture = None;
+        }
+        preview.filter(|_| {
+            gesture.target != BackTarget::Blocked && Some(gesture.target) == self.back_target()
+        })
     }
 
     #[cfg(target_os = "android")]
     fn navigate_back(&mut self, event_loop: &ActiveEventLoop) {
-        let preview = self.ui.back_gesture.take().and_then(BackGesture::preview);
-        if self.close_dropdown() {
+        let gesture = self.ui.back_gesture.take();
+        let target = self.back_target();
+        // A callback queued before an overlay changed must never close its parent.
+        if gesture.is_some_and(|g| Some(g.target) != target) {
             return;
         }
-        if let Some(dialog) = &mut self.ui.dialog
-            && dialog.navigation == nori_ui::NavigationPage::Detail
-        {
-            if let Some(preview) = preview {
-                dialog.slide.seed_back(preview);
+        let preview = gesture.and_then(BackGesture::preview);
+        match target {
+            Some(BackTarget::Menu(..)) => {
+                let popup = self.ui.active_dropdown_mut().unwrap();
+                popup.exit_preview = preview;
+                if !popup.back() {
+                    self.close_dropdown();
+                }
             }
-            self.activate(Action::SettingsBack, event_loop);
-            return;
-        }
-        if let Some(dialog) = &mut self.ui.dialog
-            && dialog.about.is_some_and(|page| page != About::Overview)
-        {
-            if let Some(preview) = preview {
-                dialog.slide.seed_back(preview);
+            Some(BackTarget::Dialog(_, page, about)) => {
+                let settings = page == nori_ui::NavigationPage::Detail;
+                if settings || about.is_some_and(|page| page != About::Overview) {
+                    if let Some(preview) = preview {
+                        self.ui.dialog.as_mut().unwrap().slide.seed_back(preview);
+                    }
+                    self.activate(
+                        if settings {
+                            Action::SettingsBack
+                        } else {
+                            Action::Choice(0)
+                        },
+                        event_loop,
+                    );
+                } else {
+                    self.dismiss(event_loop);
+                    if let Some(dialog) = &mut self.ui.exiting_dialog {
+                        dialog.back_preview = preview;
+                    }
+                }
             }
-            self.activate(Action::Choice(0), event_loop);
-            return;
+            Some(BackTarget::Fullscreen) => self.activate(Action::Fullscreen, event_loop),
+            Some(BackTarget::Blocked) | None => {}
         }
-        if self.ui.dialog.is_some() {
-            self.dismiss(event_loop);
-            return;
-        }
-        if matches!(&self.screen, Screen::Editor(editor) if editor.fullscreen) {
-            self.activate(Action::Fullscreen, event_loop);
-            return;
-        }
-        self.activate(Action::Window(window::Command::Close), event_loop);
     }
 
     #[cfg(target_os = "android")]
     fn sync_android_chrome(&mut self) {
-        let intercept = self.can_navigate_back();
+        let intercept = self.back_target().is_some();
         if self.ui.android_back_intercept != Some(intercept) {
             self.ui.android_back_intercept = Some(intercept);
             let _ =
@@ -3341,7 +3525,7 @@ impl App {
                 project, forced, ..
             } => {
                 let _ = self.poll_gpu_warmup();
-                let session = match EditorSession::with_preferences(
+                let mut session = match EditorSession::with_preferences(
                     *project,
                     &forced,
                     self.preferences.clone(),
@@ -3353,6 +3537,7 @@ impl App {
                         return;
                     }
                 };
+                session.persist_view_state = self.benchmark.is_none();
                 match &self.gpu_warmup {
                     GpuWarmup::Ready | GpuWarmup::Idle => self.enter_editor(session),
                     GpuWarmup::Pending(_) => {

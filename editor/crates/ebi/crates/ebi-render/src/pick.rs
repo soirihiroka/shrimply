@@ -5,7 +5,11 @@ use crate::{
 };
 use ebi_core::Fraction;
 use panko::Vec2;
-use std::{borrow::Cow, collections::HashMap, sync::Arc};
+use std::{
+    borrow::Cow,
+    collections::{HashMap, HashSet},
+    sync::Arc,
+};
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Hit {
@@ -14,16 +18,25 @@ pub struct Hit {
     pub text: Option<Arc<str>>,
     pub opacity: f32,
     /// Outer to inner container identities, excluding this element.
-    pub ancestors: Vec<String>,
+    pub ancestors: Arc<Vec<String>>,
     /// Full geometry bounds transformed to source canvas pixels, clockwise.
     pub quad: [[f32; 2]; 4],
 }
 
 impl Hit {
-    pub(crate) fn bytes(&self) -> usize {
-        self.id.len()
-            + self.text.as_deref().map_or(0, str::len)
-            + self.ancestors.iter().map(String::len).sum::<usize>()
+    pub(crate) fn bytes(&self, seen: &mut HashSet<usize>) -> usize {
+        let mut bytes = self.id.len();
+        if let Some(text) = &self.text
+            && seen.insert(text.as_ptr() as usize)
+        {
+            bytes += text.len();
+        }
+        if seen.insert(Arc::as_ptr(&self.ancestors) as usize) {
+            bytes += std::mem::size_of_val(self.ancestors.as_ref())
+                + std::mem::size_of_val(self.ancestors.as_slice())
+                + self.ancestors.iter().map(String::len).sum::<usize>();
+        }
+        bytes
     }
 }
 
@@ -33,6 +46,7 @@ pub struct RenderedElement {
     pub kind: Option<&'static str>,
     pub text: Option<Arc<str>>,
     pub depth: usize,
+    parent: Option<usize>,
     pub opacity: Option<f32>,
     /// Unpremultiplied sRGB stops (RGBA and offset) from the painted geometry.
     pub fill: Box<[[f32; 5]]>,
@@ -40,35 +54,27 @@ pub struct RenderedElement {
     pub quad: [[f32; 2]; 4],
 }
 
+impl RenderedElement {
+    /// Walk from the immediate parent to the root without visiting siblings.
+    pub fn ancestors<'a>(&self, tree: &'a [Self]) -> impl Iterator<Item = &'a Self> {
+        std::iter::successors(self.parent, move |&i| tree[i].parent).map(move |i| &tree[i])
+    }
+}
+
 fn marker(
     root: &str,
     transform: panko::Affine2,
     disc: &ika::draw::Disc,
-    depth: usize,
-) -> RenderedElement {
+) -> (String, [[f32; 2]; 4]) {
     let center = Vec2::from_array(disc.center);
     let radius = Vec2::splat(disc.radius);
     let bounds = ika::draw::Rect::new(
         (center - radius).to_array().into(),
         (center + radius).to_array().into(),
     );
-    RenderedElement {
-        id: format!("{root}/point/{}", disc.index),
-        kind: Some("Circle"),
-        text: None,
-        depth,
-        opacity: None,
-        fill: Box::new([[
-            disc.color[0],
-            disc.color[1],
-            disc.color[2],
-            disc.color[3],
-            0.,
-        ]]),
-        stroke: Box::default(),
-        quad: crate::geometry::corners(bounds)
-            .map(|p| transform.transform_point2(Vec2::from_array(p)).to_array()),
-    }
+    let quad = crate::geometry::corners(bounds)
+        .map(|p| transform.transform_point2(Vec2::from_array(p)).to_array());
+    (format!("{root}/point/{}", disc.index), quad)
 }
 
 impl Recording {
@@ -93,9 +99,10 @@ impl Recording {
                 fn flatten(
                     nodes: &[Node<'_>],
                     parent: usize,
-                    depth: usize,
+                    parent_row: Option<usize>,
                     out: &mut Vec<RenderedElement>,
                 ) {
+                    let depth = parent_row.map_or(0, |i| out[i].depth + 1);
                     for &index in &nodes[parent].children {
                         let node = &nodes[index];
                         let quad = node.quad.unwrap_or_else(|| {
@@ -104,11 +111,13 @@ impl Recording {
                                 min.x, min.y, max.x, max.y,
                             ]))
                         });
+                        let row = out.len();
                         out.push(RenderedElement {
                             id: node.id.to_owned(),
                             kind: node.kind,
                             text: None,
                             depth,
+                            parent: parent_row,
                             opacity: node.opacity,
                             fill: node.fill.into(),
                             stroke: node.stroke.into(),
@@ -120,19 +129,30 @@ impl Recording {
                                 kind: None,
                                 text: Some(Arc::clone(text)),
                                 depth: depth + 1,
+                                parent: Some(row),
                                 opacity: node.opacity,
                                 fill: node.fill.into(),
                                 stroke: node.stroke.into(),
                                 quad,
                             });
                         }
-                        flatten(nodes, index, depth + 1, out);
+                        flatten(nodes, index, Some(row), out);
                         if let Some((transform, discs)) = node.markers {
-                            out.extend(
-                                discs
-                                    .iter()
-                                    .map(|disc| marker(node.id, transform, disc, depth + 1)),
-                            );
+                            out.extend(discs.iter().map(|disc| {
+                                let (id, quad) = marker(node.id, transform, disc);
+                                let [r, g, b, a] = disc.color;
+                                RenderedElement {
+                                    id,
+                                    quad,
+                                    kind: Some("Circle"),
+                                    text: None,
+                                    depth: depth + 1,
+                                    parent: Some(row),
+                                    opacity: None,
+                                    fill: Box::new([[r, g, b, a, 0.]]),
+                                    stroke: Box::default(),
+                                }
+                            }));
                         }
                     }
                 }
@@ -188,7 +208,7 @@ impl Recording {
                     node.quad.get_or_insert(hit.quad);
                 });
                 let mut elements = Vec::with_capacity(nodes.len() - 1);
-                flatten(&nodes, 0, 0, &mut elements);
+                flatten(&nodes, 0, None, &mut elements);
                 elements.into()
             })
             .clone()
@@ -211,6 +231,25 @@ fn hit(
             Command::Layer {
                 commands, depth, ..
             } if !depth_test => hit(commands, point, tolerance, *depth)?.map(|h| (h, 0.)),
+            Command::Transform {
+                transform,
+                clip,
+                commands,
+            } if !depth_test => {
+                let inv = transform.inverse();
+                if inv.is_finite() {
+                    let local = inv.transform_point2(point);
+                    if clip.as_ref().is_some_and(|c| !c.contains(local)) {
+                        None
+                    } else {
+                        let m = inv.matrix2;
+                        let scale = m.x_axis.length().max(m.y_axis.length());
+                        hit(commands, local, tolerance * scale, false)?.map(|h| (h, 0.))
+                    }
+                } else {
+                    None
+                }
+            }
             Command::Canvas { list, hit } => list
                 .depth_at(point)
                 .map(|z| (Cow::Borrowed(hit.as_ref()), z)),
@@ -270,17 +309,17 @@ fn pick_primitive(
             .iter()
             .rev()
             .find(|d| local.distance_squared(Vec2::from_array(d.center)) <= d.radius * d.radius)?;
-        let item = marker(&hit.id, draw.geometry.transform, disc, 0);
+        let (id, quad) = marker(&hit.id, draw.geometry.transform, disc);
         let mut ancestors = hit.ancestors.clone();
-        ancestors.push(hit.id.clone());
+        Arc::make_mut(&mut ancestors).push(hit.id.clone());
         return Some((
             Cow::Owned(Hit {
-                id: item.id,
+                id,
                 kind: "Circle",
                 text: None,
                 opacity: hit.opacity,
                 ancestors,
-                quad: item.quad,
+                quad,
             }),
             0.,
             local,

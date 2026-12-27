@@ -22,11 +22,13 @@ services:
     image: ghcr.io/soirihiroka/shrimply-compute:${SHRIMPLY_SERVER_TAG:-tumbleweed}
     gpus: all
     network_mode: host
+    environment:
+      SHRIMPLY_SERVER_PORT: ${SHRIMPLY_SERVER_PORT:-27487}
     volumes:
       - ./.docker/huggingface:/root/.cache/huggingface
       - ./.docker/pneuma/models:/app/models
     healthcheck:
-      test: curl -fso /dev/null http://localhost:8787/
+      test: curl -fso /dev/null http://localhost:$${SHRIMPLY_SERVER_PORT}/
       interval: 10s
       timeout: 3s
       retries: 3
@@ -58,11 +60,11 @@ $ SHRIMPLY_SERVER_TAG=tumbleweed-cuda13 docker compose up -d
 ## Łączenie z Shrimply
 
 1. Otwórz **Ustawienia → Serwery → Serwery inferencji** i dodaj
-   `http://127.0.0.1:8787` (lub adres URL zdalnego hosta).
+   `http://127.0.0.1:27487` (lub adres URL zdalnego hosta).
 2. Wybierz aktywne urządzenie (`cuda:0`, `cpu` itd.) w sekcji **Obliczenia**.
 
 Compose korzysta z sieci hosta, a serwer nie ma wbudowanego uwierzytelniania,
-dlatego ogranicz dostęp do portu `8787` do zaufanych klientów lub umieść go za
+dlatego ogranicz dostęp do portu `27487` do zaufanych klientów lub umieść go za
 uwierzytelnianym proxy.
 
 ## Obsługiwane zadania

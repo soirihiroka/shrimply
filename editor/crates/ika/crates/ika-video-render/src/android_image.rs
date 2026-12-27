@@ -645,12 +645,6 @@ fn import_ahb_texture(
 }
 
 impl Importer {
-    pub(crate) fn clear(&mut self) {
-        self.nv12_images.clear();
-        self.external_images.clear();
-        self.pipelines.clear();
-    }
-
     fn import_nv12(
         &mut self,
         device: &Arc<Device>,
@@ -806,12 +800,23 @@ impl Renderer {
         let output = encode(self, &mut compute)?;
         let release = encode_queue_ownership_barrier(device, raw_image, false)?;
         let state = SubmissionState::pending();
-        state.attach_submit(
+        let submitted = state.attach_submit(
             &self.device,
             [acquire, compute.finish(), release],
             (output.clone(), keepalive),
         );
         self.reset_uniform_cursor();
+        if !submitted {
+            return Err("Android hardware buffer submission failed".into());
+        }
+        static FIRST_IMPORT: std::sync::Once = std::sync::Once::new();
+        FIRST_IMPORT.call_once(|| {
+            tracing::info!(
+                direction = "AHardwareBuffer to Vulkan",
+                label,
+                "Shared video transfer"
+            );
+        });
         Ok((output, Submission::from_state(self.device.clone(), state)))
     }
 

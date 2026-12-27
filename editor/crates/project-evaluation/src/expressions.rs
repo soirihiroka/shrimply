@@ -69,29 +69,8 @@ impl PropertyExpression {
         }
     }
 
-    pub fn completion_words(&self) -> Vec<String> {
-        fn fields(ty: &Type, words: &mut Vec<String>) {
-            match ty {
-                Type::List(item, _) | Type::Option(item) => fields(item, words),
-                Type::Record(record) => {
-                    for (name, ty) in record {
-                        words.push(name.clone());
-                        fields(ty, words);
-                    }
-                }
-                _ => {}
-            }
-        }
-        let mut words = self
-            .interface
-            .inputs()
-            .map(|(name, _)| name)
-            .chain(self.interface.functions().map(|f| f.name))
-            .chain(["reflect"])
-            .map(str::to_owned)
-            .collect();
-        fields(self.interface.result(), &mut words);
-        words
+    pub fn interface(&self) -> &Interface {
+        &self.interface
     }
 
     pub fn accepts(&self, source: &str) -> bool {
@@ -118,7 +97,7 @@ impl PropertyExpression {
         let builtins = source
             .rsplit(|ch: char| !ch.is_alphanumeric() && !matches!(ch, '_' | '.'))
             .filter_map(|name| prelude::builtin(name.trim_matches('.')))
-            .filter(|builtin| builtin.capabilities().is_pure())
+            .filter(|builtin| ebi_lang::expression::allows_builtin(builtin))
             .filter(|builtin| {
                 if names.contains(&builtin.name) {
                     return false;
@@ -146,6 +125,13 @@ impl PropertyExpression {
 }
 
 pub struct TransformExpressionCache {
+    /// Revisions supplied by the host for this frame, including offscreen producers.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub frame_scenes:
+        std::collections::HashMap<Uuid, Result<std::sync::Arc<ebi_lang::Prepared>, String>>,
+    #[cfg(target_arch = "wasm32")]
+    pub(super) displayed:
+        std::collections::HashMap<Uuid, std::sync::Weak<super::signals::SceneEntry>>,
     pub(super) scenes: Cache<Uuid, super::signals::SceneEntry>,
     entries: Cache<Uuid, CachedExpression, Rc<CachedExpression>>,
 }
@@ -168,6 +154,10 @@ impl Default for TransformExpressionCache {
     fn default() -> Self {
         let limits = Limits::default();
         Self {
+            #[cfg(not(target_arch = "wasm32"))]
+            frame_scenes: Default::default(),
+            #[cfg(target_arch = "wasm32")]
+            displayed: Default::default(),
             scenes: Cache::new(limits.max_cache_bytes, limits.max_cache_entries),
             entries: Cache::new(limits.max_cache_bytes, limits.max_cache_entries),
         }

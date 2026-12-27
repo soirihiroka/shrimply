@@ -90,10 +90,11 @@ impl App {
         let (editing, can_undo, can_redo, inspector_open, timeline_open) = match &self.screen {
             Screen::Editor(editor) => {
                 let layout = editor.panel_layout.get();
+                let (undo, redo) = editor.timeline.history_availability();
                 (
                     true,
-                    shrimply_project_document::project::can_undo(),
-                    shrimply_project_document::project::can_redo(),
+                    undo,
+                    redo,
                     layout.inspector_visible,
                     layout.timeline_visible,
                 )

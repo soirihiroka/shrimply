@@ -48,6 +48,20 @@ layer_blend_modes! {
     Luminosity,
 }
 
+impl LayerBlendMode {
+    /// Match Ika's layer_opacity. Unseeded canvas layers use seed zero and
+    /// pack the destination x and y coordinates into the low and high halves.
+    #[inline]
+    pub fn coverage(self, alpha: f32, seed: u32, index: u32) -> f32 {
+        if self != Self::Dissolve || alpha <= 0. {
+            return alpha;
+        }
+        use crate::math::noise::{GOLDEN_RATIO_32, mix_bits};
+        let noise = mix_bits(seed ^ index.wrapping_mul(GOLDEN_RATIO_32));
+        (noise as f32 <= alpha * u32::MAX as f32) as u8 as f32
+    }
+}
+
 impl Color<f32> {
     pub fn blend_rgb<const CLAMP: bool>(self, destination: Self, mode: LayerBlendMode) -> Self {
         let color = match mode {

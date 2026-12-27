@@ -4,7 +4,7 @@
 לקשור אותם אל [אותות](variables.md) ולתזמן אותם באמצעות [אנימציה](animation.md).
 
 - [צורות ואייקונים](elements/shapes.md): קווים וקשתות ב-`Path`, עקבות קו חלקיים, שובלי תנועה עם `TracedPath` וקטלוגי `Icon` מובנים.
-- [תמונה ווידאו](elements/media.md): תמונות מפת סיביות, קובצי SVG וטקסטורות ב-`<Image>`, שכבות SVG סלקטיביות עם `part`/`exclude`, וקטעי `<Video>`.
+- [תמונה ווידאו](elements/media.md): תמונות מפת סיביות, קובצי SVG וטקסטורות ב-`<Image>`, שכבות SVG סלקטיביות עם `part`/`exclude`, קטעי `<Video>` וקודי QR ב-`<QrCode>`.
 - [סצנות דו-ממדיות ותלת-ממדיות](elements/scenes.md): `Scene2D` / `Camera2D` ו-`Scene3D` / `Camera3D`, גופים ורשתות תלת-ממדיים, והטלת תוויות למרחב המסך.
 
 מדריכים קשורים:

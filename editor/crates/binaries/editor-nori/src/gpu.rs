@@ -32,7 +32,7 @@ struct Popup {
 pub use shrimply_preview_render_vulkan::worker::Frame as VideoFrame;
 
 #[cfg(not(target_arch = "wasm32"))]
-pub type VideoStream = Option<(u64, bool, wgpu::TextureView)>;
+pub type VideoStream = Option<ika_video_render::PreviewTexture>;
 
 pub struct Gpu {
     instance: wgpu::Instance,
@@ -51,6 +51,7 @@ pub struct Gpu {
     video_renderer: Option<ika_video_render::Renderer>,
     #[cfg(not(target_arch = "wasm32"))]
     video: VideoStream,
+    vram_budget_gen: u64,
 }
 
 impl Gpu {
@@ -86,7 +87,7 @@ impl Gpu {
                 ..Default::default()
             },
         ))?;
-        ika::gpu::wgpu_util::register_adapter_memory_budget(&adapter);
+        ika::gpu::memory::register_adapter_memory_budget(&adapter);
         if let Ok(cache_dir) = shrimply_preferences_core::cache_directory() {
             ika::gpu::wgpu_util::init_pipeline_cache(
                 &adapter,
@@ -125,7 +126,7 @@ impl Gpu {
             })
             .await
             .map_err(|e| e.to_string())?;
-        ika::gpu::wgpu_util::register_adapter_memory_budget(&adapter);
+        ika::gpu::memory::register_adapter_memory_budget(&adapter);
         if let Some(device) = device.as_webgpu()
             && let info = device.adapter_info()
             && !info.is_undefined()
@@ -218,6 +219,7 @@ impl Gpu {
             video_renderer: None,
             #[cfg(not(target_arch = "wasm32"))]
             video: None,
+            vram_budget_gen: ika::gpu::memory::gpu_cache_budget_generation(),
         })
     }
 
@@ -239,22 +241,18 @@ impl Gpu {
         &mut self,
         buffer: &ika_video_render::Buffer,
         size: [u32; 2],
-        mipmaps: bool,
     ) -> Result<wgpu::TextureView, String> {
-        if let Some((prev_id, prev_mips, view)) = &self.video
-            && *prev_id == buffer.id()
-            && (!mipmaps || *prev_mips)
-        {
-            return Ok(view.clone());
+        if let Some(view) = self.video.as_ref().and_then(|v| v.view_for(buffer, size)) {
+            return Ok(view);
         }
-        unpack_buffer(&mut self.video_renderer, buffer, size, mipmaps)
+        Ok(video_renderer(&mut self.video_renderer)?.unpack_to_texture(buffer, size, false))
     }
 
     #[cfg(not(target_arch = "wasm32"))]
     pub fn video_view(
         &mut self,
         frame: Option<&VideoFrame>,
-        mipmaps: bool,
+        levels: u32,
         stream: Option<&mut VideoStream>,
     ) -> Result<Option<wgpu::TextureView>, String> {
         let slot = stream.unwrap_or(&mut self.video);
@@ -262,21 +260,14 @@ impl Gpu {
             *slot = None;
             return Ok(None);
         };
-        let id = frame.rendered.id();
-        if let Some((prev_id, prev_mips, view)) = slot
-            && *prev_id == id
-            && *prev_mips == mipmaps
-        {
-            return Ok(Some(view.clone()));
-        }
-        let view = unpack_buffer(
-            &mut self.video_renderer,
-            &frame.rendered,
-            [frame.width, frame.height],
-            mipmaps,
-        )?;
-        *slot = Some((id, mipmaps, view.clone()));
-        Ok(Some(view))
+        Ok(Some(
+            video_renderer(&mut self.video_renderer)?.unpack_preview(
+                slot,
+                &frame.rendered,
+                [frame.width, frame.height],
+                levels,
+            ),
+        ))
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -420,11 +411,22 @@ impl Gpu {
         canvas: &Canvas,
         clear: Color,
         before_present: impl FnOnce(),
+        after_present: impl FnOnce(),
     ) -> Result<bool, String> {
+        let vram_gen = ika::gpu::memory::gpu_cache_budget_generation();
+        if self.vram_budget_gen != vram_gen {
+            self.vram_budget_gen = vram_gen;
+            if ika::gpu::memory::vram_pressure() == ika::gpu::memory::MemoryPressure::Critical {
+                self.renderer.trim_critical();
+            }
+        }
         let Some(presenter) = &mut self.presenter else {
             return Ok(false);
         };
         let main = presenter.present_with(&mut self.renderer, canvas, clear, before_present)?;
+        if main {
+            after_present();
+        }
         #[cfg(not(target_arch = "wasm32"))]
         if let Some(popup) = &mut self.popup {
             if let Some(frame) = popup.frame.take() {
@@ -450,17 +452,13 @@ impl Gpu {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn unpack_buffer(
+fn video_renderer(
     slot: &mut Option<ika_video_render::Renderer>,
-    buffer: &ika_video_render::Buffer,
-    size: [u32; 2],
-    mipmaps: bool,
-) -> Result<wgpu::TextureView, String> {
-    let renderer = match slot {
+) -> Result<&mut ika_video_render::Renderer, String> {
+    Ok(match slot {
         Some(renderer) => renderer,
         None => slot.insert(ika_video_render::Renderer::new()?),
-    };
-    Ok(renderer.unpack_to_texture(buffer, size, mipmaps))
+    })
 }
 
 #[cfg(not(target_arch = "wasm32"))]

@@ -926,6 +926,9 @@ pub fn repeat_source_secs(duration: f64, elapsed: f64, strategy: RepeatStrategy)
 
 pub fn generated_item_time(item: &VideoItem, position: Time) -> Option<Time> {
     let local = generated_item_animation_time(item, position);
+    if !item.repeats_keyframes() {
+        return Some(local);
+    }
     let Some((start, end)) = generated_item_keyframe_span(item) else {
         return Some(local);
     };

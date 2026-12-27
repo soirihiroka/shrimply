@@ -4,7 +4,7 @@ Elemen visual dapat dipanggil sebagai fungsi atau [tag XML](syntax.md#xml-tag-sy
 diikat ke [sinyal](variables.md), dan dijadwalkan dengan [Animasi](animation.md).
 
 - [Bentuk dan Ikon](elements/shapes.md): garis dan busur `Path`, jejak goresan parsial, jejak gerak `TracedPath`, serta katalog `Icon` bawaan.
-- [Gambar dan Video](elements/media.md): bitmap, SVG, dan tekstur `<Image>`, lapisan SVG selektif `part`/`exclude`, serta klip `<Video>`.
+- [Gambar dan Video](elements/media.md): bitmap, SVG, dan tekstur `<Image>`, lapisan SVG selektif `part`/`exclude`, klip `<Video>`, serta kode QR `<QrCode>`.
 - [Adegan 2D dan 3D](elements/scenes.md): `Scene2D` / `Camera2D` dan `Scene3D` / `Camera3D`, benda pejal dan mesh 3D, serta proyeksi label pada ruang layar.
 
 Panduan terkait:

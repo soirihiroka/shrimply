@@ -1,3 +1,20 @@
+/// Incoming transition frames can precede the nominal edit point.
+pub(super) fn clip_entry(
+    items: &[shrimply_project_document::VideoItem],
+    index: usize,
+) -> panko_core::Time {
+    let item = &items[index];
+    if let Some(prev) = index.checked_sub(1).map(|i| &items[i])
+        && let Some(transition) = &prev.transitions.to_next
+        && transition.target_item_id == item.id
+        && prev.end == item.start
+    {
+        panko_media::clip_transition_bounds(item.start, transition.duration).0
+    } else {
+        item.start
+    }
+}
+
 /// The sole layer already contains the final canvas pixels.
 pub fn can_use_layer_buffer(plan: &crate::FramePlan, background: u32) -> bool {
     let [layer] = plan.layers.as_slice() else {
@@ -15,7 +32,9 @@ pub fn can_use_layer_buffer(plan: &crate::FramePlan, background: u32) -> bool {
             crate::Source::Video(video) => {
                 (video.native().width(), video.native().height()) == size
             }
-            crate::Source::Image(image) => image.size() == [size.0, size.1] && image.is_opaque(),
+            crate::Source::Image(image) | crate::Source::RasterFrame(image) => {
+                image.size() == [size.0, size.1] && image.is_opaque()
+            }
             // Ika's straight-alpha output already clears RGB in transparent pixels.
             crate::Source::Generated(frame) => {
                 background == 0
@@ -41,10 +60,16 @@ pub fn playback_extent(plan: &crate::FramePlan, bounds: Option<[u32; 2]>) -> (u3
             !layer.has_effects()
                 && layer.morph_scene.is_none()
                 && match &layer.source {
-                    crate::Source::Image(_) | crate::Source::Video(_) => true,
+                    crate::Source::Image(_)
+                    | crate::Source::LayeredImage(_)
+                    | crate::Source::Background(_)
+                    | crate::Source::RasterFrame(_)
+                    | crate::Source::Video(_) => true,
                     crate::Source::Generated(frame) => frame.canvas_bounds_supported(),
                     _ => false,
                 }
+                && layer.parameters.sample_method
+                    != shrimply_render_core::VideoSampleMethod::Nearest
                 && shrimply_render_core::normal_rgba_layer(&layer.parameters)
         })
     {
@@ -56,6 +81,13 @@ pub fn playback_extent(plan: &crate::FramePlan, bounds: Option<[u32; 2]>) -> (u3
     } else {
         (((w * u64::from(height) / h) as u32).max(1), height)
     }
+}
+
+/// Include both mip levels sampled by trilinear filtering at this scale.
+pub fn preview_mip_levels(source: [u32; 2], target: panko::Vec2) -> u32 {
+    let source = panko::Vec2::new(source[0] as f32, source[1] as f32);
+    let ratio = (source / target.max(panko::Vec2::ONE)).max_element();
+    1 + ratio.max(1.0).log2().ceil() as u32
 }
 
 /// Rasterize a native vector at preview resolution before computing its tight bounds.

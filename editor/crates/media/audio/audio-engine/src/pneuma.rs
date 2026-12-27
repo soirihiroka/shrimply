@@ -110,34 +110,14 @@ pub(crate) fn source(
                 continue;
             }
             shrimply_profiling::increment("Pneuma cache / Miss");
-            let materialized;
-            let staged;
-            let upload = if i == 0 && original.bound_reader_identity().is_some() {
-                materialized = tokio::task::spawn_blocking(tempfile::tempdir)
-                    .await
-                    .map_err(|e| e.to_string())?
-                    .map_err(|e| e.to_string())?;
-                let directory = materialized.path().to_owned();
-                let filename = original
-                    .path()
-                    .file_name()
-                    .ok_or("Missing voice source filename")?
-                    .to_owned();
-                (staged, _) = original
-                    .stage_copy_async(
-                        move || {
-                            tempfile::Builder::new()
-                                .prefix(&filename)
-                                .rand_bytes(0)
-                                .tempfile_in(directory)
-                        },
-                        &mut cancelled,
-                    )
-                    .await?;
-                staged.path()
+            let source = if i == 0 {
+                original.clone()
             } else {
-                input.as_path()
+                shrimply_asset::Asset::new(&input).snapshot_async().await?
             };
+            let data = source
+                .read_bounded_async(shrimply_compute_client::MAXIMUM_AUDIO_INPUT_BYTES)
+                .await?;
             if cancelled() {
                 return Err("Voice conversion canceled".into());
             }
@@ -145,7 +125,11 @@ pub(crate) fn source(
             let converted = shrimply_compute_client::pneuma::convert(
                 shrimply_compute_client::pneuma::ConvertRequest {
                     model: &raw_model,
-                    input: upload,
+                    audio: shrimply_compute_client::AudioUpload::Encoded { data },
+                    file_name: input
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .unwrap_or("audio"),
                     pitch_offset: voice_change
                         .pitch_offset
                         .clamp(PNEUMA_MIN_PITCH_OFFSET, PNEUMA_MAX_PITCH_OFFSET),

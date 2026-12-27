@@ -83,6 +83,7 @@ pub struct Editor {
     width: f32,
     height: f32,
     theme: nori_theme::ResolvedTheme,
+    code_colors: nori_theme::Colors,
     font_epoch: ika_fonts::FontEpoch,
     font_size: f32,
     find_focus: bool,
@@ -125,6 +126,10 @@ impl Editor {
     pub fn new(source: String, names: Vec<String>) -> Self {
         Self::with_buffer(EditorBuffer::new(source, names))
     }
+    pub fn with_interface(mut self, interface: ebi_lang::expression::Interface) -> Self {
+        self.buffer = self.buffer.with_interface(interface);
+        self
+    }
     pub fn script(source: String) -> Self {
         Self::with_buffer(EditorBuffer::script(source))
     }
@@ -139,6 +144,7 @@ impl Editor {
     }
 
     fn with_buffer(buffer: EditorBuffer) -> Self {
+        let theme = nori_theme::ResolvedTheme::new(nori_theme::Style::Adwaita, false);
         Self {
             buffer,
             cursor_history: Default::default(),
@@ -158,7 +164,8 @@ impl Editor {
             gutter_width: 0.0,
             width: 0.0,
             height: 0.0,
-            theme: nori_theme::ResolvedTheme::new(nori_theme::Style::Adwaita, false),
+            theme,
+            code_colors: theme.colors,
             font_epoch: ika_fonts::portable::epoch(),
             font_size: 13.,
             find_focus: false,

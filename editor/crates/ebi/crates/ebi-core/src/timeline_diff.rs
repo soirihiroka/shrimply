@@ -423,6 +423,7 @@ fn clocks(animation: &Animation, layered: bool) -> Vec<SampleTimes> {
     let mut elements = BTreeMap::new();
     let mut views = BTreeMap::new();
     let mut trace_budget = crate::reactive::MAX_REACTIVE_NODES;
+    let mut pending_scene_textures: Vec<(&crate::Element, usize, Fraction, usize)> = Vec::new();
     animation.list_views.visit_reachable(
         animation.layers.iter().map(|l| (&l.element, l.birth)),
         |r| {
@@ -439,8 +440,42 @@ fn clocks(animation: &Animation, layered: bool) -> Vec<SampleTimes> {
             if let Some(cell) = animation.list_views.view_cell(id) {
                 views.insert(cell, (root, r.birth));
             }
+            if let Some(crate::math::projection::Plot::Scene(scene)) =
+                r.element.layout.plot.as_deref()
+            {
+                for st in scene.scene_textures() {
+                    pending_scene_textures.push((&st.content, root, r.birth, 1));
+                }
+            }
         },
     );
+    while let Some((el, root, birth, depth)) = pending_scene_textures.pop() {
+        if depth > 4 {
+            continue;
+        }
+        animation
+            .list_views
+            .visit_reachable(std::iter::once((el, birth)), |r| {
+                let id = r.element.id.as_str();
+                if let Some(trace) = &r.element.layout.trace {
+                    events[root].trace(animation, trace, birth, &mut trace_budget);
+                }
+                elements.insert(id, (root, birth));
+                if let Some(props) = animation.reactive.properties(id) {
+                    nodes[root].extend(props.values().copied());
+                }
+                if let Some(cell) = animation.list_views.view_cell(id) {
+                    views.insert(cell, (root, birth));
+                }
+                if let Some(crate::math::projection::Plot::Scene(scene)) =
+                    r.element.layout.plot.as_deref()
+                {
+                    for st in scene.scene_textures() {
+                        pending_scene_textures.push((&st.content, root, birth, depth + 1));
+                    }
+                }
+            });
+    }
     for (id, props) in &animation.tracks {
         if let Some(&(root, birth)) = elements.get(id.as_str()) {
             for track in props.values().flatten() {

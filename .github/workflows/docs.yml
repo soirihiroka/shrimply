@@ -211,6 +211,14 @@ jobs:
         with:
           scope: nori-web
 
+      - name: Cache pinned PocketSphinx resources
+        if: steps.wasm.outputs.cache-hit != 'true'
+        uses: ./.github/actions/release-cache
+        with:
+          scope: nori-web-pocketsphinx
+          paths: target/nori-web/pocketsphinx-cache
+          key: ${{ hashFiles('vendor/pocketsphinx/build.rs') }}
+
       - name: Check the Wasm toolchain
         if: steps.wasm.outputs.cache-hit != 'true'
         run: |
@@ -227,6 +235,8 @@ jobs:
 
       - name: Build and package the web editor
         if: steps.wasm.outputs.cache-hit != 'true'
+        env:
+          SHRIMPLY_POCKETSPHINX_CACHE: ${{ github.workspace }}/target/nori-web/pocketsphinx-cache
         run: bun docs/editor-web.ts
 
       - uses: actions/upload-artifact@v7

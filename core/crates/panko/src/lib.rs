@@ -4,9 +4,10 @@ use num_traits::ConstZero;
 use serde::{Deserialize, Serialize};
 
 pub use math::{
+    aabb::Aabb3,
     affine::{Affine2, DAffine2},
     matrix::{DMat2, DMat4, Mat2, Mat3, Mat4},
-    quaternion::{DQuat, EulerRot, Quat},
+    quaternion::{DQuat, DualQuat, EulerRot, Quat},
     vector::{DVec2, DVec3, DVec4, I64Vec2, IVec2, Mask, UVec2, Vec2, Vec3, Vec4, vec2, vec3},
 };
 pub use oklab::Oklab;
@@ -17,7 +18,10 @@ mod adw {
     include!(concat!(env!("OUT_DIR"), "/adw.rs"));
 }
 mod blend;
+mod choices;
+pub mod code_theme;
 mod css;
+pub mod terminal;
 pub use css::{css_color_names, parse_css_color};
 #[cfg(feature = "gif")]
 mod gif;

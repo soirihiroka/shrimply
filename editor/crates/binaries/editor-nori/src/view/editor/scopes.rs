@@ -285,19 +285,20 @@ fn elements(tree: &mut Tree, ui: &mut Ui<'_>, bounds: Rect) {
                     } else {
                         spans.push(("<".into(), punctuation));
                         spans.push((kind.into(), tag_color));
-                        if let Some(src) = source.as_ref() {
+                        if let Some(src) = source.as_ref().and_then(|s| s.owned_source(&element.id))
+                        {
                             let mut push_attr = |name: &str, value: &str| {
                                 spans.push((format!(" {name}"), attr_name_color));
                                 spans.push(("=".into(), punctuation));
                                 spans.push((format!("\"{value}\""), attr_val_color));
                             };
-                            if let Some(name) = src.element_name(&element.id) {
+                            if let Some(name) = src.name.as_deref() {
                                 push_attr("name", name);
                             }
-                            if let Some(class) = src.element_utilities(&element.id) {
+                            if let Some(class) = src.utilities.as_deref() {
                                 push_attr("class", class);
                             }
-                            for (key, value) in src.element_attributes(&element.id) {
+                            for (key, value) in src.attributes.iter() {
                                 push_attr(key, value);
                             }
                         }
@@ -368,9 +369,11 @@ fn properties(tree: &mut Tree, ui: &mut Ui<'_>, bounds: Rect) {
         );
     }
     let mut rows: Vec<(String, String, Option<Color>)> = Vec::new();
-    if let Some(source) = &tree.source
-        && let Some(name) = source.element_name(&element.id)
-    {
+    let authored = tree
+        .source
+        .as_ref()
+        .and_then(|s| s.owned_source(&element.id));
+    if let Some(name) = authored.and_then(|s| s.name.as_deref()) {
         rows.push(("name".into(), name.to_owned(), None));
     }
     if let Some(text) = &element.text {
@@ -398,19 +401,30 @@ fn properties(tree: &mut Tree, ui: &mut Ui<'_>, bounds: Rect) {
     ] {
         rows.push((key.into(), format!("{value:.1}px"), None));
     }
-    if let Some(source) = &tree.source {
-        if let Some(class) = source.element_utilities(&element.id) {
+    if let Some(source) = authored {
+        if let Some(class) = source.utilities.as_deref() {
             rows.push(("class".into(), class.to_owned(), None));
         }
-        for (key, value) in source.element_attributes(&element.id) {
+        for (key, value) in source.attributes.iter() {
             if !rows.iter().any(|(existing, _, _)| existing == key.as_ref()) {
                 rows.push((key.to_string(), value.to_string(), None));
             }
         }
-        let source_id = element.id.strip_suffix("/text").unwrap_or(&element.id);
-        if let Some((path, line, column)) = source.element_location(source_id) {
-            rows.push(("source".into(), format!("{path}:{line}:{column}"), None));
-        }
+    }
+    if let Some(origin) = tree
+        .source
+        .as_ref()
+        .and_then(|s| s.element_source(&tree.elements, element))
+    {
+        let location = &origin.creation;
+        rows.push((
+            "source".into(),
+            format!(
+                "{}:{}:{}",
+                location.source, location.span.line, location.span.column
+            ),
+            None,
+        ));
     }
     let viewport = Rect::from_min_max(vec2(bounds.left(), header.bottom()), bounds.max);
     let width = rows

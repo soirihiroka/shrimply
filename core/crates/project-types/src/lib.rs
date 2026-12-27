@@ -57,10 +57,18 @@ impl FrameRate {
 
 pub const COMMON_FRAME_RATES: &[FrameRate] = &[
     FrameRate::new(Fraction::new_raw(1, 1), "1"),
+    FrameRate::new(Fraction::new_raw(2, 1), "2"),
+    FrameRate::new(Fraction::new_raw(3, 1), "3"),
+    FrameRate::new(Fraction::new_raw(4, 1), "4"),
     FrameRate::new(Fraction::new_raw(5, 1), "5"),
+    FrameRate::new(Fraction::new_raw(6, 1), "6"),
+    FrameRate::new(Fraction::new_raw(8, 1), "8"),
     FrameRate::new(Fraction::new_raw(10, 1), "10"),
     FrameRate::new(Fraction::new_raw(12, 1), "12"),
     FrameRate::new(Fraction::new_raw(15, 1), "15"),
+    FrameRate::new(Fraction::new_raw(16, 1), "16"),
+    FrameRate::new(Fraction::new_raw(18, 1), "18"),
+    FrameRate::new(Fraction::new_raw(20, 1), "20"),
     FrameRate::new(Fraction::new_raw(24_000, 1_001), "23.976"),
     FrameRate::new(Fraction::new_raw(24, 1), "24"),
     FrameRate::new(Fraction::new_raw(25, 1), "25"),
@@ -70,7 +78,14 @@ pub const COMMON_FRAME_RATES: &[FrameRate] = &[
     FrameRate::new(Fraction::new_raw(50, 1), "50"),
     FrameRate::new(Fraction::new_raw(60_000, 1_001), "59.94"),
     FrameRate::new(Fraction::new_raw(60, 1), "60"),
+    FrameRate::new(Fraction::new_raw(72, 1), "72"),
+    FrameRate::new(Fraction::new_raw(75, 1), "75"),
+    FrameRate::new(Fraction::new_raw(90, 1), "90"),
+    FrameRate::new(Fraction::new_raw(100, 1), "100"),
+    FrameRate::new(Fraction::new_raw(120_000, 1_001), "119.88"),
     FrameRate::new(Fraction::new_raw(120, 1), "120"),
+    FrameRate::new(Fraction::new_raw(144, 1), "144"),
+    FrameRate::new(Fraction::new_raw(240, 1), "240"),
 ];
 
 pub fn frame_rate_choices(current: Fraction) -> Vec<(Fraction, String)> {

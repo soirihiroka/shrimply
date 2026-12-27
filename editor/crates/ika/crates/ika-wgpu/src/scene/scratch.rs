@@ -76,10 +76,10 @@ pub(super) struct Scratch {
 
 impl Default for Scratch {
     fn default() -> Self {
-        let budget = crate::wgpu_util::gpu_cache_budget();
+        let budget = crate::memory::gpu_cache_budget();
         Self {
             cache: RefCell::new(Cache::new(budget.scratch_bytes, budget.scratch_textures)),
-            budget_gen: Cell::new(crate::wgpu_util::gpu_cache_budget_generation()),
+            budget_gen: Cell::new(crate::memory::gpu_cache_budget_generation()),
             #[cfg(target_arch = "wasm32")]
             retired: Default::default(),
         }
@@ -95,6 +95,10 @@ impl Drop for Scratch {
 }
 
 impl Scratch {
+    pub(super) fn usage(&self) -> (usize, usize) {
+        self.cache.borrow().usage()
+    }
+
     #[cfg(target_arch = "wasm32")]
     pub(super) fn release_retired(&self) {
         for texture in self.retired.borrow_mut().drain(..) {
@@ -120,9 +124,9 @@ impl Scratch {
         };
         let key = Key { kind, size, slot };
         let mut cache = self.cache.borrow_mut();
-        let generation = crate::wgpu_util::gpu_cache_budget_generation();
+        let generation = crate::memory::gpu_cache_budget_generation();
         if self.budget_gen.get() != generation {
-            let budget = crate::wgpu_util::gpu_cache_budget();
+            let budget = crate::memory::gpu_cache_budget();
             cache.configure(budget.scratch_bytes, budget.scratch_textures);
             self.budget_gen.set(generation);
         }
@@ -198,8 +202,8 @@ impl Scratch {
             Kind::BackdropPyramid(n) => n,
             _ => 1,
         };
-        let texture =
-            crate::wgpu_util::texture_2d(device, label, size, levels, samples, format, usage);
+        let desc = crate::texture_descriptor_2d(label, size, levels, samples, format, usage);
+        let texture = device.create_texture(&desc);
         let view = texture.create_view(&Default::default());
         let mips = if levels > 1 {
             (0..levels)
@@ -216,21 +220,7 @@ impl Scratch {
             view,
             texture,
         });
-        // Transient attachments are memoryless on TBDR GPUs and should never
-        // evict real retained scratch attachments on any platform.
-        let charged_samples = if usage.contains(TextureUsages::TRANSIENT_ATTACHMENT) {
-            0
-        } else {
-            samples as usize
-        };
-        let bytes_per_texel = format.block_copy_size(None).expect("Ika attachment format") as usize;
-        let bytes = (0..levels)
-            .map(|level| {
-                ((size[0] >> level).max(1) as usize)
-                    .saturating_mul((size[1] >> level).max(1) as usize)
-                    .saturating_mul(charged_samples * bytes_per_texel)
-            })
-            .sum();
+        let bytes = crate::memory::texture_bytes(&desc);
         cache.insert(key, Arc::clone(&target), bytes);
         target
     }

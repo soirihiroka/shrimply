@@ -27,11 +27,73 @@ pub fn repeat_offsets(
     step: Vec2,
     row_offset: Vec2,
 ) -> impl Iterator<Item = Vec2> {
-    (0..copies_y).flat_map(move |row| {
-        (0..copies_x).map(move |column| {
+    (0..copies_y.max(1)).flat_map(move |row| {
+        (0..copies_x.max(1)).map(move |column| {
             step * Vec2::new(column as f32, row as f32) + row_offset * row as f32
         })
     })
+}
+
+/// Traverse outermost first. Each entered scope is closed even if drawing fails.
+/// Targets can save canvas state or accumulate transforms and nested commands.
+/// Layers carry opacity, effect and batch size for reserving motion samples.
+pub fn replay_operations<S, Scope>(
+    operations: &[Operation],
+    state: &mut S,
+    draw: &mut impl FnMut(&mut S) -> Result<(), String>,
+    enter: &impl Fn(&mut S, Option<Mat3>, Option<(f32, LayerEffect, usize)>) -> Scope,
+    leave: &impl Fn(&mut S, Scope),
+) -> Result<(), String> {
+    let Some((operation, preceding)) = operations.split_last() else {
+        return draw(state);
+    };
+    let mut redraw = |transform, layer| {
+        let scope = enter(state, transform, layer);
+        let result = replay_operations(preceding, state, draw, enter, leave);
+        leave(state, scope);
+        result
+    };
+    match operation {
+        Operation::Transform(transform) => redraw(Some(*transform), None),
+        Operation::MotionBlur(transforms) => {
+            let weight = 1. / transforms.len().max(1) as f32;
+            for &transform in transforms.iter() {
+                redraw(
+                    Some(transform),
+                    Some((weight, LayerEffect::Add, transforms.len())),
+                )?;
+            }
+            Ok(())
+        }
+        Operation::Opacity(opacity) => redraw(None, Some((*opacity, LayerEffect::Normal, 1))),
+        Operation::Hsv {
+            hue_turns,
+            saturation,
+            value,
+        } => redraw(
+            None,
+            Some((
+                1.,
+                LayerEffect::Hsv {
+                    hue_turns: *hue_turns,
+                    saturation: *saturation,
+                    value: *value,
+                },
+                1,
+            )),
+        ),
+        Operation::Repeat {
+            copies_x,
+            copies_y,
+            step,
+            row_offset,
+        } => {
+            for offset in repeat_offsets(*copies_x, *copies_y, *step, *row_offset) {
+                redraw(Some(Mat3::from_translation(offset)), None)?;
+            }
+            Ok(())
+        }
+    }
 }
 
 impl Canvas {
@@ -40,71 +102,21 @@ impl Canvas {
         operations: &[Operation],
         mut draw: impl FnMut() -> Result<(), String>,
     ) -> Result<(), String> {
-        self.replay(operations, &mut draw)
-    }
-
-    fn replay(
-        &self,
-        operations: &[Operation],
-        draw: &mut impl FnMut() -> Result<(), String>,
-    ) -> Result<(), String> {
-        let Some((operation, preceding)) = operations.split_last() else {
-            return draw();
-        };
-        let mut redraw = || {
-            let result = self.replay(preceding, draw);
-            self.restore();
-            result
-        };
-        match operation {
-            Operation::Transform(transform) => {
-                self.save();
-                self.concat(*transform);
-                redraw()
-            }
-            Operation::MotionBlur(transforms) => {
-                let weight = 1. / transforms.len().max(1) as f32;
-                for &transform in transforms.iter() {
-                    self.save_layer_with(weight, LayerEffect::Add);
-                    self.concat(transform);
-                    redraw()?;
-                }
-                Ok(())
-            }
-            Operation::Opacity(opacity) => {
-                self.save_layer(*opacity);
-                redraw()
-            }
-            Operation::Hsv {
-                hue_turns,
-                saturation,
-                value,
-            } => {
-                self.save_layer_with(
-                    1.,
-                    LayerEffect::Hsv {
-                        hue_turns: *hue_turns,
-                        saturation: *saturation,
-                        value: *value,
-                    },
-                );
-                redraw()
-            }
-            Operation::Repeat {
-                copies_x,
-                copies_y,
-                step,
-                row_offset,
-            } => {
-                for offset in
-                    repeat_offsets((*copies_x).max(1), (*copies_y).max(1), *step, *row_offset)
-                {
+        replay_operations(
+            operations,
+            &mut (),
+            &mut |_| draw(),
+            &|_, transform, layer| {
+                if let Some((opacity, effect, _)) = layer {
+                    self.save_layer_with(opacity, effect);
+                } else {
                     self.save();
-                    self.translate(offset);
-                    redraw()?;
                 }
-                Ok(())
-            }
-        }
+                if let Some(transform) = transform {
+                    self.concat(transform);
+                }
+            },
+            &|_, ()| self.restore(),
+        )
     }
 }

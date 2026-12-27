@@ -21,11 +21,13 @@ services:
     image: ghcr.io/soirihiroka/shrimply-compute:${SHRIMPLY_SERVER_TAG:-tumbleweed}
     gpus: all
     network_mode: host
+    environment:
+      SHRIMPLY_SERVER_PORT: ${SHRIMPLY_SERVER_PORT:-27487}
     volumes:
       - ./.docker/huggingface:/root/.cache/huggingface
       - ./.docker/pneuma/models:/app/models
     healthcheck:
-      test: curl -fso /dev/null http://localhost:8787/
+      test: curl -fso /dev/null http://localhost:$${SHRIMPLY_SERVER_PORT}/
       interval: 10s
       timeout: 3s
       retries: 3
@@ -56,11 +58,11 @@ $ SHRIMPLY_SERVER_TAG=tumbleweed-cuda13 docker compose up -d
 
 ## חיבור Shrimply
 
-1. פתחו את **הגדרות ← שרתים ← שרתי הסקה** והוסיפו את `http://127.0.0.1:8787`
+1. פתחו את **הגדרות ← שרתים ← שרתי הסקה** והוסיפו את `http://127.0.0.1:27487`
    (או את כתובת ה-URL של המארח המרוחק).
 2. בחרו את ההתקן הפעיל (`cuda:0`, `cpu` וכן הלאה) תחת **חישוב**.
 
-Compose משתמש ברשת המארח ולשרת אין אימות מובנה, לכן הגבילו את פורט `8787`
+Compose משתמש ברשת המארח ולשרת אין אימות מובנה, לכן הגבילו את פורט `27487`
 ללקוחות מהימנים או הציבו אותו מאחורי פרוקסי מאומת.
 
 ## עומסי עבודה נתמכים

@@ -553,6 +553,7 @@ fn preference_row(s: &super::PreferencesSnapshot, id: Id) -> SettingsRow {
         Id::DefaultTextFontFamily => &["Typeface", "Typography"],
         Id::GpuHostMemory => &["RAM", "Memory"],
         Id::TimelineSnapRadius => &["Magnet", "Snapping"],
+        Id::YtDlpBinary => &["YouTube", "Twitter", "Paste Media"],
         _ => &[],
     };
     let keywords: Vec<_> = aliases
@@ -639,11 +640,11 @@ fn preference_row(s: &super::PreferencesSnapshot, id: Id) -> SettingsRow {
             display: s.default_text_font_family.name().to_owned(),
             google: matches!(s.default_text_font_family, FontFamily::GoogleFonts { .. }),
         },
-        Id::BlenderBinary | Id::ChromeBinary => {
-            let binary = if id == Id::BlenderBinary {
-                &s.blender_binary
-            } else {
-                &s.chrome_binary
+        Id::BlenderBinary | Id::ChromeBinary | Id::YtDlpBinary => {
+            let binary = match id {
+                Id::BlenderBinary => s.blender_binary.as_deref(),
+                Id::ChromeBinary => s.chrome_binary.as_deref(),
+                _ => Some(std::path::Path::new(&s.yt_dlp_binary)),
             };
             ControlKind::Actions(vec![SettingsAction::form(
                 label.clone(),
@@ -652,7 +653,6 @@ fn preference_row(s: &super::PreferencesSnapshot, id: Id) -> SettingsRow {
                     fields: vec![FormField {
                         label: String::new(),
                         value: binary
-                            .as_ref()
                             .map_or_else(String::new, |p| p.to_string_lossy().into_owned()),
                         password: false,
                     }],

@@ -7,7 +7,7 @@ remote GPU inference.
 | Server | Settings section | Purpose | Default port | Sign-in |
 | --- | --- | --- | --- | --- |
 | [Project Server](project-server.md) | Project Servers | Shared projects, revision history, synced media, and live capture relay | `27486` | Username and password |
-| [Compute Server](compute-server.md) | Inference Servers | Speech-to-text, text-to-speech, voice conversion, preview OCR, SAM 2 segmentation, 3D camera tracking, and video generation | `8787` | None (trusted network or proxy) |
+| [Compute Server](compute-server.md) | Inference Servers | Speech-to-text, text-to-speech, voice conversion, preview OCR, SAM 2 segmentation, 3D camera tracking, and video generation | `27487` | None (trusted network or proxy) |
 
 ## Which server to run
 

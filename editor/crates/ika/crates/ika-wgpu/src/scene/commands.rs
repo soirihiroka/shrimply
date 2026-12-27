@@ -12,6 +12,37 @@ pub struct Clip {
 }
 
 impl Clip {
+    /// Cut out the inset first, then clip the exterior if the mesh needs rounding.
+    pub fn box_clips(
+        parent: &[Self],
+        inverse: Affine2,
+        bounds: Rect,
+        corners: Corners,
+        hole: Option<(Rect, Corners)>,
+    ) -> Arc<Vec<Self>> {
+        let mut clips = Vec::with_capacity(
+            parent.len() + usize::from(hole.is_some()) + usize::from(corners.radius() > 0.),
+        );
+        clips.extend_from_slice(parent);
+        if let Some((bounds, corners)) = hole {
+            clips.push(Self {
+                inverse,
+                bounds,
+                corners,
+                exclude: true,
+            });
+        }
+        if corners.radius() > 0. {
+            clips.push(Self {
+                inverse,
+                bounds,
+                corners,
+                exclude: false,
+            });
+        }
+        Arc::new(clips)
+    }
+
     pub fn contains(&self, point: Vec2) -> bool {
         let local = self.inverse.transform_point2(point);
         box_contains(self.bounds, self.corners, local.to_array()) != self.exclude
@@ -322,15 +353,31 @@ pub struct MeshGenerator<'a> {
     pub triangles: MeshShader<'a>,
 }
 
-pub struct MeshTexture<'a> {
+pub struct MeshTexture<'a, C = crate::canvas::Operation> {
     pub revision: u64,
     pub size: [u32; 2],
-    pub pixels: MeshPixels<'a>,
+    pub pixels: MeshPixels<'a, C>,
 }
 
-pub enum MeshPixels<'a> {
+impl<'a, C> From<&'a crate::canvas::Bitmap> for MeshTexture<'a, C> {
+    fn from(bitmap: &'a crate::canvas::Bitmap) -> Self {
+        Self {
+            revision: bitmap.revision(),
+            size: bitmap.size(),
+            pixels: MeshPixels::Bitmap(bitmap),
+        }
+    }
+}
+
+pub enum MeshPixels<'a, C = crate::canvas::Operation> {
     Srgb8(&'a [u8]),
+    Bitmap(&'a crate::canvas::Bitmap),
     Linear16(&'a [u8]),
+    /// GPU-direct 2D scene commands rendered to a mipmapped linear texture.
+    Scene {
+        commands: &'a [C],
+        background: [f32; 4],
+    },
 }
 
 /// A diffuse surface with optional base-color texture. Colors are linear RGBA.
@@ -341,10 +388,11 @@ pub struct MeshSurface {
     pub wrap: [u32; 2],
     pub alpha_cutoff: Option<f32>,
     pub nearest: bool,
+    pub lit: bool,
     pub texture: Option<crate::canvas::Bitmap>,
 }
 
-pub struct ProgrammableMesh<'a> {
+pub struct ProgrammableMesh<'a, C = crate::canvas::Operation> {
     pub surface: Option<&'a MeshSurface>,
     pub projection: Projection<'a>,
     pub indices: &'a [u32],
@@ -353,7 +401,7 @@ pub struct ProgrammableMesh<'a> {
     pub opaque: bool,
     pub vertex: Option<MeshShader<'a>>,
     pub fragment: Option<MeshShader<'a>>,
-    pub textures: Vec<MeshTexture<'a>>,
+    pub textures: Vec<MeshTexture<'a, C>>,
     pub generator: Option<MeshGenerator<'a>>,
 }
 
@@ -427,6 +475,7 @@ pub enum GlyphBlend {
 
 pub enum Image<'a> {
     Bitmap {
+        uvs: Option<&'a [[f32; 2]]>,
         /// Unique to these pixels and dimensions for the renderer’s lifetime.
         revision: u64,
         size: [u32; 2],
@@ -688,8 +737,12 @@ pub trait DrawCommand: Sized {
                 (effect.is_normal() || effect.is_filter())
                     && commands.iter().any(Self::reads_backdrop)
             }
-            Command::Replay(commands) => commands.iter().any(Self::reads_backdrop),
+            Command::Replay(commands) | Command::Transform { commands, .. } => {
+                commands.iter().any(Self::reads_backdrop)
+            }
             Command::Canvas(list) => list.reads_backdrop(),
+            #[cfg(not(target_arch = "wasm32"))]
+            Command::Raytrace { .. } => false,
             Command::Draw { .. }
             | Command::Discs { .. }
             | Command::Mesh { .. }
@@ -701,6 +754,12 @@ pub trait DrawCommand: Sized {
 
 pub enum Command<'a, C> {
     Canvas(&'a crate::canvas::DisplayList),
+    #[cfg(not(target_arch = "wasm32"))]
+    Raytrace {
+        geometry: &'a Geometry,
+        plan: &'a std::sync::Arc<crate::raytrace::Plan>,
+        textures: Vec<MeshTexture<'a, C>>,
+    },
     Draw {
         geometry: &'a Geometry,
         projection: Option<Projection<'a>>,
@@ -713,7 +772,7 @@ pub enum Command<'a, C> {
     },
     Mesh {
         geometry: &'a Geometry,
-        mesh: ProgrammableMesh<'a>,
+        mesh: ProgrammableMesh<'a, C>,
     },
     /// Draw a continuous stroke with a single opaque color within a depth layer.
     Stroke {
@@ -743,6 +802,11 @@ pub enum Command<'a, C> {
         effect: LayerEffect,
     },
     Replay(&'a [C]),
+    Transform {
+        transform: Affine2,
+        clip: Option<Clip>,
+        commands: &'a [C],
+    },
 }
 
 impl DrawCommand for Geometry {
