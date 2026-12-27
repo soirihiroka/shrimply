@@ -23,7 +23,7 @@ try {
         # Windows PowerShell resolves the link target as a wildcard path.
         Push-Location -LiteralPath $directory
         try {
-            New-Item -ItemType HardLink -Path 'ebi.exe' -Target 'shrimply.exe' | Out-Null
+            New-Item -ItemType HardLink -Path 'ebi.exe' -Target ([IO.Path]::GetFileName($launcher)) | Out-Null
         } finally {
             Pop-Location
         }

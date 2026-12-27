@@ -280,14 +280,16 @@ fn flatpak_launcher_command(id: &std::ffi::OsStr) -> Result<String, String> {
 
 #[cfg(windows)]
 fn windows_configure(install: bool) -> Result<Option<String>, String> {
-    if !install {
-        return Ok(find_on_path("shrimply").map(|p| p.to_string_lossy().into_owned()));
-    }
     use std::os::windows::process::CommandExt;
     use windows::Win32::System::Threading::CREATE_NO_WINDOW;
-    let launcher = std::env::current_exe()
-        .map_err(|e| format!("Locate Shrimply: {e}"))?
-        .with_file_name("shrimply.exe");
+    let launcher = std::env::current_exe().map_err(|e| format!("Locate Shrimply: {e}"))?;
+    if !install {
+        let name = launcher
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .ok_or("Invalid launcher name")?;
+        return Ok(find_on_path(name).map(|p| p.to_string_lossy().into_owned()));
+    }
     let path = output(
         Command::new("powershell.exe")
             .args([
