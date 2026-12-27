@@ -171,6 +171,9 @@ impl App {
         if form.login.is_some() {
             nori_sys::android::call("loginCommit", "").expect("commit Android autofill");
         }
+        if matches!(form.spec.submit, FormSubmit::ProjectServerSignIn(_)) {
+            self.refresh_catalog();
+        }
         let category = self.settings.current_page();
         let closed = self.mount_settings_panel(Page::Category(category), &document);
         self.animate_closed_dialog(closed);
