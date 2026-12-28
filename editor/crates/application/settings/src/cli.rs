@@ -3,6 +3,20 @@ use std::process::{Command, Output};
 #[cfg(unix)]
 use std::{fs, path::Path};
 
+pub(crate) fn managed_by_windows() -> bool {
+    #[cfg(windows)]
+    {
+        use windows::Win32::{
+            Foundation::APPMODEL_ERROR_NO_PACKAGE,
+            Storage::Packaging::Appx::GetCurrentPackageFullName,
+        };
+        // MSIX owns the execution alias and the package directory is read-only.
+        unsafe { GetCurrentPackageFullName(&mut 0, None) != APPMODEL_ERROR_NO_PACKAGE }
+    }
+    #[cfg(not(windows))]
+    false
+}
+
 /// Inspect or install the running distribution's Shrimply and Ebi terminal commands.
 pub(crate) fn configure(install: bool) -> Result<Option<String>, String> {
     #[cfg(unix)]

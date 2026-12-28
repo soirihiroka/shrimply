@@ -18,7 +18,7 @@ tracing.workspace = true
 uuid = { workspace = true, features = ["v4"] }
 
 [target.'cfg(windows)'.dependencies]
-windows = { workspace = true, features = ["Win32_System_SystemInformation", "Win32_System_Threading"] }
+windows = { workspace = true, features = ["Win32_Storage_Packaging_Appx", "Win32_System_SystemInformation", "Win32_System_Threading"] }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 shrimply-asset.workspace = true

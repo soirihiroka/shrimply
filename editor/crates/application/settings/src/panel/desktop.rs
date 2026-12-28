@@ -275,14 +275,18 @@ impl Settings {
         let Some(page) = document.page_mut("preferences:integrations") else {
             return;
         };
-        if self.cli_status.is_none() && !self.cli.pending() {
-            self.check_cli(false);
-        }
         let snap = app_settings::snapshot(store);
         self.blender
             .decorate_group(&mut page.groups, snap.blender_binary.as_deref(), &blender);
         self.chrome
             .decorate_group(&mut page.groups, snap.chrome_binary.as_deref(), &chrome);
+        page.groups.push(self.copilot.settings_group());
+        if app_settings::cli::managed_by_windows() {
+            return;
+        }
+        if self.cli_status.is_none() && !self.cli.pending() {
+            self.check_cli(false);
+        }
         let installed = self
             .cli_status
             .as_ref()
@@ -313,7 +317,6 @@ impl Settings {
                 )],
             ),
         );
-        page.groups.push(self.copilot.settings_group());
     }
 
     pub(super) fn apply(
@@ -329,7 +332,9 @@ impl Settings {
             #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
             D::Codec(_) => return Err("Codec downloads are unavailable".into()),
             D::Copilot(copilot) => self.copilot.apply(copilot, &mut self.copilot_login)?,
-            D::CliInstall if !self.cli.pending() => self.check_cli(true),
+            D::CliInstall if !self.cli.pending() && !app_settings::cli::managed_by_windows() => {
+                self.check_cli(true)
+            }
             D::BlenderPick if !self.blender.task.pending() => {
                 self.chrome.picker = false;
                 self.blender.picker = true;
