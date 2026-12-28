@@ -454,6 +454,7 @@ impl Scene {
                         ));
                     }
                     sections.enabled(&speed);
+                    sections.actions(&[A::ExportSelected]);
                 }
                 sections.media_for_kind(kind, &project, Some(&selected), kind == ItemKind::Audio);
             }
@@ -688,7 +689,8 @@ impl Scene {
                     R::SaveFrame(sel)
                 })
             }
-            A::ExportAudio => Some(R::ExportAudio),
+            A::ExportSelected => Some(R::Export(ExportSelection::Clips)),
+            A::ExportAudio => Some(R::Export(ExportSelection::Audio)),
             A::Transcribe => Some(R::Transcribe),
             A::RemoveSilences => Some(R::RemoveSilences),
             A::GenerateSpeech => Some(R::GenerateSpeech),

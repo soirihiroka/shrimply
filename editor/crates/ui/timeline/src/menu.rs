@@ -29,6 +29,7 @@ pub enum ContextMenuAction {
     SaveFrame,
     EnableBeatDetection,
     DisableBeatDetection,
+    ExportSelected,
     ExportAudio,
     Transcribe,
     RemoveSilences,
@@ -41,6 +42,12 @@ pub enum ContextMenuAction {
     AddAudioTrack,
     Group,
     Ungroup,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ExportSelection {
+    Clips,
+    Audio,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -58,7 +65,7 @@ pub enum ContextMenuRequest {
     CopyFrame(VideoFrameSelection),
     SaveFrame(VideoFrameSelection),
     ShowInFolder,
-    ExportAudio,
+    Export(ExportSelection),
     Transcribe,
     RemoveSilences,
     GenerateSpeech,
@@ -108,6 +115,7 @@ impl ContextMenuAction {
             Self::SaveFrame => ("save-frame", "Save Frame…"),
             Self::EnableBeatDetection => ("beat-detection", "Enable Beat Detection"),
             Self::DisableBeatDetection => ("beat-detection", "Disable Beat Detection"),
+            Self::ExportSelected => ("export-selected", "Export Selected…"),
             Self::ExportAudio => ("export-audio", "Export Audio…"),
             Self::Transcribe => ("transcribe", "Transcribe"),
             Self::RemoveSilences => ("remove-silences", "Remove Silences"),

@@ -149,16 +149,7 @@ pub(crate) fn export_project_to<B: VideoBackend, F: FnMut(ExportProgress) + Send
     shrimply_visual::sam2::validate_cache(&project)?;
     shrimply_visual::transparent_fill::validate_cache(&project)?;
     validate_settings(&project, &settings)?;
-    let mut duration = export_duration(&project);
-    if settings.include_subtitles {
-        duration = project
-            .caption_tracks
-            .iter()
-            .filter(|t| t.enabled)
-            .flat_map(|t| &t.items)
-            .map(|i| i.end)
-            .fold(duration, Time::max);
-    }
+    let duration = settings.duration(&project);
     let total_frames = frame_count(duration, settings.fps)
         .filter(|&f| i64::try_from(f).is_ok())
         .ok_or("Export duration and frame rate exceed the exact range")?;

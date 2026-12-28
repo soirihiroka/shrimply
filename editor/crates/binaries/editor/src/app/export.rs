@@ -6,6 +6,7 @@ use super::{
     *,
 };
 use serde_json::{Value, json};
+use shrimply_timeline::ExportSelection;
 
 fn text<'a>(value: &'a Value, key: &str) -> &'a str {
     value[key].as_str().unwrap_or("")
@@ -20,7 +21,10 @@ use shrimply_export::android as backend;
 use shrimply_export::desktop as backend;
 #[cfg(not(target_arch = "wasm32"))]
 use shrimply_export::project;
-use shrimply_export::{media::Request, project::Project, video::settings::schema_for};
+use shrimply_export::{
+    media::{Request, Source},
+    video::settings::schema_for,
+};
 #[cfg(target_arch = "wasm32")]
 mod backend {
     use shrimply_export::video::settings::Encoders;
@@ -47,15 +51,18 @@ mod backend {
 }
 
 pub(super) struct Page {
-    pub(super) project: Project,
-    pub(super) selected_audio: Option<Project>,
+    pub(super) source: Source,
     pub(super) values: Value,
     pub(super) filename: String,
 }
 
 impl Page {
     pub(super) fn request(&self) -> Result<Request, String> {
-        Request::parse(&self.project, &self.values, backend::settings_backend())
+        Request::parse(
+            &self.source.timeline,
+            &self.values,
+            backend::settings_backend(),
+        )
     }
 }
 
@@ -66,11 +73,10 @@ impl Dialog {
             page.values[id] = value.clone();
         }
         let mut schema = schema_for(
-            &page.project,
+            &page.source.timeline,
             backend::settings_backend(),
             Some(&page.values),
         );
-        self.title = text(&schema, "title").into();
         page.filename = text(&schema, "filename").into();
         page.values = schema["values"].take();
         self.choices.clear();
@@ -177,32 +183,31 @@ impl App {
         }
     }
 
-    pub(super) fn open_export(&mut self, selection: bool) -> Result<(), String> {
+    pub(super) fn open_export(&mut self, selection: Option<ExportSelection>) -> Result<(), String> {
         if self.export.is_some() {
             return Err("An export is already running".into());
         }
         let editor = self.active_editor()?;
-        let selected_audio = if selection {
-            Some(
-                editor
-                    .timeline
-                    .selected_audio_project()
-                    .ok_or("No audio is selected.")?
-                    .at_zero(),
-            )
-        } else {
-            None
-        };
         let project = editor.session.project.borrow().main_snapshot();
-        let mut dialog = Dialog::new(shrimply_i18n::text("Export"), vec![]);
+        let (timeline, original) = match selection {
+            None => (project, None),
+            Some(scope) => (editor.timeline.selected_project(scope)?, Some(project)),
+        };
+        let (title, values) = match selection {
+            None => ("Export", json!({})),
+            Some(ExportSelection::Clips) => (
+                ContextMenuAction::ExportSelected.label(),
+                json!({
+                    "include_audio": timeline.audio_tracks.iter().any(|t| !t.items.is_empty()),
+                    "include_subtitles": true,
+                }),
+            ),
+            Some(ExportSelection::Audio) => ("Export Selected Audio", json!({"kind":"audio"})),
+        };
+        let mut dialog = Dialog::new(shrimply_i18n::text(title).trim_end_matches('…'), vec![]);
         dialog.export_page = Some(Box::new(Page {
-            project,
-            selected_audio,
-            values: if selection {
-                json!({"kind":"audio"})
-            } else {
-                json!({})
-            },
+            source: Source { timeline, original },
+            values,
             filename: String::new(),
         }));
         dialog.update_export(None);
@@ -250,8 +255,7 @@ impl App {
         let app_settings = app_settings::snapshot(&self.app_settings);
         let proxy = self.proxy.clone();
         self.export = Some(request.start(
-            page.project,
-            page.selected_audio,
+            page.source,
             destination,
             move || {
                 let _ = proxy.send_event(Event::Wake);

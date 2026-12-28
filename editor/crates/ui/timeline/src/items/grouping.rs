@@ -258,10 +258,7 @@ fn extract_folded_tracks<T: TimelineTrack + Clone>(
         let mut moved = Vec::with_capacity(indices.len());
         for (i, mut item) in std::mem::take(track.items_mut()).into_iter().enumerate() {
             if indices.contains(&i) {
-                item.set_times(
-                    item.start().saturating_sub(origin),
-                    item.end().saturating_sub(origin),
-                );
+                item.rebase(origin);
                 moved.push(item);
             } else {
                 kept.push(item);

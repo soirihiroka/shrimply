@@ -22,6 +22,7 @@ pub use context_menu::TimelineContextTarget;
 mod drop_preview;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) use drop_preview::FilePreview;
+mod export_selection;
 mod frame;
 mod input;
 mod keyboard;

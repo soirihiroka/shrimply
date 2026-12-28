@@ -328,7 +328,7 @@ impl App {
                 editor.select_file(index, shift, additive);
                 editor.layers.inspector.invalidate();
             }
-            Action::Export => self.open_export(false)?,
+            Action::Export => self.open_export(None)?,
             Action::Dismiss => self.dismiss(event_loop),
             Action::SettingsBack => {
                 if let Some(dialog) = &mut self.ui.dialog {
@@ -1776,7 +1776,6 @@ impl App {
             }
             Command::OpenFonts(name, google) => self.open_fonts((name, google), None),
             Command::EditColor(title, value, request) => self.edit_color(title, value, request),
-            Command::Timeline(ContextMenuAction::ExportAudio) => self.open_export(true)?,
             Command::Timeline(action) => {
                 let editor = self.active_editor()?;
                 let result = editor.timeline.activate_context_menu_action(action);
@@ -2224,6 +2223,10 @@ impl App {
                     ContextRequest::CopyImage
                 };
                 let res = self.capture_frame(Some(selection), action);
+                self.report_err(res);
+            }
+            ContextMenuRequest::Export(selection) => {
+                let res = self.open_export(Some(selection));
                 self.report_err(res);
             }
             ContextMenuRequest::GenerateSpeech => {

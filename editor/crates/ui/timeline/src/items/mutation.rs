@@ -6,6 +6,12 @@ pub trait TimelineItem: Clone + TimeSlice + 'static {
     fn id(&self) -> Uuid;
     fn set_id(&mut self, id: Uuid);
     fn set_times(&mut self, start: Time, end: Time);
+    fn rebase(&mut self, origin: Time) {
+        self.set_times(
+            self.start().saturating_sub(origin),
+            self.end().saturating_sub(origin),
+        );
+    }
     fn trim_start(&mut self, start: Time);
     fn set_end(&mut self, end: Time);
     fn resize_preserving_transitions(&mut self, start: Time, end: Time);

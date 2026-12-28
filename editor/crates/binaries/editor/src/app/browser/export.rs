@@ -128,9 +128,10 @@ impl App {
         let filename = page.filename.clone();
         let request = page.request()?;
         let extension = request.extension();
-        let inputs = self.export_inputs(&page.project);
+        let inputs = self.export_inputs(page.source.project());
+        let timeline = &page.source.timeline;
         if let Request::Subtitles(settings) = request {
-            let outputs = captions::prepare_export(&page.project, Path::new(&filename), settings)?;
+            let outputs = captions::prepare_export(timeline, Path::new(&filename), settings)?;
             self.write_task(
                 async move {
                     let separate = outputs.len() > 1;
@@ -162,13 +163,11 @@ impl App {
         let mut options = page.values.clone();
         let mut subtitles = Array::new();
         let video = matches!(request, Request::Video(_));
-        let project = if video {
-            &page.project
-        } else {
-            page.selected_audio.as_ref().unwrap_or(&page.project)
-        }
-        .clone();
-        let duration = project.duration();
+        let project = timeline.clone();
+        let duration = match &request {
+            Request::Video(config) => config.common.duration(&project),
+            _ => project.duration(),
+        };
         if duration <= Time::ZERO {
             return Err("Nothing to export".into());
         }

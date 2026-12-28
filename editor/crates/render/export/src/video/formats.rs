@@ -231,6 +231,22 @@ pub fn export_duration(project: &Project) -> Time {
         .unwrap_or(Time::ZERO)
 }
 
+impl ExportSettings {
+    pub fn duration(&self, project: &Project) -> Time {
+        let mut duration = export_duration(project);
+        if self.include_subtitles {
+            duration = project
+                .caption_tracks
+                .iter()
+                .filter(|t| t.enabled)
+                .flat_map(|t| &t.items)
+                .map(|i| i.end)
+                .fold(duration, Time::max);
+        }
+        duration
+    }
+}
+
 pub(super) fn validate_settings(project: &Project, s: &ExportSettings) -> Result<(), String> {
     use ExportVideoCodec::*;
     settings::validate_rate_control(s)?;

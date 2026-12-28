@@ -30,6 +30,19 @@ pub struct Completion {
     pub title: String,
 }
 
+/// The full project protects all input files from overwrite. Every output
+/// format uses the same timeline, even if the user changes formats in the dialog.
+pub struct Source {
+    pub timeline: Project,
+    pub original: Option<Project>,
+}
+
+impl Source {
+    pub fn project(&self) -> &Project {
+        self.original.as_ref().unwrap_or(&self.timeline)
+    }
+}
+
 pub enum Request {
     Video(Configuration),
     Audio(audio::ExportSettings),
@@ -132,8 +145,7 @@ impl Request {
     #[cfg(not(target_arch = "wasm32"))]
     pub fn start(
         self,
-        project: Project,
-        selected_audio: Option<Project>,
+        source: Source,
         path: PathBuf,
         wake: impl Fn() + Send + Sync + 'static,
         video: impl FnOnce(
@@ -152,34 +164,31 @@ impl Request {
             Self::Audio(_) => true,
             _ => false,
         };
-        let audio_only = matches!(self, Self::Audio(_));
         Job::spawn_after(
             move |cancelled| async move {
-                let (mut project, path) = tokio::task::spawn_blocking(move || {
-                    crate::ensure_output_is_not_an_asset(&project, &path)?;
-                    let project = if audio_only {
-                        selected_audio.unwrap_or(project)
-                    } else {
-                        project
-                    };
-                    Ok::<_, String>((project, path))
+                let (mut source, path) = tokio::task::spawn_blocking(move || {
+                    crate::ensure_output_is_not_an_asset(source.project(), &path)?;
+                    Ok::<_, String>((source, path))
                 })
                 .await
                 .map_err(|e| e.to_string())??;
                 if include_audio {
-                    shrimply_audio_engine::streaming::prepare_offline(&mut project, cancelled)
-                        .await?;
+                    shrimply_audio_engine::streaming::prepare_offline(
+                        &mut source.timeline,
+                        cancelled,
+                    )
+                    .await?;
                 }
-                Ok((project, path))
+                Ok((source, path))
             },
-            move |(project, path), cancelled, progress| {
+            move |(source, path), cancelled, progress| {
                 #[cfg(target_os = "android")]
                 let direct = matches!(self, Self::Video(_));
                 let (paths, title) = match self {
                     Self::Video(mut cfg) => {
                         cfg.common.path = path.clone();
                         cfg.common.overwrite = true;
-                        video(project, cfg, cancelled, progress)?;
+                        video(source.timeline, cfg, cancelled, progress)?;
                         let title = shrimply_i18n::text_args(
                             "Video exported in %{duration}",
                             &[(
@@ -190,7 +199,7 @@ impl Request {
                         (vec![path], title)
                     }
                     Self::Audio(format) => {
-                        audio::export_with_progress(&project, &path, format, |event| {
+                        audio::export_with_progress(&source.timeline, &path, format, |event| {
                             progress(event);
                             !cancelled.load(Ordering::Acquire)
                         })?;
@@ -201,7 +210,7 @@ impl Request {
                     }
                     #[cfg(not(any(target_os = "android", target_arch = "wasm32")))]
                     Self::Timeline(format) => {
-                        let content = format.export(&project)?;
+                        let content = format.export(&source.timeline)?;
                         progress(ExportProgress::Finalizing);
                         output::save_bytes(&path, content.as_bytes(), &cancelled)?;
                         (
@@ -211,7 +220,7 @@ impl Request {
                     }
                     Self::Subtitles(settings) => {
                         progress(ExportProgress::SettingUp("Preparing subtitles"));
-                        let outputs = captions::prepare_export(&project, &path, settings)?;
+                        let outputs = captions::prepare_export(&source.timeline, &path, settings)?;
                         #[cfg(target_os = "android")]
                         if outputs.len() != 1 || outputs[0].path != path {
                             return Err("Choose a single subtitle file for Android export".into());
@@ -220,7 +229,7 @@ impl Request {
                             return Err("Export cancelled".into());
                         }
                         for out in &outputs {
-                            crate::ensure_output_is_not_an_asset(&project, &out.path)?;
+                            crate::ensure_output_is_not_an_asset(source.project(), &out.path)?;
                             if out.path != path && out.path.exists() {
                                 return Err(format!(
                                     "A subtitle file already exists at {}",

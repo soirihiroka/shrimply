@@ -3,7 +3,6 @@ use shrimply_settings::{self as app_settings, SettingsSnapshot, SharedSettings};
 
 mod menu;
 pub use menu::*;
-pub mod audio_selection;
 pub mod caption_speech;
 mod cues;
 pub mod import;
