@@ -23,6 +23,7 @@ use std::ops::Range;
 
 const NAV_GAP: f32 = 2.0;
 const ROW: f32 = 52.;
+const PAIR_MIN_WIDTH: f32 = 500.;
 const FORM_LABEL_OPACITY: f32 = 0.65;
 const PAGE_SIDE_PADDING: f32 = 12.0;
 const PAGE_VERTICAL_PADDING: f32 = 24.0;
@@ -86,7 +87,7 @@ fn measure_row(
     let slot = Rect::from_xywh(0., 0., width, minimum);
     let natural = match entry {
         SettingRow::Pair(pair) => {
-            let stacked = width < sp(category::COLLAPSE_WIDTH);
+            let stacked = width < sp(PAIR_MIN_WIDTH);
             let cell_width = if stacked { width } else { width * 0.5 };
             let height = pair
                 .iter()
@@ -1273,7 +1274,7 @@ fn draw_row(
     } = ctx;
     match entry {
         SettingRow::Pair(pair) => {
-            let slots = if slot.width() < sp(category::COLLAPSE_WIDTH) {
+            let slots = if slot.width() < sp(PAIR_MIN_WIDTH) {
                 column(slot, 0., [Item::stretch(vec2(slot.width(), 0.)); 2])
             } else {
                 row(slot, 0., [Item::stretch(vec2(0., slot.height())); 2])
