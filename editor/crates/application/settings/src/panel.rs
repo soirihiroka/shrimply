@@ -804,9 +804,22 @@ fn apply_integer_pref(store: &SharedSettings, id: Id, v: i64) -> Result<(), Stri
         Id::TimelineScrollSpeed => {
             app_settings::set_timeline_scroll_speed_pct(store, v.max(0) as u32)
         }
+        Id::TimelineWheelDirection | Id::TimelineTrackpadDirection => {
+            let direction =
+                app_settings::ScrollDirection::from_index(v).ok_or("Unknown scroll direction")?;
+            if id == Id::TimelineWheelDirection {
+                app_settings::set_timeline_wheel_direction(store, direction);
+            } else {
+                app_settings::set_timeline_trackpad_direction(store, direction);
+            }
+        }
+        Id::TimelineTrackpadAxes => app_settings::set_timeline_trackpad_axes(
+            store,
+            app_settings::TrackpadAxes::from_index(v).ok_or("Unknown trackpad axes")?,
+        ),
         Id::TimelineWheelAxis => app_settings::set_timeline_wheel_axis(
             store,
-            app_settings::WheelAxis::from_index(v).ok_or("Unknown wheel direction")?,
+            app_settings::WheelAxis::from_index(v).ok_or("Unknown wheel axis")?,
         ),
         Id::TimelinePlayheadFollow => app_settings::set_timeline_playhead_follow(
             store,

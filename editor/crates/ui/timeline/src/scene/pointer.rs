@@ -128,6 +128,39 @@ fn prepare_pointer(
     Some((viewport, step, playhead))
 }
 
+impl Scene {
+    /// Apply device preferences only to user scrolls. Autoscroll already has
+    /// a viewport-relative direction, and zoom keeps its original sign.
+    pub fn scroll_event(
+        &self,
+        tracks: Rect,
+        input: PointerInput,
+        mut delta: Vec2,
+        unit: ScrollUnit,
+        source: nori_ui::ScrollInput,
+    ) -> PointerEvent<'static> {
+        use nori_ui::scrollbar::Axis;
+        let mut view = nori_ui::ScrollView::new(tracks);
+        if source == nori_ui::ScrollInput::Wheel {
+            let (axis, direction) = self
+                .app_settings
+                .snapshot
+                .with(|prefs| (prefs.timeline_wheel_axis, prefs.timeline_wheel_direction));
+            view = view.wheel_axis(match axis {
+                app_settings::WheelAxis::Horizontal => Axis::Horizontal,
+                app_settings::WheelAxis::Vertical => Axis::Vertical,
+            });
+            if direction == app_settings::ScrollDirection::Reversed && !is_zoom_scroll(input, unit)
+            {
+                delta = -delta;
+            }
+        } else {
+            delta = self.trackpad_pan(delta);
+        }
+        view.scroll_event(input, delta, unit, source)
+    }
+}
+
 pub(super) fn on_scroll(
     runtime: &mut Scene,
     input: PointerInput,
@@ -138,7 +171,8 @@ pub(super) fn on_scroll(
     let Some((viewport, frame_step_seconds)) = active_viewport(runtime) else {
         return;
     };
-    if unit == ScrollUnit::Line && !is_zoom_scroll(input, unit) {
+    let zoom = is_zoom_scroll(input, unit);
+    if unit == ScrollUnit::Line && !zoom {
         let point = input.sample.position;
         let (horizontal, vertical) = runtime.scrollbars_for(viewport);
         if vertical.is_some_and(|bar| {
@@ -176,7 +210,7 @@ pub(super) fn on_scroll(
             .with(|p| p.timeline_scroll_speed_pct),
     ) / 100.0;
     if runtime.scroll.elastic() {
-        if !is_zoom_scroll(input, unit) && !runtime.pointer.any_down() {
+        if !zoom && !runtime.pointer.any_down() {
             let scaled = Vec2::new(delta.x * scroll_scale as f32, delta.y);
             runtime
                 .scroll
@@ -190,7 +224,7 @@ pub(super) fn on_scroll(
         &mut runtime.view,
         input,
         delta,
-        unit,
+        zoom,
         viewport,
         frame_step_seconds,
         scroll_scale,

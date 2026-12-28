@@ -1,7 +1,7 @@
 use super::{Choice, Command, Dialog, NumberTarget, Page};
 use panko::Color;
 use shrimply_editor_state::app_settings::{
-    SettingPage,
+    SettingId, SettingPage,
     remote::{
         ActionTarget, ControlKind, CopilotLogin, FormTarget, SettingsAction, SettingsCommand,
         SettingsDocument, SettingsRow,
@@ -166,6 +166,7 @@ impl Group {
 }
 
 pub enum Row {
+    Pair(Box<[Row; 2]>),
     Fields {
         cells: Vec<(usize, String)>,
         remove: usize,
@@ -388,7 +389,20 @@ pub(in crate::app) fn panel_dialog(category: Page, document: &SettingsDocument) 
         .filter_map(|group| {
             let mut rows = Vec::new();
             for row in &group.rows {
-                rows.extend(rows_for(row, &mut choices));
+                let mut built = rows_for(row, &mut choices);
+                if [
+                    SettingId::TimelineWheelAxis,
+                    SettingId::TimelineTrackpadAxes,
+                ]
+                .iter()
+                .any(|id| row.selector.as_deref() == Some(id.key()))
+                {
+                    let direction = rows.pop().expect("scroll direction precedes axes");
+                    let axes = built.pop().expect("scroll axes selector");
+                    rows.push(Row::Pair(Box::new([direction, axes])));
+                } else {
+                    rows.extend(built);
+                }
             }
             if group.id == "settings:copilot"
                 && let Some(login) = &document.copilot_login

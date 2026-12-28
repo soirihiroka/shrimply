@@ -85,6 +85,15 @@ fn measure_row(
     let minimum = row_height(theme, entry, form);
     let slot = Rect::from_xywh(0., 0., width, minimum);
     let natural = match entry {
+        SettingRow::Pair(pair) => {
+            let stacked = width < sp(category::COLLAPSE_WIDTH);
+            let cell_width = if stacked { width } else { width * 0.5 };
+            let height = pair
+                .iter()
+                .map(|cell| measure_row(ui, choices, cell, appearance, cell_width, form))
+                .fold(0., f32::max);
+            if stacked { height * 2. } else { height }
+        }
         SettingRow::Item {
             title, subtitle, ..
         } => {
@@ -877,6 +886,11 @@ fn push_row_focus(
         }
     };
     match entry {
+        SettingRow::Pair(pair) => {
+            for cell in pair.iter() {
+                push_row_focus(focus_order, choices, cell, start, range, tab_stop);
+            }
+        }
         SettingRow::Dimensions { lock, edits, .. } => {
             add(*lock);
             for &i in edits {
@@ -1098,10 +1112,22 @@ fn draw_sheet_page(
             .or_else(|| radios.next());
         let start = top + heading_height;
         let mut group_height = heading_height;
-        for (row_index, (entry, range)) in group.rows.iter().zip(&ranges[index]).enumerate() {
-            if reveal == Some((index, Some(row_index))) {
+        // Search results index the original settings, even when two share a row.
+        let mut row_index = 0;
+        for (entry, range) in group.rows.iter().zip(&ranges[index]) {
+            let next = row_index
+                + if matches!(entry, SettingRow::Pair(_)) {
+                    2
+                } else {
+                    1
+                };
+            if let Some((section, Some(target))) = reveal
+                && section == index
+                && (row_index..next).contains(&target)
+            {
                 scroll.offset = start + range.start;
             }
+            row_index = next;
             push_row_focus(focus_order, choices, entry, start, range, tab_stop);
             group_height = heading_height + range.end;
         }
@@ -1246,6 +1272,16 @@ fn draw_row(
         control_height,
     } = ctx;
     match entry {
+        SettingRow::Pair(pair) => {
+            let slots = if slot.width() < sp(category::COLLAPSE_WIDTH) {
+                column(slot, 0., [Item::stretch(vec2(slot.width(), 0.)); 2])
+            } else {
+                row(slot, 0., [Item::stretch(vec2(0., slot.height())); 2])
+            };
+            for (cell, bounds) in pair.iter().zip(slots) {
+                draw_row(ui, ctx, cell, bounds, fields, None);
+            }
+        }
         SettingRow::Fields { cells, remove } => {
             let mut items = ui.scratch.vec();
             for _ in cells {

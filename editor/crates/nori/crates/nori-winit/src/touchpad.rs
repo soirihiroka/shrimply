@@ -76,6 +76,7 @@ unsafe extern "system" fn hit_test(
                 if message == WM_POINTERCAPTURECHANGED || contact.set_contact(hwnd, id).is_ok() {
                     contact.active.set(true);
                     contact.window.request_redraw();
+                    return LRESULT(0);
                 }
             }
         }

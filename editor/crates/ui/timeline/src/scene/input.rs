@@ -270,8 +270,22 @@ impl Scene {
         }
     }
 
-    pub fn transform(&mut self, gesture: nori::input::TransformGesture) {
+    pub(super) fn trackpad_pan(&self, delta: Vec2) -> Vec2 {
+        self.app_settings.snapshot.with(|prefs| {
+            let pan = match prefs.timeline_trackpad_axes {
+                app_settings::TrackpadAxes::Native => delta,
+                app_settings::TrackpadAxes::Swapped => Vec2::new(delta.y, delta.x),
+            };
+            match prefs.timeline_trackpad_direction {
+                app_settings::ScrollDirection::Normal => pan,
+                app_settings::ScrollDirection::Reversed => -pan,
+            }
+        })
+    }
+
+    pub fn trackpad_transform(&mut self, mut gesture: nori::input::TransformGesture) {
         self.prepare_input(None);
+        gesture.pan = self.trackpad_pan(gesture.pan);
         self.apply_transform(gesture);
     }
 

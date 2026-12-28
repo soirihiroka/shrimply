@@ -8,7 +8,7 @@ pub(super) fn handle_scroll(
     view: &mut TimelineViewState,
     input: PointerInput,
     delta: Vec2,
-    unit: ScrollUnit,
+    zoom: bool,
     viewport: TrackViewport,
     frame_step_seconds: f64,
     scroll_scale: f64,
@@ -19,7 +19,7 @@ pub(super) fn handle_scroll(
     let min_spp = min_seconds_per_pixel(frame_step_seconds);
     viewport.clamp(view, min_spp);
     let tx = view.timeline_x();
-    if is_zoom_scroll(input, unit) {
+    if zoom {
         let pointer_x = f64::from(input.sample.position.x);
         if pointer_x < tx {
             return None;

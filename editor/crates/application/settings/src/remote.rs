@@ -553,7 +553,10 @@ fn setting_row(s: &super::SettingsSnapshot, id: Id) -> SettingsRow {
         Id::DefaultTextFontFamily => &["Typeface", "Typography"],
         Id::GpuHostMemory => &["RAM", "Memory"],
         Id::TimelineSnapRadius => &["Magnet", "Snapping"],
-        Id::TimelineWheelAxis => &["Trackpad", "Touchpad"],
+        Id::TimelineWheelDirection
+        | Id::TimelineWheelAxis
+        | Id::TimelineTrackpadDirection
+        | Id::TimelineTrackpadAxes => &["Scroll", "Trackpad", "Touchpad"],
         Id::YtDlpBinary => &["YouTube", "Twitter", "Paste Media"],
         _ => &[],
     };
@@ -616,7 +619,10 @@ fn setting_row(s: &super::SettingsSnapshot, id: Id) -> SettingsRow {
         Id::TimelineSelectionFollowsPlayhead => toggle(s.timeline_selection_follows_playhead),
         Id::TimelineScrubStopsPlayback => toggle(s.timeline_scrub_stops_playback),
         Id::TimelinePlayheadFollow => choice(s.timeline_playhead_follow as usize),
+        Id::TimelineWheelDirection => choice(s.timeline_wheel_direction as usize),
         Id::TimelineWheelAxis => choice(s.timeline_wheel_axis as usize),
+        Id::TimelineTrackpadDirection => choice(s.timeline_trackpad_direction as usize),
+        Id::TimelineTrackpadAxes => choice(s.timeline_trackpad_axes as usize),
         Id::TimelineScrollSpeed => number(i64::from(s.timeline_scroll_speed_pct)),
         Id::DefaultAudioTransitionDuration => number(fraction_scaled_integer(
             s.default_audio_transition_duration.seconds,

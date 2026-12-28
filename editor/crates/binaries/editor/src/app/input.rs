@@ -1374,17 +1374,13 @@ impl App {
             let event = if self.ui.gesture.auto_scroll().is_some() {
                 scroll(position - tracks.min)
             } else {
-                nori_ui::ScrollView::new(tracks)
-                    .wheel_axis(self.prefs.with(|prefs| match prefs.timeline_wheel_axis {
-                        app_settings::WheelAxis::Horizontal => Axis::Horizontal,
-                        app_settings::WheelAxis::Vertical => Axis::Vertical,
-                    }))
-                    .scroll_event(
-                        PointerInput::new(position, modifiers),
-                        -delta,
-                        input,
-                        source,
-                    )
+                editor.timeline.scroll_event(
+                    tracks,
+                    PointerInput::new(position, modifiers),
+                    -delta,
+                    input,
+                    source,
+                )
             };
             editor.timeline.pointer_event_from(event, source);
         } else if layout.preview_contains(position) {
@@ -1433,7 +1429,7 @@ impl App {
                     return;
                 };
                 if let Screen::Editor(editor) = &mut self.screen {
-                    editor.timeline.transform(gesture.local(tracks));
+                    editor.timeline.trackpad_transform(gesture.local(tracks));
                 }
             }
             TrackpadTarget::Preview => {
