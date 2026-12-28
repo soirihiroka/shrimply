@@ -13,8 +13,8 @@ Animation وFFV1 — أن يكون عرض اللوحة وارتفاعها زوج
 
 | برنامج ترميز الفيديو | الحاويات | مرمّزات العتاد | الشفافية |
 | --- | --- | --- | --- |
-| H.264، H.265 | MP4، MOV، MKV، AVI | NVIDIA NVENC (Linux وWindows)، VA-API (AMD وIntel على Linux)، VideoToolbox (macOS)، MediaCodec (Android)، WebCodecs (الويب) | لا |
-| AV1 | MP4، MKV، WebM، AVI | NVIDIA NVENC (Linux وWindows)، WebCodecs (الويب) | لا |
+| H.264، H.265 | MP4، MOV، MKV، AVI | NVIDIA NVENC (Linux وWindows)، Intel Quick Sync وAMD AMF (Windows)، VA-API (AMD وIntel على Linux)، VideoToolbox (macOS)، MediaCodec (Android)، WebCodecs (الويب) | لا |
+| AV1 | MP4، MKV، WebM، AVI | NVIDIA NVENC (Linux وWindows)، Intel Quick Sync وAMD AMF (Windows)، WebCodecs (الويب) | لا |
 | VP8 | MKV، WebM، AVI | المعالج (CPU) (إضافة إلى WebCodecs حيثما كان مدعومًا) | MKV وWebM (سطح المكتب) |
 | VP9 | MP4، MKV، WebM، AVI | المعالج (CPU) (إضافة إلى WebCodecs حيثما كان مدعومًا) | MKV وWebM (سطح المكتب) |
 | ProRes | MOV، MKV، AVI | المعالج (CPU) فقط | ملفا التعريف 4444 و4444 XQ |

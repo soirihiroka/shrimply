@@ -17,3 +17,5 @@ Ebi का वेब पूर्वावलोकन सीमित अवध
 ```ebi-scene
 scenes/presenter.ebi
 ```
+
+CLI से, `ebi render deck.ebi --page 1 --output slide.png` के साथ एकल स्टॉप रेंडर करें, या `ebi pages deck.ebi --output slides/` के साथ एक ही पास में हर पृष्ठ एक्सपोर्ट करें।

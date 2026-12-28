@@ -17,4 +17,4 @@ $ code --install-extension ebi-0.1.0.vsix
 ## 구성 및 편집
 
 - 추론된 타입 인레이 힌트를 두 번 클릭하면 명시적 `: Type` 어노테이션이 삽입됩니다.
-- 실행 파일 경로를 재정의하려면 `ebi.server.path`를 설정하고, 프로젝트 컨텍스트를 고정하려면 `ebi.server.arguments`(예: `["ebi", "lsp", "--project", "/path/to/project.shrimp"]`)를 설정한 뒤 VS Code 창을 다시 로드하세요.
+- 실행 파일 경로를 재정의하려면 `ebi.server.path`를 설정하고, 프로젝트 컨텍스트를 고정하려면 `ebi.server.arguments`(예: `["ebi", "lsp", "--project", "/path/to/project.shrimplydb"]`)를 설정한 뒤 VS Code 창을 다시 로드하세요.

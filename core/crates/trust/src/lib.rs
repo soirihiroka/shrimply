@@ -188,12 +188,14 @@ impl Review {
 
     pub fn details(&self) -> String {
         format!(
-            "Files:\n{}\n\nFolders (including subfolders):\n{}",
+            "{}\n{}\n\n{}\n{}",
+            shrimply_i18n::text("Files:"),
             self.files
                 .iter()
                 .map(|path| path.display().to_string())
                 .collect::<Vec<_>>()
                 .join("\n"),
+            shrimply_i18n::text("Folders (including subfolders):"),
             self.folders
                 .iter()
                 .map(|path| path.display().to_string())

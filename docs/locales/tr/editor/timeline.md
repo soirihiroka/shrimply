@@ -14,6 +14,10 @@ düğmesine tıklayın (veya dosya yöneticinizden ya da Medya Havuzundan dosya 
 dosya her birine eklenir. Yeni oluşturulan öğeler o izdeki bir sonraki klipten önce
 durur.
 
+Altyazıları düzenlenebilir metne dönüştürmek için bir veya daha fazla altyazı seçin, birine sağ tıklayın ve **Metin Kliplerine Dönüştür** seçeneğini seçin. Seçilen her altyazı, kaynak izi için yeni bir video izine taşınır ve başlangıç ile bitiş zamanlarını korur. Seçilmeyen altyazılar yerinde kalır.
+
+Tüm bir altyazı izini değiştirmek için başlığına sağ tıklayın ve **Video İzine Dönüştür** seçeneğini seçin. Dönüştürülen metin videoda görünür ve artık altyazı dışa aktarımlarına dâhil edilmez. Geri Al orijinal altyazıları geri yükler.
+
 ## Araç çubuğu ve sürükleme çarpışma modları
 
 Zaman çizelgesinin en sol kenarındaki dikey çubuk yapışmayı,
@@ -56,7 +60,7 @@ Shrimply, ritme uyumlu kurgu için ritim ve müzik kliplerini analiz edip zaman 
 
 Vuruşa yapışma, klip bazlı analizi zaman çizelgesi yapışmasıyla birlikte kullanır:
 
-1. Dosya tabanlı bir ses klibi seçin ve Denetçinin Efekt sekmesinde **Vuruş Algılama** seçeneğini
+1. Dosya tabanlı bir ses klibi seçin ve Denetçinin Efekt sekmesinde **Ritim Tespiti** seçeneğini
    etkinleştirin (veya zaman çizelgesindeki ses klibine sağ tıklayıp **Vuruş Algılamayı Etkinleştir**
    seçeneğini seçin).
 2. Araç çubuğunda Mıknatıs (<kbd>N</kbd>) aracını açın.
@@ -72,18 +76,15 @@ Vuruşa yapışma, klip bazlı analizi zaman çizelgesi yapışmasıyla birlikte
   ve yineleme modunu otomatik olarak takip eder ve proje kare ızgarasına
   oturur.
 - Düzenli nabzı olmayan klipler *Güvenilir vuruş algılanmadı* uyarısı verir. Vuruş işaretleri
-  otomatiktir ve elle sürüklenemez; bunları temizlemek için klipte **Vuruş Algılama** seçeneğini
+  otomatiktir ve elle sürüklenemez; bunları temizlemek için klipte **Ritim Tespiti** seçeneğini
   kapatın.
 
 ## Kayıt ve canlı yakalama
 
-- Oynatma kafasını başlangıç zamanına getirin ve bir video veya ses izi başlığındaki Kayıt simgesine
-  tıklayın. Yakalama sırasında oynatma devam eder ve o izdeki bir sonraki klipten önce
-  otomatik olarak durur.
-- Mikrofon girişleri, **Ekran Kaydı** (masaüstü) veya kamera girişleri (web) arasında seçim yapmak için
-  bir izin Kayıt simgesine sağ tıklayın.
-- Zaman çizelgesine yeniden kullanılabilir bir yakalama yuvası yerleştirmek ve kaydı Denetçiden
-  kontrol etmek için **Ekle → Klip ekle… → Canlı Video** veya **Canlı Mikrofon** seçeneğini kullanın.
+- Oynatma kafasını başlangıç zamanına taşıyın ve bir video veya ses izi başlığındaki Kayıt simgesine tıklayın. Oynatma, yakalama sırasında çalışır ve o izdeki bir sonraki klipten önce otomatik olarak durur.
+- Mikrofon girişleri, **Ekran Kaydı** (masaüstü) veya kamera girişleri (web) arasında seçim yapmak için bir izin Kayıt simgesine sağ tıklayın.
+- Zaman çizelgesine yeniden kullanılabilir bir yakalama yuvası yerleştirmek ve kaydı Denetleyici üzerinden kontrol etmek için **Ekle → Klip ekle… → Canlı Video** veya **Canlı Mikrofon** seçeneğini seçin.
+- Android'de bir **Canlı Video** klibi seçin ve **Canlı Giriş** altında bir kamera seçin. Yerel bir proje için **Kamerayı Etkinleştir**, paylaşılan bir proje için **Kamerayı Projeyle Paylaş** seçeneğine dokunun. Kamera erişimine izin verin ve **Klip Kaydet** düğmesine dokunun. Yakalama yalnızca video içerir. Düzenleyiciden ayrılmak kamerayı durdurur.
 
 ## Klavye kısayolları ve ön ayarlar
 

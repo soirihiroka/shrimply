@@ -14,8 +14,8 @@ FFV1 wymagają parzystej szerokości i wysokości płótna (podzielnych przez 2)
 
 | Kodek wideo | Kontenery | Enkodery sprzętowe | Przezroczystość |
 | --- | --- | --- | --- |
-| H.264, H.265 | MP4, MOV, MKV, AVI | NVIDIA NVENC (Linux i Windows), VA-API (AMD i Intel na Linuksie), VideoToolbox (macOS), MediaCodec (Android), WebCodecs (przeglądarka) | Nie |
-| AV1 | MP4, MKV, WebM, AVI | NVIDIA NVENC (Linux i Windows), WebCodecs (przeglądarka) | Nie |
+| H.264, H.265 | MP4, MOV, MKV, AVI | NVIDIA NVENC (Linux i Windows), Intel Quick Sync i AMD AMF (Windows), VA-API (AMD i Intel na Linuksie), VideoToolbox (macOS), MediaCodec (Android), WebCodecs (przeglądarka) | Nie |
+| AV1 | MP4, MKV, WebM, AVI | NVIDIA NVENC (Linux i Windows), Intel Quick Sync i AMD AMF (Windows), WebCodecs (przeglądarka) | Nie |
 | VP8 | MKV, WebM, AVI | CPU (oraz WebCodecs tam, gdzie jest obsługiwany) | MKV i WebM (desktop) |
 | VP9 | MP4, MKV, WebM, AVI | CPU (oraz WebCodecs tam, gdzie jest obsługiwany) | MKV i WebM (desktop) |
 | ProRes | MOV, MKV, AVI | Tylko CPU | Profile 4444 i 4444 XQ |
@@ -40,7 +40,7 @@ otwierania okna Eksportu, kliknij prawym przyciskiem myszy klip wideo lub
 ## Dźwięk
 
 Aby bezpośrednio wyeksportować zaznaczone klipy dźwiękowe, kliknij je prawym
-przyciskiem myszy na osi czasu i wybierz **Eksportuj dźwięk…**, albo wybierz
+przyciskiem myszy na osi czasu i wybierz **Eksportuj audio…**, albo wybierz
 format wyłącznie dźwiękowy w głównym oknie **Eksport**:
 
 | Kodek audio | Samodzielne pliki audio | Kontenery wideo |

@@ -1,3 +1,4 @@
+import { tr } from "./messages";
 import { createColorPicker, type ColorPickerControl } from "./components/color-picker";
 import { createNumberPicker, defaultNumberConfig, digitsForStep, type NumberPickerControl } from "./components/number-picker";
 import { el } from "./dom";
@@ -194,7 +195,7 @@ export function reflectionFields(section: HTMLElement, signal: AbortSignal, chan
         try {
           JSON.parse(text);
         } catch {
-          throw Object.assign(new Error(`Check the value for ${label}.`), { code: "InvalidOverride" });
+          throw Object.assign(new Error(tr("Check the value for {label}.", { label })), { code: "InvalidOverride" });
         }
       }
       return JSON.stringify(key) + ":" + value;

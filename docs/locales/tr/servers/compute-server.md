@@ -48,7 +48,7 @@ veya `.pth`) `.docker/pneuma/models` içine yerleştirin.
 
 ### GPU ve CPU görüntüleri
 
-- CUDA 12.6 varsayılan görüntüdür (`tumbleweed`).
+- - CUDA 12.6 varsayılan imajdır (`tumbleweed` veya Dev kanalı için `dev`).
 - CUDA 13.0 (uyumlu sürücülü Turing veya daha yeni NVIDIA GPU’lar için):
 
 ```console

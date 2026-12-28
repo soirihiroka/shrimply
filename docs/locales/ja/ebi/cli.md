@@ -6,6 +6,8 @@
 $ shrimply ebi check scene.ebi
 $ shrimply ebi watch scene.ebi --output preview.png
 $ shrimply ebi render scene.ebi --time 500ms --output frame.png
+$ shrimply ebi render deck.ebi --page 2 --output slide-02.png
+$ shrimply ebi pages deck.ebi --output slides/
 $ shrimply ebi video scene.ebi --output animation.mp4
 ```
 
@@ -39,7 +41,7 @@ REPLでは、Tabキーを押すとEbiの名前、メンバー、名前付き引�
 * `fmt FILE`: ソースを評価せずに正規フォーマットされたソースを出力します。変更が必要な場合に終了コード1で終了するには `--check`、その場でアトミックに更新するには `--write`、標準入力を使用するには `-` を指定します。レイアウトフラグには `--indent-width 2`、`--line-width 80`、`--tabs` があります。フォーマットを強制するには、`lint`/`check --check-format` を `--deny-warnings` と組み合わせて使用します（コード `F101`）。
 * `duration`: レンダリングを行わずに正確なタイムラインのデュレーションを計算します。明示的な無期限アニメーションに対しては（有限プレフィックスとともに）`forever` を報告します。
 * `inspect`: ソースの依存関係、リフレクトされた入力、解決された型とシンボル、時間的レイアウト、検証エビデンス、および診断情報をJSONとして書き出します。
-* `render` / `video` / `watch`: 単一フレームのレンダリング（`--time` または `--frame`）、H.264 MP4ビデオの書き出し、またはファイルシステムの変更を監視して自動的に再レンダリングを行います。無期限のシーンでビデオを書き出すには、有限の `--duration` を指定する必要があります。
+* `render` / `pages` / `video` / `watch`: 単一フレームのレンダリング（`--time`、`--frame`、または 1 始まりの `--page`）、すべてのプレゼンテーションページの出力ディレクトリへのレンダリング（`pages --output DIR`）、H.264 MP4 動画の書き出し、またはファイルシステムの変更を監視して自動再レンダリングを行います。終了しないシーンの動画を書き出すには、有限の `--duration` が必要です。
 * `profile`: PNGのラスタライズやエンコードを行わずに、準備フェーズとコールド/ウォームフレームパスを計測します。
 
 デスクトップ版をインストールしている場合、`ebi video` または `shrimply ebi video` のいずれを使用してもGPUフレームがプラットフォームのH.264エンコーダーに送信されます。別途ビルドされたスタンドアロン実行ファイルは `--ffmpeg PATH` を受け付け、選択されたFFmpeg実行ファイルへRGBAをストリーミングします。

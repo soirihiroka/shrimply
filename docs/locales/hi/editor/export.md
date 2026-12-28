@@ -14,8 +14,8 @@ GIF, Animated PNG, PNG, QuickTime Animation और FFV1 को छोड़क�
 
 | वीडियो कोडेक | कंटेनर | हार्डवेयर एन्कोडर | पारदर्शिता |
 | --- | --- | --- | --- |
-| H.264, H.265 | MP4, MOV, MKV, AVI | NVIDIA NVENC (Linux और Windows), VA-API (Linux पर AMD और Intel), VideoToolbox (macOS), MediaCodec (Android), WebCodecs (वेब) | नहीं |
-| AV1 | MP4, MKV, WebM, AVI | NVIDIA NVENC (Linux और Windows), WebCodecs (वेब) | नहीं |
+| H.264, H.265 | MP4, MOV, MKV, AVI | NVIDIA NVENC (Linux और Windows), Intel Quick Sync और AMD AMF (Windows), VA-API (Linux पर AMD और Intel), VideoToolbox (macOS), MediaCodec (Android), WebCodecs (वेब) | नहीं |
+| AV1 | MP4, MKV, WebM, AVI | NVIDIA NVENC (Linux और Windows), Intel Quick Sync और AMD AMF (Windows), WebCodecs (वेब) | नहीं |
 | VP8 | MKV, WebM, AVI | CPU (और जहाँ समर्थित हो वहाँ WebCodecs) | MKV और WebM (डेस्कटॉप) |
 | VP9 | MP4, MKV, WebM, AVI | CPU (और जहाँ समर्थित हो वहाँ WebCodecs) | MKV और WebM (डेस्कटॉप) |
 | ProRes | MOV, MKV, AVI | केवल CPU | 4444 और 4444 XQ प्रोफ़ाइल |
@@ -39,7 +39,7 @@ WebCodecs क्षमताओं के विरुद्ध रिज़ॉ�
 ## ऑडियो
 
 चयनित ऑडियो क्लिप को सीधे निर्यात करने के लिए, टाइमलाइन पर उन पर राइट-क्लिक करें
-और **ऑडियो निर्यात करें…** चुनें, या मुख्य **निर्यात** संवाद में केवल-ऑडियो
+और **ऑडियो एक्सपोर्ट करें…** चुनें, या मुख्य **निर्यात** संवाद में केवल-ऑडियो
 प्रारूप चुनें:
 
 | ऑडियो कोडेक | स्टैंडअलोन ऑडियो फ़ाइलें | वीडियो कंटेनर |

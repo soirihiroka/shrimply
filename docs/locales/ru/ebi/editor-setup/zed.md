@@ -15,7 +15,7 @@ $ make -C editor/crates/ebi/editors/zed install
 
 ## Настройка
 
-Чтобы указать собственный исполняемый файл или закрепить контекст проекта `.shrimp`, добавьте в `settings.json` редактора Zed:
+Чтобы указать собственный исполняемый файл или закрепить контекст проекта `.shrimplydb`, добавьте в `settings.json` редактора Zed:
 
 ```json
 {
@@ -30,7 +30,7 @@ $ make -C editor/crates/ebi/editors/zed install
     "ebi-lsp": {
       "binary": {
         "path": "/absolute/path/to/shrimply",
-        "arguments": ["ebi", "lsp", "--project", "/path/to/project.shrimp"]
+        "arguments": ["ebi", "lsp", "--project", "/path/to/project.shrimplydb"]
       }
     }
   }

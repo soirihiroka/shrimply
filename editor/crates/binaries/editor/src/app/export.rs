@@ -194,7 +194,7 @@ impl App {
             None
         };
         let project = editor.session.project.borrow().main_snapshot();
-        let mut dialog = Dialog::new("Export", vec![]);
+        let mut dialog = Dialog::new(shrimply_i18n::text("Export"), vec![]);
         dialog.export_page = Some(Box::new(Page {
             project,
             selected_audio,

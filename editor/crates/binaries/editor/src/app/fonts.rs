@@ -142,7 +142,7 @@ impl App {
         });
         let mut browser = Browser::default();
         browser.open();
-        let mut dialog = Dialog::new("Fonts", Vec::new()).input(String::new());
+        let mut dialog = Dialog::new(shrimply_i18n::text("Fonts"), Vec::new()).input(String::new());
         if destination.is_none() {
             dialog = dialog.return_to(app_settings::SettingPage::Appearance);
         }

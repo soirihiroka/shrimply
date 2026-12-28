@@ -14,8 +14,8 @@
 
 | Видеокодек | Контейнеры | Аппаратные кодировщики | Прозрачность |
 | --- | --- | --- | --- |
-| H.264, H.265 | MP4, MOV, MKV, AVI | NVIDIA NVENC (Linux и Windows), VA-API (AMD и Intel на Linux), VideoToolbox (macOS), MediaCodec (Android), WebCodecs (веб) | Нет |
-| AV1 | MP4, MKV, WebM, AVI | NVIDIA NVENC (Linux и Windows), WebCodecs (веб) | Нет |
+| H.264, H.265 | MP4, MOV, MKV, AVI | NVIDIA NVENC (Linux и Windows), Intel Quick Sync и AMD AMF (Windows), VA-API (AMD и Intel на Linux), VideoToolbox (macOS), MediaCodec (Android), WebCodecs (веб) | Нет |
+| AV1 | MP4, MKV, WebM, AVI | NVIDIA NVENC (Linux и Windows), Intel Quick Sync и AMD AMF (Windows), WebCodecs (веб) | Нет |
 | VP8 | MKV, WebM, AVI | CPU (плюс WebCodecs, где поддерживается) | MKV и WebM (ПК) |
 | VP9 | MP4, MKV, WebM, AVI | CPU (плюс WebCodecs, где поддерживается) | MKV и WebM (ПК) |
 | ProRes | MOV, MKV, AVI | Только CPU | Профили 4444 и 4444 XQ |

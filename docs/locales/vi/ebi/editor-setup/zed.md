@@ -15,7 +15,7 @@ Cài đặt [Shrimply CLI](../../editor/cli.md) hoặc đặt tệp thực thi �
 
 ## Cấu hình
 
-Để trỏ tới tệp thực thi tùy chỉnh hoặc ghim ngữ cảnh dự án `.shrimp`, thêm vào tệp `settings.json` của Zed:
+Để trỏ tới tệp thực thi tùy chỉnh hoặc ghim ngữ cảnh dự án `.shrimplydb`, thêm vào tệp `settings.json` của Zed:
 
 ```json
 {
@@ -30,7 +30,7 @@ Cài đặt [Shrimply CLI](../../editor/cli.md) hoặc đặt tệp thực thi �
     "ebi-lsp": {
       "binary": {
         "path": "/absolute/path/to/shrimply",
-        "arguments": ["ebi", "lsp", "--project", "/path/to/project.shrimp"]
+        "arguments": ["ebi", "lsp", "--project", "/path/to/project.shrimplydb"]
       }
     }
   }

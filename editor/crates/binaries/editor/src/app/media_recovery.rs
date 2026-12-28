@@ -374,14 +374,16 @@ impl App {
             }
             Action::Locate(index) => {
                 let (picker, mode) = if let Some(index) = index {
-                    let mut picker = nori_sys::FileDialog::new().set_title("Locate Missing File");
+                    let mut picker = nori_sys::FileDialog::new()
+                        .set_title(shrimply_i18n::text("Locate Missing File"));
                     if let Some(name) = recovery.files[index].filename() {
                         picker = picker.set_file_name(name.to_string_lossy());
                     }
                     (picker, nori_sys::Selection::Open)
                 } else {
                     (
-                        nori_sys::FileDialog::new().set_title("Search for Missing Media"),
+                        nori_sys::FileDialog::new()
+                            .set_title(shrimply_i18n::text("Search for Missing Media")),
                         nori_sys::Selection::Folder,
                     )
                 };

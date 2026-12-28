@@ -15,7 +15,7 @@ Shrimply restaure automatiquement une connexion enregistrée lors des lancements
 
 ## Suggestions en ligne
 
-Utilisez le bouton à bascule **Suggestions en ligne** sous **GitHub Copilot** pour activer ou désactiver les suggestions tout en restant connecté. Lorsque cette option est activée, Shrimply partage l’expression active et le texte de référence Ebi pertinent, ou la source du fichier Ebi actif, avec GitHub Copilot.
+Utilisez le bouton à bascule **Suggestions intégrées** sous **GitHub Copilot** pour activer ou désactiver les suggestions tout en restant connecté. Lorsque cette option est activée, Shrimply partage l’expression active et le texte de référence Ebi pertinent, ou la source du fichier Ebi actif, avec GitHub Copilot.
 
 Les suggestions s’affichent en fin de ligne :
 

@@ -83,6 +83,28 @@ hand.rotate_to(-125deg, duration=900ms, ease="smootherstep")
 wait(4s)
 ```
 
+**Inochi2D**
+
+Ebi ファイルの隣にローカルの `.inp` または `.inx` ファイルを配置し、リグの正確なパラメーター名と物理ノード名を指定します。次の例では頭を回転させ、すべての物理ドライバーを解放したあと再開します。
+
+```ebi
+let avatar = <Inochi2D src="Aka.inx" width={480pt} height={480pt}
+    keys={[
+        {at: 0s, name: "Head:: Yaw-Pitch", x: -0.7, y: 0},
+        {at: 1s, name: "Head:: Yaw-Pitch", x: 0.7, y: 0}
+    ]}
+    switches={[
+        {at: 800ms, node: "*", enabled: false},
+        {at: 1500ms, node: "*", enabled: true}
+    ]} />
+Animation(children=[avatar])
+wait(2s)
+```
+
+時刻は要素の再生クロックに従い、値にはリグのパラメーター範囲を使用します。1 次元パラメーターでは `y` を 0 に設定してください。各トラックはデフォルト値から線形補間され、最後のキーの値を保持します。物理演算は `physics={false}` を指定しない限り有効で開始します。特定のドライバーだけを制御するには、`*` をドライバー名に置き換えてください。最後に該当した切り替えが優先され、無効化されている間は対象パラメーターを直接アニメーション化できます。
+
+レンダラーは PNG および TGA テクスチャ、パーツ、コンポジット、メッシュグループ、および単純な振り子物理に対応しています。変形後のメッシュは出力サイズで再描画されます。モデル埋め込みアニメーションと BC7 テクスチャは非対応です。
+
 ## QR コード
 
 シーン内に鮮明でスキャン可能な ISO/IEC 18004 QR コードを直接配置するには `<QrCode>` を、合成・フィルター・3D マテリアル向けの `Texture` として生成するには [`Texture.qr_code`](../graphics/textures.md#creating-and-loading-textures) を使用します。

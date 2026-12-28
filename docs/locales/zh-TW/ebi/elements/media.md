@@ -83,6 +83,28 @@ hand.rotate_to(-125deg, duration=900ms, ease="smootherstep")
 wait(4s)
 ```
 
+**Inochi2D**
+
+請將本機 `.inp` 或 `.inx` 檔案放在 Ebi 檔案旁，並使用骨架中完全相符的參數與物理節點名稱。以下範例會轉動頭部、釋放所有物理驅動器，接著重新啟動它們。
+
+```ebi
+let avatar = <Inochi2D src="Aka.inx" width={480pt} height={480pt}
+    keys={[
+        {at: 0s, name: "Head:: Yaw-Pitch", x: -0.7, y: 0},
+        {at: 1s, name: "Head:: Yaw-Pitch", x: 0.7, y: 0}
+    ]}
+    switches={[
+        {at: 800ms, node: "*", enabled: false},
+        {at: 1500ms, node: "*", enabled: true}
+    ]} />
+Animation(children=[avatar])
+wait(2s)
+```
+
+時間依循元素的播放時鐘，數值則使用骨架的參數範圍。一維參數請將 `y` 設為零。每條軌道會從其預設值線性內插，並維持在最後一個關鍵影格。除非設定 `physics={false}`，否則物理預設為啟用。將 `*` 替換為驅動器名稱可僅控制該驅動器，並以最後一個適用的切換為準。停用期間，驅動器會釋出其目標參數以供直接製作動畫。
+
+算繪器支援 PNG 與 TGA 紋理、部件、合成、網格群組與簡易單擺物理，並會以輸出尺寸重新繪製變形後的網格。不支援內嵌模型動畫與 BC7 紋理。
+
 ## QR Code
 
 使用 `<QrCode>` 可在場景中直接放置清晰、可掃描的 ISO/IEC 18004 QR Code，或使用 [`Texture.qr_code`](../graphics/textures.md#creating-and-loading-textures) 將其產生為 `Texture`，以用於合成、濾鏡或 3D 材質。

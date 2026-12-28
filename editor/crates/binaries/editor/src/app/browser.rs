@@ -322,9 +322,12 @@ impl App {
             .into_iter()
             .enumerate()
             .map(|(index, name)| {
-                let choice = Choice::new("Locate…", Command::Relink(name.clone()))
-                    .selector(format!("locate.{index}"))
-                    .push_to(&mut dialog.choices);
+                let choice = Choice::new(
+                    shrimply_i18n::text("Locate…"),
+                    Command::Relink(name.clone()),
+                )
+                .selector(format!("locate.{index}"))
+                .push_to(&mut dialog.choices);
                 Row::combo(name, "", choice)
             })
             .collect();

@@ -9,8 +9,7 @@ de GPU, consulte [Google AI](google-ai.md).
 ## Conectar um Servidor de Inferência
 
 Execute um [Servidor de computação](../../servers/compute-server.md) e adicione
-a URL dele (como `http://127.0.0.1:27487`) em **Configurações → Servidores →
-Servidores de Inferência**; em seguida, selecione o dispositivo ativo em
+a URL dele (como `http://127.0.0.1:27487`) em **Configurações → Servidores → Servidores de inferência**; em seguida, selecione o dispositivo ativo em
 **Computação**.
 
 ## Fala e voz
@@ -18,16 +17,15 @@ Servidores de Inferência**; em seguida, selecione o dispositivo ativo em
 | Ferramenta | Como usar | Backend |
 | --- | --- | --- |
 | Transcrever | Clique com o botão direito em um clipe de áudio ou em uma faixa de áudio na linha do tempo e escolha **Transcrever** para gerar [legendas](../media.md#captions) temporizadas. | Servidor de Inferência (CUDA ou CPU) |
-| Texto para Fala | Em uma faixa de áudio, escolha **Adicionar → Adicionar clipe… → Texto para Fala**, selecione um modelo e um clipe de referência opcional em Efeito e clique em **Gerar**. | Servidor de Inferência (CUDA ou CPU) |
-| Gerar Fala | Selecione clipes de legenda (ou clique com o botão direito em uma faixa de legendas) e escolha **Gerar Fala** para sintetizar áudio compatível com a duração de cada legenda. | Servidor de Inferência (CUDA ou CPU) |
+| Texto para Fala | Em uma faixa de áudio, escolha **Adicionar → Adicionar clipe… → Texto para fala**, selecione um modelo e um clipe de referência opcional em Efeito e clique em **Gerar**. | Servidor de Inferência (CUDA ou CPU) |
+| Gerar Fala | Selecione clipes de legenda (ou clique com o botão direito em uma faixa de legendas) e escolha **Gerar fala** para sintetizar áudio compatível com a duração de cada legenda. | Servidor de Inferência (CUDA ou CPU) |
 | Alterar Voz | Adicione o [modificador](../effects.md#modifier-catalog) de áudio Alterar Voz a um clipe de áudio e selecione um modelo de voz Pneuma. | Servidor de Inferência (CUDA ou CPU) |
 
 ## Geração de vídeo e áudio
 
-Em uma faixa de vídeo ou áudio, escolha **Adicionar → Adicionar clipe… → Geração
-de Vídeo** ou **Geração de Áudio**. Escolha um modelo de Servidor de Inferência
+Em uma faixa de vídeo ou áudio, escolha **Adicionar → Adicionar clipe… → Geração de vídeo** ou **Geração de Áudio**. Escolha um modelo de Servidor de Inferência
 (CUDA) na aba Efeito do Inspetor, informe o prompt e os clipes de mídia de
-referência desejados e clique em **Gerar** (**Regerar** substitui o clipe
+referência desejados e clique em **Gerar** (**Regenerar** substitui o clipe
 gerado).
 
 ## Segmentação, rastreamento e OCR

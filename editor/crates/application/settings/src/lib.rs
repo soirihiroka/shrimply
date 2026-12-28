@@ -1,5 +1,6 @@
 use panko::Color;
 use panko_core::{Fraction, Time};
+use shrimply_i18n::{LANGUAGES, SYSTEM, language_index};
 use shrimply_project_document::project::{DEFAULT_TEXT_FONT_FAMILY, FontFamily};
 #[cfg(not(target_arch = "wasm32"))]
 use shrimply_recent_projects::settings_db_path;
@@ -256,6 +257,10 @@ define_settings! {
         timeline_playhead_follow: PlayheadFollowMode => "timeline_playhead_follow" = PlayheadFollowMode::Edge, set_timeline_playhead_follow;
     }
     custom {
+        pub(crate) language: &'static str,
+            |conn| read_parsed(conn, "language", SYSTEM, |v| (*v).to_owned(), |key| language_index(key).map(|i| LANGUAGES[i].0))
+            => "language", |v| (*v).to_owned(),
+            set_language(index: usize) => LANGUAGES.get(index).map(|&(key, _)| key);
         pub(crate) caption_font_size: f32,
             |conn| read_f32(conn, "caption_font_size", 32.0, MIN_CAPTION_FONT_SIZE, MAX_CAPTION_FONT_SIZE)
             => "caption_font_size", |v| v.to_string(),
@@ -389,7 +394,7 @@ impl SettingPage {
                 "Appearance",
                 "appearance-symbolic",
                 Color::ACCENT_PURPLE,
-                &["Captions", "Text", "Preview", "Timeline"],
+                &["General", "Captions", "Text", "Preview", "Timeline"],
             ),
             Self::Performance => (
                 "performance",
@@ -529,6 +534,7 @@ macro_rules! define_setting_ids {
 }
 
 define_setting_ids! {
+    Language => ("language", Appearance, "General", "Language", "", []),
     CaptionFontSize => ("caption-font-size", Appearance, "Captions", "Font Size", "", []),
     CaptionBackgroundColor => ("caption-background-color", Appearance, "Captions", "Background Color", "", []),
     DefaultTextFontFamily => ("default-text-font-family", Appearance, "Text", "Default Text Font", "", []),
@@ -579,6 +585,7 @@ impl SettingId {
                 i64::from(MIN_TIMELINE_SCROLL_SPEED_PCT),
                 i64::from(MAX_TIMELINE_SCROLL_SPEED_PCT),
             ),
+            Self::Language => IntegerRange::unit(0, LANGUAGES.len() as i64 - 1),
             Self::TimelineWheelAxis => IntegerRange::unit(0, WheelAxis::ALL.len() as i64 - 1),
             Self::TimelineWheelDirection | Self::TimelineTrackpadDirection => {
                 IntegerRange::unit(0, ScrollDirection::ALL.len() as i64 - 1)

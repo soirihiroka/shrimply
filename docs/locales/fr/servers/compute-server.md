@@ -47,7 +47,7 @@ conversion vocale Pneuma (`.safetensors` ou `.pth`) dans `.docker/pneuma/models`
 
 ### Images GPU et CPU
 
-- CUDA 12.6 est l’image par défaut (`tumbleweed`).
+- - CUDA 12.6 est l'image par défaut (`tumbleweed`, ou `dev` pour le canal Dev).
 - CUDA 13.0 (pour les GPU NVIDIA Turing ou plus récents avec un pilote compatible) :
 
 ```console

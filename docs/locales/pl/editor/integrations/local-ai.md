@@ -1,4 +1,4 @@
-# Lokalne AI
+# Lokalna AI
 
 Shrimply działa lokalnie bez włączonych usług AI. Opcjonalne narzędzia mowy,
 generowania, segmentacji, śledzenia kamery oraz OCR działają na własnym
@@ -8,16 +8,15 @@ dźwięk w chmurze bez hostowania serwera GPU, zobacz [Google AI](google-ai.md).
 ## Podłączanie serwera wnioskowania
 
 Uruchom [serwer obliczeniowy](../../servers/compute-server.md), dodaj jego adres
-URL (na przykład `http://127.0.0.1:27487`) w **Ustawienia → Serwery → Serwery
-wnioskowania**, a następnie wybierz aktywne urządzenie w sekcji **Obliczenia**.
+URL (na przykład `http://127.0.0.1:27487`) w **Ustawienia → Serwery → Serwery inferencji**, a następnie wybierz aktywne urządzenie w sekcji **Obliczenia**.
 
 ## Mowa i głos
 
 | Narzędzie | Jak używać | Backend |
 | --- | --- | --- |
 | Transkrybuj | Kliknij prawym przyciskiem myszy klip audio lub ścieżkę audio na osi czasu i wybierz **Transkrybuj**, aby wygenerować zsynchronizowane [napisy](../media.md#captions). | Serwer wnioskowania (CUDA lub CPU) |
-| Zamiana tekstu na mowę | Na ścieżce audio wybierz **Dodaj → Dodaj klip… → Zamiana tekstu na mowę**, wybierz model oraz opcjonalny klip referencyjny w sekcji Efekt i kliknij **Generuj**. | Serwer wnioskowania (CUDA lub CPU) |
-| Generuj mowę | Zaznacz klipy napisów (lub kliknij prawym przyciskiem ścieżkę napisów) i wybierz **Generuj mowę**, aby zsyntetyzować dźwięk dopasowany do czasu trwania każdego napisu. | Serwer wnioskowania (CUDA lub CPU) |
+| Zamiana tekstu na mowę | Na ścieżce audio wybierz **Dodaj → Dodaj klip… → Zamiana tekstu na mowę**, wybierz model oraz opcjonalny klip referencyjny w sekcji Efekt i kliknij **Wygeneruj**. | Serwer wnioskowania (CUDA lub CPU) |
+| Generuj mowę | Zaznacz klipy napisów (lub kliknij prawym przyciskiem ścieżkę napisów) i wybierz **Wygeneruj mowę**, aby zsyntetyzować dźwięk dopasowany do czasu trwania każdego napisu. | Serwer wnioskowania (CUDA lub CPU) |
 | Zmiana głosu | Dodaj [modyfikator](../effects.md#modifier-catalog) audio Zmiana głosu do klipu audio i wybierz model głosu Pneuma. | Serwer wnioskowania (CUDA lub CPU) |
 
 ## Generowanie wideo i dźwięku
@@ -25,7 +24,7 @@ wnioskowania**, a następnie wybierz aktywne urządzenie w sekcji **Obliczenia**
 Na ścieżce wideo lub audio wybierz **Dodaj → Dodaj klip… → Generowanie wideo**
 lub **Generowanie dźwięku**. Wybierz model serwera wnioskowania (CUDA) na karcie
 Efekt w Inspektorze, wpisz prompt oraz ewentualne referencyjne klipy mediów i
-kliknij **Generuj** (**Wygeneruj ponownie** zastępuje wygenerowany klip).
+kliknij **Wygeneruj** (**Wygeneruj ponownie** zastępuje wygenerowany klip).
 
 ## Segmentacja, śledzenie i OCR
 

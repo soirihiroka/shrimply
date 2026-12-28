@@ -903,7 +903,7 @@ impl App {
                             modifier_id,
                         },
                         nori_sys::FileDialog::new()
-                            .set_title("Select Inochi2D model")
+                            .set_title(shrimply_i18n::text("Select Inochi2D model"))
                             .add_filter("Inochi2D", &["inp", "inx"]),
                         nori_sys::Selection::Open,
                         None,
@@ -964,7 +964,7 @@ impl App {
                 self.ui.dialog = Some(
                     Dialog::single(
                         &control.label,
-                        "Apply",
+                        shrimply_i18n::text("Apply"),
                         Command::PropertyValue(property.clone(), None),
                     )
                     .color(

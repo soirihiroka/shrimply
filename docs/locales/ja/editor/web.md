@@ -8,7 +8,7 @@ Web エディターは実験的であり、実際の作業には推奨されま�
 
 ## ブラウザーで開く
 
-何もインストールせずに Shrimply を使うには、[shrimply.pages.dev/editor](https://shrimply.pages.dev/editor/) を開いてください。
+[shrimply.pages.dev/editor](https://shrimply.pages.dev/editor/)（Tumbleweed）または [dev.shrimply.pages.dev/editor](https://dev.shrimply.pages.dev/editor/)（Dev）を開くと、何もインストールせずにブラウザで Shrimply を試せます。
 
 マルチ GPU 環境で専用 GPU または内蔵 GPU を優先するには、**設定 → パフォーマンス** を開き、WebGPU 電源設定（高パフォーマンス、ブラウザーのデフォルト、または省電力）を変更してタブを再読み込みします。
 
@@ -22,5 +22,5 @@ Web エディターは実験的であり、実際の作業には推奨されま�
 
 ## デスクトップ限定の機能
 
-- 外部プロセスツール（[Blender](integrations/blender.md)、[Manim](integrations/manim.md)、[非フリーコーデック](integrations/nonfree-codecs.md)、[GitHub Copilot](integrations/copilot.md)、[CLI](cli.md)、および **無音を削除**）にはデスクトップ版のインストールが必要です。
+- 外部プロセスツール（[Blender](integrations/blender.md)、[Manim](integrations/manim.md)、[非フリーコーデック](integrations/nonfree-codecs.md)、[GitHub Copilot](integrations/copilot.md)、[CLI](cli.md)、および **無音部分を削除**）にはデスクトップ版のインストールが必要です。
 - ブラウザーの WebCodecs ビデオエンコーダーでは透過ビデオトラックを書き出せません（透過が必要な場合は GIF または APNG を使用するか、デスクトップ版で書き出してください）。

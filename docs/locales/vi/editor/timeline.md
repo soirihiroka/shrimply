@@ -15,6 +15,10 @@ phương tiện tại vị trí con trỏ phát. Khi nhiều rãnh cùng loại 
 sẽ được thêm vào từng rãnh đó. Các mục mới tạo sẽ dừng lại trước clip kế tiếp trên
 rãnh đó.
 
+Để biến phụ đề thành chữ có thể chỉnh sửa, chọn một hoặc nhiều phụ đề, nhấp chuột phải vào một trong số đó và chọn **Chuyển thành clip văn bản**. Mỗi phụ đề đã chọn sẽ chuyển sang một rãnh video mới tương ứng với rãnh nguồn và giữ nguyên thời gian bắt đầu và kết thúc. Các phụ đề không được chọn vẫn giữ nguyên vị trí.
+
+Để thay thế toàn bộ rãnh phụ đề, nhấp chuột phải vào tiêu đề rãnh và chọn **Chuyển thành rãnh video**. Chữ đã chuyển đổi sẽ xuất hiện trong video và không còn nằm trong các bản xuất phụ đề nữa. Hoàn tác sẽ khôi phục lại phụ đề gốc.
+
 ## Thanh công cụ và chế độ va chạm khi kéo
 
 Thanh dọc ở mép ngoài cùng bên trái của dòng thời gian điều khiển chế độ hút dính,
@@ -63,7 +67,7 @@ Hút dính theo nhịp kết hợp phân tích trên từng clip với chế đ�
    chọn **Bật phát hiện nhịp**).
 2. Bật Nam châm (<kbd>N</kbd>) trên thanh công cụ.
 3. Nhấp chuột phải vào tiêu đề bên trái thước thời gian để mở menu Dòng thời gian.
-   Đảm bảo **Hiển thị nhịp** đang bật (mặc định).
+   Đảm bảo **Hiện nhịp** đang bật (mặc định).
 
 ### Đọc và xóa dấu nhịp
 
@@ -79,14 +83,10 @@ Hút dính theo nhịp kết hợp phân tích trên từng clip với chế đ�
 
 ## Ghi âm và ghi hình trực tiếp
 
-- Đưa con trỏ phát đến thời điểm bắt đầu và nhấp vào biểu tượng Ghi ở tiêu đề rãnh video hoặc
-  âm thanh. Quá trình phát sẽ chạy trong lúc ghi và tự động dừng
-  trước clip tiếp theo trên rãnh đó.
-- Nhấp chuột phải vào biểu tượng Ghi của rãnh để chọn giữa nguồn micro,
-  **Quay màn hình** (máy tính) hoặc nguồn camera (web).
-- Chọn **Thêm → Thêm clip… → Video trực tiếp** hoặc **Micro trực tiếp** để đặt một
-  khung ghi có thể tái sử dụng trên dòng thời gian và điều khiển việc ghi từ
-  trình kiểm tra.
+- Di chuyển đầu phát đến thời điểm bắt đầu và nhấp vào biểu tượng Ghi trên tiêu đề rãnh video hoặc rãnh âm thanh. Quá trình phát sẽ chạy trong khi ghi và tự động dừng trước clip tiếp theo trên rãnh đó.
+- Nhấp chuột phải vào biểu tượng Ghi của một rãnh để chọn giữa các đầu vào micrô, **Ghi màn hình** (máy tính), hoặc đầu vào máy ảnh (web).
+- Chọn **Thêm → Thêm clip… → Video trực tiếp** hoặc **Micrô trực tiếp** để đặt một khe ghi có thể tái sử dụng trên dòng thời gian và điều khiển việc ghi từ Trình kiểm tra.
+- Trên Android, chọn một clip **Video trực tiếp** và chọn máy ảnh trong **Đầu vào trực tiếp**. Nhấn **Bật máy ảnh** cho dự án cục bộ hoặc **Chia sẻ máy ảnh với dự án** cho dự án chia sẻ. Cấp quyền truy cập máy ảnh và nhấn **Ghi clip**. Quá trình ghi chỉ bao gồm video. Rời khỏi trình chỉnh sửa sẽ dừng máy ảnh.
 
 ## Phím tắt và bộ thiết lập sẵn
 

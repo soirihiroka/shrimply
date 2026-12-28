@@ -10,7 +10,7 @@ nos locais padrão de aplicativos do macOS antes de recorrer ao `ebi-lsp` autôn
 Ao usar `shrimply ebi lsp`, passar o cursor sobre uma entrada `reflect(...)` em um arquivo
 `.ebi` salvo mostra o valor resolvido para cada clipe correspondente em sessões de projeto
 ativas do Shrimply. Projetos em diretórios ancestrais são descobertos
-automaticamente, ou passe `--project /path/to/project.shrimp` explicitamente.
+automaticamente, ou passe `--project /path/to/project.shrimplydb` explicitamente.
 Salve o buffer para ver os valores ao vivo.
 
 ## Outros editores LSP

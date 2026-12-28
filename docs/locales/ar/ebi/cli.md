@@ -6,6 +6,8 @@
 $ shrimply ebi check scene.ebi
 $ shrimply ebi watch scene.ebi --output preview.png
 $ shrimply ebi render scene.ebi --time 500ms --output frame.png
+$ shrimply ebi render deck.ebi --page 2 --output slide-02.png
+$ shrimply ebi pages deck.ebi --output slides/
 $ shrimply ebi video scene.ebi --output animation.mp4
 ```
 
@@ -39,7 +41,7 @@ $ ebi repl
 * `fmt FILE`: يطبع المصدر المنسّق بالصيغة القياسية دون تقييمه. استخدم `--check` للخروج برمز 1 إذا لزم إجراء تغييرات، أو `--write` للتحديث في الموضع نفسه بشكل ذري، أو `-` للإدخال القياسي stdin. رايات التخطيط: `--indent-width 2`، `--line-width 80`، `--tabs`. اجمع `lint`/`check --check-format` مع `--deny-warnings` لفرض التنسيق (الرمز `F101`).
 * `duration`: يحسب مدة الخط الزمني الدقيقة دون تصيير. ويُبلغ عن `forever` (مع البادئة المحدودة) للرسوم المتحركة الصريحة غير المحدودة.
 * `inspect`: يصدّر تبعيات المصدر، والمدخلات المنعكسة، والأنواع والرموز المحلولة، والتخطيط الزمني، وأدلة التحقق، والتشخيصات بصيغة JSON.
-* `render` / `video` / `watch`: تصيير إطار واحد (`--time` أو `--frame`)، أو تصدير فيديو H.264 MP4، أو مراقبة تغييرات نظام الملفات وإعادة التصيير تلقائيًا. يتطلب تصدير الفيديو قيمة `--duration` محدودة للمشاهد غير المحدودة.
+* `render` / `pages` / `video` / `watch`: تصيير إطار واحد (`--time` أو `--frame` أو `--page` بترقيم يبدأ من 1)، أو تصيير كل صفحة عرض تقديمي إلى دليل إخراج (`pages --output DIR`)، أو تصدير فيديو H.264 MP4، أو مراقبة تغييرات نظام الملفات وإعادة التصيير تلقائياً. يتطلب تصدير الفيديو قيمة `--duration` محددة للمشاهد غير المحددة المدة.
 * `profile`: يقيس مرحلة التحضير وتمريرات الإطارات الباردة والساخنة دون تنقيط أو ترميز ملفات PNG.
 
 يرسل تثبيت سطح المكتب إطارات وحدة معالجة الرسوميات (GPU) إلى مُرمّز H.264 الخاص بالمنصة باستخدام `ebi video` أو `shrimply ebi video`. أما الملف التنفيذي المستقل المبني بشكل منفصل فيقبل `--ffmpeg PATH` ويبث بيانات RGBA إلى الملف التنفيذي المحدد لـ FFmpeg.

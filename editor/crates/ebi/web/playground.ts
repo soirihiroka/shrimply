@@ -1,3 +1,4 @@
+import { tr } from "./messages";
 import { connectEditor, type EditorGpu, type EditorModel } from "./editor";
 import { playgroundMarkup, previewHeight, previewWidth } from "./playground-markup";
 import { bindCodeCopy } from "./code-copy";
@@ -54,7 +55,7 @@ async function loadRuntime(base: URL, name: string): Promise<[EbiWeb, Response]>
       script.src = new URL(`./pkg/${name}${suffix}`, base).href;
       await new Promise<void>((resolve, reject) => {
         script.onload = () => resolve();
-        script.onerror = () => reject(new Error(`Could not load ${name}${suffix}`));
+        script.onerror = () => reject(new Error(tr("Could not load {file}", { file: name + suffix })));
         document.head.append(script);
       }).finally(() => script.remove());
     }
@@ -72,7 +73,7 @@ export function loadEbiRuntime(base: URL) {
     const gpu = (navigator as Navigator & { gpu?: { requestAdapter(): Promise<unknown> } }).gpu;
     const webgpu = !!await gpu?.requestAdapter().catch(() => null);
     const [ebi, wasm] = await loadRuntime(base, webgpu ? "ebi_web" : "ebi_gl");
-    if (!wasm.ok || !wasm.body) throw new Error("Could not load the Ebi WebAssembly runtime");
+    if (!wasm.ok || !wasm.body) throw new Error(tr("Could not load the Ebi WebAssembly runtime"));
     await ebi.default({
       module_or_path: new Response(wasm.body.pipeThrough(new DecompressionStream("gzip")), {
         headers: { "Content-Type": "application/wasm" },
@@ -410,9 +411,9 @@ export function mountPlaygrounds(page: HTMLElement, base: URL, signal: AbortSign
 
 async function standalonePlayer(root: HTMLElement, base: URL) {
   try {
-    root.textContent = "Loading Ebi…";
+    root.textContent = tr("Loading Ebi…");
     const [example, ebi] = await Promise.all([fetch("./hello.ebi"), loadEbiRuntime(base)]);
-    if (!example.ok) throw new Error("Could not load the Ebi example");
+    if (!example.ok) throw new Error(tr("Could not load the Ebi example"));
     let source = await example.text();
     try {
       source = ebi.format_source(source);

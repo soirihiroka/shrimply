@@ -15,7 +15,7 @@ Zainstaluj [Shrimply CLI](../../editor/cli.md) lub umieść samodzielny plik `eb
 
 ## Konfiguracja
 
-Aby wskazać własny plik wykonywalny lub przypiąć kontekst projektu `.shrimp`, dodaj do pliku `settings.json` w Zed:
+Aby wskazać własny plik wykonywalny lub przypiąć kontekst projektu `.shrimplydb`, dodaj do pliku `settings.json` w Zed:
 
 ```json
 {
@@ -30,7 +30,7 @@ Aby wskazać własny plik wykonywalny lub przypiąć kontekst projektu `.shrimp`
     "ebi-lsp": {
       "binary": {
         "path": "/absolute/path/to/shrimply",
-        "arguments": ["ebi", "lsp", "--project", "/path/to/project.shrimp"]
+        "arguments": ["ebi", "lsp", "--project", "/path/to/project.shrimplydb"]
       }
     }
   }

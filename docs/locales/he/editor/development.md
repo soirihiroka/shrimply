@@ -64,12 +64,16 @@ $ docker buildx build --target export --output type=local,dest=dist/stage .
 `screenshot`, `close`); התגובות מגיעות ב-stdout בהתאמה לפי `id`:
 
 ```json
-{"id":0,"method":"wait_for","selector":"button.project-menu","timeout_ms":15000}
+{"id":0,"method":"wait_for","selector":"preview","timeout_ms":15000}
 {"id":1,"method":"snapshot"}
-{"id":2,"method":"click","target":"button.project-menu"}
-{"id":3,"method":"screenshot","path":"/tmp/nori-editor.png"}
-{"id":4,"method":"close"}
+{"id":2,"method":"screenshot","path":"/tmp/nori-editor.png"}
+{"id":3,"method":"screenshot","crop":"preview","path":"/tmp/nori-preview.png"}
+{"id":4,"method":"screenshot","crop":[16,48,280,120],"path":"/tmp/nori-detail.png"}
+{"id":5,"method":"click","target":"button.project-menu"}
+{"id":6,"method":"close"}
 ```
+
+המתינו לתשובת `wait_for` לפני שליחת פקודות התלויות בכך שהעורך מוכן. השמיטו את `crop` כדי ללכוד את הפריים כולו. כדי ללכוד חלק ממנו, השתמשו במזהה צומת מתוך `snapshot` (כגון `preview`, `inspector` או `timeline`) או בגבולות `[x, y, width, height]` שלו בקואורדינטות חלון לוגיות. Ika לוכד את הפיקסלים המורכבים, כולל כל ממשק משתמש חופף. Nori מתחשב במרווח החלון ובקנה המידה של התצוגה, מעגל כלפי חוץ לפיקסלים שלמים וחותך לפריים. התשובה כוללת את הפיקסלים הפיזיים `origin`, `width` ו-`height`. חיתוך ריק או מחוץ למסך לחלוטין מחזיר שגיאה מבלי לכתוב קובץ.
 
 | משתנה סביבה | דוגמה | השפעה |
 | --- | --- | --- |

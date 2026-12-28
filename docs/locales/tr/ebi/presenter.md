@@ -17,3 +17,5 @@ nedenle ilerlerken önceki öğeleri gizleyin veya animasyonla dışarı çıkar
 ```ebi-scene
 scenes/presenter.ebi
 ```
+
+CLI'dan `ebi render deck.ebi --page 1 --output slide.png` ile tek bir durak işleyin veya `ebi pages deck.ebi --output slides/` ile tek geçişte her sayfayı dışa aktarın.

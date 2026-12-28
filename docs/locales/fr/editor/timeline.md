@@ -15,6 +15,10 @@ des médias à la tête de lecture. Lorsque plusieurs pistes du même type sont 
 fichier est ajouté sur chacune d’elles. Les éléments nouvellement créés s’arrêtent avant le plan suivant sur
 cette piste.
 
+Pour transformer des sous-titres en texte modifiable, sélectionnez un ou plusieurs sous-titres, faites un clic droit sur l'un d'eux et choisissez **Convertir en clips de texte**. Chaque sous-titre sélectionné est déplacé vers une nouvelle piste vidéo associée à sa piste source et conserve ses temps de début et de fin. Les sous-titres non sélectionnés restent en place.
+
+Pour remplacer toute une piste de sous-titres, faites un clic droit sur son en-tête et choisissez **Convertir en piste vidéo**. Le texte converti apparaît dans la vidéo et n'est plus inclus dans les exports de sous-titres. Annuler restaure les sous-titres d'origine.
+
 ## Barre d’outils et modes de collision au glisser
 
 La barre verticale tout à gauche de la timeline contrôle le magnétisme,
@@ -58,12 +62,12 @@ la timeline pour un montage calé sur le rythme.
 
 Le magnétisme sur les temps combine l’analyse par plan et le magnétisme de la timeline :
 
-1. Sélectionnez un plan audio issu d’un fichier et activez **Détection de battements** dans
+1. Sélectionnez un plan audio issu d’un fichier et activez **Détection du rythme** dans
    l’onglet Effet de l’inspecteur (ou faites un clic droit sur le plan audio dans la timeline et
-   choisissez **Activer la détection de battements**).
+   choisissez **Activer la détection des temps**).
 2. Activez l’Aimant (<kbd>N</kbd>) dans la barre d’outils.
 3. Faites un clic droit sur l’en-tête à gauche de la règle temporelle pour ouvrir le menu de la Timeline.
-   Vérifiez que **Afficher les temps** est activé (par défaut).
+   Vérifiez que **Afficher les battements** est activé (par défaut).
 
 ### Lire et effacer les marqueurs de temps
 
@@ -74,19 +78,15 @@ Le magnétisme sur les temps combine l’analyse par plan et le magnétisme de l
   (y compris la lecture inversée) et le mode de répétition, tout en s’alignant sur la grille d’images
   du projet.
 - Les plans sans pulsation régulière affichent *Aucun battement fiable détecté*. Les marqueurs de temps
-  sont automatiques et ne peuvent pas être déplacés manuellement ; désactivez **Détection de battements** sur
+  sont automatiques et ne peuvent pas être déplacés manuellement ; désactivez **Détection du rythme** sur
   le plan pour les effacer.
 
 ## Enregistrement et capture en direct
 
-- Placez la tête de lecture au point de départ et cliquez sur l’icône Enregistrer dans l’en-tête d’une piste
-  vidéo ou audio. La lecture se déroule pendant la capture et s’arrête automatiquement
-  avant le plan suivant sur cette piste.
-- Faites un clic droit sur l’icône Enregistrer d’une piste pour choisir entre les entrées microphone,
-  **Enregistrement d’écran** (ordinateur) ou les entrées caméra (web).
-- Choisissez **Ajouter → Ajouter un plan… → Vidéo en direct** ou **Microphone en direct** pour placer un
-  emplacement de capture réutilisable sur la timeline et contrôler l’enregistrement depuis
-  l’inspecteur.
+- Déplacez la tête de lecture jusqu'au point de départ et cliquez sur l'icône Enregistrer dans l'en-tête d'une piste vidéo ou audio. La lecture se poursuit pendant la capture et s'arrête automatiquement avant le clip suivant sur cette piste.
+- Faites un clic droit sur l'icône Enregistrer d'une piste pour choisir entre les entrées microphone, **Enregistrement d'écran** (ordinateur) ou les entrées caméra (web).
+- Choisissez **Ajouter → Ajouter un clip… → Vidéo en direct** ou **Microphone en direct** pour placer un emplacement de capture réutilisable sur la timeline et contrôler l'enregistrement depuis l'Inspecteur.
+- Sur Android, sélectionnez un clip **Vidéo en direct** et choisissez une caméra dans **Entrée en direct**. Appuyez sur **Activer la caméra** pour un projet local ou sur **Partager la caméra avec le projet** pour un projet partagé. Autorisez l'accès à la caméra et appuyez sur **Enregistrer le clip**. La capture concerne uniquement la vidéo. Quitter l'éditeur arrête la caméra.
 
 ## Raccourcis clavier et préréglages
 

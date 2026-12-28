@@ -9,23 +9,27 @@
 
 ## Flatpak ile kurulum
 
-Kullanıcı hesabınız için Shrimply Dev'i kurun:
+Kullanıcı hesabınız için Shrimply Tumbleweed'i (`main` dalından sürekli güncellenen derlemeler) yükleyin:
 
 ```console
 $ flatpak install --user https://soirihiroka.github.io/shrimply/shrimply-tumbleweed.flatpakref
 ```
 
-En son derlemeye güncellemek için:
+Tumbleweed'in yanına Shrimply Dev'i (`dev` dalından aktif geliştirme derlemeleri) yüklemek için:
 
 ```console
-$ flatpak update dev.shrimply.Shrimply
+$ flatpak install --user https://soirihiroka.github.io/shrimply/shrimply-dev.flatpakref
+```
+
+En son derlemelere güncellemek için:
+
+```console
+$ flatpak update dev.shrimply.Shrimply dev.shrimply.Shrimply.Dev
 ```
 
 ### Elle kurulum paketi
 
-Bağımsız `shrimply-x86_64.flatpak` paketleri
-[GitHub Releases](https://github.com/soirihiroka/shrimply/releases) sayfasında
-da mevcuttur.
+Bağımsız `shrimply-x86_64.flatpak` (Tumbleweed) ve `shrimply-dev-x86_64.flatpak` (Dev) paketleri [GitHub Sürümleri](https://github.com/soirihiroka/shrimply/releases) sayfasında da mevcuttur.
 
 ## GPU seçimi
 

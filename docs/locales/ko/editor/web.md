@@ -8,7 +8,7 @@
 
 ## 브라우저에서 열기
 
-별도 설치 없이 Shrimply를 사용하려면 [shrimply.pages.dev/editor](https://shrimply.pages.dev/editor/)를 여세요.
+[shrimply.pages.dev/editor](https://shrimply.pages.dev/editor/)(Tumbleweed) 또는 [dev.shrimply.pages.dev/editor](https://dev.shrimply.pages.dev/editor/)(Dev)를 열면 별도 설치 없이 브라우저에서 Shrimply를 사용해 볼 수 있습니다.
 
 멀티 GPU 시스템에서 외장 또는 내장 GPU를 우선 사용하려면 **설정 → 성능**을 열고 WebGPU 전원 기본 설정(고성능, 브라우저 기본값 또는 저전력)을 변경한 뒤 탭을 새로 고침하세요.
 

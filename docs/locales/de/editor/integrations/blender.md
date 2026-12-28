@@ -5,6 +5,8 @@ Auf dem Desktop nutzt Shrimply eine lokale Blender-Installation, um
 Blender-Quellen müssen vor der Prüfung oder dem Rendern freigegeben werden;
 siehe [Vertrauenswürdige Quellen](../integrations.md#source-trust).
 
+Blender-Szenen funktionieren nur in lokalen Desktop-Projekten und sind nicht mit geteilten [Project Server](../../servers/project-server.md)-Projekten oder dem [Web-Editor](../web.md) kompatibel. Da Blender lokal ausgeführt wird und `.blend`-Dateien von externen Texturen, verknüpften Bibliotheken und anderen Dateien außerhalb des Projektservers abhängen können, rendere Blender-Szenen als Mediendateien, bevor du sie einem geteilten Projekt hinzufügst.
+
 ## Einrichtung
 
 Unter macOS prüft Shrimply standardmäßig

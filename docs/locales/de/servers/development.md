@@ -50,7 +50,7 @@ $ make compute-server-check
 ### Docker-Image bauen
 
 ```console
-$ docker build -t shrimply-compute:local compute-server
+$ docker build --build-context shrimply=. -t shrimply-compute:local compute-server
 ```
 
 Übergeben Sie `--build-arg CUDA_VERSION=13.0` für die CUDA-13.0-Variante.

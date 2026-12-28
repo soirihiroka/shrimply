@@ -1,4 +1,4 @@
-# Düzenleyici Kurulumu
+# Kod Düzenleyicisini Yapılandırma
 
 - <span id="vs-code"></span>[VS Code](editor-setup/vscode.md)
 - <span id="zed"></span>[Zed](editor-setup/zed.md)

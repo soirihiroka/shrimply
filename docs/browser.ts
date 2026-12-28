@@ -3,6 +3,7 @@ import { createComponent, createMemo, createRenderEffect } from "solid-js";
 import { render } from "@solidjs/web";
 import { addCodeBlockCopy } from "../editor/crates/ebi/web/code-copy";
 import { mountPlaygrounds } from "../editor/crates/ebi/web/playground";
+import { initLanguagePicker } from "./language-picker";
 import { closeHeaderControls, searchForm, searchInput } from "./header";
 
 const script = document.currentScript as HTMLScriptElement | null;
@@ -163,6 +164,7 @@ if (root.protocol === "http:" || root.protocol === "https:") {
         prepareLinks(replacement, new URL(next.id + ".html", root));
         content.replaceWith(replacement);
         content = replacement;
+        initLanguagePicker(content);
         document.title = next.title;
         activate(search);
         content.querySelector("main")!.focus({ preventScroll: true });

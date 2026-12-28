@@ -6,6 +6,12 @@ Osciloscópios (Scopes) à direita e a Linha do tempo na parte inferior.
 
 ![Área de trabalho do Shrimply com o menu da Linha do tempo à esquerda da régua de tempo e o Monitor de áudio à direita](../img/editor-workspace-scopes.svg)
 
+No desktop, escolha um novo arquivo `.shrimplydb` para cada projeto. Esse banco de dados armazena a linha do tempo, arquivos do projeto, referências de mídia, edições, ramificações e pontos de verificação. Mantenha a mídia original. Feche todas as sessões antes de copiar o banco de dados para garantir que as gravações pendentes no diário tenham sido gravadas no arquivo do projeto.
+
+Abra **Configurações do projeto → Histórico** para ver o [gráfico de ramificações](../servers/project-server.md#shared-projects-and-version-history). **Mudar para esta versão** inicia a partir de qualquer revisão. A primeira edição cria uma ramificação. **Tornar padrão** altera qual ramificação será aberta na próxima vez. Escolha **Criar ponto de verificação…** em qualquer revisão para agrupar as edições desde o ponto de verificação anterior. Adicionar um ponto de verificação anterior divide o grupo automaticamente. As **Etiquetas** do projeto organizam os projetos no inicializador.
+
+Use **Salvar como…** para escolher um formato. Um novo `.shrimplydb` abre uma cópia com todas as ramificações, revisões e pontos de verificação locais. Escolha um novo nome de arquivo e mantenha a mídia original disponível. Um instantâneo `.shrimp` contém apenas a revisão atual e mantém você na ramificação aberta. Abrir um instantâneo importa um novo banco de dados e deixa o arquivo original intacto.
+
 ## Controles do cabeçalho
 
 - Alterne o Inspetor à esquerda (<kbd>Ctrl+1</kbd> / <kbd>⌘1</kbd>), a Linha do
@@ -47,15 +53,17 @@ Ao longo da borda esquerda da tela de Pré-visualização:
 
 ## Scopes e Monitor de áudio
 
-Scopes é o painel de análise à direita, separado do Inspetor. Focar um clipe
-muda o Scopes automaticamente para a visualização padrão daquele tipo de clipe,
-e o menu superior permite escolher outro modo a qualquer momento:
+O painel **Escopos** fica à direita do reprodutor. Escolha uma aba na parte superior ou abra **…** para ver as abas que não cabem. Arraste a divisória do painel para abrir espaço para mais abas. Selecionar um clipe abre sua visualização padrão, a menos que o Console esteja ativo.
 
-| Clipe em foco | Modo padrão | Modos disponíveis no menu suspenso |
+| Clipe em foco | Aba padrão | Outras abas de análise |
 | --- | --- | --- |
-| Clipe de vídeo ou sem seleção | Forma de onda | Forma de onda e RGB Parade (escopos de cor em GPU ao vivo do quadro composto). |
-| Clipe de áudio | Espectrograma | Espectrograma, Espectro de frequência, Forma de onda estéreo (Esquerda e Direita), Forma de onda e RGB Parade. |
-| Clipe do Ebi | Árvore de elementos Ebi | Árvore de elementos ao vivo na parte superior e propriedades calculadas de estilo/layout abaixo, com um botão seletor de elementos na tela (além de Forma de onda e RGB Parade). |
+| Clipe de vídeo ou nenhuma seleção | Forma de onda | Desfile RGB |
+| Clipe de áudio | Espectrograma | Espectro de frequência, Forma de onda estéreo, Forma de onda, Desfile RGB |
+| Clipe Ebi | Elementos | Forma de onda, Desfile RGB |
+
+Para clipes Ebi, selecione um elemento na árvore ou use o botão de ponteiro para escolhê-lo na pré-visualização. O painel inferior mostra as propriedades do elemento selecionado.
+
+O **Console** mostra as mensagens de log recentes do editor em execução. Role para cima para pausar a rolagem automática e volte para a parte inferior para acompanhar novas mensagens. **Copiar** copia o histórico exibido. **Limpar** limpa esse histórico.
 
 ### Medidor de nível de áudio ao vivo
 

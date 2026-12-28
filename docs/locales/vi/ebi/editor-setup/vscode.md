@@ -17,4 +17,4 @@ Cài đặt [Shrimply CLI](../../editor/cli.md) hoặc đặt tệp thực thi �
 ## Cấu hình và chỉnh sửa
 
 - Nhấp đúp vào gợi ý nội tuyến kiểu dữ liệu suy diễn để chèn chú thích tường minh `: Type`.
-- Đặt `ebi.server.path` để ghi đè đường dẫn tệp thực thi, hoặc `ebi.server.arguments` (chẳng hạn `["ebi", "lsp", "--project", "/path/to/project.shrimp"]`) để ghim ngữ cảnh dự án, rồi tải lại cửa sổ VS Code.
+- Đặt `ebi.server.path` để ghi đè đường dẫn tệp thực thi, hoặc `ebi.server.arguments` (chẳng hạn `["ebi", "lsp", "--project", "/path/to/project.shrimplydb"]`) để ghim ngữ cảnh dự án, rồi tải lại cửa sổ VS Code.

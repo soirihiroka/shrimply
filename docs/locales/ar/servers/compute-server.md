@@ -47,7 +47,7 @@ $ docker compose up -d
 
 ### صور GPU و CPU
 
-- CUDA 12.6 هي الصورة الافتراضية (`tumbleweed`).
+- - CUDA 12.6 هي الصورة الافتراضية (`tumbleweed`، أو `dev` لقناة Dev).
 - CUDA 13.0 (لوحدات معالجة رسوميات NVIDIA من معمارية Turing أو أحدث مع برنامج
   تشغيل متوافق):
 

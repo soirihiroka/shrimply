@@ -15,7 +15,7 @@ $ make -C editor/crates/ebi/editors/zed install
 
 ## תצורה
 
-כדי להפנות לקובץ הרצה מותאם אישית או להצמיד הקשר של פרויקט `.shrimp`, הוסיפו ל-`settings.json` של Zed:
+כדי להפנות לקובץ הרצה מותאם אישית או להצמיד הקשר של פרויקט `.shrimplydb`, הוסיפו ל-`settings.json` של Zed:
 
 ```json
 {
@@ -30,7 +30,7 @@ $ make -C editor/crates/ebi/editors/zed install
     "ebi-lsp": {
       "binary": {
         "path": "/absolute/path/to/shrimply",
-        "arguments": ["ebi", "lsp", "--project", "/path/to/project.shrimp"]
+        "arguments": ["ebi", "lsp", "--project", "/path/to/project.shrimplydb"]
       }
     }
   }

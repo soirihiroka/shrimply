@@ -6,6 +6,12 @@ bagian bawah.
 
 ![Ruang kerja Shrimply dengan menu Linimasa di sebelah kiri penggaris waktu dan Monitor Audio di sebelah kanan](../img/editor-workspace-scopes.svg)
 
+Di desktop, pilih file `.shrimplydb` baru untuk setiap proyek. Basis data ini menyimpan timeline, file proyek, referensi media, editan, cabang, dan checkpoint. Simpan media asli Anda. Tutup semua sesi sebelum menyalin basis data agar penulisan yang tertunda dalam jurnalnya telah masuk ke file proyek.
+
+Buka **Pengaturan Proyek → Riwayat** untuk melihat [grafik cabang](../servers/project-server.md#shared-projects-and-version-history). **Beralih ke versi ini** dimulai dari revisi mana pun. Editan pertama akan membuat cabang baru. **Jadikan Default** mengubah cabang mana yang akan dibuka berikutnya. Pilih **Buat Checkpoint…** pada revisi mana pun untuk mengelompokkan editan sejak checkpoint sebelumnya. Menambahkan checkpoint yang lebih awal akan membagi grup secara otomatis. **Tag** proyek mengatur proyek di peluncur.
+
+Gunakan **Simpan Sebagai…** untuk memilih format. File `.shrimplydb` baru membuka salinan dengan semua cabang lokal, revisi, dan checkpoint. Pilih nama file baru dan pastikan media asli tetap tersedia. Rekam jepret `.shrimp` hanya berisi revisi saat ini dan membiarkan Anda tetap berada di cabang yang terbuka. Membuka rekam jepret akan mengimpor basis data baru dan membiarkan file aslinya tidak berubah.
+
 ## Kontrol bilah atas
 
 - Tampilkan atau sembunyikan Inspektor kiri (<kbd>Ctrl+1</kbd> / <kbd>⌘1</kbd>),
@@ -47,15 +53,17 @@ Di sepanjang tepi kiri kanvas Pratinjau:
 
 ## Scopes dan Monitor Audio
 
-Scopes adalah panel analisis di sisi kanan, terpisah dari Inspektor. Memfokuskan
-klip otomatis mengalihkan Scopes ke tampilan bawaan untuk jenis klip tersebut,
-dan menu atas memungkinkan Anda memilih mode lain kapan saja:
+Panel **Scopes** berada di sebelah kanan pemutar. Pilih tab di bagian atas atau buka **…** untuk melihat tab yang tidak muat. Seret pembatas panel untuk memberi ruang bagi lebih banyak tab. Memilih klip akan membuka tampilan defaultnya kecuali Konsol sedang aktif.
 
-| Klip yang difokuskan | Mode bawaan | Mode yang tersedia di menu tarik-turun |
+| Klip yang difokuskan | Tab default | Tab analisis lainnya |
 | --- | --- | --- |
-| Klip video atau tanpa pilihan | Waveform | Waveform dan RGB Parade (scope warna GPU langsung dari frame yang dikomposisikan). |
-| Klip audio | Spektrogram | Spektrogram, Spektrum Frekuensi, Stereo Waveform (Kiri dan Kanan), Waveform, dan RGB Parade. |
-| Klip Ebi | Pohon Elemen Ebi | Pohon elemen langsung di atas dan properti gaya/tata letak terhitung di bawah, dengan tombol pemilih elemen kanvas (ditambah Waveform dan RGB Parade). |
+| Klip video atau tidak ada pilihan | Waveform | RGB Parade |
+| Klip audio | Spectrogram | Frequency Spectrum, Stereo Waveform, Waveform, RGB Parade |
+| Klip Ebi | Elemen | Waveform, RGB Parade |
+
+Untuk klip Ebi, pilih elemen di pohon atau gunakan tombol penunjuk untuk memilihnya di pratinjau. Panel bawah menampilkan properti elemen yang dipilih.
+
+**Konsol** menampilkan pesan log terbaru dari editor yang sedang berjalan. Gulir ke atas untuk menjeda pengguliran otomatis dan kembali ke bawah untuk mengikuti pesan baru. **Salin** menyalin riwayat yang ditampilkan. **Bersihkan** menghapus riwayat tersebut.
 
 ### Pengukur level audio langsung
 

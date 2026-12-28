@@ -27,7 +27,7 @@ pub(super) fn draw(dialog: &mut Dialog, ui: &mut Ui<'_>, body: Rect, pointer: Po
         let (directory, _) = browser.directory.get();
         let parent = directory.parent().is_some();
         ui.draw(
-            Button::new("Parent folder", Action::Choice(2))
+            Button::new(&shrimply_i18n::text("Parent folder"), Action::Choice(2))
                 .disabled(!parent)
                 .child(Icon::new("go-up-symbolic")),
             Rect::from_xywh(left, top, 34., 34.),
@@ -38,11 +38,12 @@ pub(super) fn draw(dialog: &mut Dialog, ui: &mut Ui<'_>, body: Rect, pointer: Po
                 ui,
                 Rect::from_xywh(left + 40., top, (right - left - 80.).max(0.), 34.),
                 Action::Entry,
-                "Location",
+                &shrimply_i18n::text("Location"),
                 Role::TextInput,
             );
         ui.draw(
-            Button::new("Go", Action::Choice(0)).child(Icon::new("go-next-symbolic")),
+            Button::new(&shrimply_i18n::text("Go"), Action::Choice(0))
+                .child(Icon::new("go-next-symbolic")),
             Rect::from_xywh(right - 34., top, 34., 34.),
         );
         viewport.min.y = (top + 44.).min(viewport.bottom());

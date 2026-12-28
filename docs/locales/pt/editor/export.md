@@ -14,8 +14,8 @@ FFV1, exigem largura e altura de tela pares (divisíveis por 2).
 
 | Codec de vídeo | Contêineres | Codificadores de hardware | Transparência |
 | --- | --- | --- | --- |
-| H.264, H.265 | MP4, MOV, MKV, AVI | NVIDIA NVENC (Linux e Windows), VA-API (AMD e Intel no Linux), VideoToolbox (macOS), MediaCodec (Android), WebCodecs (Web) | Não |
-| AV1 | MP4, MKV, WebM, AVI | NVIDIA NVENC (Linux e Windows), WebCodecs (Web) | Não |
+| H.264, H.265 | MP4, MOV, MKV, AVI | NVIDIA NVENC (Linux e Windows), Intel Quick Sync e AMD AMF (Windows), VA-API (AMD e Intel no Linux), VideoToolbox (macOS), MediaCodec (Android), WebCodecs (Web) | Não |
+| AV1 | MP4, MKV, WebM, AVI | NVIDIA NVENC (Linux e Windows), Intel Quick Sync e AMD AMF (Windows), WebCodecs (Web) | Não |
 | VP8 | MKV, WebM, AVI | CPU (além de WebCodecs onde houver suporte) | MKV e WebM (desktop) |
 | VP9 | MP4, MKV, WebM, AVI | CPU (além de WebCodecs onde houver suporte) | MKV e WebM (desktop) |
 | ProRes | MOV, MKV, AVI | Somente CPU | Perfis 4444 e 4444 XQ |

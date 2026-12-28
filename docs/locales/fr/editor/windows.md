@@ -10,24 +10,27 @@ Les versions Windows sont prises en charge par la communauté.
 
 ## Installer avec WinGet
 
-Exécutez le script d’installation dans PowerShell pour enregistrer la source
-WinGet de Shrimply et installer Shrimply Dev :
+Exécutez le script d'installation dans PowerShell pour enregistrer la source WinGet de Shrimply et installer Shrimply Tumbleweed (versions en continu depuis `main`) :
 
 ```powershell
 irm https://shrimply.pages.dev/install.ps1 | iex
 ```
 
-Approuvez l’invite d’administrateur lors de la première installation avec le même
-compte Windows, puis ouvrez un nouveau terminal pour utiliser `shrimply`.
+Pour installer Shrimply Dev (versions de développement actif depuis `dev`) aux côtés de Tumbleweed (expose `shrimply-dev`) :
 
-Pour mettre à jour vers la dernière version :
+```powershell
+irm https://shrimply.pages.dev/install-dev.ps1 | iex
+```
+
+Approuvez l'invite d'administrateur lors de la première installation avec le même compte Windows, puis ouvrez un nouveau terminal pour utiliser `shrimply` (ou `shrimply-dev`).
+
+Pour mettre à jour vers les dernières versions :
 
 ```powershell
 winget upgrade --source shrimply --id Soirihiroka.Shrimply.Tumbleweed --exact
+winget upgrade --source shrimply --id Soirihiroka.Shrimply.Dev --exact
 ```
 
 ### Archive portable
 
-Vous pouvez également télécharger l’archive `.zip` Windows depuis
-[GitHub Releases](https://github.com/soirihiroka/shrimply/releases), l’extraire
-et exécuter `shrimply.exe`.
+Sinon, téléchargez l'archive Windows `.zip` (`shrimply-windows-x86_64.zip` pour Tumbleweed ou `shrimply-dev-windows-x86_64.zip` pour Dev) depuis [GitHub Releases](https://github.com/soirihiroka/shrimply/releases), extrayez-la et exécutez `shrimply.exe` pour Tumbleweed ou `shrimply-dev.exe` pour Dev.

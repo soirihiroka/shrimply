@@ -188,8 +188,11 @@ pub(super) fn draw(editor: &mut Editor, ui: &mut Ui<'_>, layout: &Layout, mut ct
             if let Some(id) = project.active_sequence() {
                 let rail = Rect::from_min_size(tracks.min, Vec2::splat(ToolRail::WIDTH));
                 ui.draw(
-                    ToolRail::button("Back to parent sequence", Action::SequenceBack)
-                        .child(Icon::new("go-previous-symbolic")),
+                    ToolRail::button(
+                        &shrimply_i18n::text("Back to parent sequence"),
+                        Action::SequenceBack,
+                    )
+                    .child(Icon::new("go-previous-symbolic")),
                     ToolRail::new(rail).slot(),
                 );
                 let width = timeline.track_label_width() - rail.width();
@@ -301,7 +304,7 @@ fn header(editor: &mut Editor, ui: &mut Ui<'_>, ctx: &mut Context<'_>) {
                 (
                     Action::Scopes,
                     "sidebar-show-right-symbolic",
-                    "Toggle Scopes",
+                    "Toggle Video Scopes",
                 ),
             ]
             .into_iter()
@@ -341,7 +344,7 @@ fn header(editor: &mut Editor, ui: &mut Ui<'_>, ctx: &mut Context<'_>) {
                 );
             } else if editor.title.save_error.is_some() {
                 ui.draw(
-                    Button::new("Save failed", Action::SaveError)
+                    Button::new(&shrimply_i18n::text("Save failed"), Action::SaveError)
                         .style(ButtonStyle::TEXT)
                         .child(Icon::new("dialog-error-symbolic")),
                     square(status_x),

@@ -759,7 +759,7 @@ mod desktop {
                             },
                         );
                         media.inner.latest_revision.set(snapshot.revision);
-                        if !change.live_preview || invalidation.invalidates_audio() {
+                        if invalidation.cancels_render(change.live_preview) {
                             media.inner.expected_revision.set(snapshot.revision);
                         }
                     }
@@ -838,5 +838,67 @@ mod desktop {
             return false;
         }
         true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use panko_core::Fraction;
+    use std::rc::Rc;
+
+    #[test]
+    fn item_preview_publishes_one_valid_position_per_refresh() {
+        let player =
+            playback_state::new_item_preview(Time::from_seconds(10), Fraction::from(24_u8));
+        playback_state::seek_step(&player, Time::from_seconds(3));
+        let (send, updates) = std::sync::mpsc::channel();
+        let weak = Rc::downgrade(&player);
+        playback_state::connect_named(&player, "item preview", move |_| {
+            let snapshot = playback_state::snapshot(&weak.upgrade().unwrap());
+            send.send((snapshot.duration, snapshot.position)).unwrap();
+        });
+
+        for (fps, duration, expected) in [
+            (24_u8, Time::from_seconds(5), Time::from_seconds(3)),
+            (24, Time::from_seconds(12), Time::from_seconds(3)),
+            (24, Time::from_seconds(3), Time::from_fraction(71, 24)),
+            // At 10 fps the previous frame rounds up to the exclusive end.
+            (10, Time::from_seconds(3), Time::from_fraction(29, 10)),
+            (10, Time::from_fraction(201, 100), Time::from_seconds(2)),
+            (10, Time::ZERO, Time::ZERO),
+        ] {
+            playback_state::refresh_project(
+                &player,
+                playback_state::ProjectChange {
+                    duration: Some(duration),
+                    frame_rate: Some(Fraction::from(fps)),
+                    video: true,
+                    ..Default::default()
+                },
+            );
+            assert_eq!(updates.try_recv().unwrap(), (duration, expected));
+            assert!(updates.try_recv().is_err());
+        }
+    }
+
+    #[test]
+    fn item_preview_bounds_seeks_after_snapping_without_limiting_other_players() {
+        let fps = Fraction::new(30_000_u64, 1_001_u64);
+        let end = Time::from_fraction(1001, 1000);
+        let item = playback_state::new_item_preview(end, fps);
+        let last = Time::from_fraction(29 * 1_001, 30_000);
+        playback_state::seek_step(&item, Time::from_seconds(1));
+        assert_eq!(playback_state::current_time(&item), last);
+        playback_state::seek_time(&item, Time::from_seconds(3));
+        assert_eq!(playback_state::current_time(&item), last);
+        let other = playback_state::new(end, fps);
+        playback_state::seek_step(&other, end);
+        assert_eq!(playback_state::current_time(&other), end);
+        playback_state::seek_time(&other, end.saturating_add(end));
+        assert_eq!(
+            playback_state::current_time(&other),
+            end.saturating_add(end)
+        );
     }
 }

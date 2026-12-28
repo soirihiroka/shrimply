@@ -1,5 +1,5 @@
 pub const NAME: &str = "Shrimply";
-pub const DESCRIPTION: &str = "A simple yet powerful cross platform video editor.";
+pub const DESCRIPTION: &str = "A simple yet powerful cross-platform video editor.";
 pub const DEVELOPER: &str = "Soiri Hiroka";
 pub const WEBSITE: (&str, &str) = ("Website", "https://github.com/soirihiroka/shrimply");
 pub const DOCUMENTATION: (&str, &str) = ("Documentation", "https://shrimply.pages.dev/docs/");

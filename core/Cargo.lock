@@ -6125,6 +6125,7 @@ name = "shrimply-i18n"
 version = "0.1.0"
 dependencies = [
  "rust-i18n",
+ "toml 1.2.3+spec-1.1.0",
 ]
 
 [[package]]

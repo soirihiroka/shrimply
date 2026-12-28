@@ -2,9 +2,15 @@
 
 Utwórz projekt, ustaw wymiary płótna i liczbę klatek na sekundę, a następnie
 pracuj w czterech panelach: Inspektorze po lewej, Podglądzie pośrodku,
-Zakresach (Scopes) po prawej oraz Osi czasu na dole.
+Analizatorach sygnału (Scopes) po prawej oraz Osi czasu na dole.
 
 ![Obszar roboczy Shrimply z menu Osi czasu po lewej stronie linijki czasu oraz Monitorem dźwięku po prawej stronie](../img/editor-workspace-scopes.svg)
+
+Na komputerze wybierz nowy plik `.shrimplydb` dla każdego projektu. Ta baza danych przechowuje oś czasu, pliki projektu, odniesienia do mediów, edycje, gałęzie i punkty kontrolne. Zachowaj oryginalne media. Zamknij wszystkie sesje przed skopiowaniem bazy danych, aby oczekujące zapisy w jej dzienniku trafiły do pliku projektu.
+
+Otwórz **Ustawienia projektu → Historia**, aby zobaczyć [graf gałęzi](../servers/project-server.md#shared-projects-and-version-history). **Przełącz na wersję** pozwala zacząć od dowolnej rewizji. Pierwsza edycja tworzy gałąź. **Ustaw jako domyślny** zmienia gałąź otwieraną następnym razem. Wybierz **Utwórz punkt kontrolny…** na dowolnej rewizji, aby zgrupować edycje od poprzedniego punktu kontrolnego. Dodanie wcześniejszego punktu kontrolnego automatycznie dzieli grupę. **Tagi** projektu porządkują projekty w ekranie startowym.
+
+Użyj **Zapisz jako…**, aby wybrać format. Nowy plik `.shrimplydb` otwiera kopię ze wszystkimi lokalnymi gałęziami, rewizjami i punktami kontrolnymi. Wybierz nową nazwę pliku i zachowaj dostępność oryginalnych mediów. Migawka `.shrimp` zawiera tylko bieżącą rewizję i pozostawia Cię na otwartej gałęzi. Otwarcie migawki importuje nową bazę danych i pozostawia oryginalny plik bez zmian.
 
 ## Elementy sterujące paska nagłówka
 
@@ -48,15 +54,17 @@ Wzdłuż lewej krawędzi płótna Podglądu:
 
 ## Zakresy i Monitor dźwięku
 
-Zakresy (Scopes) to prawy panel analityczny, niezależny od Inspektora.
-Zaznaczenie klipu automatycznie przełącza Zakresy na domyślny widok dla danego
-typu klipu, a górne menu pozwala w dowolnej chwili wybrać inny tryb:
+Panel **Zakresy** znajduje się po prawej stronie odtwarzacza. Wybierz kartę u góry lub otwórz **…**, aby zobaczyć karty, które się nie mieszczą. Przeciągnij krawędź panelu, aby zrobić miejsce na więcej kart. Zaznaczenie klipu otwiera jego domyślny widok, chyba że aktywna jest Konsola.
 
-| Aktywny klip | Tryb domyślny | Tryby dostępne na liście rozwijanej |
+| Zaznaczony klip | Domyślna karta | Inne karty analizy |
 | --- | --- | --- |
-| Klip wideo lub brak zaznaczenia | Przebieg (Waveform) | Przebieg i RGB Parade (działające na żywo analizatory kolorów GPU dla złożonej klatki). |
-| Klip dźwiękowy | Spektrogram | Spektrogram, Widmo częstotliwości, Przebieg stereo (Lewy i Prawy), Przebieg oraz RGB Parade. |
-| Klip Ebi | Drzewo elementów Ebi | Drzewo elementów na żywo u góry i obliczone właściwości stylu/układu poniżej, wraz z przyciskiem wybierania elementów na płótnie (oraz Przebiegiem i RGB Parade). |
+| Klip wideo lub brak zaznaczenia | Waveform | RGB Parade |
+| Klip dźwiękowy | Spektrogram | Widmo częstotliwości, Stereo Waveform, Waveform, RGB Parade |
+| Klip Ebi | Elementy | Waveform, RGB Parade |
+
+W przypadku klipów Ebi wybierz element w drzewie lub użyj przycisku wskaźnika, aby wskazać go w podglądzie. Dolny panel pokazuje właściwości wybranego elementu.
+
+**Konsola** wyświetla najnowsze komunikaty dziennika z działającego edytora. Przewiń w górę, aby wstrzymać automatyczne przewijanie, i wróć na dół, aby śledzić nowe komunikaty. **Kopiuj** kopiuje wyświetloną historię. **Wyczyść** czyści tę historię.
 
 ### Miernik poziomu dźwięku na żywo
 

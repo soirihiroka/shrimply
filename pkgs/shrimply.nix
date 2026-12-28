@@ -124,11 +124,12 @@ rustPlatform.buildRustPackage {
       "$out/share/icons/hicolor/scalable/apps/dev.shrimply.Shrimply.svg"
     install -Dm644 assets/icons/dev.shrimply.Shrimply-project.svg \
       "$out/share/icons/hicolor/scalable/mimetypes/dev.shrimply.Shrimply-project.svg"
-    install -Dm644 assets/dev.shrimply.Shrimply-mime.xml \
+    python3 packaging/linux/localize.py linux-assets
+    install -Dm644 linux-assets/dev.shrimply.Shrimply-mime.xml \
       "$out/share/mime/packages/dev.shrimply.Shrimply-mime.xml"
     sed -e "s|^Exec=.*|Exec=$out/bin/shrimply %f|" \
       -e "s|^TryExec=.*|TryExec=$out/bin/shrimply|" \
-      assets/dev.shrimply.Shrimply.desktop \
+      linux-assets/dev.shrimply.Shrimply.desktop \
       > dev.shrimply.Shrimply.desktop
     install -Dm644 dev.shrimply.Shrimply.desktop \
       "$out/share/applications/dev.shrimply.Shrimply.desktop"

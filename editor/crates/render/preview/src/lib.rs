@@ -595,22 +595,6 @@ mod native {
             }
         }
 
-        pub(crate) fn inspection_position(&self, project: &Project, position: Time) -> Time {
-            let Some(CaptureTarget::Item(item)) = &self.capture_target else {
-                return position;
-            };
-            let Some((start, end)) = project.projected_item_times(item) else {
-                return position;
-            };
-            if position < start {
-                start
-            } else if position >= end {
-                shrimply_editor_state::playback_state::last_frame_time(end, project.fps).max(start)
-            } else {
-                position
-            }
-        }
-
         pub fn set_capture_target(&mut self, target: Option<CaptureTarget>) -> bool {
             if self.capture_target == target {
                 return false;

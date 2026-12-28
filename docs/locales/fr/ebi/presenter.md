@@ -17,3 +17,5 @@ animez la sortie des éléments précédents lors de l’avancement.
 ```ebi-scene
 scenes/presenter.ebi
 ```
+
+Depuis la CLI, effectuez le rendu d'une seule diapositive avec `ebi render deck.ebi --page 1 --output slide.png`, ou exportez toutes les pages en une seule passe avec `ebi pages deck.ebi --output slides/`.

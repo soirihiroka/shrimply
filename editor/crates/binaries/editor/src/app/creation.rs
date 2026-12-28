@@ -222,7 +222,7 @@ impl App {
                 .with_file_name(format!("{stem}.shrimplydb"));
             self.choose_project_destination(
                 PathAction::ImportProject(Some(request)),
-                "Import Timeline as Shrimply Project",
+                &shrimply_i18n::text("Import Timeline as Shrimply Project"),
                 &path,
             );
             return Ok(());

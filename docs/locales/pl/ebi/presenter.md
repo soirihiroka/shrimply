@@ -12,3 +12,5 @@ Umieść `page()` w zewnętrznej sekwencji animacji w każdym miejscu, w którym
 ```ebi-scene
 scenes/presenter.ebi
 ```
+
+Z poziomu CLI wyrenderuj pojedynczy slajd za pomocą `ebi render deck.ebi --page 1 --output slide.png` lub wyeksportuj wszystkie strony w jednym przebiegu za pomocą `ebi pages deck.ebi --output slides/`.

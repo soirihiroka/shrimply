@@ -8911,6 +8911,7 @@ dependencies = [
  "shrimply-tts",
  "shrimply-visual",
  "shrimply-visual-modifiers",
+ "sys-locale",
  "tempfile",
  "tokio",
  "toml 1.2.3+spec-1.1.0",
@@ -9031,6 +9032,7 @@ name = "shrimply-i18n"
 version = "0.1.0"
 dependencies = [
  "rust-i18n",
+ "toml 1.2.3+spec-1.1.0",
 ]
 
 [[package]]
@@ -10857,7 +10859,10 @@ version = "0.3.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8eab9a99a024a169fe8a903cf9d4a3b3601109bcc13bd9e3c6fff259138626c4"
 dependencies = [
+ "js-sys",
  "libc",
+ "wasm-bindgen",
+ "web-sys",
 ]
 
 [[package]]

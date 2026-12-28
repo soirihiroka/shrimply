@@ -83,6 +83,28 @@ hand.rotate_to(-125deg, duration=900ms, ease="smootherstep")
 wait(4s)
 ```
 
+**Inochi2D**
+
+将本地 `.inp` 或 `.inx` 文件放在 Ebi 文件旁，并使用绑定中确切的参数名和物理节点名。以下示例会转动头部、释放所有物理驱动器，然后再重新启动它们。
+
+```ebi
+let avatar = <Inochi2D src="Aka.inx" width={480pt} height={480pt}
+    keys={[
+        {at: 0s, name: "Head:: Yaw-Pitch", x: -0.7, y: 0},
+        {at: 1s, name: "Head:: Yaw-Pitch", x: 0.7, y: 0}
+    ]}
+    switches={[
+        {at: 800ms, node: "*", enabled: false},
+        {at: 1500ms, node: "*", enabled: true}
+    ]} />
+Animation(children=[avatar])
+wait(2s)
+```
+
+时间遵循元素的播放时钟，数值使用绑定的参数范围。对于一维参数，请将 `y` 设为 0。每条轨道从默认值线性插值，并保持最后一个关键帧的值。除非设置 `physics={false}`，否则物理效果默认启用。将 `*` 替换为驱动器名称即可单独控制该驱动器，最后生效的开关优先。禁用期间，驱动器的目标参数可直接用于动画制作。
+
+渲染器支持 PNG 和 TGA 纹理、部件、合成、网格组和简单摆锤物理，并按输出尺寸重绘变形网格。不支持内置模型动画和 BC7 纹理。
+
 ## 二维码
 
 使用 `<QrCode>` 可在场景中直接放置清晰、可扫描的 ISO/IEC 18004 二维码，或使用 [`Texture.qr_code`](../graphics/textures.md#creating-and-loading-textures) 将其生成为 `Texture`，用于合成、滤镜或 3D 材质。

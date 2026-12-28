@@ -59,8 +59,6 @@ register! { Editor {
     QUIT ("quit", "Quit Shrimply"): ["Primary+Q"] => Sync(|app, el| app.activate(Action::Window(window::Command::Close), el));
 }}
 
-pub(super) const EXPORT_PROGRESS_TITLE: &str = "Exporting";
-
 #[cfg(not(target_arch = "wasm32"))]
 impl Choice {
     fn media_sync(sync: &Arc<MediaFileSync>, action: MediaSyncAction) -> Self {
@@ -88,17 +86,24 @@ impl Choice {
 impl About {
     fn dialog(self) -> Dialog {
         use shrimply_nori_components::about;
-        let link = |(label, url)| Choice::new(label, Command::About(Self::Link(url)));
-        let back = || Choice::new("Back", Command::About(Self::Overview));
+        let link =
+            |(label, url)| Choice::new(shrimply_i18n::text(label), Command::About(Self::Link(url)));
+        let back = || Choice::new(shrimply_i18n::text("Back"), Command::About(Self::Overview));
         let (title, choices) = match self {
             Self::Overview => (
                 "About Shrimply",
                 vec![
                     Choice::new(launcher::about_version(), Command::About(Self::Version)),
-                    Choice::new("Details", Command::About(Self::Details)),
+                    Choice::new(
+                        shrimply_i18n::text("Details"),
+                        Command::About(Self::Details),
+                    ),
                     link(about::REPORT_ISSUE),
-                    Choice::new("Credits", Command::About(Self::Credits)),
-                    Choice::new("Legal", Command::About(Self::Legal)),
+                    Choice::new(
+                        shrimply_i18n::text("Credits"),
+                        Command::About(Self::Credits),
+                    ),
+                    Choice::new(shrimply_i18n::text("Legal"), Command::About(Self::Legal)),
                 ],
             ),
             Self::Details => (
@@ -117,17 +122,27 @@ impl About {
             Self::Credits => ("Credits", vec![back()]),
             _ => unreachable!("About navigation target"),
         };
-        let mut dialog = Dialog::new(title, choices);
+        let mut dialog = Dialog::new(shrimply_i18n::text(title), choices);
         dialog.about = Some(self);
         // The dialog description is also exposed by the AccessKit root.
         dialog.message = match self {
             Self::Overview => about::DEVELOPER.to_owned(),
             Self::Credits => about::CREDIT_SECTIONS
                 .iter()
-                .map(|(title, entries)| format!("{title}\n{}", entries.join("\n")))
+                .map(|(title, entries)| {
+                    format!(
+                        "{}\n{}",
+                        shrimply_i18n::text(title),
+                        entries
+                            .iter()
+                            .map(|entry| shrimply_i18n::text(entry))
+                            .collect::<Vec<_>>()
+                            .join("\n")
+                    )
+                })
                 .collect::<Vec<_>>()
                 .join("\n\n"),
-            Self::Details => about::DESCRIPTION.into(),
+            Self::Details => shrimply_i18n::text(about::DESCRIPTION).into_owned(),
             Self::Legal => "GNU General Public License version 3".into(),
             _ => unreachable!("About navigation target"),
         };
@@ -136,10 +151,16 @@ impl About {
 }
 
 impl Dialog {
+    pub(super) fn is_export_progress(&self) -> bool {
+        self.choices
+            .first()
+            .is_some_and(|choice| matches!(choice.action, Command::CancelExport))
+    }
+
     pub(super) fn export_progress() -> Self {
         Self::single(
-            EXPORT_PROGRESS_TITLE,
-            "Cancel export",
+            shrimply_i18n::text("Exporting"),
+            shrimply_i18n::text("Cancel export"),
             Command::CancelExport,
         )
     }
@@ -167,9 +188,12 @@ impl App {
             .ok_or("The media item no longer exists")?;
         if let Some(id) = file.target_id {
             return Ok(vec![
-                Choice::new("Open Sequence", Command::OpenSequence(id)),
                 Choice::new(
-                    "Delete Sequence…",
+                    shrimply_i18n::text("Open Sequence"),
+                    Command::OpenSequence(id),
+                ),
+                Choice::new(
+                    shrimply_i18n::text("Delete Sequence…"),
                     Command::RemoveBin(BinItem::Sequence(id), None),
                 ),
             ]);
@@ -189,14 +213,17 @@ impl App {
         let choices = if let Some(asset) = editor.session.project.borrow().asset_files.get(path) {
             Choice::download(&editor.media.sources, asset.path())
                 .into_iter()
-                .chain([Choice::new("Relink…", Command::Relink(path.clone()))])
+                .chain([Choice::new(
+                    shrimply_i18n::text("Relink…"),
+                    Command::Relink(path.clone()),
+                )])
                 .collect()
         } else {
             Vec::new()
         };
         let mut choices: Vec<Choice> = choices;
         choices.push(Choice::new(
-            "Properties…",
+            shrimply_i18n::text("Properties…"),
             Command::FileProperties(path.as_str().into()),
         ));
         #[cfg(not(target_arch = "wasm32"))]
@@ -214,7 +241,7 @@ impl App {
             ));
         }
         choices.push(Choice::new(
-            "Remove from Media Bin…",
+            shrimply_i18n::text("Remove from Media Bin…"),
             Command::RemoveBin(BinItem::File(path.as_str().into()), None),
         ));
         Ok(choices)
@@ -243,8 +270,11 @@ impl App {
                     .chain(app_settings::snapshot(&self.app_settings).project_server_urls)
                     .collect();
                 #[cfg(target_arch = "wasm32")]
-                let locations = std::iter::once("This browser".to_owned())
-                    .chain(browser::can_pick_save().then(|| "Local file".to_owned()))
+                let locations = std::iter::once(shrimply_i18n::text("This browser").into_owned())
+                    .chain(
+                        browser::can_pick_save()
+                            .then(|| shrimply_i18n::text("Local file").into_owned()),
+                    )
                     .collect();
                 self.ui.push_modal(Dialog::create_project(locations));
             }
@@ -333,7 +363,8 @@ impl App {
                                 .selected(launcher.model.source() == source.url)
                         })
                         .collect();
-                    self.ui.dialog = Some(Dialog::new("Project Sources", choices));
+                    self.ui.dialog =
+                        Some(Dialog::new(shrimply_i18n::text("Project Sources"), choices));
                 }
             }
             Action::Project(index) | Action::ProjectOptions(index) => {
@@ -386,7 +417,10 @@ impl App {
                         )
                         .enabled(model.enabled)
                     })
-                    .chain([Choice::new("New Sequence…", Command::NewSequence)])
+                    .chain([Choice::new(
+                        shrimply_i18n::text("New Sequence…"),
+                        Command::NewSequence,
+                    )])
                     .collect();
                 self.command_menu(MenuAnchor::Control(action), choices, Default::default());
             }
@@ -397,7 +431,9 @@ impl App {
                     .save_error
                     .clone()
                     .ok_or("No save error")?;
-                self.ui.dialog = Some(Dialog::error("Save failed", Vec::new()).message(error));
+                self.ui.dialog = Some(
+                    Dialog::error(shrimply_i18n::text("Save failed"), Vec::new()).message(error),
+                );
             }
             Action::Rename => {
                 self.exit_fullscreen(event_loop);
@@ -581,7 +617,7 @@ impl App {
                 }
             }
             Action::ExpandExpression(index) => {
-                let mut dialog = Dialog::new("Expression", Vec::new());
+                let mut dialog = Dialog::new(shrimply_i18n::text("Expression"), Vec::new());
                 let property = self
                     .active_editor()?
                     .inspector_state
@@ -960,7 +996,7 @@ impl App {
                 .ui
                 .dialog
                 .as_ref()
-                .is_some_and(|d| d.title == EXPORT_PROGRESS_TITLE)
+                .is_some_and(Dialog::is_export_progress)
         {
             self.cancel_export();
             return;
@@ -1060,21 +1096,22 @@ impl App {
         let title = match action {
             PathAction::New(_) => "Create Project",
             PathAction::Open => "Open project file",
-            PathAction::SaveAs(_) => Project::SaveAs.label().trim_end_matches('…'),
+            PathAction::SaveAs(_) => "Save As",
             PathAction::ImportBin | PathAction::ImportTrack => "Import media file",
             _ => unreachable!("opens through its own dialog"),
         };
+        let title = shrimply_i18n::text(title);
         if matches!(action, PathAction::New(_) | PathAction::SaveAs(_)) {
-            return self.choose_project_destination(action, title, &suggested);
+            return self.choose_project_destination(action, &title, &suggested);
         }
         let mut dialog = nori_sys::FileDialog::new().set_title(title);
         if matches!(action, PathAction::Open) {
             dialog = dialog
                 .add_filter(
-                    "Projects and timelines",
+                    shrimply_i18n::text("Projects and timelines"),
                     &crate::app::session::project_extensions(),
                 )
-                .add_filter("All files", &["*"]);
+                .add_filter(shrimply_i18n::text("All files"), &["*"]);
         }
         self.choose_file(action, dialog, nori_sys::Selection::Open, None);
     }
@@ -1195,8 +1232,8 @@ impl App {
             let message = destination.display().to_string();
             self.ui.push_modal(
                 Dialog::single(
-                    "Replace existing file?",
-                    "Replace",
+                    shrimply_i18n::text("Replace existing file?"),
+                    shrimply_i18n::text("Replace"),
                     Command::ReplaceFile(action, destination),
                 )
                 .warning()
@@ -1268,14 +1305,17 @@ impl App {
                 // Several native pickers only return the filename, not the selected filter.
                 self.ui.push_modal(
                     Dialog::new(
-                        Project::SaveAs.label().trim_end_matches('…'),
+                        shrimply_i18n::text("Save As"),
                         vec![
                             Choice::new(
-                                "Project (.shrimplydb)",
+                                shrimply_i18n::text("Project (.shrimplydb)"),
                                 Command::SaveAs(DATABASE_EXTENSION),
                             )
                             .primary(),
-                            Choice::new("Snapshot (.shrimp)", Command::SaveAs("shrimp")),
+                            Choice::new(
+                                shrimply_i18n::text("Snapshot (.shrimp)"),
+                                Command::SaveAs("shrimp"),
+                            ),
                         ],
                     )
                     .cancel(),
@@ -1359,12 +1399,12 @@ impl App {
             Command::PromptQuitWithoutSaving => {
                 self.ui.dialog = Some(
                     Dialog::single(
-                        "Quit without saving?",
-                        "Quit anyway",
+                        shrimply_i18n::text("Quit without saving?"),
+                        shrimply_i18n::text("Quit anyway"),
                         Command::QuitWithoutSaving,
                     )
                     .warning()
-                    .message("Unsaved changes will be lost."),
+                    .message(shrimply_i18n::text("Unsaved changes will be lost.")),
                 );
             }
             Command::QuitWithoutSaving => {
@@ -1409,8 +1449,8 @@ impl App {
             Command::History(op) => return self.history_command(event_loop, op),
             #[cfg(not(target_arch = "wasm32"))]
             Command::PromptReloadBranch => {
-                self.ui.dialog = Some(Dialog::single("Discard your local edits?", "Reload Branch", Command::ReloadBranch)
-                    .warning().message("Reloading replaces your unsaved work with the current shared branch. This cannot be undone."));
+                self.ui.dialog = Some(Dialog::single(shrimply_i18n::text("Discard your local edits?"), shrimply_i18n::text("Reload Branch"), Command::ReloadBranch)
+                    .warning().message(shrimply_i18n::text("Reloading replaces your unsaved work with the current shared branch. This cannot be undone.")));
             }
             #[cfg(not(target_arch = "wasm32"))]
             action @ (Command::ReloadBranch | Command::SaveConflictBranch) => {
@@ -1459,9 +1499,12 @@ impl App {
                 editor.inspector.apply_effect_preset(&target, id)?;
             }
             Command::PromptRenamePreset(id, current) => {
-                let mut dialog =
-                    Dialog::single("Rename preset", "Rename", Command::RenamePreset(id))
-                        .input(current);
+                let mut dialog = Dialog::single(
+                    shrimply_i18n::text("Rename preset"),
+                    shrimply_i18n::text("Rename"),
+                    Command::RenamePreset(id),
+                )
+                .input(current);
                 if let Some(field) = &mut dialog.input {
                     field.select_all();
                 }
@@ -1590,27 +1633,27 @@ impl App {
                     .remove_bin_item(&item, confirmed == Some(revision))?
                 {
                     let message = if count == 0 {
-                        format!("Remove “{name}” from the project?")
+                        shrimply_i18n::text_args(
+                            "Remove “%{name}” from the project?",
+                            &[("name", name.to_string())],
+                        )
                     } else {
-                        let clips = if count == 1 {
-                            "1 timeline clip".to_owned()
-                        } else {
-                            format!("{count} timeline clips")
-                        };
-                        let mut message = format!(
-                            "Removing “{name}” will also delete {clips} across the project."
+                        let mut message = shrimply_i18n::text_args(
+                            "Removing “%{name}” also deletes clips across the project. Clips affected: %{count}.",
+                            &[("name", name.to_string()), ("count", count.to_string())],
                         );
                         if matches!(&item, BinItem::File(_)) {
-                            message.push_str(
-                                " This includes clips that use the file as an input or texture.",
-                            );
+                            message.push(' ');
+                            message.push_str(&shrimply_i18n::text(
+                                "This includes clips that use the file as an input or texture.",
+                            ));
                         }
                         message
                     };
                     self.ui.dialog = Some(
                         Dialog::single(
-                            "Remove from Media Bin?",
-                            "Remove",
+                            shrimply_i18n::text("Remove from Media Bin?"),
+                            shrimply_i18n::text("Remove"),
                             Command::RemoveBin(item, Some(revision)),
                         )
                         .warning()
@@ -1691,8 +1734,8 @@ impl App {
             Command::DeleteProject(entry) => {
                 self.ui.dialog = Some(
                     Dialog::single(
-                        "Delete project?",
-                        "Delete Project",
+                        shrimply_i18n::text("Delete project?"),
+                        shrimply_i18n::text("Delete Project"),
                         Command::ConfirmDeleteProject(entry.clone()),
                     )
                     .warning()
@@ -1754,7 +1797,10 @@ impl App {
             {
                 #[cfg(not(target_arch = "wasm32"))]
                 if shrimply_browser::binary().is_none() {
-                    return Err("Choose a browser in Settings → Integrations".into());
+                    return Err(
+                        shrimply_i18n::text("Choose a browser in Settings → Integrations")
+                            .into_owned(),
+                    );
                 }
                 let (title, message) = match action {
                     TrackAddAction::Browser => (
@@ -1767,9 +1813,13 @@ impl App {
                     ),
                 };
                 self.ui.dialog = Some(
-                    Dialog::single(title, "Add", Command::Add(action))
-                        .message(message)
-                        .input(String::new()),
+                    Dialog::single(
+                        shrimply_i18n::text(title),
+                        shrimply_i18n::text("Add"),
+                        Command::Add(action),
+                    )
+                    .message(shrimply_i18n::text(message))
+                    .input(String::new()),
                 );
             }
             Command::Add(action) => {
@@ -2097,11 +2147,14 @@ impl App {
     }
 
     fn prompt_sequence(&mut self, from_selection: bool) {
+        let sequence_name = |number: usize| {
+            shrimply_i18n::text_args("Sequence %{number}", &[("number", number.to_string())])
+        };
         let name = if let Screen::Editor(editor) = &self.screen {
             let project = editor.session.project.borrow();
             let mut index = project.folded_sequences.len() + 1;
             loop {
-                let candidate = format!("Sequence {index}");
+                let candidate = sequence_name(index);
                 if !project
                     .folded_sequences
                     .iter()
@@ -2112,11 +2165,11 @@ impl App {
                 index += 1;
             }
         } else {
-            "Sequence 1".into()
+            sequence_name(1)
         };
         let mut dialog = Dialog::single(
-            "Sequence name",
-            "Create",
+            shrimply_i18n::text("Sequence name"),
+            shrimply_i18n::text("Create"),
             Command::CreateSequence { from_selection },
         )
         .input(name);
@@ -2151,9 +2204,16 @@ impl App {
                 };
                 self.pending_delete = Some(editor.timeline.track_deletion());
                 self.ui.dialog = Some(
-                    Dialog::single("Delete selected tracks?", "Delete", Command::DeleteTracks)
-                        .warning()
-                        .message(format!("{clip_count} clips will be removed.")),
+                    Dialog::single(
+                        shrimply_i18n::text("Delete selected tracks?"),
+                        shrimply_i18n::text("Delete"),
+                        Command::DeleteTracks,
+                    )
+                    .warning()
+                    .message(shrimply_i18n::text_args(
+                        "Number of clips to remove: %{count}",
+                        &[("count", clip_count.to_string())],
+                    )),
                 );
             }
             ContextMenuRequest::CopyFrame(selection) | ContextMenuRequest::SaveFrame(selection) => {
@@ -2177,8 +2237,12 @@ impl App {
                 match editor.timeline.clip_speed_adjustment() {
                     Ok(adjustment) => {
                         self.ui.dialog = Some(
-                            Dialog::single("Clip speed (%)", "Apply", Command::Speed)
-                                .input(adjustment.percentage.to_string()),
+                            Dialog::single(
+                                shrimply_i18n::text("Clip speed (%)"),
+                                shrimply_i18n::text("Apply"),
+                                Command::Speed,
+                            )
+                            .input(adjustment.percentage.to_string()),
                         )
                     }
                     Err(error) => self.report(error),
@@ -2331,10 +2395,10 @@ impl App {
                     .ui
                     .dialog
                     .as_mut()
-                    .filter(|dialog| dialog.title == EXPORT_PROGRESS_TITLE)
+                    .filter(|dialog| dialog.is_export_progress())
                 {
                     dialog.message = if cancelling {
-                        "Cancelling…".into()
+                        shrimply_i18n::text("Cancelling…").into_owned()
                     } else {
                         message
                     };
@@ -2346,7 +2410,7 @@ impl App {
                     .ui
                     .dialog
                     .as_ref()
-                    .is_some_and(|d| d.title == EXPORT_PROGRESS_TITLE)
+                    .is_some_and(Dialog::is_export_progress)
                 {
                     self.ui.dialog = None;
                 }
@@ -2365,8 +2429,12 @@ impl App {
                         let (action, display) = ("Show in Folder", done.path.display().to_string());
                         if self.ui.dialog.is_none() {
                             self.ui.dialog = Some(
-                                Dialog::single(done.title, action, Command::ShowFolder(done.path))
-                                    .message(display),
+                                Dialog::single(
+                                    done.title,
+                                    shrimply_i18n::text(action),
+                                    Command::ShowFolder(done.path),
+                                )
+                                .message(display),
                             );
                         } else {
                             self.ui.toasts.push(format!("{} · {display}", done.title));

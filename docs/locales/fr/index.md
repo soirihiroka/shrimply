@@ -6,7 +6,7 @@
 - [Installation](editor/install.md) : installez avec Flatpak sur [Linux](editor/linux.md), Homebrew sur [macOS](editor/macos.md), WinGet sur [Windows](editor/windows.md), Obtainium sur [Android](editor/android.md), ou essayez la version [Web](editor/web.md) expérimentale sur [shrimply.pages.dev/editor](https://shrimply.pages.dev/editor/) (non recommandée pour un travail réel).
 - [Espace de travail](editor/index.md) : aperçu, Inspecteur, Chutier, scopes contextuels et contrôle des niveaux audio.
 - [Médias](editor/media.md) : formats pris en charge, remuxage MKV/WebM, clips Krita, Ebi et 3D, et sous-titres.
-- <span id="build-a-timeline"></span>[Timeline](editor/timeline.md) : pistes, barre d’outils, modes de glisser-déposer, magnétisme sur le rythme, enregistrement et préréglages de raccourcis.
+- <span id="build-a-timeline"></span>[Timeline](editor/timeline.md) : pistes, barre d’outils, modes de déplacement des clips, magnétisme sur le rythme, enregistrement et préréglages de raccourcis.
 - [Transitions](editor/transitions.md) : poignées supérieures, jonctions de coupe, coupes de mouvement dissociées et aperçus Source A/B.
 - [Modificateurs](editor/effects.md) : étapes vectorielles et matricielles, masquage, précalcul du cache, images clés et outils de peinture.
 - <span id="save-and-export"></span>[Exportation](editor/export.md), [Échange de timelines](editor/interchange.md), [Intégrations](editor/integrations.md) (dont [IA locale](editor/integrations/local-ai.md) et [Google AI](editor/integrations/google-ai.md)) et [CLI](editor/cli.md).

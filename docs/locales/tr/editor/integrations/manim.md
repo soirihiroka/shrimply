@@ -4,6 +4,8 @@ Shrimply, zaman çizelgesine bir [3b1b Manim](https://github.com/3b1b/manim) sah
 
 Manim dosyaları çalıştırılmadan önce onay gerektirir. [Kaynak güveni](../integrations.md#source-trust) bölümüne bakın.
 
+Manim sahneleri yalnızca yerel masaüstü projelerinde çalışır ve paylaşılan [Project Server](../../servers/project-server.md) projeleriyle veya [web düzenleyiciyle](../web.md) uyumlu değildir. Manim, Python'ı doğrudan yerel dosyalar üzerinde çalıştırdığından ve kardeş modülleri veya harici varlıkları içe aktarabileceğinden, paylaşılan bir projeye eklemeden önce Manim sahnelerini medya dosyalarına işleyin.
+
 ## Sahne oluşturma
 
 Shrimply, ManimGL'nin sabitlenmiş bir sürümünü kullanır. Windows ve Flatpak'ta, bir Manim sahnesini ilk kez açtığınızda Shrimply, Manim ortamını indirir ve çevrimdışı kullanım için önbelleğe alır. Windows, kullanılabilir olduğunda `UV` ortam değişkeninden veya `PATH` üzerinden `uv` aracını kullanır. Aksi takdirde Shrimply `uv.exe` dosyasını indirip doğrular ve `%LOCALAPPDATA%\Shrimply\uv` konumunda saklar.
@@ -32,7 +34,7 @@ Sahnenin `play` ve `wait` çağrıları süresini belirler. Sahne yüklendikten 
 
 `.py` dosyasını **Medya İçe Aktar…** ile bir video parçasına aktarın veya zaman çizelgesine sürükleyin. Denetçide Manim denetimlerini açmak için öğeyi seçin.
 
-Dosya birden fazla sahne sınıfı tanımlıyorsa **Sahne** denetimiyle birini seçin. Sahneyi değiştirmek, önceden seçilmiş sahnedeki parametre değerlerini temizler. **Kenar yumuşatma** kenarları pürüzsüzleştirir ancak daha uzun sürer.
+Dosya birden fazla sahne sınıfı tanımlıyorsa **Sahne** denetimiyle birini seçin. Sahneyi değiştirmek, önceden seçilmiş sahnedeki parametre değerlerini temizler. **Kenar Yumuşatma** kenarları pürüzsüzleştirir ancak daha uzun sürer.
 
 Python kaynağını düzenledikten sonra, sahneyi yeniden derlemek ve sahne listesi ile parametrelerini yenilemek için Manim denetçisindeki yeniden yükle düğmesine tıklayın. Python hataları aynı denetçide görünür.
 

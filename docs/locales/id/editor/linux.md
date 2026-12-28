@@ -9,22 +9,27 @@
 
 ## Pasang dengan Flatpak
 
-Pasang Shrimply Dev untuk akun pengguna Anda:
+Instal Shrimply Tumbleweed (build bergulir dari `main`) untuk akun pengguna Anda:
 
 ```console
 $ flatpak install --user https://soirihiroka.github.io/shrimply/shrimply-tumbleweed.flatpakref
 ```
 
+Untuk menginstal Shrimply Dev (build pengembangan aktif dari `dev`) berdampingan dengan Tumbleweed:
+
+```console
+$ flatpak install --user https://soirihiroka.github.io/shrimply/shrimply-dev.flatpakref
+```
+
 Untuk memperbarui ke build terbaru:
 
 ```console
-$ flatpak update dev.shrimply.Shrimply
+$ flatpak update dev.shrimply.Shrimply dev.shrimply.Shrimply.Dev
 ```
 
 ### Bundel manual
 
-Bundel mandiri `shrimply-x86_64.flatpak` juga tersedia di
-[GitHub Releases](https://github.com/soirihiroka/shrimply/releases).
+Paket mandiri `shrimply-x86_64.flatpak` (Tumbleweed) dan `shrimply-dev-x86_64.flatpak` (Dev) juga tersedia di [GitHub Releases](https://github.com/soirihiroka/shrimply/releases).
 
 ## Pemilihan GPU
 

@@ -9,8 +9,7 @@ GPU, consulta [Google AI](google-ai.md).
 ## Conectar un servidor de inferencia
 
 Ejecuta un [servidor de cómputo](../../servers/compute-server.md), añade su URL
-(por ejemplo `http://127.0.0.1:27487`) en **Ajustes → Servidores → Servidores de
-inferencia** y selecciona el dispositivo activo en **Cómputo**.
+(por ejemplo `http://127.0.0.1:27487`) en **Configuración → Servidores → Servidores de inferencia** y selecciona el dispositivo activo en **Cómputo**.
 
 ## Habla y voz
 
@@ -26,7 +25,7 @@ inferencia** y selecciona el dispositivo activo en **Cómputo**.
 En una pista de vídeo o audio, elige **Añadir → Añadir clip… → Generación de
 vídeo** o **Generación de audio**. Elige un modelo del servidor de inferencia
 (CUDA) en la pestaña Efecto del Inspector, introduce tu instrucción y los clips
-multimedia de referencia que necesites, y haz clic en **Generar** (**Regenerar**
+multimedia de referencia que necesites, y haz clic en **Generar** (**Volver a generar**
 sustituye el clip generado).
 
 ## Segmentación, seguimiento y OCR
@@ -34,5 +33,5 @@ sustituye el clip generado).
 | Herramienta | Cómo usarla | Backend |
 | --- | --- | --- |
 | Segment Anything 2 | Añade el [modificador](../effects.md#three-ways-to-mask) ráster Segment Anything 2 (o Relleno transparente), coloca puntos de primer plano/fondo o un recuadro en el lienzo de vista previa y haz clic en **Analizar**. | Servidor de inferencia (CUDA o CPU) |
-| Seguimiento de cámara 3D | En una [escena 3D, un archivo `.obj` o un clip de Gaussian Splatting](../media.md#3d-content), cambia **Origen de cámara** de Personalizado a una pista visual, elige COLMAP o VGGT-SLAM y haz clic en **Analizar**. | Servidor de inferencia (COLMAP: CUDA/CPU; VGGT-SLAM: CUDA) |
+| Seguimiento de cámara 3D | En una [escena 3D, un archivo `.obj` o un clip de Gaussian Splatting](../media.md#3d-content), cambia **Fuente de cámara** de Personalizado a una pista visual, elige COLMAP o VGGT-SLAM y haz clic en **Analizar**. | Servidor de inferencia (COLMAP: CUDA/CPU; VGGT-SLAM: CUDA) |
 | Selección de texto en la vista previa | Pausa la reproducción, haz clic en Selección de texto en el [panel izquierdo de la vista previa](../index.md#preview-tool-rail) y arrastra sobre el texto del fotograma de vídeo para copiarlo (<kbd>Ctrl+C</kbd> / <kbd>⌘C</kbd>). | Servidor de inferencia (CUDA o CPU) |

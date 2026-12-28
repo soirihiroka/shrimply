@@ -53,6 +53,7 @@ serde_json.workspace = true
 serde = { workspace = true, features = ["derive"] }
 shrimply-nori-components.workspace = true
 shrimply-i18n.workspace = true
+sys-locale = { version = "0.3", features = ["js"] }
 shrimply-process-reporting.workspace = true
 shrimply-project-document = { workspace = true, features = ["editor"] }
 tracing.workspace = true

@@ -14,8 +14,8 @@ memerlukan lebar dan tinggi kanvas genap (habis dibagi 2).
 
 | Kodek video | Wadah | Enkoder perangkat keras | Transparansi |
 | --- | --- | --- | --- |
-| H.264, H.265 | MP4, MOV, MKV, AVI | NVIDIA NVENC (Linux dan Windows), VA-API (AMD dan Intel di Linux), VideoToolbox (macOS), MediaCodec (Android), WebCodecs (Web) | Tidak |
-| AV1 | MP4, MKV, WebM, AVI | NVIDIA NVENC (Linux dan Windows), WebCodecs (Web) | Tidak |
+| H.264, H.265 | MP4, MOV, MKV, AVI | NVIDIA NVENC (Linux dan Windows), Intel Quick Sync dan AMD AMF (Windows), VA-API (AMD dan Intel di Linux), VideoToolbox (macOS), MediaCodec (Android), WebCodecs (Web) | Tidak |
+| AV1 | MP4, MKV, WebM, AVI | NVIDIA NVENC (Linux dan Windows), Intel Quick Sync dan AMD AMF (Windows), WebCodecs (Web) | Tidak |
 | VP8 | MKV, WebM, AVI | CPU (ditambah WebCodecs jika didukung) | MKV dan WebM (desktop) |
 | VP9 | MP4, MKV, WebM, AVI | CPU (ditambah WebCodecs jika didukung) | MKV dan WebM (desktop) |
 | ProRes | MOV, MKV, AVI | Hanya CPU | Profil 4444 dan 4444 XQ |

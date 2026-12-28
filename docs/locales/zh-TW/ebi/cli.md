@@ -6,6 +6,8 @@
 $ shrimply ebi check scene.ebi
 $ shrimply ebi watch scene.ebi --output preview.png
 $ shrimply ebi render scene.ebi --time 500ms --output frame.png
+$ shrimply ebi render deck.ebi --page 2 --output slide-02.png
+$ shrimply ebi pages deck.ebi --output slides/
 $ shrimply ebi video scene.ebi --output animation.mp4
 ```
 
@@ -39,7 +41,7 @@ $ ebi repl
 * `fmt FILE`：在不進行求值的情況下印出標準格式化的原始碼。若需要變更，使用 `--check` 會以結束代碼 1 退出；使用 `--write` 會以不可分割的方式就地更新；使用 `-` 則讀取標準輸入。版面旗標：`--indent-width 2`、`--line-width 80`、`--tabs`。將 `lint`/`check --check-format` 與 `--deny-warnings` 結合使用，即可強制執行格式規範（代碼 `F101`）。
 * `duration`：在不算圖的情況下計算精確的時間軸長度。針對明確指定為無限期的動畫，會回報 `forever`（連同有限的前綴長度）。
 * `inspect`：將原始碼相依項目、反映輸入（reflected inputs）、已解析的型別與符號、時間配置、驗證證據與診斷資訊匯出為 JSON。
-* `render` / `video` / `watch`：算圖單一影格（`--time` 或 `--frame`）、匯出 H.264 MP4 影片，或監看檔案系統變更並自動重新算圖。針對無限期場景，匯出影片時需要指定有限的 `--duration`。
+* `render` / `pages` / `video` / `watch`：算繪單一影格（`--time`、`--frame` 或從 1 開始的 `--page`）、將每個簡報頁面算繪至輸出目錄（`pages --output DIR`）、匯出 H.264 MP4 視訊，或監控檔案系統變更並自動重新算繪。針對無限長度的場景，視訊匯出需要指定有限的 `--duration`。
 * `profile`：在不進行點陣化或 PNG 編碼的情況下，測量準備階段與冷/暖影格通道的耗時。
 
 桌面版安裝會透過 `ebi video` 或 `shrimply ebi video` 將 GPU 影格傳送至平台的 H.264 編碼器。另行建置的獨立執行檔則接受 `--ffmpeg PATH`，並將 RGBA 串流至指定的 FFmpeg 執行檔。

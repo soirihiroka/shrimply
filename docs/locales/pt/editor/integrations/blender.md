@@ -5,6 +5,8 @@ renderizar arquivos `.blend` diretamente na linha do tempo. Fontes do Blender
 exigem aprovação antes da inspeção ou renderização; consulte
 [Confiança na origem](../integrations.md#source-trust).
 
+Cenas do Blender funcionam apenas em projetos locais de desktop e não são compatíveis com projetos compartilhados do [Project Server](../../servers/project-server.md) nem com o [editor web](../web.md). Como o Blender é executado localmente e arquivos `.blend` podem depender de texturas externas, bibliotecas vinculadas e outros arquivos fora do servidor de projetos, renderize cenas do Blender em arquivos de mídia antes de adicioná-las a um projeto compartilhado.
+
 ## Configuração
 
 No macOS, o Shrimply verifica `/Applications/Blender.app/Contents/MacOS/Blender`

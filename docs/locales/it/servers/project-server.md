@@ -54,35 +54,42 @@ eventuali prefissi di percorso URL.
 
 ## Progetti condivisi e cronologia delle versioni
 
-I collaboratori mantengono testine di riproduzione e selezioni indipendenti. Le
-modifiche non sovrapposte si uniscono automaticamente sull’ultima revisione;
-l’editing attivo richiede una connessione al server.
+I database desktop e i progetti condivisi utilizzano lo stesso grafo della cronologia. Apri **Impostazioni del progetto → Cronologia** nell'editor o **Proprietà → Cronologia** nel launcher. Il grafo mostra tutti i rami, dalla revisione più recente. Ogni punto è una revisione. Segui una linea colorata verso il basso per vedere dove è iniziato un ramo. **HEAD** contrassegna il ramo aperto e una stella contrassegna il ramo predefinito.
 
-- Usa **Salva con nome** per esportare un file `.shrimp` autonomo insieme alla
-  sua cartella `.media` adiacente (spostali entrambi insieme).
-- Esegui il rendering delle scene di [Blender](../editor/integrations/blender.md)
-  e [Manim](../editor/integrations/manim.md) in file multimediali prima di
-  aggiungerle a un progetto condiviso.
-- **Impostazioni → Cache → Svuota** rimuove i file multimediali scaricati in
-  locale e le risorse Ebi remote fissate senza influire sull’archiviazione del
-  server.
+Seleziona una revisione per vederne la descrizione e le modifiche rispetto al genitore sotto il grafo. Ogni proprietà modificata mostra insieme il vecchio e il nuovo valore, ad esempio **Larghezza area di lavoro** 1920 → 1080. Seleziona un ramo o un checkpoint nella barra laterale per passare a esso. Fai clic con il tasto destro su una riga o apri il menu **⋮** per lavorare con quella revisione. **Confronta da qui** usa la revisione selezionata come punto di partenza finché non interrompi il confronto.
+
+Usa le frecce per espandere o comprimere le modifiche. Un punto di diramazione rimane visibile anche quando il suo gruppo è compresso. Il grafo mostra le modifiche ereditate una sola volta, sul ramo in cui sono state apportate.
+
+- **Anteprima** apre una copia in sola lettura in una finestra desktop separata.
+- **Passa alla versione** apre una copia modificabile di qualsiasi revisione. La prima modifica salvata crea un ramo in corrispondenza di quella revisione. Chiudere senza modificare non crea alcun nuovo ramo.
+- Seleziona una revisione per aprire il suo ramo, rinominarlo o scegliere **Imposta come predefinito**. La modifica del ramo predefinito influisce sulle aperture future. Gli editor che stanno già lavorando su un ramo rimangono lì.
+- **Crea checkpoint…** assegna a una revisione un titolo e una descrizione facoltativa. Un checkpoint raggruppa tutte le modifiche dal checkpoint precedente, incluso il lavoro dei collaboratori. Le modifiche successive formano un gruppo all'estremità del ramo. Espandi qualsiasi gruppo per confrontare, eseguire il check out o creare un checkpoint su una singola modifica. L'espansione è locale alla tua vista.
+- Un checkpoint appare su ogni ramo che include la sua revisione. Ad esempio, aggiungere un checkpoint alla revisione 20 tra i checkpoint alle revisioni 10 e 30 divide il gruppo in 11–20 e 21–30 su una cronologia lineare. Rimuoverlo riunisce i gruppi. Ogni revisione rimane disponibile.
+
+I collaboratori sullo stesso ramo mantengono indicatori di riproduzione e selezioni indipendenti. Shrimply applica automaticamente le modifiche compatibili alla revisione più recente. Se modifiche simultanee entrano in conflitto, **Salva come nuovo ramo** conserva la tua bozza su un ramo separato e lo apre. **Ricarica ramo** chiede conferma prima di sostituire la tua bozza con la versione condivisa. La modifica attiva richiede una connessione al server. Ogni revisione ha al massimo un genitore. Non esiste l'unione tra rami.
+
+- **Salva con nome…** salva la revisione condivisa corrente come nuovo progetto locale `.shrimplydb` o come istantanea `.shrimp`. La cronologia del server rimane sul server. Conserva la cartella `.media` adiacente insieme al file salvato.
+- Le scene [Blender](../editor/integrations/blender.md) e [Manim](../editor/integrations/manim.md) sono supportate solo nei progetti desktop locali: eseguono strumenti locali esterni e dipendono da importazioni locali o risorse esterne non incluse sul server. Esegui il rendering in file multimediali prima di aggiungerle a un progetto condiviso.
+- **Impostazioni → Cache → Pulisci** rimuove i file multimediali scaricati localmente e le risorse Ebi remote bloccate senza influire sullo spazio di archiviazione del server.
 
 ### Cronologia delle versioni da CLI
 
-Aggiorna insieme Shrimply e il server di progetti. Indica un progetto condiviso
-nella CLI con `SERVER_URL#PROJECT_UUID`:
+Aggiorna Shrimply e il server di progetto insieme. Indirizza un progetto condiviso nella CLI con `SERVER_URL#PROJECT_UUID` per seguire il suo ramo predefinito corrente.
 
 ```sh
 shared_project='https://project-server.example#00000000-0000-4000-8000-000000000001'
-shrimply --project "$shared_project" project history list
+shrimply --project "$shared_project" project history branches
+shrimply --project "$shared_project" project history list --grouped
+shrimply --project "$shared_project" project history checkout --revision 8
 shrimply --project "$shared_project" project history diff --from 8 --to 12
-shrimply --project "$shared_project" project history name --revision 12 --name 'Review cut'
+shrimply --project "$shared_project" project history checkpoint --revision 12 --name 'Review cut' --description 'Trimmed the opening scene'
+shrimply --project "$shared_project" --dry-run project history remove-checkpoint --revision 12
 shrimply --project "$shared_project" --dry-run project history restore --revision 8 --expected-head 12
 ```
 
-Ometti `--dry-run` per pubblicare la revisione ripristinata come nuova testa
-(`--expected-head` interrompe l’operazione se nel frattempo sono arrivate
-modifiche più recenti).
+Usa il `target` restituito da `checkout` o `branches` come successivo argomento `--project` per rimanere su quel ramo. Un checkout crea ogni volta un nuovo target. Riutilizza lo stesso target per continuare a modificarlo. Usa `project history rename-branch --branch UUID --name NAME` e `project history make-default --branch UUID` con l'ID del ramo ottenuto da `branches`. Ometti `--grouped` per elencare ogni modifica.
+
+Ometti `--dry-run` in `restore` per pubblicare la revisione ripristinata come nuovo head (`--expected-head` interrompe l'operazione se nel frattempo sono state salvate modifiche più recenti).
 
 ### File di testo incorporati nel progetto
 
@@ -102,12 +109,9 @@ condiviso vengono fissate sul server per tutti i collaboratori.
 
 ## Archiviazione, configurazione e aggiornamenti
 
-Il container salva `/data/projects.sqlite` accanto a
-`/data/projects.sqlite.blobs/`. Per montare in bind directory dell’host invece
-di un volume nominato, rendile scrivibili da UID/GID `10001` (ad esempio,
-`sudo install -d -o 10001 -g 10001 /srv/shrimply-projects`) e montale su
-`/data`. Arresta il server prima di eseguire il backup o spostare insieme
-entrambi i percorsi.
+Il container archivia `/data/projects.sqlite` accanto a `/data/projects.sqlite.blobs/`. Per eseguire il bind-mount di directory host invece di un volume con nome, rendile scrivibili da UID/GID `10001` (ad esempio, `sudo install -d -o 10001 -g 10001 /srv/shrimply-projects`) e montale in `/data`. Arresta il server prima di eseguire il backup o spostare entrambi i percorsi insieme.
+
+Aggiorna l'editor e il server insieme per il protocollo di progetto 7. Esegui il backup di entrambi i percorsi prima del primo avvio. L'aggiornamento colloca le revisioni esistenti su **Main**, ne preserva gli ID e trasforma i nomi delle versioni esistenti in checkpoint. Per eseguire il rollback, ripristina insieme il database e i blob precedenti all'aggiornamento.
 
 ### Variabili d’ambiente e CLI
 

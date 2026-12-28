@@ -43,7 +43,7 @@ $ make compute-server-check
 ### 构建 Docker 镜像
 
 ```console
-$ docker build -t shrimply-compute:local compute-server
+$ docker build --build-context shrimply=. -t shrimply-compute:local compute-server
 ```
 
 如需 CUDA 13.0 变体，请传入 `--build-arg CUDA_VERSION=13.0`。

@@ -410,12 +410,7 @@ impl App {
                     return false;
                 }
                 export.last_update = Instant::now();
-                if let Some(dialog) = self
-                    .ui
-                    .dialog
-                    .as_mut()
-                    .filter(|d| d.title == commands::EXPORT_PROGRESS_TITLE)
-                {
+                if let Some(dialog) = self.ui.dialog.as_mut().filter(|d| d.is_export_progress()) {
                     let progress =
                         export.next.as_nanos_i128() * 100 / export.duration.as_nanos_i128();
                     dialog.message = format!("{progress}%");

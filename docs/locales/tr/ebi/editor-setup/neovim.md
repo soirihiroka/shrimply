@@ -19,7 +19,7 @@ Komutu geçersiz kılmak için `vim.lsp.enable('ebi')` satırından önce aşağ
 
 ```lua
 vim.lsp.config('ebi', {
-  cmd = { '/path/to/shrimply', 'ebi', 'lsp', '--project', '/path/to/project.shrimp' },
+  cmd = { '/path/to/shrimply', 'ebi', 'lsp', '--project', '/path/to/project.shrimplydb' },
 })
 ```
 

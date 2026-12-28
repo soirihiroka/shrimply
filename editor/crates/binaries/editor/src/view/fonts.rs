@@ -58,14 +58,16 @@ pub(super) fn draw(dialog: &mut Dialog, ui: &mut Ui<'_>, body: Rect, pointer: Po
                 vec2(sheet.header.width().min(400.), 34.),
             );
             TextField::new(dialog.input.as_mut().expect("font search"))
-                .placeholder("Search fonts or paste a Google Fonts specimen URL")
+                .placeholder(&shrimply_i18n::text(
+                    "Search fonts or paste a Google Fonts specimen URL",
+                ))
                 .autofocus()
                 .show_search(
                     ui,
                     search,
                     Action::Entry,
                     Action::ClearSearch,
-                    "Search fonts",
+                    &shrimply_i18n::text("Search fonts"),
                 );
             let mut area = sheet.content;
             let status = fonts.browser.status();

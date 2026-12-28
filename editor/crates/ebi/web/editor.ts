@@ -1,3 +1,4 @@
+import { tr } from "./messages";
 import { editorHeight, editorRowHeight } from "./playground-markup";
 import { describe } from "./preview";
 
@@ -136,7 +137,7 @@ export function connectEditor(canvas: HTMLCanvasElement, initialModel: EditorMod
     if (signal.aborted || !canvas.parentElement) return;
     const source = document.createElement("textarea");
     source.className = "ebi-editor-fallback";
-    source.setAttribute("aria-label", "Source");
+    source.setAttribute("aria-label", tr("Source"));
     source.spellcheck = false;
     if (composing && model) model.commit_composition();
     model?.command("dismiss", false, false);

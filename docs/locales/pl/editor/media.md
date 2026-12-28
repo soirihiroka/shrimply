@@ -9,11 +9,16 @@ dźwiękowe, a pliki WebVTT — na ścieżki napisów.
 
 ### Wklejanie linków do multimediów
 
-W wersji komputerowej wklej link na osi czasu i wybierz **Wklej tekst** lub **Wklej multimedia**. Zaimportowany plik zachowa adres URL źródła. YouTube i X korzystają z lokalnej instalacji [yt-dlp](https://github.com/yt-dlp/yt-dlp#update). Aktualizuj ją za pomocą menedżera pakietów.
+Na komputerze wklej link wideo z YouTube lub X (Twitter) albo bezpośredni link do pliku Pixabay na oś czasu. **Wklej tekst** wstawia oryginalny tekst w pozycji głowicy odtwarzania. **Wklej multimedia** importuje jeden plik w tym miejscu i zapisuje publiczny link w polu **Adres URL źródła** w Zasobniku mediów. Projekty współdzielone przesyłają zaimportowany plik w ramach zwykłej synchronizacji.
+
+- **YouTube i X** używają [pliku wykonywalnego yt-dlp](https://github.com/yt-dlp/yt-dlp#installation) z Twojego PATH. Aby użyć konkretnej instalacji, wpisz jej ścieżkę bezwzględną w **Ustawienia → Integracje → yt-dlp**. Flatpak używa instalacji hosta. Zainstaluj FFmpeg, aby łączyć dźwięk i obraz. Aby uzyskać pełną obsługę YouTube, zainstaluj [yt-dlp-ejs i obsługiwane środowisko uruchomieniowe](https://github.com/yt-dlp/yt-dlp/wiki/EJS), takie jak Deno lub Node.js. Oficjalne pliki wykonywalne yt-dlp zawierają yt-dlp-ejs. Shrimply ignoruje osobiste pliki konfiguracyjne yt-dlp i importuje pojedynczy nagrany film.
+- **Pixabay** obsługuje bezpośrednie pliki multimedialne w domenie `cdn.pixabay.com` oraz linki pobierania pod `pixabay.com/get/`. Stron elementów Pixabay nie można importować jako mediów.
+
+Shrimply uruchamia zainstalowany yt-dlp przy każdym wklejeniu mediów z YouTube lub X. Jeśli serwis ulegnie zmianie, [zaktualizuj yt-dlp](https://github.com/yt-dlp/yt-dlp#update) za pomocą menedżera pakietów użytego do instalacji lub uruchom `yt-dlp -U` w przypadku oficjalnej samodzielnej binarki. Możesz nadal korzystać z tej samej wersji Shrimply.
 
 ### Remuksowanie MKV i WebM
 
-Pliki MKV i WebM można dodawać bezpośrednio do osi czasu. Import osi czasu zachowuje oryginał i zatrzymuje się, jeśli grozi utratą ścieżki, kanału alfa lub dodatkowych danych pakietu.
+Pliki MKV i WebM możesz dodawać bezpośrednio na oś czasu. Gdy [importujesz oś czasu](interchange.md) z innego edytora, Shrimply kopiuje strumienie do kompatybilnego pliku MP4 lub MKV. Oryginał pozostaje na miejscu. Jeśli kopiowanie spowodowałoby utratę ścieżki, kanału alfa lub dodatkowych danych pakietów, import zostaje zatrzymany.
 
 ### Obsługiwane formaty
 
@@ -70,12 +75,11 @@ automatycznie przeładowuje klip:
 
 ## Treści 3D
 
-Zaimportuj pliki `.obj`, `.glb`, `.ply` lub 3D Gaussian Splatting na ścieżkę
-wideo albo utwórz pustą scenę przez **Dodaj → Dodaj klip… → Scena 3D**. W
-scenach `.obj` dodawaj światła, płaszczyzny podłoża i bryły podstawowe 3D za
-pomocą [modyfikatorów Sceny 3D](effects.md#modifier-catalog). Aby dopasować
-kamerę 3D do nagrań na żywo z innej ścieżki, zobacz
-[śledzenie kamery 3D](integrations/local-ai.md#segmentation-tracking-and-ocr).
+Zaimportuj pliki `.obj`, `.glb`, `.ply` lub 3D Gaussian Splatting na ścieżkę wideo albo utwórz pustą scenę przez **Dodaj → Dodaj klip… → Scena 3D**. W scenach `.obj` dodawaj światła, płaszczyzny podłoża i prymitywy 3D za pomocą [modyfikatorów Sceny 3D](effects.md#modifier-catalog). Aby dopasować kamerę 3D do materiału filmowego na innej ścieżce, zobacz [śledzenie kamery 3D](integrations/local-ai.md#segmentation-tracking-and-ocr).
+
+Wybierz klip Sceny 3D i otwórz **Styl renderowania → Renderer sceny**, aby wybrać sposób rysowania sceny w podglądzie i eksporcie. **Śledzenie promieni** jest ustawieniem domyślnym. Obsługuje wszystkie typy kamer, oświetlenie środowiskowe, płaszczyzny podłoża, cienie, odbicia oraz shadery PBR, Toon i Depth.
+
+Przy kamerze perspektywicznej lub ortograficznej wybierz **Rasteryzacja** dla siatek z testowaniem głębi, kształtów 3D i tekstu 3D. Ten tryb używa oświetlenia rozproszonego, kolorów wierzchołków i tekstur koloru bazowego. Dla śledzonej kamery projekcja musi pozostać perspektywiczna przez cały klip. Przełącz z powrotem na **Śledzenie promieni**, aby przywrócić zapisane ustawienia ray tracingu.
 
 ## Napisy
 

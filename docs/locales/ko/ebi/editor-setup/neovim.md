@@ -27,7 +27,7 @@ Shrimply가 저장된 각 파일로부터 프로젝트를 자동으로 찾도록
 
 ```lua
 vim.lsp.config('ebi', {
-  cmd = { '/path/to/shrimply', 'ebi', 'lsp', '--project', '/path/to/project.shrimp' },
+  cmd = { '/path/to/shrimply', 'ebi', 'lsp', '--project', '/path/to/project.shrimplydb' },
 })
 ```
 

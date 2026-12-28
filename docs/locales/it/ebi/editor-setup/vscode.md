@@ -17,4 +17,4 @@ Installa la [CLI di Shrimply](../../editor/cli.md) oppure posiziona il binario a
 ## Configurazione e modifica
 
 - Fai doppio clic su un suggerimento inline di tipo inferito per inserire la relativa annotazione esplicita `: Type`.
-- Imposta `ebi.server.path` per sovrascrivere il percorso dell'eseguibile, oppure `ebi.server.arguments` (come `["ebi", "lsp", "--project", "/path/to/project.shrimp"]`) per fissare un contesto di progetto, quindi ricarica la finestra di VS Code.
+- Imposta `ebi.server.path` per sovrascrivere il percorso dell'eseguibile, oppure `ebi.server.arguments` (come `["ebi", "lsp", "--project", "/path/to/project.shrimplydb"]`) per fissare un contesto di progetto, quindi ricarica la finestra di VS Code.

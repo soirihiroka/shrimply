@@ -17,3 +17,5 @@ Ebi 웹 미리보기는 재생 시간이 유한하고 `page()`로 정지 지점�
 ```ebi-scene
 scenes/presenter.ebi
 ```
+
+CLI에서 `ebi render deck.ebi --page 1 --output slide.png`로 단일 스톱을 렌더링하거나 `ebi pages deck.ebi --output slides/`로 모든 페이지를 한 번에 내보낼 수 있습니다.

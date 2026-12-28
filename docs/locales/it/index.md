@@ -6,7 +6,7 @@
 - [Installazione](editor/install.md): installa con Flatpak su [Linux](editor/linux.md), Homebrew su [macOS](editor/macos.md), WinGet su [Windows](editor/windows.md), Obtainium su [Android](editor/android.md), oppure prova la versione sperimentale [Web](editor/web.md) su [shrimply.pages.dev/editor](https://shrimply.pages.dev/editor/) (non consigliata per lavoro reale).
 - [Area di lavoro](editor/index.md): anteprima, Ispettore, Libreria multimediale, strumenti di analisi contestuali e monitoraggio dei livelli audio.
 - [Media](editor/media.md): formati supportati, remuxing MKV/WebM, clip Krita, Ebi e 3D, e sottotitoli.
-- <span id="build-a-timeline"></span>[Sequenza](editor/timeline.md): tracce, barra degli strumenti, modalità di trascinamento, aggancio al ritmo, registrazione e preset di scorciatoie.
+- <span id="build-a-timeline"></span>[Timeline](editor/timeline.md): tracce, barra degli strumenti, modalità di trascinamento, aggancio al ritmo, registrazione e preset di scorciatoie.
 - [Transizioni](editor/transitions.md): maniglie superiori, giunzioni di taglio, tagli di movimento scollegati e anteprime Sorgente A/B.
 - [Modificatori](editor/effects.md): stadi vettoriali e raster, mascheratura, baking della cache, fotogrammi chiave e strumenti di pittura.
 - <span id="save-and-export"></span>[Esporta](editor/export.md), [Interscambio di timeline](editor/interchange.md), [Integrazioni](editor/integrations.md) (incluse [IA locale](editor/integrations/local-ai.md) e [Google AI](editor/integrations/google-ai.md)) e [CLI](editor/cli.md).

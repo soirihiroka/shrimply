@@ -10,7 +10,7 @@ lokasi aplikasi macOS standar sebelum beralih ke `ebi-lsp` mandiri di
 Saat menggunakan `shrimply ebi lsp`, mengarahkan kursor ke input `reflect(...)` di dalam berkas
 `.ebi` yang tersimpan akan menampilkan nilai terpecahkan untuk setiap klip yang cocok di sesi
 proyek Shrimply yang aktif. Proyek di direktori leluhur ditemukan
-secara otomatis, atau teruskan `--project /path/to/project.shrimp` secara eksplisit.
+secara otomatis, atau teruskan `--project /path/to/project.shrimplydb` secara eksplisit.
 Simpan buffer untuk melihat nilai langsung.
 
 ## Editor LSP lainnya

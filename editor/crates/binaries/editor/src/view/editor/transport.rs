@@ -202,7 +202,7 @@ impl Rail {
 }
 
 fn frame_rate(ui: &mut Ui<'_>, rect: Rect, rate: &str, selected: bool) {
-    ToolRail::button("Performance", Action::Performance)
+    ToolRail::button(&shrimply_i18n::text("Performance"), Action::Performance)
         .selected(selected)
         .draw_with(ui, rect, |p, r, color| {
             p.text(
@@ -378,7 +378,6 @@ pub(super) enum Mode<'a> {
 pub(super) struct Playbar {
     steps: Layer<Action, (Player, bool, bool, bool)>,
     trailing: Layer<Action, (ActionIcon, bool)>,
-    playback_label: std::borrow::Cow<'static, str>,
     mono_cell: Option<((ika::fonts::FontEpoch, nori_ui::Style, u32), f32)>,
     readout: Option<((panko_core::Time, panko_core::Time, bool, u32), String)>,
 }
@@ -464,7 +463,6 @@ impl Playbar {
         Self {
             steps: mount.layer(),
             trailing: mount.layer(),
-            playback_label: shrimply_i18n::text("Playback"),
             mono_cell: None,
             readout: None,
         }
@@ -663,10 +661,14 @@ impl Playbar {
             _ => (&[][..], None),
         };
         ui.draw(
-            nori_ui::scale::Scale::new(&self.playback_label, Action::Seek(source), fraction)
-                .disabled(disabled)
-                .markers(markers)
-                .active_range(active_range),
+            nori_ui::scale::Scale::new(
+                &shrimply_i18n::text("Playback"),
+                Action::Seek(source),
+                fraction,
+            )
+            .disabled(disabled)
+            .markers(markers)
+            .active_range(active_range),
             seek,
         );
         ui.draw(

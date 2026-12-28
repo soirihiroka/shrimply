@@ -1,3 +1,5 @@
+import { copyCodeMarkup } from "./code-copy";
+import { markupText, messages, type Messages } from "./messages";
 import previous from "../../../../external/adwaita-icon-theme/Adwaita/symbolic/actions/go-previous-symbolic.svg" with { type: "text" };
 import next from "../../../../external/adwaita-icon-theme/Adwaita/symbolic/actions/go-next-symbolic.svg" with { type: "text" };
 import fullscreen from "../../../../external/adwaita-icon-theme/Adwaita/symbolic/actions/view-fullscreen-symbolic.svg" with { type: "text" };
@@ -19,35 +21,35 @@ export function editorHeight(rows: number) {
 export const previewWidth = 640;
 export const previewHeight = 360;
 
-export function previewMarkup() {
+export function previewMarkup(table = messages) {
   return `
   <div class="ebi-preview" tabindex="-1">
-    <canvas data-preview width="${previewWidth}" height="${previewHeight}" role="img" aria-label="Ebi animation preview"></canvas>
+    <canvas data-preview width="${previewWidth}" height="${previewHeight}" role="img" aria-label="${markupText(table, "Ebi animation preview")}"></canvas>
     <div class="ebi-loading">
       <svg class="ebi-spinner" viewBox="0 0 32 32" width="32" height="32" aria-hidden="true">
         <circle cx="16" cy="16" r="14" opacity=".15"/>
         <circle cx="16" cy="16" r="14" pathLength="100"/>
       </svg>
-      <span class="ebi-loading-stage" role="status">Loading Ebi…</span>
+      <span class="ebi-loading-stage" role="status">${markupText(table, "Loading Ebi…")}</span>
     </div>
     <button type="button" class="ebi-preview-activate" data-activate-preview>
       ${icon(play)}
-      <span>Preview</span>
+      <span>${markupText(table, "Preview")}</span>
     </button>
-    <div class="ebi-playbar" role="group" aria-label="Playback controls" aria-hidden="true" tabindex="-1">
-      <button type="button" data-playback aria-label="Pause" title="Pause" hidden>
+    <div class="ebi-playbar" role="group" aria-label="${markupText(table, "Playback controls")}" aria-hidden="true" tabindex="-1">
+      <button type="button" data-playback aria-label="${markupText(table, "Pause")}" title="${markupText(table, "Pause")}" hidden>
         ${icon(pause)}${icon(play)}
       </button>
-      <input class="ebi-timeline" type="range" min="0" step="any" value="0" aria-label="Animation position" hidden>
+      <input class="ebi-timeline" type="range" min="0" step="any" value="0" aria-label="${markupText(table, "Animation position")}" hidden>
       <div class="ebi-pages" hidden>
-        <button type="button" data-previous aria-label="Previous page">
+        <button type="button" data-previous aria-label="${markupText(table, "Previous page")}">
           ${icon(previous)}
         </button>
         <span data-page aria-live="polite"></span>
-        <button type="button" data-next aria-label="Next page">
+        <button type="button" data-next aria-label="${markupText(table, "Next page")}">
           ${icon(next)}
         </button>
-        <button type="button" data-fullscreen aria-label="Fullscreen">
+        <button type="button" data-fullscreen aria-label="${markupText(table, "Fullscreen")}">
           ${icon(fullscreen)}${icon(restore)}
         </button>
       </div>
@@ -56,37 +58,36 @@ export function previewMarkup() {
   </div>`;
 }
 
-
-export function webglWarningMarkup() {
-  return `<div class="ebi-webgl-warning" role="status" tabindex="0" aria-label="WebGL 2 fallback: Some effects may look different or require WebGPU." hidden>
+export function webglWarningMarkup(table = messages) {
+  return `<div class="ebi-webgl-warning" role="status" tabindex="0" aria-label="${markupText(table, "WebGL 2 fallback")}: ${markupText(table, "Some effects may look different or require WebGPU.")}" hidden>
     <svg class="ebi-webgl-warning-icon" width="16" height="16" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M7.90625.09375C7.378906.066406 6.867188.375 6.46875 1.0625l-6.25 11.59375C-.316406 13.621094.265625 15 1.3125 15h13.15625c.980469 0 1.902344-1.160156 1.21875-2.34375L9.375 1.125C8.976562.480469 8.433594.121094 7.90625.09375M9 4v5c.007812.527344-.472656 1-1 1s-1.007812-.472656-1-1V4zm-1 7c.550781 0 1 .449219 1 1s-.449219 1-1 1-1-.449219-1-1 .449219-1 1-1m0 0"/></svg>
-    <div class="ebi-webgl-warning-popover" role="tooltip"><strong>WebGL 2 fallback</strong><span>Some effects may look different or require WebGPU.</span></div>
+    <div class="ebi-webgl-warning-popover" role="tooltip"><strong>${markupText(table, "WebGL 2 fallback")}</strong><span>${markupText(table, "Some effects may look different or require WebGPU.")}</span></div>
   </div>`;
 }
 
 export type PlaygroundMode = "expression" | "animation";
 
 export function playgroundMarkup(source: string, mode: PlaygroundMode, {
-  highlighted, active = true,
-}: { highlighted?: string; active?: boolean; } = {}) {
+  highlighted, active = true, table = messages,
+}: { highlighted?: string; active?: boolean; table?: Messages; } = {}) {
   const height = editorHeight(source.split("\n").length);
   const preview = mode === "animation";
   return `
-  ${preview ? `<div class="ebi-preview-slot" ${active ? "data-loading" : "data-inactive"}>${previewMarkup()}</div>` : ""}
+  ${preview ? `<div class="ebi-preview-slot" ${active ? "data-loading" : "data-inactive"}>${previewMarkup(table)}</div>` : ""}
   <div class="ebi-editor" style="--ebi-editor-height:${height}px">
     ${highlighted === undefined ? "" : `<pre class="ebi-editor-fallback" tabindex="0"><code>${highlighted}</code></pre>`}
-    <canvas tabindex="0" role="textbox" aria-label="Source" aria-multiline="true" inert${highlighted === undefined ? "" : " hidden"}></canvas>
+    <canvas tabindex="0" role="textbox" aria-label="${markupText(table, "Source")}" aria-multiline="true" inert${highlighted === undefined ? "" : " hidden"}></canvas>
     <div class="ebi-hover" role="tooltip" hidden></div>
-    ${preview || highlighted !== undefined ? `<div class="ebi-editor-actions">${preview ? webglWarningMarkup() : ""}${highlighted === undefined ? "" : copyCodeMarkup}</div>` : ""}
+    ${preview || highlighted !== undefined ? `<div class="ebi-editor-actions">${preview ? webglWarningMarkup(table) : ""}${highlighted === undefined ? "" : copyCodeMarkup(table)}</div>` : ""}
   </div>
-  <section class="ebi-reflection" aria-label="Inputs" hidden>
-    <header><h3>Inputs</h3><button type="button" disabled>Reset</button></header>
+  <section class="ebi-reflection" aria-label="${markupText(table, "Inputs")}" hidden>
+    <header><h3>${markupText(table, "Inputs")}</h3><button type="button" disabled>${markupText(table, "Reset")}</button></header>
     <div class="ebi-input-list"></div>
   </section>
   <output class="ebi-evaluation-status" role="status"></output>
-  ${preview ? "" : `<section class="ebi-result" aria-label="Result" hidden>
+  ${preview ? "" : `<section class="ebi-result" aria-label="${markupText(table, "Result")}" hidden>
     <details class="ebi-result-panel" open>
-      <summary><h3>Result <span class="ebi-result-type"></span></h3></summary>
+      <summary><h3>${markupText(table, "Result")} <span class="ebi-result-type"></span></h3></summary>
       <div class="ebi-result-view">
         <div class="ebi-result-content"></div>
         <canvas class="ebi-inspector-canvas" aria-hidden="true" hidden></canvas>
@@ -94,5 +95,4 @@ export function playgroundMarkup(source: string, mode: PlaygroundMode, {
     </details>
   </section>`}`;
 }
-import { copyCodeMarkup } from "./code-copy";
 

@@ -8,6 +8,8 @@
 $ shrimply ebi check scene.ebi
 $ shrimply ebi watch scene.ebi --output preview.png
 $ shrimply ebi render scene.ebi --time 500ms --output frame.png
+$ shrimply ebi render deck.ebi --page 2 --output slide-02.png
+$ shrimply ebi pages deck.ebi --output slides/
 $ shrimply ebi video scene.ebi --output animation.mp4
 ```
 
@@ -57,10 +59,7 @@ $ ebi repl
   сообщает `forever` (с конечным префиксом).
 * `inspect`: экспортирует зависимости исходного кода, входные данные `reflect`, разрешённые типы
   и символы, временную компоновку, данные верификации и диагностику в формате JSON.
-* `render` / `video` / `watch`: рендерят один кадр (`--time` или
-  `--frame`), экспортируют видео H.264 MP4 или отслеживают изменения в файловой системе
-  и автоматически перерендеривают сцену. Экспорт видео требует конечного значения
-  `--duration` для бесконечных сцен.
+* `render` / `pages` / `video` / `watch`: рендеринг одного кадра (`--time`, `--frame` или `--page` с нумерацией от 1), рендеринг всех страниц презентации в выходной каталог (`pages --output DIR`), экспорт видео H.264 MP4 или отслеживание изменений файловой системы с автоматическим повторным рендерингом. Для экспорта видео из бесконечных сцен требуется конечное значение `--duration`.
 * `profile`: измеряет время подготовки и холодные/тёплые проходы кадров без
   растеризации и кодирования PNG.
 

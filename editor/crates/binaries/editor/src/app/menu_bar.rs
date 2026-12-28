@@ -17,7 +17,7 @@ struct MenuBarKey {
     focus: Scope,
     modal: bool,
     shortcuts: Rc<shortcuts::Keymap>,
-    locale_ptr: usize,
+    language: &'static str,
 }
 
 impl MenuBarKey {
@@ -113,7 +113,7 @@ impl App {
             focus,
             modal: self.ui.dialog.is_some(),
             shortcuts: self.shortcuts.get(),
-            locale_ptr: shrimply_i18n::text("File").as_ptr() as usize,
+            language: self.prefs.with(|prefs| prefs.language),
         };
         if bar.key.as_ref() == Some(&key) {
             return;

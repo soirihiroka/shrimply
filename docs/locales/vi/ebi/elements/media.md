@@ -83,6 +83,28 @@ Một lớp `<Video>` bắt đầu phát khi được gắn lên dòng thời gi
 wait(4s)
 ```
 
+**Inochi2D**
+
+Đặt tệp `.inp` hoặc `.inx` cục bộ bên cạnh tệp Ebi. Sử dụng chính xác tên tham số và nút vật lý từ giàn khung của bạn. Ví dụ sau xoay đầu, thả tất cả bộ điều khiển vật lý, sau đó khởi động lại chúng.
+
+```ebi
+let avatar = <Inochi2D src="Aka.inx" width={480pt} height={480pt}
+    keys={[
+        {at: 0s, name: "Head:: Yaw-Pitch", x: -0.7, y: 0},
+        {at: 1s, name: "Head:: Yaw-Pitch", x: 0.7, y: 0}
+    ]}
+    switches={[
+        {at: 800ms, node: "*", enabled: false},
+        {at: 1500ms, node: "*", enabled: true}
+    ]} />
+Animation(children=[avatar])
+wait(2s)
+```
+
+Thời gian tuân theo đồng hồ phát của phần tử. Giá trị sử dụng phạm vi tham số của giàn khung. Đặt `y` bằng 0 cho tham số một chiều. Mỗi rãnh nội suy tuyến tính từ giá trị mặc định và giữ nguyên khóa cuối cùng. Vật lý mặc định được bật trừ khi bạn đặt `physics={false}`. Thay `*` bằng tên bộ điều khiển để chỉ điều khiển riêng bộ đó. Công tắc áp dụng sau cùng sẽ có hiệu lực. Khi bị tắt, bộ điều khiển sẽ để trống tham số đích cho phép tạo hoạt ảnh trực tiếp.
+
+Trình kết xuất hỗ trợ kết cấu PNG và TGA, các bộ phận, lớp tổng hợp, nhóm lưới và vật lý con lắc đơn giản. Nó vẽ lại lưới đã biến dạng ở kích thước đầu ra. Hoạt ảnh tích hợp trong mô hình và kết cấu BC7 không được hỗ trợ.
+
 ## Mã QR
 
 Dùng `<QrCode>` để đặt trực tiếp một mã QR ISO/IEC 18004 sắc nét, có thể quét vào cảnh, hoặc [`Texture.qr_code`](../graphics/textures.md#creating-and-loading-textures) để tạo mã QR dưới dạng `Texture` dùng cho ghép lớp, bộ lọc hoặc vật liệu 3D.

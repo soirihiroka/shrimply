@@ -6,6 +6,12 @@ rechts und der Zeitleiste unten.
 
 ![Shrimply-Arbeitsbereich mit dem Zeitleisten-Menü links vom Zeitlineal und dem Audiomonitor rechts](../img/editor-workspace-scopes.svg)
 
+Wähle auf dem Desktop für jedes Projekt eine neue `.shrimplydb`-Datei. Diese Datenbank speichert Zeitleiste, Projektdateien, Medienreferenzen, Bearbeitungen, Branches und Checkpoints. Bewahre die Originalmedien auf. Schließe alle Sitzungen, bevor du die Datenbank kopierst, damit ausstehende Schreibvorgänge aus dem Journal in die Projektdatei übernommen wurden.
+
+Öffne **Projekteinstellungen → Verlauf**, um den [Branch-Graphen](../servers/project-server.md#shared-projects-and-version-history) anzuzeigen. **Zu dieser Version wechseln** startet bei einer beliebigen Revision. Die erste Bearbeitung erstellt einen Branch. **Als Standard festlegen** ändert, welcher Branch beim nächsten Mal geöffnet wird. Wähle bei einer beliebigen Revision **Checkpoint erstellen…**, um die Bearbeitungen seit dem vorherigen Checkpoint zu gruppieren. Das Hinzufügen eines früheren Checkpoints teilt die Gruppe automatisch. Projekt-**Tags** organisieren Projekte im Launcher.
+
+Verwende **Speichern unter…**, um ein Format zu wählen. Eine neue `.shrimplydb` öffnet eine Kopie mit allen lokalen Branches, Revisionen und Checkpoints. Wähle einen neuen Dateinamen und halte die Originalmedien verfügbar. Eine `.shrimp`-Momentaufnahme enthält nur die aktuelle Revision und belässt dich im geöffneten Branch. Das Öffnen einer Momentaufnahme importiert eine neue Datenbank und lässt die Originaldatei unverändert.
+
 ## Steuerelemente in der Kopfleiste
 
 - Schalte den linken Inspektor (<kbd>Ctrl+1</kbd> / <kbd>⌘1</kbd>), die untere
@@ -47,16 +53,17 @@ Am linken Rand der Vorschau-Leinwand:
 
 ## Scopes und Audiomonitor
 
-Scopes ist der rechte Analysebereich, getrennt vom Inspektor. Das Fokussieren
-eines Clips schaltet Scopes automatisch auf die Standardansicht für diesen
-Cliptyp um, und über das obere Menü kannst du jederzeit einen anderen Modus
-wählen:
+Der Bereich **Scopes** befindet sich rechts neben dem Player. Wähle oben einen Tab oder öffne **…**, um Tabs anzuzeigen, die nicht mehr passen. Ziehe die Trennlinie, um Platz für weitere Tabs zu schaffen. Durch Auswählen eines Clips öffnet sich dessen Standardansicht, sofern die Konsole nicht aktiv ist.
 
-| Fokussierter Clip | Standardmodus | Verfügbare Modi im Dropdown |
+| Fokussierter Clip | Standard-Tab | Weitere Analyse-Tabs |
 | --- | --- | --- |
-| Videoclip oder keine Auswahl | Wellenform | Wellenform und RGB-Parade (Live-GPU-Farbscopes des zusammengesetzten Frames). |
-| Audioclip | Spektrogramm | Spektrogramm, Frequenzspektrum, Stereo-Wellenform (Links und Rechts), Wellenform und RGB-Parade. |
-| Ebi-Clip | Ebi-Elementbaum | Live-Elementbaum oben und berechnete Stil-/Layout-Eigenschaften unten, mit einer Schaltfläche zum Auswählen von Elementen auf der Leinwand (plus Wellenform und RGB-Parade). |
+| Videoclip oder keine Auswahl | Waveform | RGB-Parade |
+| Audioclip | Spektrogramm | Frequenzspektrum, Stereo-Waveform, Waveform, RGB-Parade |
+| Ebi-Clip | Elemente | Waveform, RGB-Parade |
+
+Wähle bei Ebi-Clips ein Element im Baum aus oder nutze die Zeiger-Schaltfläche, um es in der Vorschau auszuwählen. Der untere Bereich zeigt die Eigenschaften des ausgewählten Elements an.
+
+**Konsole** zeigt aktuelle Protokollmeldungen des laufenden Editors an. Scrolle nach oben, um das automatische Scrollen zu pausieren, und kehre nach unten zurück, um neuen Meldungen zu folgen. **Kopieren** kopiert den angezeigten Verlauf. **Leeren** löscht diesen Verlauf.
 
 ### Live-Audiopegelanzeige
 

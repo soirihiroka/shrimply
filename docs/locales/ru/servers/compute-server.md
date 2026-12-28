@@ -47,7 +47,7 @@ $ docker compose up -d
 
 ### Образы GPU и CPU
 
-- По умолчанию используется образ с CUDA 12.6 (`tumbleweed`).
+- - Образ по умолчанию — CUDA 12.6 (`tumbleweed`, или `dev` для канала Dev).
 - CUDA 13.0 (для GPU NVIDIA архитектуры Turing или новее с совместимым драйвером):
 
 ```console

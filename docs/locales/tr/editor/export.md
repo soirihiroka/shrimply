@@ -15,8 +15,8 @@ gerektirir.
 
 | Video kodeki | Kapsayıcılar | Donanım kodlayıcıları | Şeffaflık |
 | --- | --- | --- | --- |
-| H.264, H.265 | MP4, MOV, MKV, AVI | NVIDIA NVENC (Linux ve Windows), VA-API (Linux'ta AMD ve Intel), VideoToolbox (macOS), MediaCodec (Android), WebCodecs (Web) | Hayır |
-| AV1 | MP4, MKV, WebM, AVI | NVIDIA NVENC (Linux ve Windows), WebCodecs (Web) | Hayır |
+| H.264, H.265 | MP4, MOV, MKV, AVI | NVIDIA NVENC (Linux ve Windows), Intel Quick Sync ve AMD AMF (Windows), VA-API (Linux'ta AMD ve Intel), VideoToolbox (macOS), MediaCodec (Android), WebCodecs (Web) | Hayır |
+| AV1 | MP4, MKV, WebM, AVI | NVIDIA NVENC (Linux ve Windows), Intel Quick Sync ve AMD AMF (Windows), WebCodecs (Web) | Hayır |
 | VP8 | MKV, WebM, AVI | CPU (desteklenen yerlerde WebCodecs ile birlikte) | MKV ve WebM (masaüstü) |
 | VP9 | MP4, MKV, WebM, AVI | CPU (desteklenen yerlerde WebCodecs ile birlikte) | MKV ve WebM (masaüstü) |
 | ProRes | MOV, MKV, AVI | Yalnızca CPU | 4444 ve 4444 XQ profilleri |

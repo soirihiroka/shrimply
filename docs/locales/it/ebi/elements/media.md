@@ -83,6 +83,28 @@ Un livello `<Video>` avvia la riproduzione quando viene montato sulla timeline:
 wait(4s)
 ```
 
+**Inochi2D**
+
+Posiziona un file `.inp` o `.inx` locale accanto al file Ebi. Usa i nomi esatti dei parametri e dei nodi fisici del tuo rig. L'esempio seguente ruota la testa, rilascia tutti i driver fisici, quindi li riavvia.
+
+```ebi
+let avatar = <Inochi2D src="Aka.inx" width={480pt} height={480pt}
+    keys={[
+        {at: 0s, name: "Head:: Yaw-Pitch", x: -0.7, y: 0},
+        {at: 1s, name: "Head:: Yaw-Pitch", x: 0.7, y: 0}
+    ]}
+    switches={[
+        {at: 800ms, node: "*", enabled: false},
+        {at: 1500ms, node: "*", enabled: true}
+    ]} />
+Animation(children=[avatar])
+wait(2s)
+```
+
+I tempi seguono il clock di riproduzione dell'elemento. I valori usano gli intervalli dei parametri del rig. Imposta `y` su zero per un parametro monodimensionale. Ogni traccia interpola linearmente dal suo valore predefinito e mantiene l'ultimo fotogramma chiave. La fisica parte abilitata a meno che non imposti `physics={false}`. Sostituisci `*` con il nome di un driver per controllare solo quel driver. Vince l'ultimo selettore applicabile. Mentre è disabilitato, un driver lascia il suo parametro di destinazione disponibile per l'animazione diretta.
+
+Il motore di rendering supporta texture PNG e TGA, parti, compositi, gruppi di mesh e fisica a pendolo semplice. Ridisegna la mesh deformata alle dimensioni di output. Le animazioni integrate nel modello e le texture BC7 non sono supportate.
+
 ## Codice QR
 
 Usa `<QrCode>` per inserire un codice QR ISO/IEC 18004 nitido e scansionabile direttamente in una scena, oppure [`Texture.qr_code`](../graphics/textures.md#creating-and-loading-textures) per generarne uno come `Texture` per compositing, filtri o materiali 3D.

@@ -83,6 +83,28 @@ hand.rotate_to(-125deg, duration=900ms, ease="smootherstep")
 wait(4s)
 ```
 
+**Inochi2D**
+
+로컬 `.inp` 또는 `.inx` 파일을 Ebi 파일 옆에 배치합니다. 리그의 정확한 매개변수 및 물리 노드 이름을 사용하세요. 다음 예제는 머리를 돌리고 모든 물리 드라이버를 해제한 다음 다시 시작합니다.
+
+```ebi
+let avatar = <Inochi2D src="Aka.inx" width={480pt} height={480pt}
+    keys={[
+        {at: 0s, name: "Head:: Yaw-Pitch", x: -0.7, y: 0},
+        {at: 1s, name: "Head:: Yaw-Pitch", x: 0.7, y: 0}
+    ]}
+    switches={[
+        {at: 800ms, node: "*", enabled: false},
+        {at: 1500ms, node: "*", enabled: true}
+    ]} />
+Animation(children=[avatar])
+wait(2s)
+```
+
+시간은 요소의 재생 클럭을 따릅니다. 값은 리그의 매개변수 범위를 사용합니다. 1차원 매개변수의 경우 `y`를 0으로 설정하세요. 각 트랙은 기본값에서 선형 보간되며 마지막 키 값을 유지합니다. `physics={false}`로 설정하지 않는 한 물리는 기본적으로 활성화되어 시작합니다. 특정 드라이버만 제어하려면 `*`를 드라이버 이름으로 바꾸세요. 마지막으로 적용된 스위치가 우선합니다. 비활성화된 동안 드라이버는 대상 매개변수를 직접 애니메이션할 수 있도록 열어 둡니다.
+
+렌더러는 PNG 및 TGA 텍스처, 파츠, 컴포지트, 메시 그룹 및 단순 진자 물리를 지원합니다. 변형된 메시를 출력 크기에 맞춰 다시 그립니다. 내장 모델 애니메이션과 BC7 텍스처는 지원되지 않습니다.
+
 ## QR 코드
 
 `<QrCode>`를 사용하여 선명하고 스캔 가능한 ISO/IEC 18004 QR 코드를 씬에 직접 배치하거나, [`Texture.qr_code`](../graphics/textures.md#creating-and-loading-textures)를 사용하여 합성, 필터 또는 3D 재질에 쓸 `Texture`로 생성할 수 있습니다.

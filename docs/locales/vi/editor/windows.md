@@ -10,24 +10,27 @@ Các bản dựng cho Windows được cộng đồng hỗ trợ.
 
 ## Cài đặt bằng WinGet
 
-Chạy tập lệnh thiết lập trong PowerShell để đăng ký nguồn WinGet của Shrimply và
-cài đặt Shrimply Dev:
+Chạy tập lệnh thiết lập trong PowerShell để đăng ký nguồn WinGet của Shrimply và cài đặt Shrimply Tumbleweed (bản dựng cập nhật liên tục từ `main`):
 
 ```powershell
 irm https://shrimply.pages.dev/install.ps1 | iex
 ```
 
-Chấp thuận lời nhắc quyền quản trị viên ở lần cài đặt đầu tiên bằng cùng tài
-khoản Windows, sau đó mở một cửa sổ dòng lệnh mới để sử dụng `shrimply`.
+Để cài đặt Shrimply Dev (bản dựng phát triển tích cực từ `dev`) song song với Tumbleweed (cung cấp lệnh `shrimply-dev`):
 
-Để cập nhật lên bản dựng mới nhất:
+```powershell
+irm https://shrimply.pages.dev/install-dev.ps1 | iex
+```
+
+Phê duyệt lời nhắc quản trị viên trong lần cài đặt đầu tiên bằng cùng tài khoản Windows, sau đó mở cửa sổ dòng lệnh mới để sử dụng `shrimply` (hoặc `shrimply-dev`).
+
+Để cập nhật lên các bản dựng mới nhất:
 
 ```powershell
 winget upgrade --source shrimply --id Soirihiroka.Shrimply.Tumbleweed --exact
+winget upgrade --source shrimply --id Soirihiroka.Shrimply.Dev --exact
 ```
 
 ### Tệp lưu trữ di động
 
-Ngoài ra, bạn có thể tải xuống tệp lưu trữ `.zip` cho Windows từ
-[GitHub Releases](https://github.com/soirihiroka/shrimply/releases), giải nén
-và chạy `shrimply.exe`.
+Ngoài ra, hãy tải xuống tệp nén `.zip` cho Windows (`shrimply-windows-x86_64.zip` cho Tumbleweed hoặc `shrimply-dev-windows-x86_64.zip` cho Dev) từ [GitHub Releases](https://github.com/soirihiroka/shrimply/releases), giải nén và chạy `shrimply.exe` cho Tumbleweed hoặc `shrimply-dev.exe` cho Dev.

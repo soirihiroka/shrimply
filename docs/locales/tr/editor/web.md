@@ -8,7 +8,7 @@ Web düzenleyicisi deneyseldir ve gerçek çalışmalar için önerilmez. Gerçe
 
 ## Tarayıcıda açın
 
-Hiçbir şey kurmadan Shrimply'yi kullanmak için [shrimply.pages.dev/editor](https://shrimply.pages.dev/editor/) adresini açın.
+Hiçbir şey yüklemeden Shrimply'yi tarayıcınızda denemek için [shrimply.pages.dev/editor](https://shrimply.pages.dev/editor/) (Tumbleweed) veya [dev.shrimply.pages.dev/editor](https://dev.shrimply.pages.dev/editor/) (Dev) adresini açın.
 
 Çoklu GPU'lu bir sistemde ayrık veya tümleşik bir GPU'yu tercih etmek için **Ayarlar → Performans** bölümünü açın, WebGPU güç tercihini (Yüksek performans, Tarayıcı varsayılanı veya Düşük güç) değiştirin ve sekmeyi yeniden yükleyin.
 

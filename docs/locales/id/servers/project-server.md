@@ -53,34 +53,42 @@ menghapus awalan jalur URL apa pun.
 
 ## Proyek bersama dan riwayat versi
 
-Kolaborator mempertahankan playhead dan pilihan masing-masing. Suntingan yang
-tidak saling tumpang tindih digabungkan ke revisi terbaru secara otomatis;
-pengeditan aktif memerlukan koneksi ke server.
+Basis data desktop dan proyek bersama menggunakan grafik riwayat yang sama. Buka **Pengaturan Proyek → Riwayat** di editor atau **Properti → Riwayat** di peluncur. Grafik menampilkan semua cabang, dengan revisi terbaru di atas. Setiap titik adalah satu revisi. Ikuti garis berwarna ke bawah untuk melihat di mana sebuah cabang dimulai. **HEAD** menandai cabang yang terbuka dan bintang menandai cabang default.
 
-- Gunakan **Simpan Sebagai** untuk mengekspor berkas `.shrimp` mandiri beserta
-  folder `.media` di sebelahnya (pindahkan keduanya bersama-sama).
-- Render adegan [Blender](../editor/integrations/blender.md) dan
-  [Manim](../editor/integrations/manim.md) ke berkas media sebelum
-  menambahkannya ke proyek bersama.
-- **Pengaturan → Cache → Bersihkan** menghapus media yang diunduh secara lokal
-  dan aset Ebi jarak jauh yang disematkan tanpa memengaruhi penyimpanan server.
+Pilih revisi untuk melihat deskripsi dan perubahannya sejak induknya di bawah grafik. Setiap properti yang diedit menampilkan nilai lama dan baru secara bersamaan, misalnya **Lebar kanvas** 1920 → 1080. Pilih cabang atau checkpoint di bilah sisi untuk melompat ke sana. Klik kanan baris atau buka menu **⋮** untuk bekerja dengan revisi tersebut. **Bandingkan Dari Sini** menggunakan revisi yang dipilih sebagai titik awal hingga Anda berhenti membandingkan.
+
+Gunakan panah untuk memperluas atau menciutkan editan. Titik percabangan tetap terlihat meskipun grupnya diciutkan. Grafik menampilkan editan yang diwariskan satu kali, pada cabang tempat editan itu dibuat.
+
+- **Pratinjau** membuka salinan hanya baca di jendela desktop terpisah.
+- **Beralih ke versi ini** membuka salinan revisi mana pun yang dapat diedit. Perubahan pertama yang Anda simpan akan membuat cabang pada revisi tersebut. Menutup tanpa mengedit tidak akan membuat cabang baru.
+- Pilih revisi untuk membuka cabangnya, mengganti namanya, atau **Jadikan Default**. Mengubah default memengaruhi pembukaan berikutnya. Editor yang sudah bekerja pada suatu cabang tetap berada di sana.
+- **Buat Checkpoint…** memberi revisi judul dan deskripsi opsional. Checkpoint mengelompokkan setiap editan sejak checkpoint sebelumnya, termasuk pekerjaan kolaborator. Editan selanjutnya membentuk grup di ujung cabang. Perluas grup mana pun untuk membandingkan, melakukan check out, atau membuat checkpoint pada editan individual. Perluasan hanya berlaku secara lokal pada tampilan Anda.
+- Checkpoint muncul di setiap cabang yang menyertakan revisinya. Misalnya, menambahkan checkpoint pada revisi 20 di antara checkpoint pada revisi 10 dan 30 akan membagi grup menjadi 11–20 dan 21–30 pada riwayat linier. Menghapusnya akan menggabungkan kembali grup tersebut. Setiap revisi tetap tersedia.
+
+Kolaborator pada satu cabang memiliki playhead dan pilihan yang independen. Shrimply secara otomatis menerapkan editan yang kompatibel ke revisi terbaru. Jika editan bersamaan mengalami konflik, **Simpan sebagai Cabang Baru** menyimpan draf Anda di cabang terpisah dan membukanya. **Muat Ulang Cabang** meminta konfirmasi sebelum mengganti draf Anda dengan versi bersama. Pengeditan aktif memerlukan koneksi server. Setiap revisi memiliki paling banyak satu induk. Tidak ada penggabungan lintas cabang.
+
+- **Simpan Sebagai…** menyimpan revisi bersama saat ini sebagai proyek `.shrimplydb` lokal baru atau rekam jepret `.shrimp`. Riwayat server tetap berada di server. Simpan folder `.media` yang berdampingan bersama file yang disimpan.
+- Adegan [Blender](../editor/integrations/blender.md) dan [Manim](../editor/integrations/manim.md) hanya didukung dalam proyek desktop lokal—keduanya menjalankan alat lokal eksternal dan bergantung pada impor lokal atau aset eksternal yang tidak dibundel di server. Render keduanya ke file media sebelum menambahkannya ke proyek bersama.
+- **Pengaturan → Cache → Bersihkan** menghapus media yang diunduh secara lokal dan aset Ebi jarak jauh yang disematkan tanpa memengaruhi penyimpanan server.
 
 ### Riwayat versi CLI
 
-Tingkatkan Shrimply dan server proyek secara bersamaan. Rujuk proyek bersama di
-CLI dengan `SERVER_URL#PROJECT_UUID`:
+Tingkatkan versi Shrimply dan Project Server secara bersamaan. Akses proyek bersama di CLI dengan `SERVER_URL#PROJECT_UUID` untuk mengikuti cabang defaultnya saat ini.
 
 ```sh
 shared_project='https://project-server.example#00000000-0000-4000-8000-000000000001'
-shrimply --project "$shared_project" project history list
+shrimply --project "$shared_project" project history branches
+shrimply --project "$shared_project" project history list --grouped
+shrimply --project "$shared_project" project history checkout --revision 8
 shrimply --project "$shared_project" project history diff --from 8 --to 12
-shrimply --project "$shared_project" project history name --revision 12 --name 'Review cut'
+shrimply --project "$shared_project" project history checkpoint --revision 12 --name 'Review cut' --description 'Trimmed the opening scene'
+shrimply --project "$shared_project" --dry-run project history remove-checkpoint --revision 12
 shrimply --project "$shared_project" --dry-run project history restore --revision 8 --expected-head 12
 ```
 
-Hilangkan `--dry-run` untuk menerbitkan revisi yang dipulihkan sebagai head
-baru (`--expected-head` membatalkan proses jika suntingan yang lebih baru masuk
-sementara itu).
+Gunakan `target` yang dikembalikan dari `checkout` atau `branches` sebagai argumen `--project` berikutnya untuk tetap berada di cabang tersebut. Checkout membuat target baru setiap kali dijalankan. Gunakan kembali target yang sama untuk terus mengeditnya. Gunakan `project history rename-branch --branch UUID --name NAME` dan `project history make-default --branch UUID` dengan ID cabang dari `branches`. Hilangkan `--grouped` untuk mencantumkan setiap editan.
+
+Hilangkan `--dry-run` pada `restore` untuk memublikasikan revisi yang dipulihkan sebagai head baru (`--expected-head` membatalkan jika ada editan lebih baru yang masuk sementara waktu).
 
 ### Berkas teks proyek tertanam
 
@@ -100,12 +108,9 @@ untuk semua kolaborator.
 
 ## Penyimpanan, konfigurasi, dan peningkatan
 
-Kontainer menyimpan `/data/projects.sqlite` bersama
-`/data/projects.sqlite.blobs/`. Untuk melakukan bind-mount direktori host
-alih-alih volume bernama, buat direktori dapat ditulis oleh UID/GID `10001`
-(misalnya, `sudo install -d -o 10001 -g 10001 /srv/shrimply-projects`) dan
-pasang di `/data`. Hentikan server sebelum mencadangkan atau memindahkan kedua
-jalur secara bersamaan.
+Kontainer menyimpan `/data/projects.sqlite` berdampingan dengan `/data/projects.sqlite.blobs/`. Untuk melakukan bind-mount direktori host alih-alih volume bernama, buat direktori tersebut dapat ditulis oleh UID/GID `10001` (misalnya, `sudo install -d -o 10001 -g 10001 /srv/shrimply-projects`) dan mount di `/data`. Hentikan server sebelum mencadangkan atau memindahkan kedua jalur secara bersamaan.
+
+Tingkatkan versi editor dan server secara bersamaan untuk protokol proyek 7. Cadangkan kedua jalur sebelum pertama kali dijalankan. Peningkatan ini menempatkan revisi yang ada pada **Main**, mempertahankan ID-nya, dan mengubah nama versi yang ada menjadi checkpoint. Untuk membatalkan peningkatan, pulihkan basis data dan blob sebelum peningkatan secara bersamaan.
 
 ### Variabel lingkungan dan CLI
 

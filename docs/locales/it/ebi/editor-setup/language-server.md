@@ -11,7 +11,7 @@ Quando si utilizza `shrimply ebi lsp`, passando il mouse su un input
 `reflect(...)` in un file `.ebi` salvato viene mostrato il valore risolto per
 ciascuna clip corrispondente nelle sessioni di progetto Shrimply attive. I
 progetti nelle directory superiori vengono rilevati automaticamente, oppure è
-possibile passare esplicitamente `--project /path/to/project.shrimp`. Salva il
+possibile passare esplicitamente `--project /path/to/project.shrimplydb`. Salva il
 buffer per vedere i valori aggiornati in tempo reale.
 
 ## Altri editor LSP

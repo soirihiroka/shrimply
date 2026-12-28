@@ -6,7 +6,7 @@ import { playgroundMarkup, type PlaygroundMode } from "../editor/crates/ebi/web/
 import { rawStudioTemplates, type StudioTemplate } from "./ebi-studio-templates";
 import { ebiCodeTools, offline, packages, playground } from "./ebi-web";
 import { highlightCode } from "./highlight";
-import { defaultLocale, localePrefix, locales, messages, type LocaleCode } from "./locales";
+import { defaultLocale, ebiMessages, localePrefix, locales, messages, type LocaleCode } from "./locales";
 import { pageTree, sections } from "./navigation";
 import { origin, renderEbiStudio, renderLanding, renderPage, type Heading } from "./page";
 
@@ -194,7 +194,7 @@ export async function renderSite() {
               }
               if (mode) {
                 const active = mode !== "animation" || animationCount++ === 0;
-                const widget = playgroundMarkup(code, mode, { highlighted, active });
+                const widget = playgroundMarkup(code, mode, { highlighted, active, table: ebiMessages[locale] });
                 element.replace(`<div class="ebi-widget">${widget}</div>`, { html: true });
               } else {
                 element.setInnerContent(`<code class="language-${Bun.escapeHTML(language)}">${highlighted}</code>`, { html: true });
@@ -322,9 +322,10 @@ export async function renderSite() {
       },
     ]),
   );
-  const documents = new Map<string, string>([["/ebi/index.html", renderEbiStudio(studioTemplates)]]);
+  const documents = new Map<string, string>();
   for (const { code: locale } of locales) {
     const prefix = localePrefix(locale);
+    documents.set("/ebi/" + prefix + "index.html", renderEbiStudio(studioTemplates, locale));
     const pages = localePages.get(locale)!;
     const searchIndex = JSON.stringify(order.map((id) => {
       const { title, searchText } = pages.get(id)!;

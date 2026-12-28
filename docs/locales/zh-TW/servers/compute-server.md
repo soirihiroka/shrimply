@@ -1,7 +1,7 @@
 # 運算伺服器
 
 在本機或遠端 x86-64 Linux 機器上執行 Shrimply 的語音、OCR、影片分割、3D 攝影機追蹤與
-影片生成模型。在編輯器介面中，運算伺服器會顯示於 **設定 → 伺服器 → 推論伺服器**。
+影片生成模型。在編輯器介面中，運算伺服器會顯示於 **設定 → 伺服器 → 推理伺服器**。
 
 ## 使用 Docker Compose 執行
 
@@ -43,7 +43,7 @@ Pneuma 聲音轉換權重（`.safetensors` 或 `.pth`）放置於 `.docker/pneum
 
 ### GPU 與 CPU 映像檔
 
-- 預設映像檔（`dev`）為 CUDA 12.6。
+- - 預設映像檔為 CUDA 12.6（`tumbleweed`，Dev 頻道則為 `dev`）。
 - CUDA 13.0（適用於搭配相容驅動程式的 Turing 或更新架構 NVIDIA GPU）：
 
 ```console
@@ -55,7 +55,7 @@ $ SHRIMPLY_SERVER_TAG=tumbleweed-cuda13 docker compose up -d
 
 ## 連線至 Shrimply
 
-1. 開啟 **設定 → 伺服器 → 推論伺服器**，新增 `http://127.0.0.1:27487`（或遠端主機的 URL）。
+1. 開啟 **設定 → 伺服器 → 推理伺服器**，新增 `http://127.0.0.1:27487`（或遠端主機的 URL）。
 2. 在 **運算** 下選擇使用中的裝置（`cuda:0`、`cpu` 等）。
 
 Compose 使用主機網路且伺服器不含內建驗證，因此請將連接埠 `27487` 限制為僅供受信任用戶端存取，

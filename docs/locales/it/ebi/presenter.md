@@ -17,3 +17,5 @@ anima in uscita gli elementi precedenti quando avanzi.
 ```ebi-scene
 scenes/presenter.ebi
 ```
+
+Dalla CLI, esegui il rendering di un singolo passaggio con `ebi render deck.ebi --page 1 --output slide.png`, oppure esporta ogni pagina in un solo passaggio con `ebi pages deck.ebi --output slides/`.

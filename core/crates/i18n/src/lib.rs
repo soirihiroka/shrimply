@@ -3,31 +3,21 @@ use std::borrow::Cow;
 
 rust_i18n::i18n!("locales", fallback = "en");
 
-const DEFAULT_LOCALE: &str = "en";
-const SUPPORTED_LOCALES: &[&str] = &[
-    "en", "es", "fr", "de", "ja", "zh-CN", "zh-TW", "ko", "pt", "ru", "tr", "it", "id", "pl", "ar",
-    "vi", "hi", "he",
-];
+include!(concat!(env!("OUT_DIR"), "/languages.rs"));
 
-pub fn init_system_locale() {
-    let mut candidates = Vec::new();
-    for variable in ["LANGUAGE", "LC_ALL", "LC_MESSAGES", "LANG"] {
-        if let Ok(value) = std::env::var(variable) {
-            candidates.extend(value.split(':').map(str::to_string));
-        }
-    }
-    init_locales(&candidates);
+pub fn language_index(key: &str) -> Option<usize> {
+    LANGUAGES.iter().position(|&(code, _)| code == key)
 }
 
-/// Native hosts with no locale environment (including Android) supply their
-/// ordered language preferences to the same normalization and fallback logic.
-pub fn init_locales(candidates: &[String]) {
-    let locale = candidates
-        .iter()
-        .map(|locale| normalize_locale(locale))
-        .find(|locale| SUPPORTED_LOCALES.contains(&locale.as_str()))
-        .unwrap_or_else(|| DEFAULT_LOCALE.to_string());
-    rust_i18n::set_locale(&locale);
+pub fn apply_language<I: Iterator<Item = String>>(preference: &str, system: impl FnOnce() -> I) {
+    if preference != SYSTEM && language_index(preference).is_some() {
+        rust_i18n::set_locale(preference);
+        return;
+    }
+    let locale = system()
+        .map(|locale| normalize_locale(&locale))
+        .find(|locale| locale != SYSTEM && language_index(locale).is_some());
+    rust_i18n::set_locale(locale.as_deref().unwrap_or(DEFAULT_LOCALE));
 }
 
 pub fn current_locale() -> String {

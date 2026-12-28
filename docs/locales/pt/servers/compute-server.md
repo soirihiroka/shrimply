@@ -47,7 +47,7 @@ Os modelos são baixados no primeiro uso em `.docker/huggingface` ao lado de
 
 ### Imagens GPU e CPU
 
-- CUDA 12.6 é a imagem padrão (`tumbleweed`).
+- - CUDA 12.6 é a imagem padrão (`tumbleweed`, ou `dev` para o canal Dev).
 - CUDA 13.0 (para GPUs NVIDIA Turing ou mais recentes com driver compatível):
 
 ```console

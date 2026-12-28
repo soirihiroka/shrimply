@@ -1,16 +1,14 @@
 # Integrationen
 
-Konfiguriere externe Anwendungen, KI-Backends, Kamera-RAW-Decoder und
-Code-Vervollständigungen unter **Einstellungen → Integrationen** (wie du
-`shrimply` und `ebi` in deinem `PATH` installierst, erfährst du unter
-[CLI](cli.md)):
+Konfiguriere externe Anwendungen, KI-Backends, Kamera-RAW-Decoder und Code-Vervollständigungen unter **Einstellungen → Integrationen** (wie du `shrimply` und `ebi` in deinem `PATH` installierst, erfährst du unter [CLI](cli.md)):
 
-- [Blender](integrations/blender.md): `.blend`-Szenen direkt auf Videospuren rendern sowie Szenen, Ansichtsebenen und Kameras im Inspektor auswählen.
-- [Manim](integrations/manim.md): ManimGL-Python-Szenen auf der Zeitleiste ausführen und Parameter als Inspektor-Steuerelemente bereitstellen.
-- [Unfreie Codecs](integrations/nonfree-codecs.md): RED-R3D- (`.r3d`) und Blackmagic-RAW-Clips (`.braw`) auf dem Desktop dekodieren.
-- [Lokale KI](integrations/local-ai.md): Sprachtranskription und -synthese, Stimmumwandlung, Video- und Audiogenerierung, SAM-2-Segmentierung, 3D-Kameratracking sowie Vorschau-OCR über einen selbst gehosteten [Inferenzserver](../servers/compute-server.md).
-- [Google AI](integrations/google-ai.md): Cloud-basierte Video- und Audiogenerierung mit einem Google AI-API-Schlüssel.
-- [GitHub Copilot](integrations/copilot.md): Inline-Vervollständigungen für [Eigenschaftsausdrücke](../ebi/expressions.md) und `.ebi`-Dateien im Quell-Editor.
+- Mit [Medienlinks einfügen](media.md#pasting-media-links) kannst du über yt-dlp von YouTube und X importieren oder einen direkten Pixabay-Dateilink importieren.
+- [Blender](integrations/blender.md): Rendere `.blend`-Szenen direkt auf Videospuren und wähle Szenen, View Layers und Kameras im Inspektor aus (nur lokale Desktop-Projekte; nicht kompatibel mit [Project Server](../servers/project-server.md)).
+- [Manim](integrations/manim.md): Führe ManimGL-Python-Szenen auf der Zeitleiste aus und stelle Parameter als Inspektor-Steuerelemente bereit (nur lokale Desktop-Projekte; nicht kompatibel mit [Project Server](../servers/project-server.md)).
+- [Unfreie Codecs](integrations/nonfree-codecs.md): Dekodiere RED R3D- (`.r3d`) und Blackmagic RAW-Clips (`.braw`) auf dem Desktop.
+- [Lokale KI](integrations/local-ai.md): Sprachtranskription und -synthese, Stimmenkonvertierung, Video- und Audiogenerierung, SAM-2-Segmentierung, 3D-Kameratracking und Vorschau-OCR über einen selbst gehosteten [Inferenzserver](../servers/compute-server.md).
+- [Google AI](integrations/google-ai.md): Cloud-Video- und Audiogenerierung mit einem Google-AI-API-Schlüssel.
+- [GitHub Copilot](integrations/copilot.md): Inline-Vervollständigungen für [Eigenschaftsausdrücke](../ebi/expressions.md) und `.ebi`-Dateien im Quelltext-Editor.
 
 ## Vertrauenswürdige Quellen
 
@@ -22,7 +20,7 @@ Pfads nach deiner Freigabe:
 - **N Ordnern vertrauen** gibt alles in diesen Ordnern frei, einschließlich neu erstellter Dateien.
 
 Freigaben werden unter **Einstellungen → Vertrauen** (Vertrauenswürdige Quellen)
-gespeichert, nicht in `.shrimp`-Projektdateien; das Verschieben einer Datei aus
+gespeichert, nicht in `.shrimplydb`-Projektdateien; das Verschieben einer Datei aus
 einem vertrauenswürdigen Pfad heraus löst die Abfrage erneut aus. Das Vertrauen
 gilt für alles, was diese Datei importiert oder ausführt. Es handelt sich nicht
 um eine Sandbox – gib daher nur Dateien frei, die du kontrollierst oder denen du

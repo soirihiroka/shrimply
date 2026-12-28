@@ -68,12 +68,16 @@ delimitados por quebra de linha na entrada padrão (`wait_for`, `snapshot`,
 respostas chegam na saída padrão correspondidas por `id`:
 
 ```json
-{"id":0,"method":"wait_for","selector":"button.project-menu","timeout_ms":15000}
+{"id":0,"method":"wait_for","selector":"preview","timeout_ms":15000}
 {"id":1,"method":"snapshot"}
-{"id":2,"method":"click","target":"button.project-menu"}
-{"id":3,"method":"screenshot","path":"/tmp/nori-editor.png"}
-{"id":4,"method":"close"}
+{"id":2,"method":"screenshot","path":"/tmp/nori-editor.png"}
+{"id":3,"method":"screenshot","crop":"preview","path":"/tmp/nori-preview.png"}
+{"id":4,"method":"screenshot","crop":[16,48,280,120],"path":"/tmp/nori-detail.png"}
+{"id":5,"method":"click","target":"button.project-menu"}
+{"id":6,"method":"close"}
 ```
+
+Aguarde a resposta `wait_for` antes de emitir comandos que dependem de o editor estar pronto. Omita `crop` para capturar o quadro inteiro. Para capturar parte dele, use um ID de nó de `snapshot` (como `preview`, `inspector` ou `timeline`) ou seus limites `[x, y, width, height]` em coordenadas lógicas de janela. O Ika captura os pixels compostos, incluindo qualquer interface sobreposta. O Nori leva em conta a margem da janela e a escala da tela, arredonda para fora para pixels inteiros e recorta ao quadro. A resposta inclui `origin`, `width` e `height` em pixels físicos. Um recorte vazio ou totalmente fora da tela retorna um erro sem gravar um arquivo.
 
 | Variável de ambiente | Exemplo | Efeito |
 | --- | --- | --- |

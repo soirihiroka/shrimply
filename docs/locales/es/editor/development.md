@@ -69,12 +69,16 @@ por saltos de línea por stdin (`wait_for`, `snapshot`, `click`, `move`, `drag`,
 stdout emparejadas por `id`:
 
 ```json
-{"id":0,"method":"wait_for","selector":"button.project-menu","timeout_ms":15000}
+{"id":0,"method":"wait_for","selector":"preview","timeout_ms":15000}
 {"id":1,"method":"snapshot"}
-{"id":2,"method":"click","target":"button.project-menu"}
-{"id":3,"method":"screenshot","path":"/tmp/nori-editor.png"}
-{"id":4,"method":"close"}
+{"id":2,"method":"screenshot","path":"/tmp/nori-editor.png"}
+{"id":3,"method":"screenshot","crop":"preview","path":"/tmp/nori-preview.png"}
+{"id":4,"method":"screenshot","crop":[16,48,280,120],"path":"/tmp/nori-detail.png"}
+{"id":5,"method":"click","target":"button.project-menu"}
+{"id":6,"method":"close"}
 ```
+
+Espera la respuesta de `wait_for` antes de emitir comandos que dependan de que el editor esté listo. Omite `crop` para capturar el fotograma completo. Para capturar una parte, usa un ID de nodo de `snapshot` (como `preview`, `inspector` o `timeline`) o sus límites `[x, y, width, height]` en coordenadas lógicas de ventana. Ika captura los píxeles compuestos, incluida cualquier interfaz superpuesta. Nori tiene en cuenta el margen de la ventana y la escala de pantalla, redondea hacia afuera a píxeles enteros y recorta al fotograma. La respuesta incluye `origin`, `width` y `height` en píxeles físicos. Un recorte vacío o completamente fuera de pantalla devuelve un error sin escribir ningún archivo.
 
 | Variable de entorno | Ejemplo | Efecto |
 | --- | --- | --- |

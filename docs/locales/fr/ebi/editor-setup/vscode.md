@@ -17,4 +17,4 @@ Installez la [CLI de Shrimply](../../editor/cli.md) ou placez l’exécutable au
 ## Configuration et édition
 
 - Double-cliquez sur une indication de type inféré pour insérer son annotation explicite `: Type`.
-- Définissez `ebi.server.path` pour remplacer le chemin de l’exécutable, ou `ebi.server.arguments` (tel que `["ebi", "lsp", "--project", "/path/to/project.shrimp"]`) pour fixer un contexte de projet, puis rechargez la fenêtre VS Code.
+- Définissez `ebi.server.path` pour remplacer le chemin de l’exécutable, ou `ebi.server.arguments` (tel que `["ebi", "lsp", "--project", "/path/to/project.shrimplydb"]`) pour fixer un contexte de projet, puis rechargez la fenêtre VS Code.

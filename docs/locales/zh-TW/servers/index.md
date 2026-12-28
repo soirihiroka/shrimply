@@ -14,7 +14,7 @@ Shrimply 無需伺服器即可在本機完成編輯與匯出。兩款可選的�
 - 執行[專案伺服器](project-server.md)以在共享時間軸上協作、跨裝置同步媒體，或透過
   [CLI](../editor/cli.md) 管理專案修訂版本。
 - 在 x86-64 Linux 機器（CUDA 模型需搭配 NVIDIA GPU，支援的模型可僅使用 CPU）上執行
-  [運算伺服器](compute-server.md)，並將其新增至 **設定 → 伺服器 → 推論伺服器**。
+  [運算伺服器](compute-server.md)，並將其新增至 **設定 → 伺服器 → 推理伺服器**。
   若想在不自架伺服器的情況下進行雲端影片與音訊生成，請使用
   [Google AI API 金鑰](../editor/integrations/google-ai.md)。
 

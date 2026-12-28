@@ -10,7 +10,7 @@ standardowych lokalizacjach aplikacji w systemie macOS, zanim przejdą awaryjnie
 Podczas korzystania z `shrimply ebi lsp` najechanie kursorem na wejście `reflect(...)` w zapisanym
 pliku `.ebi` wyświetla obliczoną wartość dla każdego pasującego klipu w aktywnych
 sesjach projektów Shrimply. Projekty w katalogach nadrzędnych są wykrywane
-automatycznie; możesz też jawnie przekazać `--project /path/to/project.shrimp`.
+automatycznie; możesz też jawnie przekazać `--project /path/to/project.shrimplydb`.
 Zapisz bufor, aby zobaczyć bieżące wartości.
 
 ## Inne edytory LSP

@@ -109,7 +109,7 @@ impl Panel {
             })
             .collect::<Vec<_>>();
         choices.push(Choice::new(
-            self.search_label(),
+            shrimply_i18n::text(self.search_label()),
             Command::Settings(Page::Search),
         ));
         choices
@@ -268,21 +268,25 @@ impl Row {
         use shrimply_nori_components::number::{accepted_value, format_value};
         let value = config.fallback;
         let edit = choices.len();
-        let steps = [(-1, "Decrease", "decrease"), (1, "Increase", "increase")].map(
-            |(sign, label, suffix)| {
-                let next = accepted_value(
-                    &config,
-                    value + config.drag_step * panko_core::fraction_from_integer(sign),
-                );
-                let mut choice =
-                    Choice::new(format!("{label} {title}"), target.command(next.to_string()))
-                        .enabled(enabled && value != next);
-                if let Some(key) = key {
-                    choice = choice.selector(format!("{key}.{suffix}"));
-                }
-                choice
-            },
-        );
+        let steps = [
+            (-1, "Decrease %{label}", "decrease"),
+            (1, "Increase %{label}", "increase"),
+        ]
+        .map(|(sign, label, suffix)| {
+            let next = accepted_value(
+                &config,
+                value + config.drag_step * panko_core::fraction_from_integer(sign),
+            );
+            let mut choice = Choice::new(
+                shrimply_i18n::text_args(label, &[("label", title.to_owned())]),
+                target.command(next.to_string()),
+            )
+            .enabled(enabled && value != next);
+            if let Some(key) = key {
+                choice = choice.selector(format!("{key}.{suffix}"));
+            }
+            choice
+        });
         let choice = Choice::new(
             title,
             Command::Spin(format_value(&config, value), config, target),
@@ -325,7 +329,7 @@ pub(in crate::app) fn panel_dialog(category: Page, document: &SettingsDocument) 
             .map(|page| Category {
                 page: Page::Category(page),
                 id: format!("preferences:{}", page.id()),
-                label: page.title().into(),
+                label: shrimply_i18n::text(page.title()).into_owned(),
                 icon: page.icon().into(),
                 color: page.color(),
             })
@@ -431,7 +435,7 @@ pub(in crate::app) fn panel_dialog(category: Page, document: &SettingsDocument) 
     }
     if category == Page::Category(SettingPage::Appearance) && !server_config {
         groups.push(Group::new(
-            "Interface",
+            shrimply_i18n::text("Interface"),
             [
                 ("Window Style", Command::Settings(Page::Theme)),
                 ("Color Scheme", Command::Settings(Page::ColorScheme)),
@@ -440,7 +444,12 @@ pub(in crate::app) fn panel_dialog(category: Page, document: &SettingsDocument) 
             ]
             .into_iter()
             .map(|(title, command)| {
-                Row::combo(title, "", Choice::new(title, command).push_to(&mut choices))
+                let title = shrimply_i18n::text(title);
+                Row::combo(
+                    title.as_ref(),
+                    "",
+                    Choice::new(title.as_ref(), command).push_to(&mut choices),
+                )
             })
             .collect(),
         ));

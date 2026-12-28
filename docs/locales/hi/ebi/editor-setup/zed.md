@@ -15,7 +15,7 @@ $ make -C editor/crates/ebi/editors/zed install
 
 ## कॉन्फ़िगरेशन
 
-कस्टम निष्पादन योग्य फ़ाइल की ओर इंगित करने या `.shrimp` प्रोजेक्ट संदर्भ को पिन करने के लिए, Zed के `settings.json` में जोड़ें:
+कस्टम निष्पादन योग्य फ़ाइल की ओर इंगित करने या `.shrimplydb` प्रोजेक्ट संदर्भ को पिन करने के लिए, Zed के `settings.json` में जोड़ें:
 
 ```json
 {
@@ -30,7 +30,7 @@ $ make -C editor/crates/ebi/editors/zed install
     "ebi-lsp": {
       "binary": {
         "path": "/absolute/path/to/shrimply",
-        "arguments": ["ebi", "lsp", "--project", "/path/to/project.shrimp"]
+        "arguments": ["ebi", "lsp", "--project", "/path/to/project.shrimplydb"]
       }
     }
   }

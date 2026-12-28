@@ -14,8 +14,8 @@ exigent une largeur et une hauteur de canevas paires (divisibles par 2).
 
 | Codec vidéo | Conteneurs | Encodeurs matériels | Transparence |
 | --- | --- | --- | --- |
-| H.264, H.265 | MP4, MOV, MKV, AVI | NVIDIA NVENC (Linux et Windows), VA-API (AMD et Intel sur Linux), VideoToolbox (macOS), MediaCodec (Android), WebCodecs (Web) | Non |
-| AV1 | MP4, MKV, WebM, AVI | NVIDIA NVENC (Linux et Windows), WebCodecs (Web) | Non |
+| H.264, H.265 | MP4, MOV, MKV, AVI | NVIDIA NVENC (Linux et Windows), Intel Quick Sync et AMD AMF (Windows), VA-API (AMD et Intel sur Linux), VideoToolbox (macOS), MediaCodec (Android), WebCodecs (Web) | Non |
+| AV1 | MP4, MKV, WebM, AVI | NVIDIA NVENC (Linux et Windows), Intel Quick Sync et AMD AMF (Windows), WebCodecs (Web) | Non |
 | VP8 | MKV, WebM, AVI | CPU (plus WebCodecs si pris en charge) | MKV et WebM (bureau) |
 | VP9 | MP4, MKV, WebM, AVI | CPU (plus WebCodecs si pris en charge) | MKV et WebM (bureau) |
 | ProRes | MOV, MKV, AVI | CPU uniquement | Profils 4444 et 4444 XQ |

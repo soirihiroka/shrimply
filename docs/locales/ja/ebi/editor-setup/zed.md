@@ -15,7 +15,7 @@ $ make -C editor/crates/ebi/editors/zed install
 
 ## 設定
 
-カスタムの実行ファイルを指定するか、`.shrimp` プロジェクトコンテキストを固定するには、Zed の `settings.json` に以下を追加してください:
+カスタムの実行ファイルを指定するか、`.shrimplydb` プロジェクトコンテキストを固定するには、Zed の `settings.json` に以下を追加してください:
 
 ```json
 {
@@ -30,7 +30,7 @@ $ make -C editor/crates/ebi/editors/zed install
     "ebi-lsp": {
       "binary": {
         "path": "/absolute/path/to/shrimply",
-        "arguments": ["ebi", "lsp", "--project", "/path/to/project.shrimp"]
+        "arguments": ["ebi", "lsp", "--project", "/path/to/project.shrimplydb"]
       }
     }
   }

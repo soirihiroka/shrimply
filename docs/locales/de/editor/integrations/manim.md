@@ -4,6 +4,8 @@ Shrimply kann eine [3b1b-Manim](https://github.com/3b1b/manim)-Szene auf der Zei
 
 Manim-Dateien müssen vor der Ausführung freigegeben werden. Siehe [Quellenvertrauen](../integrations.md#source-trust).
 
+Manim-Szenen funktionieren nur in lokalen Desktop-Projekten und sind nicht mit geteilten [Project Server](../../servers/project-server.md)-Projekten oder dem [Web-Editor](../web.md) kompatibel. Da Manim Python direkt gegen lokale Dateien ausführt und benachbarte Module oder externe Assets importieren kann, rendere Manim-Szenen als Mediendateien, bevor du sie einem geteilten Projekt hinzufügst.
+
 ## Szene erstellen
 
 Shrimply verwendet eine fest vorgegebene Version von ManimGL. Unter Windows und mit Flatpak lädt Shrimply beim ersten Öffnen einer Manim-Szene die Manim-Umgebung herunter und speichert sie für die Offline-Nutzung zwischen. Windows verwendet `uv` aus der Umgebungsvariable `UV` oder deinem `PATH`, falls verfügbar. Andernfalls lädt Shrimply `uv.exe` herunter, überprüft die Datei und speichert sie unter `%LOCALAPPDATA%\Shrimply\uv`.

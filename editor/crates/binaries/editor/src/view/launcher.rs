@@ -59,7 +59,7 @@ pub(super) fn draw(
         source_view.paint_overlay(ui, sources);
     }
     ui.draw(
-        Button::new("Settings", Action::Settings)
+        Button::new(&shrimply_i18n::text("Settings"), Action::Settings)
             .style(ButtonStyle::TEXT)
             .child(Icon::new("applications-system-symbolic")),
         layout.settings,
@@ -212,7 +212,7 @@ fn sidebar(
     if layout.compact {
         logo(ui, layout.logo);
         ui.draw(
-            Button::new("Project Sources", Action::Sources)
+            Button::new(&shrimply_i18n::text("Project Sources"), Action::Sources)
                 .style(ButtonStyle::TEXT)
                 .child(Icon::new("view-grid-symbolic")),
             layout.source_picker,
@@ -257,36 +257,32 @@ fn toolbar(ui: &mut Ui<'_>, layout: Layout, title: Rect, search: &mut TextField)
     let colors = ui.theme.colors;
     let font = FontId::proportional(sp(15.0)).semibold();
     let preferred_center = layout.projects.center().x;
-    let half = font.width("Projects").min(title.width()) * 0.5;
+    let projects = shrimply_i18n::text("Projects");
+    let half = font.width(&projects).min(title.width()) * 0.5;
     let center = preferred_center
         .max(title.left() + half)
         .min(title.right() - half);
     ui.painter.with_clip_rect(title).text(
         vec2(center, title.center().y),
         TextAnchor::Center,
-        "Projects",
+        projects,
         font,
         colors.window_fg,
     );
 
     let field = layout.search;
+    let label = shrimply_i18n::text("Search Projects");
     nori_ui::TextField::new(search)
-        .placeholder("Search Projects")
-        .show_search(
-            ui,
-            field,
-            Action::Search,
-            Action::ClearSearch,
-            "Search Projects",
-        );
+        .placeholder(&label)
+        .show_search(ui, field, Action::Search, Action::ClearSearch, &label);
     ui.draw(
-        Button::new("Create Project", Action::NewProject)
+        Button::new(&shrimply_i18n::text("Create Project"), Action::NewProject)
             .style(ButtonStyle::ACTION_PRIMARY)
             .child(Icon::new("list-add-symbolic")),
         layout.create,
     );
     ui.draw(
-        Button::new("Open Project", Action::OpenProject)
+        Button::new(&shrimply_i18n::text("Open Project"), Action::OpenProject)
             .style(ButtonStyle::ACTION)
             .child(Icon::new("document-open-symbolic")),
         layout.open,
@@ -314,11 +310,11 @@ fn project_list(
         ui.painter.text(
             list.center(),
             TextAnchor::Center,
-            if search_empty {
+            shrimply_i18n::text(if search_empty {
                 "No Projects"
             } else {
                 "No Matching Projects"
-            },
+            }),
             FontId::body(),
             ui.theme.colors.window_fg,
         );
@@ -339,8 +335,11 @@ fn project_list(
                         .subtitle(&project.subtitle)
                         .leading(Icon::new(project.icon))
                         .trailing(
-                            Button::new("Project Options", Action::ProjectOptions(index))
-                                .child(Icon::new("view-more-symbolic")),
+                            Button::new(
+                                &shrimply_i18n::text("Project options"),
+                                Action::ProjectOptions(index),
+                            )
+                            .child(Icon::new("view-more-symbolic")),
                         ),
                     card,
                 );

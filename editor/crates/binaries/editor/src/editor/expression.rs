@@ -140,8 +140,11 @@ impl Expression {
         );
         ui.draw(self.field.component(CodeId::Expression(index)), edit);
         ui.draw(
-            Button::new("Open larger editor", Action::ExpandExpression(index))
-                .child(Icon::new("view-fullscreen-symbolic")),
+            Button::new(
+                &shrimply_i18n::text("Open larger editor"),
+                Action::ExpandExpression(index),
+            )
+            .child(Icon::new("view-fullscreen-symbolic")),
             Rect::from_xywh(bounds.right() - 34., bounds.top(), 34., 34.),
         );
         let output = Rect::from_xywh(

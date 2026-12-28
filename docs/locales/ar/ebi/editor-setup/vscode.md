@@ -17,4 +17,4 @@ $ code --install-extension ebi-0.1.0.vsix
 ## التكوين والتحرير
 
 - انقر نقرًا مزدوجًا على تلميح النوع المستنتج المضمّن لإدراج تعليقه التوضيحي الصريح `: Type`.
-- اضبط `ebi.server.path` لتجاوز مسار الملف التنفيذي، أو `ebi.server.arguments` (مثل `["ebi", "lsp", "--project", "/path/to/project.shrimp"]`) لتثبيت سياق مشروع معيّن، ثم أعد تحميل نافذة VS Code.
+- اضبط `ebi.server.path` لتجاوز مسار الملف التنفيذي، أو `ebi.server.arguments` (مثل `["ebi", "lsp", "--project", "/path/to/project.shrimplydb"]`) لتثبيت سياق مشروع معيّن، ثم أعد تحميل نافذة VS Code.

@@ -6,6 +6,12 @@ centro, gli Strumenti di misura (Scopes) a destra e la Sequenza in basso.
 
 ![Area di lavoro di Shrimply con il menu Sequenza a sinistra del righello temporale e il Monitor audio a destra](../img/editor-workspace-scopes.svg)
 
+Su desktop, scegli un nuovo file `.shrimplydb` per ogni progetto. Questo database contiene la sequenza, i file di progetto, i riferimenti multimediali, le modifiche, i rami e i checkpoint. Conserva i file multimediali originali. Chiudi tutte le sessioni prima di copiare il database affinché le scritture in sospeso nel suo journal raggiungano il file di progetto.
+
+Apri **Impostazioni del progetto → Cronologia** per vedere il [grafo dei rami](../servers/project-server.md#shared-projects-and-version-history). **Passa alla versione** avvia da qualsiasi revisione. La prima modifica crea un ramo. **Imposta come predefinito** cambia il ramo che si apre la volta successiva. Scegli **Crea checkpoint…** su qualsiasi revisione per raggruppare le modifiche dal checkpoint precedente. L'aggiunta di un checkpoint precedente divide automaticamente il gruppo. I **Tag** del progetto organizzano i progetti nel launcher.
+
+Usa **Salva con nome…** per scegliere un formato. Un nuovo `.shrimplydb` apre una copia con tutti i rami locali, le revisioni e i checkpoint. Scegli un nuovo nome file e mantieni disponibili i file multimediali originali. Un'istantanea `.shrimp` contiene solo la revisione corrente e ti lascia sul ramo aperto. L'apertura di un'istantanea importa un nuovo database e lascia intatto il file originale.
+
 ## Controlli della barra superiore
 
 - Mostra o nascondi l'Ispettore a sinistra (<kbd>Ctrl+1</kbd> / <kbd>⌘1</kbd>),
@@ -48,16 +54,17 @@ Lungo il bordo sinistro dell'area di Anteprima:
 
 ## Scopes e Monitor audio
 
-Scopes è il pannello di analisi a destra, separato dall'Ispettore. Mettere a
-fuoco una clip passa automaticamente Scopes alla vista predefinita per quel tipo
-di clip, e il menu in alto consente di scegliere un'altra modalità in qualsiasi
-momento:
+Il pannello **Oscilloscopi** si trova a destra del lettore. Scegli una scheda in alto o apri **…** per vedere le schede che non entrano. Trascina il divisore del pannello per fare spazio ad altre schede. La selezione di una clip apre la sua vista predefinita, a meno che Console non sia attiva.
 
-| Clip selezionata | Modalità predefinita | Modalità disponibili nel menu a discesa |
+| Clip attiva | Scheda predefinita | Altre schede di analisi |
 | --- | --- | --- |
-| Clip video o nessuna selezione | Forma d'onda | Forma d'onda e RGB Parade (strumenti colore GPU in tempo reale del fotogramma composito). |
-| Clip audio | Spettrogramma | Spettrogramma, Spettro di frequenza, Forma d'onda stereo (Sinistra e Destra), Forma d'onda e RGB Parade. |
-| Clip Ebi | Albero degli elementi Ebi | Albero degli elementi in tempo reale sopra e proprietà di stile/layout calcolate sotto, con pulsante di selezione elementi sull'area di disegno (oltre a Forma d'onda e RGB Parade). |
+| Clip video o nessuna selezione | Forma d'onda | Parata RGB |
+| Clip audio | Spettrogramma | Spettro di frequenza, Forma d'onda stereo, Forma d'onda, Parata RGB |
+| Clip Ebi | Elementi | Forma d'onda, Parata RGB |
+
+Per le clip Ebi, seleziona un elemento nell'albero o usa il pulsante puntatore per sceglierlo nell'anteprima. Il pannello inferiore mostra le proprietà dell'elemento selezionato.
+
+**Console** mostra i messaggi di log recenti dell'editor in esecuzione. Scorri verso l'alto per mettere in pausa lo scorrimento automatico e torna in fondo per seguire i nuovi messaggi. **Copia** copia la cronologia visualizzata. **Cancella** cancella quella cronologia.
 
 ### Misuratore di livello audio in tempo reale
 

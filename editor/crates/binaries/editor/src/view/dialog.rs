@@ -46,7 +46,12 @@ pub(super) fn draw(
                     };
                     let index = view.index;
                     let sheet = nori_ui::Sheet::show(ui, panel, panel, false, Action::Dismiss);
-                    nori_ui::Sheet::title(ui, sheet.header, "Expression", ui.colors().dialog);
+                    nori_ui::Sheet::title(
+                        ui,
+                        sheet.header,
+                        &shrimply_i18n::text("Expression"),
+                        ui.colors().dialog,
+                    );
                     let rect = sheet.content;
                     let id = crate::editor::code::CodeId::Expression(index);
                     if dialog.closed_at.is_some() {
@@ -91,10 +96,11 @@ pub(super) fn draw(
         return;
     }
     let pending = dialog.form.as_ref().is_some_and(|f| f.pending);
+    let default_dismiss = shrimply_i18n::text(dialog.dismiss_label());
     let dismiss = dialog
         .form
         .as_ref()
-        .map_or(dialog.dismiss_label(), |f| f.spec.cancel_label.as_str());
+        .map_or(default_dismiss.as_ref(), |f| f.spec.cancel_label.as_str());
     let submit = dialog.form.as_ref().map(|f| f.spec.confirm_label.as_str());
     let responses = std::iter::once((dismiss, false))
         .chain(
@@ -252,9 +258,12 @@ pub(super) fn draw_picker(dialog: &mut Dialog, ui: &mut Ui<'_>, panel: Rect) {
             ui.draw(nori_ui::Spinner::default(), start);
         } else {
             ui.draw(
-                Button::new("Pick a color from the screen", Action::SampleScreen)
-                    .radius(Radius::Full)
-                    .child(Icon::new("color-select-symbolic")),
+                Button::new(
+                    &shrimply_i18n::text("Pick a color from the screen"),
+                    Action::SampleScreen,
+                )
+                .radius(Radius::Full)
+                .child(Icon::new("color-select-symbolic")),
                 start,
             );
         }
@@ -272,10 +281,10 @@ pub(super) fn draw_picker(dialog: &mut Dialog, ui: &mut Ui<'_>, panel: Rect) {
     );
     #[cfg(not(target_os = "macos"))]
     if leading_close {
-        nori_ui::leading_close_button(ui, header, "Cancel", Action::Dismiss);
+        nori_ui::leading_close_button(ui, header, &shrimply_i18n::text("Cancel"), Action::Dismiss);
     } else {
         ui.draw(
-            Button::new("Cancel", Action::Dismiss)
+            Button::new(&shrimply_i18n::text("Cancel"), Action::Dismiss)
                 .radius(Radius::Full)
                 .style(ButtonStyle::SURFACE)
                 .child(Icon::new("window-close-symbolic")),
@@ -317,7 +326,7 @@ pub(super) fn draw_picker(dialog: &mut Dialog, ui: &mut Ui<'_>, panel: Rect) {
                 ui,
                 rect,
                 Action::Entry,
-                "Hexadecimal color",
+                &shrimply_i18n::text("Hexadecimal color"),
                 nori_ui::Role::TextInput,
             );
         });
@@ -330,7 +339,8 @@ pub(super) fn draw_picker(dialog: &mut Dialog, ui: &mut Ui<'_>, panel: Rect) {
     let bottom = panel.bottom() - if inline { 35. } else { 28. };
     if session.reset {
         ui.draw(
-            Button::new("Reset", Action::ResetColor).style(ButtonStyle::SURFACE),
+            Button::new(&shrimply_i18n::text("Reset"), Action::ResetColor)
+                .style(ButtonStyle::SURFACE),
             Rect::from_xywh(action_left, bottom - 17., 74., 34.),
         );
     }
@@ -347,7 +357,7 @@ pub(super) fn draw_picker(dialog: &mut Dialog, ui: &mut Ui<'_>, panel: Rect) {
         );
     }
     ui.draw(
-        Button::new("Confirm color", Action::Choice(0))
+        Button::new(&shrimply_i18n::text("Confirm color"), Action::Choice(0))
             .style(ButtonStyle::PRIMARY)
             .radius(Radius::Full)
             .disabled(!session.valid || session.sampling())

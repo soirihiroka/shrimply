@@ -10,11 +10,16 @@ placent sur des pistes de sous-titres.
 
 ### Coller des liens multimédias
 
-Sur ordinateur, collez un lien dans la timeline et choisissez **Coller le texte** ou **Coller le média**. Le fichier importé conserve son URL source. YouTube et X utilisent la version locale de [yt-dlp](https://github.com/yt-dlp/yt-dlp#update). Mettez-la à jour avec votre gestionnaire de paquets.
+Sur ordinateur, collez un lien vidéo YouTube ou X (Twitter) ou un lien direct vers un fichier Pixabay sur la timeline. **Coller le texte** insère le texte d'origine à la tête de lecture. **Coller le média** importe un fichier à cette position et enregistre le lien public sous **URL source** dans le Chutier. Les projets partagés téléversent le fichier importé via la synchronisation normale.
+
+- **YouTube et X** utilisent l'[exécutable yt-dlp](https://github.com/yt-dlp/yt-dlp#installation) présent dans votre PATH. Pour utiliser une installation spécifique, saisissez son chemin absolu dans **Paramètres → Intégrations → yt-dlp**. Flatpak utilise l'installation de l'hôte. Installez FFmpeg pour fusionner l'audio et la vidéo. Pour une prise en charge complète de YouTube, installez [yt-dlp-ejs et un environnement d'exécution pris en charge](https://github.com/yt-dlp/yt-dlp/wiki/EJS) tel que Deno ou Node.js. Les exécutables officiels yt-dlp incluent yt-dlp-ejs. Shrimply ignore les fichiers de configuration yt-dlp personnels et importe une seule vidéo enregistrée.
+- **Pixabay** prend en charge les fichiers média directs sur `cdn.pixabay.com` et les liens de téléchargement sous `pixabay.com/get/`. Les pages d'éléments Pixabay ne peuvent pas être importées en tant que médias.
+
+Shrimply lance l'exécutable yt-dlp installé à chaque collage de média YouTube ou X. Si un site change, [mettez à jour yt-dlp](https://github.com/yt-dlp/yt-dlp#update) avec le gestionnaire de paquets utilisé pour l'installer, ou exécutez `yt-dlp -U` pour un binaire autonome officiel. Vous pouvez continuer à utiliser la même version de Shrimply.
 
 ### Remultiplexage MKV et WebM
 
-Vous pouvez ajouter des fichiers MKV et WebM directement à la timeline. L’importation d’une timeline conserve l’original et s’arrête en cas de risque de perte de pistes, du canal alpha ou de données supplémentaires des paquets.
+Vous pouvez ajouter des fichiers MKV et WebM directement sur la timeline. Lorsque vous [importez une timeline](interchange.md) depuis un autre éditeur, Shrimply copie les flux dans un fichier MP4 ou MKV compatible. L'original reste en place. Si une copie risque de perdre une piste, un canal alpha ou des données de paquets supplémentaires, l'importation s'arrête.
 
 ### Formats pris en charge
 
@@ -72,12 +77,11 @@ fichier de données recharge automatiquement le plan :
 
 ## Contenu 3D
 
-Importez des fichiers `.obj`, `.glb`, `.ply` ou 3D Gaussian Splatting sur une
-piste vidéo, ou créez une scène vide avec **Ajouter → Ajouter un plan… → Scène
-3D**. Sur les scènes `.obj`, ajoutez des lumières, des plans de sol et des
-primitives 3D via les [modificateurs de Scène 3D](effects.md#modifier-catalog).
-Pour faire correspondre la caméra 3D à des images réelles sur une autre piste,
-consultez le [suivi de caméra 3D](integrations/local-ai.md#segmentation-tracking-and-ocr).
+Importez des fichiers `.obj`, `.glb`, `.ply` ou de 3D Gaussian Splatting sur une piste vidéo, ou créez une scène vide avec **Ajouter → Ajouter un clip… → Scène 3D**. Sur les scènes `.obj`, ajoutez des lumières, des plans de sol et des primitives 3D via les [modificateurs de Scène 3D](effects.md#modifier-catalog). Pour faire correspondre la caméra 3D à des images réelles sur une autre piste, consultez [Suivi de caméra 3D](integrations/local-ai.md#segmentation-tracking-and-ocr).
+
+Sélectionnez un clip Scène 3D et ouvrez **Style de rendu → Moteur de rendu de scène** pour choisir la manière dont Shrimply dessine la scène dans l'aperçu et lors de l'exportation. **Lancer de rayons** est le mode par défaut. Il prend en charge tous les types de caméras, l'éclairage d'environnement, les plans de sol, les ombres, les reflets ainsi que les shaders PBR, Toon et Profondeur.
+
+Avec une caméra perspective ou orthographique, choisissez **Rastérisation** pour les maillages avec test de profondeur, les formes 3D et le texte 3D. Ce mode utilise un éclairage diffus, les couleurs de sommets et les textures de couleur de base. Pour une caméra suivie, la projection doit rester en perspective sur toute la durée du clip. Revenez à **Lancer de rayons** pour restaurer les paramètres de lancer de rayons enregistrés.
 
 ## Sous-titres
 

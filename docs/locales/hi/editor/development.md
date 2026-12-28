@@ -67,12 +67,16 @@ $ docker buildx build --target export --output type=local,dest=dist/stage .
 `screenshot`, `close`); उत्तर `id` द्वारा मिलान करके stdout पर आते हैं:
 
 ```json
-{"id":0,"method":"wait_for","selector":"button.project-menu","timeout_ms":15000}
+{"id":0,"method":"wait_for","selector":"preview","timeout_ms":15000}
 {"id":1,"method":"snapshot"}
-{"id":2,"method":"click","target":"button.project-menu"}
-{"id":3,"method":"screenshot","path":"/tmp/nori-editor.png"}
-{"id":4,"method":"close"}
+{"id":2,"method":"screenshot","path":"/tmp/nori-editor.png"}
+{"id":3,"method":"screenshot","crop":"preview","path":"/tmp/nori-preview.png"}
+{"id":4,"method":"screenshot","crop":[16,48,280,120],"path":"/tmp/nori-detail.png"}
+{"id":5,"method":"click","target":"button.project-menu"}
+{"id":6,"method":"close"}
 ```
+
+एडिटर के तैयार होने पर निर्भर कमांड जारी करने से पहले `wait_for` उत्तर की प्रतीक्षा करें। पूरा फ़्रेम कैप्चर करने के लिए `crop` छोड़ दें। इसका एक भाग कैप्चर करने के लिए, `snapshot` से एक नोड ID (जैसे `preview`, `inspector` या `timeline`) या लॉजिकल विंडो निर्देशांकों में इसकी `[x, y, width, height]` सीमाओं का उपयोग करें। Ika किसी भी ओवरलैपिंग UI सहित कंपोज़िट किए गए पिक्सेल कैप्चर करता है। Nori विंडो इनसेट और डिस्प्ले स्केल को ध्यान में रखता है, बाहर की ओर पूर्ण पिक्सेल में राउंड करता है, और फ़्रेम पर क्लिप करता है। उत्तर में भौतिक पिक्सेल `origin`, `width` और `height` शामिल होते हैं। खाली या पूरी तरह से ऑफ़स्क्रीन क्रॉप फ़ाइल लिखे बिना त्रुटि लौटाता है।
 
 | पर्यावरण चर | उदाहरण | प्रभाव |
 | --- | --- | --- |

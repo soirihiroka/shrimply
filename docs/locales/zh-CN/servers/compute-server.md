@@ -43,7 +43,7 @@ Pneuma 声音转换权重（`.safetensors` 或 `.pth`）放入 `.docker/pneuma/m
 
 ### GPU 与 CPU 镜像
 
-- 默认镜像（`dev`）基于 CUDA 12.6。
+- - 默认镜像为 CUDA 12.6（`tumbleweed`，Dev 通道为 `dev`）。
 - CUDA 13.0（适用于配备兼容驱动的 Turing 及更新架构 NVIDIA GPU）：
 
 ```console

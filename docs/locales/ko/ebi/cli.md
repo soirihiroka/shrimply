@@ -8,6 +8,8 @@ Ebi 도구는 `ebi`로 직접 실행하거나 `shrimply ebi`를 통해 실행할
 $ shrimply ebi check scene.ebi
 $ shrimply ebi watch scene.ebi --output preview.png
 $ shrimply ebi render scene.ebi --time 500ms --output frame.png
+$ shrimply ebi render deck.ebi --page 2 --output slide-02.png
+$ shrimply ebi pages deck.ebi --output slides/
 $ shrimply ebi video scene.ebi --output animation.mp4
 ```
 
@@ -48,7 +50,7 @@ REPL에서 Tab 키를 누르면 Ebi 이름, 멤버 및 이름 지정 인수를 �
 * `fmt FILE`: 소스를 평가하지 않고 표준 서식이 적용된 소스를 출력합니다. 변경이 필요한 경우 종료 코드 1로 종료하려면 `--check`를, 원자적으로 제자리에서 업데이트하려면 `--write`를, stdin의 경우 `-`를 사용하세요. 레이아웃 플래그: `--indent-width 2`, `--line-width 80`, `--tabs`. `lint`/`check --check-format`을 `--deny-warnings`와 함께 사용하면 서식을 강제할 수 있습니다(코드 `F101`).
 * `duration`: 렌더링 없이 정확한 타임라인 지속 시간을 계산합니다. 명시적인 무기한 애니메이션의 경우 유한한 앞부분과 함께 `forever`를 보고합니다.
 * `inspect`: 소스 종속성, 리플렉트된 입력, 확인된 타입 및 심볼, 시간 레이아웃, 검증 근거 및 진단을 JSON으로 내보냅니다.
-* `render` / `video` / `watch`: 단일 프레임을 렌더링(`--time` 또는 `--frame`)하거나, H.264 MP4 비디오를 내보내거나, 파일 시스템 변경 사항을 감시해 자동으로 다시 렌더링합니다. 무기한 장면에서 비디오를 내보내려면 유한한 `--duration`을 지정해야 합니다.
+* `render` / `pages` / `video` / `watch`: 단일 프레임 렌더링(`--time`, `--frame` 또는 1부터 시작하는 `--page`), 모든 프레젠테이션 페이지를 출력 디렉터리로 렌더링(`pages --output DIR`), H.264 MP4 비디오 내보내기, 또는 파일 시스템 변경 사항을 감시하여 자동으로 다시 렌더링합니다. 무기한 씬의 비디오 내보내기에는 유한한 `--duration`이 필요합니다.
 * `profile`: PNG 래스터화나 인코딩 없이 준비 단계 및 콜드/웜 프레임 패스를 측정합니다.
 
 데스크톱 설치 버전에서는 `ebi video` 또는 `shrimply ebi video`를 통해

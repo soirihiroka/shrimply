@@ -54,12 +54,16 @@ $ docker buildx build --target export --output type=local,dest=dist/stage .
 使用 `SHRIMPLY_NORI_INSPECT=1` 启动调试构建（传入项目路径即可打开编辑器窗口），并在 stdin 发送以换行符分隔的 JSON 命令（`wait_for`、`snapshot`、`click`、`move`、`drag`、`scroll`、`press`、`type`、`screenshot`、`close`）；响应会按 `id` 匹配并在 stdout 返回：
 
 ```json
-{"id":0,"method":"wait_for","selector":"button.project-menu","timeout_ms":15000}
+{"id":0,"method":"wait_for","selector":"preview","timeout_ms":15000}
 {"id":1,"method":"snapshot"}
-{"id":2,"method":"click","target":"button.project-menu"}
-{"id":3,"method":"screenshot","path":"/tmp/nori-editor.png"}
-{"id":4,"method":"close"}
+{"id":2,"method":"screenshot","path":"/tmp/nori-editor.png"}
+{"id":3,"method":"screenshot","crop":"preview","path":"/tmp/nori-preview.png"}
+{"id":4,"method":"screenshot","crop":[16,48,280,120],"path":"/tmp/nori-detail.png"}
+{"id":5,"method":"click","target":"button.project-menu"}
+{"id":6,"method":"close"}
 ```
+
+在发出依赖编辑器就绪的命令前，请先等待 `wait_for` 回复。省略 `crop` 可截取整帧。如需截取局部，可使用 `snapshot` 中的节点 ID（如 `preview`、`inspector` 或 `timeline`）或其逻辑窗口坐标边界 `[x, y, width, height]`。Ika 截取合成后的像素（含重叠 UI）；Nori 会考虑窗口边距和显示缩放，向外取整到整数像素并裁剪到帧范围内。回复包含物理像素 `origin`、`width` 和 `height`。空区域或完全超出屏幕的裁剪会返回错误且不写入文件。
 
 | 环境变量 | 示例 | 效果 |
 | --- | --- | --- |

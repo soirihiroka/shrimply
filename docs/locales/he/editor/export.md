@@ -13,8 +13,8 @@
 
 | קודק וידאו | מכלים | מקודדי חומרה | שקיפות |
 | --- | --- | --- | --- |
-| H.264, H.265 | MP4, MOV, MKV, AVI | NVIDIA NVENC (Linux ו-Windows), VA-API (AMD ו-Intel ב-Linux), VideoToolbox (macOS), MediaCodec (Android), WebCodecs (דפדפן) | לא |
-| AV1 | MP4, MKV, WebM, AVI | NVIDIA NVENC (Linux ו-Windows), WebCodecs (דפדפן) | לא |
+| H.264, H.265 | MP4, MOV, MKV, AVI | NVIDIA NVENC (Linux ו-Windows), Intel Quick Sync ו-AMD AMF (Windows), VA-API (AMD ו-Intel ב-Linux), VideoToolbox (macOS), MediaCodec (Android), WebCodecs (דפדפן) | לא |
+| AV1 | MP4, MKV, WebM, AVI | NVIDIA NVENC (Linux ו-Windows), Intel Quick Sync ו-AMD AMF (Windows), WebCodecs (דפדפן) | לא |
 | VP8 | MKV, WebM, AVI | CPU (ועוד WebCodecs היכן שנתמך) | MKV ו-WebM (שולחן עבודה) |
 | VP9 | MP4, MKV, WebM, AVI | CPU (ועוד WebCodecs היכן שנתמך) | MKV ו-WebM (שולחן עבודה) |
 | ProRes | MOV, MKV, AVI | CPU בלבד | פרופילים 4444 ו-4444 XQ |

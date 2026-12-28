@@ -13,7 +13,7 @@ use std::{
     collections::VecDeque,
     sync::{
         Arc, Mutex,
-        atomic::{AtomicBool, AtomicU64, Ordering},
+        atomic::{AtomicU64, Ordering},
         mpsc::{self, Receiver, Sender},
     },
     time::{Duration, Instant},
@@ -43,6 +43,9 @@ impl ProjectInvalidation {
         } else {
             Self::Visual
         }
+    }
+    pub(crate) const fn cancels_render(self, live_preview: bool) -> bool {
+        !live_preview || self.invalidates_audio()
     }
     pub const fn invalidates_audio(self) -> bool {
         !matches!(self, Self::Visual)
@@ -92,16 +95,30 @@ struct PendingProjectUpdate {
 }
 
 #[derive(Clone, Default)]
-struct PendingProjectSlot {
-    update: Arc<Mutex<Option<PendingProjectUpdate>>>,
-    notified: Arc<AtomicBool>,
-}
+struct PendingProjectSlot(Arc<Mutex<Option<PendingProjectUpdate>>>);
 
 impl PendingProjectSlot {
+    fn queue(
+        &self,
+        mut update: PendingProjectUpdate,
+        sender: &Sender<WorkerCommand>,
+    ) -> Result<(), &'static str> {
+        let mut pending = self.0.lock().expect("pending project mutex");
+        // An occupied slot already has a wakeup, even if the worker is waiting for this lock.
+        if let Some(previous) = pending.as_ref() {
+            update.invalidation = update.invalidation.max(previous.invalidation);
+        } else {
+            sender
+                .send(WorkerCommand::SetProject)
+                .map_err(|_| "video worker channel disconnected")?;
+        }
+        let previous = pending.replace(update);
+        drop((pending, previous));
+        Ok(())
+    }
+
     fn take(&self) -> Option<PendingProjectUpdate> {
-        let project = self.update.lock().expect("pending project mutex").take();
-        self.notified.store(false, Ordering::Release);
-        project
+        self.0.lock().expect("pending project mutex").take()
     }
 }
 
@@ -143,37 +160,18 @@ impl VideoCommandSender {
                 invalidation,
                 live_preview,
             } => {
-                if !live_preview || invalidation.invalidates_audio() {
+                if invalidation.cancels_render(live_preview) {
                     self.cancel_generation.fetch_add(1, Ordering::AcqRel);
                     self.last_render.lock().expect("last render mutex").take();
                 }
-                let mut pending = self
-                    .pending_project
-                    .update
-                    .lock()
-                    .expect("pending project mutex");
-                let previous = pending.take();
-                let merged = previous
-                    .as_ref()
-                    .map_or(invalidation, |p| p.invalidation.max(invalidation));
-                *pending = Some(PendingProjectUpdate {
-                    project,
-                    revision,
-                    invalidation: merged,
-                });
-                if self.pending_project.notified.swap(true, Ordering::AcqRel) {
-                    drop((pending, previous));
-                    return Ok(());
-                }
-                if self.sender.send(WorkerCommand::SetProject).is_err() {
-                    self.pending_project
-                        .notified
-                        .store(false, Ordering::Release);
-                    *pending = previous;
-                    return Err("video worker channel disconnected");
-                }
-                drop((pending, previous));
-                return Ok(());
+                return self.pending_project.queue(
+                    PendingProjectUpdate {
+                        project,
+                        revision,
+                        invalidation,
+                    },
+                    &self.sender,
+                );
             }
             VideoCommand::Render { position, accuracy } => {
                 if accuracy.continuous_playback() {
@@ -527,21 +525,22 @@ pub fn run_gpu_worker<C, F>(
                     }
                 }
                 WorkerCommand::SetProject => {
-                    if let Some(update) = channels.pending_project.take() {
-                        project = update.project;
-                        frame_budget = frame_interval(project.fps);
-                        revision = update.revision;
-                        if update.invalidation.invalidates_assets() {
-                            compositor.invalidate();
-                        } else {
-                            compositor
-                                .request_project_frame(update.invalidation.invalidates_audio());
-                        }
-                        compositor.scene().refresh_ebi_sources(&project);
-                        request = None;
-                        last_request = None;
-                        needs_analysis = true;
+                    let update = channels
+                        .pending_project
+                        .take()
+                        .expect("project wakeup without pending update");
+                    project = update.project;
+                    frame_budget = frame_interval(project.fps);
+                    revision = update.revision;
+                    if update.invalidation.invalidates_assets() {
+                        compositor.invalidate();
+                    } else {
+                        compositor.request_project_frame(update.invalidation.invalidates_audio());
                     }
+                    compositor.scene().refresh_ebi_sources(&project);
+                    request = None;
+                    last_request = None;
+                    needs_analysis = true;
                 }
                 WorkerCommand::Video(VideoCommand::SetPreviewExclusion(item)) => {
                     exclusion = item;
@@ -704,16 +703,13 @@ pub fn run_gpu_worker<C, F>(
             continue;
         }
         let render_started = Instant::now();
-        let position = compositor
-            .scene()
-            .inspection_position(&project, current.position);
         // Keep real-time scheduling, but measure RGB on the same grid as a paused frame.
         let accuracy = if rgb_scope && current.accuracy.continuous_playback() {
             CompositeAccuracy::CONTINUOUS_FULLY_ACCURATE
         } else {
             current.accuracy
         };
-        let rendered = compositor.render(&project, position, accuracy);
+        let rendered = compositor.render(&project, current.position, accuracy);
         for error in compositor.scene().take_source_errors() {
             let _ = channels.event_tx.try_send(VideoEvent::RenderError {
                 error,
@@ -945,17 +941,58 @@ mod cancellation_tests {
     }
 
     #[test]
-    fn continuous_playback_coalesces_until_an_explicit_discontinuity() {
-        let (sender, receiver) = mpsc::channel();
-        let cancel_generation = Arc::new(AtomicU64::new(0));
-        let commands = VideoCommandSender {
-            sender,
-            next_request_id: Arc::new(AtomicU64::new(0)),
-            cancel_generation: cancel_generation.clone(),
-            last_render: Arc::new(Mutex::new(None)),
-            pending_project: PendingProjectSlot::default(),
-            playback_observer: None,
+    fn playback_wakes_once_per_pending_project_and_preserves_asset_changes() {
+        let (commands, _events, worker) = channels::<()>(None, None);
+        let send = |revision, invalidation| {
+            let project = Arc::new(Project::default());
+            commands
+                .send(VideoCommand::SetProject {
+                    project: project.clone(),
+                    revision,
+                    invalidation,
+                    live_preview: true,
+                })
+                .unwrap();
+            project
         };
+        let wake = || {
+            assert!(matches!(
+                worker.command_rx.try_recv(),
+                Ok(WorkerCommand::SetProject)
+            ))
+        };
+        let take = || {
+            assert!(matches!(
+                worker.command_rx.try_recv(),
+                Err(mpsc::TryRecvError::Empty)
+            ));
+            worker.pending_project.take().unwrap()
+        };
+
+        send(1, ProjectInvalidation::Assets);
+        wake();
+        // An edit can arrive after the worker receives the wakeup but before it takes the slot.
+        let generation = worker.cancel_generation.load(Ordering::Acquire);
+        let latest = send(2, ProjectInvalidation::Visual);
+        assert!(commands.render_generation_is_current(generation));
+        let merged = take();
+        assert!(Arc::ptr_eq(&merged.project, &latest));
+        assert_eq!(merged.revision, 2);
+        assert_eq!(merged.invalidation, ProjectInvalidation::Assets);
+
+        send(3, ProjectInvalidation::Audio);
+        assert!(!commands.render_generation_is_current(generation));
+        wake();
+        let next = take();
+        assert_eq!(next.revision, 3);
+        assert_eq!(next.invalidation, ProjectInvalidation::Audio);
+    }
+
+    #[test]
+    fn continuous_playback_coalesces_until_an_explicit_discontinuity() {
+        let (commands, _events, worker) = channels::<()>(None, None);
+        let receiver = worker.command_rx;
+        let cancel_generation = worker.cancel_generation;
         let recv_render = || match receiver.recv().expect("render cmd") {
             WorkerCommand::Render(render) => (render.id, render.generation),
             _ => panic!("expected render command"),

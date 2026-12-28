@@ -4,7 +4,7 @@ VS Code, Zed ve Neovim entegrasyonları, `PATH` üzerindeki tek başına çalı�
 
 ## Üzerine gelindiğinde canlı proje değerleri
 
-`shrimply ebi lsp` kullanırken, kaydedilmiş bir `.ebi` dosyasındaki `reflect(...)` girdisinin üzerine gelmek, etkin Shrimply proje oturumlarındaki eşleşen her klip için çözümlenen değeri gösterir. Üst dizinlerdeki projeler otomatik olarak keşfedilir veya `--project /path/to/project.shrimp` parametresini açıkça geçirebilirsiniz. Canlı değerleri görmek için arabelleği kaydedin.
+`shrimply ebi lsp` kullanırken, kaydedilmiş bir `.ebi` dosyasındaki `reflect(...)` girdisinin üzerine gelmek, etkin Shrimply proje oturumlarındaki eşleşen her klip için çözümlenen değeri gösterir. Üst dizinlerdeki projeler otomatik olarak keşfedilir veya `--project /path/to/project.shrimplydb` parametresini açıkça geçirebilirsiniz. Canlı değerleri görmek için arabelleği kaydedin.
 
 ## Diğer LSP düzenleyicileri
 

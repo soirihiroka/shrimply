@@ -793,6 +793,7 @@ fn apply_integer_pref(store: &SharedSettings, id: Id, v: i64) -> Result<(), Stri
         return Err("Setting value is outside its range".into());
     }
     match id {
+        Id::Language => app_settings::set_language(store, v as usize),
         Id::CaptionFontSize => app_settings::set_caption_font_size(store, v as f32),
         Id::DefaultVisualDuration => app_settings::set_default_visual_duration(
             store,

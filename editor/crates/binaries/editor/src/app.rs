@@ -725,8 +725,8 @@ impl Dialog {
 
     fn repair(command: Command) -> Self {
         Self::single(
-            "Repair the project frame grid?",
-            "Repair and Save a Copy",
+            shrimply_i18n::text("Repair the project frame grid?"),
+            shrimply_i18n::text("Repair and Save a Copy"),
             command,
         )
     }
@@ -1186,9 +1186,6 @@ pub fn run(
         if let Ok(cache_dir) = shrimply_paths::cache_directory() {
             ika::gpu::wgpu_util::set_default_pipeline_cache_dir(cache_dir.join("wgpu-pipelines"));
         }
-        shrimply_i18n::init_system_locale();
-        ika::fonts::portable::configure_locale(&shrimply_i18n::current_locale());
-        shrimply_rpc::spawn_blocking(ika::fonts::portable::preload_system_fonts);
         if editing {
             shrimply_process_reporting::crash::install();
             ffmpeg_next::init().map_err(|error| format!("Initialize FFmpeg: {error}"))?;
@@ -1212,6 +1209,15 @@ pub fn run(
         inspect::listen(proxy.clone());
     }
     let app_settings = app_settings::open_with_defaults();
+    let initial = app_settings::snapshot(&app_settings);
+    let apply_language = |language| {
+        shrimply_i18n::apply_language(language, sys_locale::get_locales);
+        ika::fonts::portable::configure_locale(&shrimply_i18n::current_locale());
+    };
+    apply_language(initial.language);
+    let language = Cell::new(initial.language);
+    #[cfg(not(target_arch = "wasm32"))]
+    shrimply_rpc::spawn_blocking(ika::fonts::portable::preload_system_fonts);
     let style = std::env::var("SHRIMPLY_NORI_THEME")
         .ok()
         .and_then(|value| {
@@ -1257,9 +1263,12 @@ pub fn run(
             let _ = proxy.send_event(Event::FlushSignals);
         })
     };
-    let (prefs, set_prefs) = reactive.create_signal(app_settings::snapshot(&app_settings));
+    let (prefs, set_prefs) = reactive.create_signal(initial);
     prefs.with(apply_gpu_budget);
     app_settings::connect(&app_settings, move |snapshot| {
+        if language.replace(snapshot.language) != snapshot.language {
+            apply_language(snapshot.language);
+        }
         apply_gpu_budget(&snapshot);
         set_prefs.set(snapshot);
     });
@@ -1574,11 +1583,11 @@ impl App {
         self.show_missing_media(false);
     }
     fn show_missing_media(&mut self, requested: bool) {
-        let mut dialog = Dialog::new("Missing Media", vec![]);
+        let mut dialog = Dialog::new(shrimply_i18n::text("Missing Media"), vec![]);
         if self.populate_missing_media(&mut dialog) {
             self.ui.dialog = Some(dialog);
         } else if requested {
-            self.ui.dialog = Some(Dialog::new("No missing media", vec![]));
+            self.ui.dialog = Some(Dialog::new(shrimply_i18n::text("No missing media"), vec![]));
         }
     }
 
@@ -1589,7 +1598,7 @@ impl App {
     }
 
     fn alert(&mut self, title: &'static str, error: String) {
-        self.show_alert(Dialog::error(title, Vec::new()).message(error));
+        self.show_alert(Dialog::error(shrimply_i18n::text(title), Vec::new()).message(error));
     }
 
     // These operations own their dialog until the worker replies.
@@ -1642,10 +1651,13 @@ impl App {
         }
         self.show_alert(
             Dialog::error(
-                "Save failed",
+                shrimply_i18n::text("Save failed"),
                 vec![
-                    Choice::new("Quit anyway", Command::PromptQuitWithoutSaving),
-                    Choice::new("Retry", Command::RetryClose).primary(),
+                    Choice::new(
+                        shrimply_i18n::text("Quit anyway"),
+                        Command::PromptQuitWithoutSaving,
+                    ),
+                    Choice::new(shrimply_i18n::text("Retry"), Command::RetryClose).primary(),
                 ],
             )
             .message(error),
@@ -1936,11 +1948,14 @@ impl App {
             if let Err((path, error)) = editor.code.close(&editor.inspector) {
                 self.ui.dialog = Some(
                     Dialog::error(
-                        "Save failed",
+                        shrimply_i18n::text("Save failed"),
                         vec![
-                            Choice::new("Copy draft", Command::RecoverScript(path.clone(), false)),
                             Choice::new(
-                                "Discard draft and close",
+                                shrimply_i18n::text("Copy draft"),
+                                Command::RecoverScript(path.clone(), false),
+                            ),
+                            Choice::new(
+                                shrimply_i18n::text("Discard draft and close"),
                                 Command::RecoverScript(path.clone(), true),
                             ),
                         ],
@@ -2351,9 +2366,9 @@ impl App {
             && let Screen::Editor(editor) = &self.screen
             && let Some(conflict) = editor.session.branch_conflict()
         {
-            self.ui.dialog = Some(Dialog::error("Conflicting edits", vec![
-                Choice::new("Reload Branch…", Command::PromptReloadBranch),
-                Choice::new("Save as New Branch", Command::SaveConflictBranch).primary(),
+            self.ui.dialog = Some(Dialog::error(shrimply_i18n::text("Conflicting edits"), vec![
+                Choice::new(shrimply_i18n::text("Reload Branch…"), Command::PromptReloadBranch),
+                Choice::new(shrimply_i18n::text("Save as New Branch"), Command::SaveConflictBranch).primary(),
             ]).message(format!("Another edit conflicts with yours. Save your work on a separate branch or reload to discard it.\n\n{conflict}")));
             redraw = true;
         }
@@ -2930,7 +2945,10 @@ impl ApplicationHandler<Event> for App {
                                 launcher::SHOW_DUMP_LABEL,
                                 Command::ShowDump(path.clone()),
                             ));
-                            choices.push(Choice::new("Copy Log", Command::CopyLog(path)));
+                            choices.push(Choice::new(
+                                shrimply_i18n::text("Copy Log"),
+                                Command::CopyLog(path),
+                            ));
                         }
                         self.show_alert(
                             Dialog::error(launcher::EDITOR_STOPPED_HEADING, choices)
@@ -3487,7 +3505,10 @@ impl App {
             LoadEvent::ConfirmVersion(prompt) => {
                 let mut choices = Vec::new();
                 if prompt.can_open_anyway() {
-                    choices.push(Choice::new("Open Anyway", Command::VersionForce));
+                    choices.push(Choice::new(
+                        shrimply_i18n::text("Open Anyway"),
+                        Command::VersionForce,
+                    ));
                 }
                 if let Some(action) = &prompt.action {
                     let mut response = Choice::new(action.label(), Command::VersionMatch);
@@ -3496,7 +3517,7 @@ impl App {
                     }
                     choices.push(response);
                 }
-                Dialog::new("Service Version Mismatch", choices)
+                Dialog::new(shrimply_i18n::text("Service Version Mismatch"), choices)
                     .warning()
                     .message(prompt.to_string())
             }
@@ -3534,11 +3555,13 @@ impl App {
                 self.choose_project_destination(PathAction::ImportProject(None), title, &path);
                 return;
             }
-            LoadEvent::ImportWarnings(warnings) => {
-                Dialog::single("Import warnings", "Continue", Command::ImportWarnings)
-                    .warning()
-                    .message(warnings.join("\n"))
-            }
+            LoadEvent::ImportWarnings(warnings) => Dialog::single(
+                shrimply_i18n::text("Import warnings"),
+                shrimply_i18n::text("Continue"),
+                Command::ImportWarnings,
+            )
+            .warning()
+            .message(warnings.join("\n")),
             LoadEvent::Ready {
                 project, forced, ..
             } => {
@@ -3601,16 +3624,22 @@ mod automation;
 fn trust_dialog(review: &shrimply_trust::Review) -> Dialog {
     use shrimply_trust::Kind;
     Dialog::new(
-        "Trust project media?",
+        shrimply_i18n::text("Trust project media?"),
         vec![
-            Choice::new("Trust files", Command::Trust(Kind::File)),
-            Choice::new("Trust folders", Command::Trust(Kind::Folder)),
+            Choice::new(
+                shrimply_i18n::text("Trust files"),
+                Command::Trust(Kind::File),
+            ),
+            Choice::new(
+                shrimply_i18n::text("Trust folders"),
+                Command::Trust(Kind::Folder),
+            ),
         ],
     )
     .warning()
     .message(format!(
         "{}\n{}",
-        shrimply_trust::EXPLANATION,
+        shrimply_i18n::text(shrimply_trust::EXPLANATION),
         review.details()
     ))
 }

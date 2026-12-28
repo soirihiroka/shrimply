@@ -15,7 +15,7 @@ $ make -C editor/crates/ebi/editors/zed install
 
 ## التكوين
 
-للإشارة إلى ملف تنفيذي مخصّص أو تثبيت سياق مشروع `.shrimp`، أضف ما يلي إلى ملف `settings.json` الخاص بـ Zed:
+للإشارة إلى ملف تنفيذي مخصّص أو تثبيت سياق مشروع `.shrimplydb`، أضف ما يلي إلى ملف `settings.json` الخاص بـ Zed:
 
 ```json
 {
@@ -30,7 +30,7 @@ $ make -C editor/crates/ebi/editors/zed install
     "ebi-lsp": {
       "binary": {
         "path": "/absolute/path/to/shrimply",
-        "arguments": ["ebi", "lsp", "--project", "/path/to/project.shrimp"]
+        "arguments": ["ebi", "lsp", "--project", "/path/to/project.shrimplydb"]
       }
     }
   }

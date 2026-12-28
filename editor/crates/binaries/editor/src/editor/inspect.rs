@@ -66,10 +66,13 @@ impl Inspection {
         let source = preview::source_project(&original, target, ebi_duration);
         let duration = preview::transition_duration(&original, target)
             .or_else(|| source.as_ref().map(Project::duration));
-        let state = duration.map_or_else(
-            || session.playback_state.clone(),
-            |end| playback_state::new(end, original.fps),
-        );
+        let state = match duration {
+            Some(end) if matches!(target, InspectorTarget::Item(_)) => {
+                playback_state::new_item_preview(end, original.fps)
+            }
+            Some(end) => playback_state::new(end, original.fps),
+            None => session.playback_state.clone(),
+        };
         let project = source.map_or_else(|| session.project.clone(), |p| Rc::new(RefCell::new(p)));
         drop(original);
         let mut inspection = Self {
@@ -372,8 +375,9 @@ impl Editor {
                                     ..Default::default()
                                 },
                             );
-                            let pos = playback_state::current_time(&existing.state);
-                            if pos > new_end {
+                            if matches!(target, InspectorTarget::Transition { .. })
+                                && playback_state::current_time(&existing.state) > new_end
+                            {
                                 playback_state::seek_step(&existing.state, new_end);
                             }
                             true

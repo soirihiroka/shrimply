@@ -10,7 +10,7 @@ las ubicaciones estándar de aplicaciones de macOS antes de recurrir al ejecutab
 Cuando usas `shrimply ebi lsp`, al pasar el cursor sobre una entrada `reflect(...)` en un archivo
 `.ebi` guardado se muestra el valor resuelto para cada clip coincidente en las sesiones activas
 de proyectos de Shrimply. Los proyectos en directorios superiores se descubren
-automáticamente, o puedes pasar `--project /path/to/project.shrimp` de forma explícita.
+automáticamente, o puedes pasar `--project /path/to/project.shrimplydb` de forma explícita.
 Guarda el búfer para ver los valores en vivo.
 
 ## Otros editores LSP

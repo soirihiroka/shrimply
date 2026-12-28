@@ -17,4 +17,4 @@ Zainstaluj [Shrimply CLI](../../editor/cli.md) lub umieść samodzielny plik `eb
 ## Konfiguracja i edycja
 
 - Kliknij dwukrotnie wywnioskowaną podpowiedź typu (inlay hint), aby wstawić jawną adnotację `: Type`.
-- Ustaw `ebi.server.path`, aby nadpisać ścieżkę pliku wykonywalnego, lub `ebi.server.arguments` (na przykład `["ebi", "lsp", "--project", "/path/to/project.shrimp"]`), aby przypiąć kontekst projektu, a następnie przeładuj okno VS Code.
+- Ustaw `ebi.server.path`, aby nadpisać ścieżkę pliku wykonywalnego, lub `ebi.server.arguments` (na przykład `["ebi", "lsp", "--project", "/path/to/project.shrimplydb"]`), aby przypiąć kontekst projektu, a następnie przeładuj okno VS Code.

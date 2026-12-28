@@ -546,6 +546,30 @@ pub fn server_connection(
     )
 }
 
+fn choice_control(
+    id: Id,
+    current: usize,
+    labels: impl Iterator<Item = &'static str>,
+) -> ControlKind {
+    let choices: Vec<_> = labels
+        .enumerate()
+        .map(|(i, label)| {
+            SettingsAction::command(
+                text(label),
+                SettingsCommand::SetChoice {
+                    id,
+                    value: i as i64,
+                },
+            )
+        })
+        .collect();
+    ControlKind::Choice {
+        display: choices[current].label.clone(),
+        selected: Some(current),
+        choices,
+    }
+}
+
 fn setting_row(s: &super::SettingsSnapshot, id: Id) -> SettingsRow {
     let p = id.presentation();
     let aliases: &[&str] = match id {
@@ -578,33 +602,18 @@ fn setting_row(s: &super::SettingsSnapshot, id: Id) -> SettingsRow {
             value: !selected,
         },
     };
-    let choice = |current: usize| ControlKind::Choice {
-        display: p
-            .choices
-            .get(current)
-            .map_or_else(String::new, |c| text(c).into_owned()),
-        selected: Some(current),
-        choices: p
-            .choices
-            .iter()
-            .enumerate()
-            .map(|(i, c)| {
-                SettingsAction::command(
-                    text(c),
-                    SettingsCommand::SetChoice {
-                        id,
-                        value: i as i64,
-                    },
-                )
-            })
-            .collect(),
-    };
+    let choice = |current| choice_control(id, current, p.choices.iter().copied());
     let number = |value| ControlKind::Number {
         id,
         value,
         range: id.integer_range().expect("numeric settings have ranges"),
     };
     let kind = match id {
+        Id::Language => choice_control(
+            id,
+            shrimply_i18n::language_index(s.language).expect("validated language"),
+            shrimply_i18n::LANGUAGES.iter().map(|&(_, name)| name),
+        ),
         Id::PreviewZoomPan => toggle(s.preview_zoom_pan_enabled),
         Id::PreviewControlsVisible => toggle(s.preview_controls_visible),
         Id::PreviewVideoRecording => toggle(s.preview_video_recording),

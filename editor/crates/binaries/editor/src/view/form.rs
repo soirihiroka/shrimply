@@ -96,9 +96,10 @@ impl Layout {
                         if !form.pending {
                             focus(Action::Nearby, trigger);
                         }
+                        let label = shrimply_i18n::text("Suggested Servers");
                         ui.draw(
-                            Button::new("Suggested Servers", Action::Nearby)
-                                .tooltip("Suggested Servers")
+                            Button::new(&label, Action::Nearby)
+                                .tooltip(&label)
                                 .style(ButtonStyle::TEXT)
                                 .disabled(form.pending)
                                 .child(Icon::new("pan-down-symbolic")),

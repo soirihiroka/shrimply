@@ -170,7 +170,13 @@ fn draw_page(dialog: &mut Dialog, page: About, ui: &mut Ui<'_>, panel: Rect) {
                 for (label, font) in std::iter::once((section, FontId::body().semibold()))
                     .chain(entries.iter().map(|&name| (name, FontId::body())))
                 {
-                    let line = nori_ui::Paragraph::new(label, font, width, sp(22.), false);
+                    let line = nori_ui::Paragraph::new(
+                        &shrimply_i18n::text(label),
+                        font,
+                        width,
+                        sp(22.),
+                        false,
+                    );
                     line.draw(&ui.painter, vec2(left, y), fg);
                     y += line.extent();
                 }

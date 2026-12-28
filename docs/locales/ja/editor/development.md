@@ -54,12 +54,16 @@ macOS では、`make check` は Python およびドキュメントのチェッ�
 `SHRIMPLY_NORI_INSPECT=1` を付けてデバッグビルドを起動し（エディターウィンドウを開くにはプロジェクトパスを渡します）、stdin に改行区切りの JSON コマンド（`wait_for`、`snapshot`、`click`、`move`、`drag`、`scroll`、`press`、`type`、`screenshot`、`close`）を送信します。応答は `id` で対応付けられて stdout に届きます。
 
 ```json
-{"id":0,"method":"wait_for","selector":"button.project-menu","timeout_ms":15000}
+{"id":0,"method":"wait_for","selector":"preview","timeout_ms":15000}
 {"id":1,"method":"snapshot"}
-{"id":2,"method":"click","target":"button.project-menu"}
-{"id":3,"method":"screenshot","path":"/tmp/nori-editor.png"}
-{"id":4,"method":"close"}
+{"id":2,"method":"screenshot","path":"/tmp/nori-editor.png"}
+{"id":3,"method":"screenshot","crop":"preview","path":"/tmp/nori-preview.png"}
+{"id":4,"method":"screenshot","crop":[16,48,280,120],"path":"/tmp/nori-detail.png"}
+{"id":5,"method":"click","target":"button.project-menu"}
+{"id":6,"method":"close"}
 ```
+
+エディターの準備完了に依存するコマンドを発行する前に、`wait_for` の応答を待ってください。フレーム全体をキャプチャする場合は `crop` を省略します。一部をキャプチャする場合は、`snapshot` のノード ID（`preview`、`inspector`、`timeline` など）または論理ウィンドウ座標での `[x, y, width, height]` 範囲を指定します。Ika は重なり合う UI を含めた合成済みピクセルをキャプチャします。Nori はウィンドウインセットとディスプレイ倍率を考慮し、外側へ整数ピクセルに丸めてフレーム内にクリッピングします。応答には物理ピクセルの `origin`、`width`、`height` が含まれます。空の範囲または完全に画面外の範囲を指定すると、ファイルを書き出さずにエラーが返ります。
 
 | 環境変数 | 例 | 効果 |
 | --- | --- | --- |

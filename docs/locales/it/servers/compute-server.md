@@ -3,7 +3,7 @@
 Esegui i modelli Shrimply per voce, OCR, segmentazione video, tracciamento
 telecamera 3D e generazione video su una macchina Linux x86-64 locale o remota.
 Nell’interfaccia dell’editor, i server di calcolo compaiono in
-**Impostazioni → Server → Server di inferenza**.
+**Impostazioni → Server → Server d’inferenza**.
 
 ## Esecuzione con Docker Compose
 
@@ -47,7 +47,7 @@ a `compose.yaml`. Inserisci i pesi locali per la conversione vocale Pneuma
 
 ### Immagini GPU e CPU
 
-- CUDA 12.6 è l’immagine predefinita (`tumbleweed`).
+- - CUDA 12.6 è l'immagine predefinita (`tumbleweed`, oppure `dev` per il canale Dev).
 - CUDA 13.0 (per GPU NVIDIA Turing o più recenti con un driver compatibile):
 
 ```console
@@ -60,7 +60,7 @@ $ SHRIMPLY_SERVER_TAG=tumbleweed-cuda13 docker compose up -d
 
 ## Connessione a Shrimply
 
-1. Apri **Impostazioni → Server → Server di inferenza** e aggiungi
+1. Apri **Impostazioni → Server → Server d’inferenza** e aggiungi
    `http://127.0.0.1:27487` (o l’URL dell’host remoto).
 2. Seleziona il dispositivo attivo (`cuda:0`, `cpu` e così via) sotto **Calcolo**.
 

@@ -8,7 +8,7 @@ L’éditeur web est expérimental et n’est pas recommandé pour un travail r�
 
 ## Ouvrir dans le navigateur
 
-Ouvrez [shrimply.pages.dev/editor](https://shrimply.pages.dev/editor/) pour utiliser Shrimply sans rien installer.
+Ouvrez [shrimply.pages.dev/editor](https://shrimply.pages.dev/editor/) (Tumbleweed) ou [dev.shrimply.pages.dev/editor](https://dev.shrimply.pages.dev/editor/) (Dev) pour essayer Shrimply dans votre navigateur sans rien installer.
 
 Pour privilégier un GPU dédié ou intégré sur un système multi-GPU, ouvrez **Paramètres → Performances**, modifiez la préférence d’alimentation WebGPU (Hautes performances, Par défaut du navigateur ou Basse consommation), puis rechargez l’onglet.
 

@@ -6,6 +6,12 @@ trên bốn khung: Trình kiểm tra ở bên trái, Xem trước ở giữa, Bi
 
 ![Không gian làm việc Shrimply với menu Dòng thời gian ở bên trái thước thời gian và Bộ giám sát âm thanh ở bên phải](../img/editor-workspace-scopes.svg)
 
+Trên máy tính, hãy chọn một tệp `.shrimplydb` mới cho mỗi dự án. Cơ sở dữ liệu này lưu trữ dòng thời gian, tệp dự án, tham chiếu phương tiện, các thao tác chỉnh sửa, nhánh và điểm kiểm tra. Hãy giữ lại phương tiện gốc. Đóng tất cả phiên làm việc trước khi sao chép cơ sở dữ liệu để các thao tác ghi đang chờ trong nhật ký của nó được ghi hoàn tất vào tệp dự án.
+
+Mở **Cài đặt dự án → Lịch sử** để xem [biểu đồ nhánh](../servers/project-server.md#shared-projects-and-version-history). **Chuyển phiên bản** bắt đầu từ bất kỳ bản sửa đổi nào. Lần chỉnh sửa đầu tiên sẽ tạo một nhánh. **Đặt làm mặc định** thay đổi nhánh sẽ mở trong lần tiếp theo. Chọn **Tạo điểm kiểm tra…** trên bất kỳ bản sửa đổi nào để nhóm các chỉnh sửa kể từ điểm kiểm tra trước đó. Thêm một điểm kiểm tra sớm hơn sẽ tự động tách nhóm. **Thẻ** dự án giúp sắp xếp các dự án trong trình khởi chạy.
+
+Sử dụng **Lưu thành…** để chọn định dạng. Tệp `.shrimplydb` mới mở một bản sao chứa tất cả các nhánh cục bộ, bản sửa đổi và điểm kiểm tra. Chọn tên tệp mới và giữ nguyên phương tiện gốc. Bản chụp dự án `.shrimp` chỉ chứa bản sửa đổi hiện tại và giữ bạn ở lại nhánh đang mở. Mở bản chụp dự án sẽ nhập một cơ sở dữ liệu mới và không làm thay đổi tệp gốc.
+
 ## Điều khiển thanh tiêu đề
 
 - Bật hoặc tắt Trình kiểm tra bên trái (<kbd>Ctrl+1</kbd> / <kbd>⌘1</kbd>), Dòng
@@ -45,19 +51,20 @@ Dọc theo cạnh trái của khung vẽ Xem trước:
 
 ## Biểu đồ đo và Bộ giám sát âm thanh
 
-Biểu đồ đo (Scopes) là khung phân tích bên phải, tách biệt với Trình kiểm tra.
-Khi chọn tiêu điểm vào một clip, Biểu đồ đo tự động chuyển sang chế độ xem mặc
-định cho loại clip đó, và menu phía trên cho phép bạn chọn chế độ khác bất kỳ
-lúc nào:
+Ngăn **Biểu đồ đo** nằm ở bên phải trình phát. Chọn một thẻ ở trên cùng hoặc mở **…** để xem các thẻ không hiển thị hết. Kéo thanh chia ngăn để tạo thêm không gian cho các thẻ khác. Chọn một clip sẽ mở chế độ xem mặc định của nó trừ khi Bảng điều khiển đang hoạt động.
 
-| Clip đang chọn tiêu điểm | Chế độ mặc định | Các chế độ có trong danh sách thả xuống |
+| Clip đang chọn | Thẻ mặc định | Các thẻ phân tích khác |
 | --- | --- | --- |
-| Clip video hoặc không chọn gì | Dạng sóng (Waveform) | Dạng sóng và RGB Parade (biểu đồ màu GPU trực tiếp của khung hình đã tổng hợp). |
-| Clip âm thanh | Phổ đồ (Spectrogram) | Phổ đồ, Phổ tần số, Dạng sóng âm thanh nổi (Trái và Phải), Dạng sóng và RGB Parade. |
-| Clip Ebi | Cây phần tử Ebi | Cây phần tử trực tiếp ở trên và các thuộc tính kiểu dáng/bố cục được tính toán ở dưới, kèm nút chọn phần tử trên khung vẽ (cùng Dạng sóng và RGB Parade). |
+| Clip video hoặc không chọn gì | Dạng sóng | Biểu đồ RGB Parade |
+| Clip âm thanh | Phổ đồ | Phổ tần số, Dạng sóng Stereo, Dạng sóng, Biểu đồ RGB Parade |
+| Clip Ebi | Phần tử | Dạng sóng, Biểu đồ RGB Parade |
+
+Đối với clip Ebi, hãy chọn một phần tử trong cây hoặc dùng nút con trỏ để chọn phần tử đó trong khung Xem trước. Ngăn bên dưới hiển thị các thuộc tính của phần tử đã chọn.
+
+**Bảng điều khiển** hiển thị các thông báo nhật ký gần đây từ trình chỉnh sửa đang chạy. Cuộn lên để tạm dừng cuộn tự động và quay lại cuối trang để theo dõi các thông báo mới. **Sao chép** sao chép lịch sử đang hiển thị. **Xóa** xóa lịch sử đó.
 
 ### Thước đo mức âm thanh trực tiếp
 
 Nhấp chuột phải vào phần tiêu đề bên trái thước thời gian để mở menu Dòng thời
-gian. Bật **Hiển thị bộ giám sát âm thanh** để xem mức đỉnh âm thanh nổi tính
+gian. Bật **Hiện màn hình giám sát âm thanh** để xem mức đỉnh âm thanh nổi tính
 bằng dB ở cạnh phải của dòng thời gian.

@@ -48,7 +48,7 @@ $ make compute-server-check
 ### Dựng ảnh Docker
 
 ```console
-$ docker build -t shrimply-compute:local compute-server
+$ docker build --build-context shrimply=. -t shrimply-compute:local compute-server
 ```
 
 Truyền `--build-arg CUDA_VERSION=13.0` cho biến thể CUDA 13.0.

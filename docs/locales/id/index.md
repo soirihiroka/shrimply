@@ -6,7 +6,7 @@
 - [Instalasi](editor/install.md): pasang dengan Flatpak di [Linux](editor/linux.md), Homebrew di [macOS](editor/macos.md), WinGet di [Windows](editor/windows.md), Obtainium di [Android](editor/android.md), atau coba versi [Web](editor/web.md) eksperimental di [shrimply.pages.dev/editor](https://shrimply.pages.dev/editor/) (tidak disarankan untuk pekerjaan nyata).
 - [Ruang Kerja](editor/index.md): pratinjau, Inspektor, Keranjang Media, scope yang menyesuaikan konteks, dan pemantauan level audio.
 - [Media](editor/media.md): format yang didukung, remuxing MKV/WebM, klip Krita, Ebi, 3D, dan takarir.
-- <span id="build-a-timeline"></span>[Linimasa](editor/timeline.md): trek, bilah alat, mode seret, penempelan ketukan, perekaman, dan prasetel pintasan.
+- <span id="build-a-timeline"></span>[Linimasa](editor/timeline.md): trek, bilah alat, mode seret, penyelarasan klip dengan ketukan, perekaman, dan prasetel pintasan.
 - [Transisi](editor/transitions.md): pegangan strip atas, sambungan potongan, potongan gerak tak tertaut, dan pratinjau Sumber A/B.
 - [Pengubah](editor/effects.md): tahap vektor dan raster, masking, baking Cache, keyframe, dan alat Lukis.
 - <span id="save-and-export"></span>[Ekspor](editor/export.md), [Pertukaran Linimasa](editor/interchange.md), [Integrasi](editor/integrations.md) (termasuk [AI Lokal](editor/integrations/local-ai.md) dan [Google AI](editor/integrations/google-ai.md)), serta [CLI](editor/cli.md).

@@ -7,6 +7,12 @@ la parte inferior.
 
 ![Espacio de trabajo de Shrimply con el menú de la línea de tiempo a la izquierda de la regla de tiempo y el monitor de audio a la derecha](../img/editor-workspace-scopes.svg)
 
+En escritorio, elige un nuevo archivo `.shrimplydb` para cada proyecto. Esta base de datos almacena la línea de tiempo, los archivos del proyecto, las referencias de medios, las ediciones, las ramas y los puntos de control. Conserva los medios originales. Cierra todas las sesiones antes de copiar la base de datos para que las escrituras pendientes en su diario hayan llegado al archivo del proyecto.
+
+Abre **Ajustes del proyecto → Historial** para ver el [grafo de ramas](../servers/project-server.md#shared-projects-and-version-history). **Cambiar a esta versión** comienza en cualquier revisión. La primera edición crea una rama. **Establecer como predeterminado** cambia qué rama se abre la próxima vez. Elige **Crear punto de control…** en cualquier revisión para agrupar las ediciones desde el punto de control anterior. Añadir un punto de control anterior divide el grupo automáticamente. Las **Etiquetas** del proyecto organizan los proyectos en el lanzador.
+
+Usa **Guardar como…** para elegir un formato. Un nuevo `.shrimplydb` abre una copia con todas las ramas locales, revisiones y puntos de control. Elige un nombre de archivo nuevo y mantén disponibles los medios originales. Una instantánea `.shrimp` contiene solo la revisión actual y te mantiene en la rama abierta. Abrir una instantánea importa una base de datos nueva y deja intacto el archivo original.
+
 ## Controles de la barra superior
 
 - Alterna el Inspector izquierdo (<kbd>Ctrl+1</kbd> / <kbd>⌘1</kbd>), la Línea
@@ -15,7 +21,7 @@ la parte inferior.
 - Haz clic en el nombre del proyecto para renombrarlo, en el icono de controles
   deslizantes para abrir los Ajustes del proyecto (Ajustes, Información e
   Historial), en **Exportar** (<kbd>Ctrl+E</kbd> / <kbd>⌘E</kbd>) para
-  renderizar, o en el icono de menú para abrir **Ajustes** de la aplicación
+  renderizar, o en el icono de menú para abrir **Configuración** de la aplicación
   (<kbd>Ctrl+,</kbd> / <kbd>⌘,</kbd>) y **Atajos** (<kbd>Ctrl+?</kbd> /
   <kbd>⌘?</kbd>).
 
@@ -49,16 +55,17 @@ A lo largo del borde izquierdo del lienzo de Vista previa:
 
 ## Ámbitos y monitor de audio
 
-Ámbitos (Scopes) es el panel de análisis derecho, separado del Inspector. Al
-enfocar un clip, Ámbitos cambia automáticamente a la vista predeterminada para
-ese tipo de clip, y el menú superior te permite elegir otro modo en cualquier
-momento:
+El panel **Ámbitos** se sitúa a la derecha del reproductor. Elige una pestaña en la parte superior o abre **…** para ver las pestañas que no caben. Arrastra el divisor del panel para hacer espacio para más pestañas. Al seleccionar un clip se abre su vista predeterminada, a menos que Consola esté activa.
 
-| Clip enfocado | Modo predeterminado | Modos disponibles en el desplegable |
+| Clip enfocado | Pestaña predeterminada | Otras pestañas de análisis |
 | --- | --- | --- |
-| Clip de vídeo o sin selección | Forma de onda | Forma de onda y Desfile RGB (ámbitos de color en GPU en vivo del fotograma compuesto). |
-| Clip de audio | Espectrograma | Espectrograma, Espectro de frecuencias, Forma de onda estéreo (Izquierda y Derecha), Forma de onda y Desfile RGB. |
-| Clip de Ebi | Árbol de elementos de Ebi | Árbol de elementos en vivo arriba y propiedades calculadas de estilo/diseño abajo, con un botón selector de elementos en el lienzo (además de Forma de onda y Desfile RGB). |
+| Clip de vídeo o sin selección | Forma de onda | Desfile RGB |
+| Clip de audio | Espectrograma | Espectro de frecuencia, Forma de onda estéreo, Forma de onda, Desfile RGB |
+| Clip de Ebi | Elementos | Forma de onda, Desfile RGB |
+
+En los clips de Ebi, selecciona un elemento en el árbol o usa el botón del puntero para elegirlo en la vista previa. El panel inferior muestra las propiedades del elemento seleccionado.
+
+**Consola** muestra los mensajes de registro recientes del editor en ejecución. Desplázate hacia arriba para pausar el desplazamiento automático y vuelve al final para seguir los mensajes nuevos. **Copiar** copia el historial mostrado. **Borrar** borra ese historial.
 
 ### Medidor de nivel de audio en vivo
 

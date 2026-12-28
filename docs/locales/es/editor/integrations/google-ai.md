@@ -18,5 +18,5 @@ disponibles de generación de vídeo y audio de Google AI.
 En una pista de vídeo o audio, elige **Añadir → Añadir clip… → Generación de
 vídeo** o **Generación de audio**. Elige un modelo de Google AI en la pestaña
 Efecto del Inspector, introduce tu instrucción y los clips multimedia de
-referencia que necesites, y haz clic en **Generar** (**Regenerar** sustituye el
+referencia que necesites, y haz clic en **Generar** (**Volver a generar** sustituye el
 clip generado).

@@ -6,6 +6,8 @@
 $ shrimply ebi check scene.ebi
 $ shrimply ebi watch scene.ebi --output preview.png
 $ shrimply ebi render scene.ebi --time 500ms --output frame.png
+$ shrimply ebi render deck.ebi --page 2 --output slide-02.png
+$ shrimply ebi pages deck.ebi --output slides/
 $ shrimply ebi video scene.ebi --output animation.mp4
 ```
 
@@ -39,7 +41,7 @@ $ ebi repl
 * `fmt FILE`：在不求值的情况下输出规范格式化后的源码。使用 `--check` 在需要修改时以退出码 1 退出，使用 `--write` 原子性地原地更新文件，或使用 `-` 从标准输入读取。排版标志：`--indent-width 2`、`--line-width 80`、`--tabs`。将 `lint`/`check --check-format` 与 `--deny-warnings` 结合使用可强制执行格式检查（错误码 `F101`）。
 * `duration`：在不渲染的情况下计算精确的时间轴时长。对于显式无限期动画，会报告 `forever`（及其有限前缀时长）。
 * `inspect`：将源码依赖、反射输入、已解析的类型与符号、时间布局、验证依据和诊断信息导出为 JSON。
-* `render` / `video` / `watch`：渲染单帧（`--time` 或 `--frame`）、导出 H.264 MP4 视频，或监听文件系统变更并自动重新渲染。对于无限期场景，视频导出需要指定有限的 `--duration`。
+* `render` / `pages` / `video` / `watch`：渲染单帧（`--time`、`--frame` 或从 1 开始的 `--page`）、将所有演示页面渲染到输出目录（`pages --output DIR`）、导出 H.264 MP4 视频，或监听文件系统变更并自动重新渲染。对于无固定时长的场景，视频导出需要指定有限的 `--duration`。
 * `profile`：测量准备阶段以及冷/热帧通道的耗时，不进行光栅化或 PNG 编码。
 
 通过 `ebi video` 或 `shrimply ebi video`，桌面安装版本会将 GPU 帧发送至平台的 H.264 编码器。单独构建的独立可执行文件支持 `--ffmpeg PATH`，并将 RGBA 流式传输至所选的 FFmpeg 可执行文件。

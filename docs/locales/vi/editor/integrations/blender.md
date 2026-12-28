@@ -5,6 +5,8 @@ xuất các tệp `.blend` trực tiếp trên dòng thời gian. Nguồn Blende
 duyệt trước khi kiểm tra hoặc kết xuất; xem
 [Tin cậy nguồn](../integrations.md#source-trust).
 
+Các cảnh Blender chỉ hoạt động trong dự án cục bộ trên máy tính và không tương thích với dự án chia sẻ trên [Project Server](../../servers/project-server.md) hoặc [trình chỉnh sửa web](../web.md). Vì Blender chạy cục bộ và các tệp `.blend` có thể phụ thuộc vào kết cấu bên ngoài, thư viện liên kết và các tệp khác nằm ngoài máy chủ dự án, hãy kết xuất cảnh Blender thành tệp phương tiện trước khi thêm vào dự án chia sẻ.
+
 ## Thiết lập
 
 Trên macOS, Shrimply mặc định kiểm tra

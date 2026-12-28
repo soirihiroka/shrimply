@@ -15,7 +15,7 @@ Installiere die [Shrimply CLI](../../editor/cli.md) oder lege die eigenständige
 
 ## Konfiguration
 
-Um auf eine benutzerdefinierte ausführbare Datei zu verweisen oder einen `.shrimp`-Projektkontext festzulegen, füge Folgendes zur `settings.json` von Zed hinzu:
+Um auf eine benutzerdefinierte ausführbare Datei zu verweisen oder einen `.shrimplydb`-Projektkontext festzulegen, füge Folgendes zur `settings.json` von Zed hinzu:
 
 ```json
 {
@@ -30,7 +30,7 @@ Um auf eine benutzerdefinierte ausführbare Datei zu verweisen oder einen `.shri
     "ebi-lsp": {
       "binary": {
         "path": "/absolute/path/to/shrimply",
-        "arguments": ["ebi", "lsp", "--project", "/path/to/project.shrimp"]
+        "arguments": ["ebi", "lsp", "--project", "/path/to/project.shrimplydb"]
       }
     }
   }

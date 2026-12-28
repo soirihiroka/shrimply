@@ -41,19 +41,20 @@ pub(super) fn draw(
             BUTTON,
         );
         if search_rect.width() > 0.0 {
+            let label = shrimply_i18n::text("Search files");
             nori_ui::TextField::new(search)
-                .placeholder("Search files")
+                .placeholder(&label)
                 .show_search(
                     ui,
                     search_rect,
                     Action::MediaSearch,
                     Action::ClearSearch,
-                    "Search files",
+                    &label,
                 );
         }
         if content.width() >= BUTTON {
             ui.draw(
-                Button::new("Add to Media Bin", Action::BinMenu)
+                Button::new(&shrimply_i18n::text("Add to Media Bin"), Action::BinMenu)
                     .style(ButtonStyle::ACTION)
                     .child(Icon::new("plus-symbolic")),
                 Rect::from_xywh(content.right() - BUTTON, top, BUTTON, BUTTON),
@@ -787,14 +788,14 @@ fn header_controls(
     }
     if let Some((offset, modifier_id, editable)) = color_grading_header_control(item) {
         let picking = wb_pick == Some((base + offset, modifier_id));
-        let label = if picking {
+        let label = shrimply_i18n::text(if picking {
             "Cancel white balance picker"
         } else {
             "Pick white balance"
-        };
+        });
         ui.draw(
             Button::new(
-                label,
+                &label,
                 Action::ColorGrading(
                     base + offset,
                     nori_ui::GradingAction::ToggleWhiteBalancePicker,
@@ -1755,17 +1756,23 @@ fn draw_parametric_eq_curve(
         let plot_state = ui.control_state(Action::EqPlot(index), plot, false, false);
         ui.register_control(
             Action::EqPlot(index),
-            "Parametric EQ Frequency Response",
+            &shrimply_i18n::text("Parametric EQ Frequency Response"),
             plot,
             plot_state,
             Role::Slider,
         );
         let nodes = [
-            ("HPF", vals[0], 0.0, vals[1], Color::RED2),
-            ("Low", vals[2], vals[3], vals[4], Color::ORANGE2),
-            ("Low Mid", vals[5], vals[6], vals[7], Color::YELLOW2),
-            ("High Mid", vals[8], vals[9], vals[10], Color::GREEN2),
-            ("High", vals[11], vals[12], vals[13], Color::BLUE2),
+            ("High-pass filter", vals[0], 0.0, vals[1], Color::RED2),
+            ("Low frequencies", vals[2], vals[3], vals[4], Color::ORANGE2),
+            ("Low mids", vals[5], vals[6], vals[7], Color::YELLOW2),
+            ("High mids", vals[8], vals[9], vals[10], Color::GREEN2),
+            (
+                "High frequencies",
+                vals[11],
+                vals[12],
+                vals[13],
+                Color::BLUE2,
+            ),
         ];
         let dragged_band = ctx
             .state
@@ -1778,7 +1785,8 @@ fn draw_parametric_eq_curve(
             let hit = Rect::from_xywh(center.x - 9.0, center.y - 9.0, 18.0, 18.0);
             let action = Action::EqBand(index, band);
             let state = ui.control_state(action, hit, dragged_band == Some(band), false);
-            ui.register_control(action, name, hit, state, Role::Slider);
+            let name = shrimply_i18n::text(name);
+            ui.register_control(action, &name, hit, state, Role::Slider);
             let active = dragged_band == Some(band) || state.hovered || state.pressed;
             let radius = if active { 6.0 } else { 4.5 };
             if active {

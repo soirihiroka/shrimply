@@ -474,12 +474,7 @@ fn draw_sidebar(
     } else {
         ui.controls.targets().iter().count()
     };
-    let search_label = panel.search_label();
-    let placeholder = match panel.category {
-        Page::Shortcuts(_) => search_label,
-        Page::Properties(_) => "Search properties",
-        _ => "Search settings",
-    };
+    let search_label = &shrimply_i18n::text(panel.search_label());
     let input = &mut dialog.input;
     let results = &dialog.search_results;
     let search_query = &dialog.search_query;
@@ -516,7 +511,12 @@ fn draw_sidebar(
         );
     }
     if compact || !search_in_sidebar {
-        nori_ui::Sheet::title(ui, settings_title, panel.title(), theme.colors.sidebar_bg);
+        nori_ui::Sheet::title(
+            ui,
+            settings_title,
+            &shrimply_i18n::text(panel.title()),
+            theme.colors.sidebar_bg,
+        );
     }
     let area = if search_in_sidebar {
         navigation.outset(Vec2::splat(if sheet_style.dialog_chrome {
@@ -527,12 +527,13 @@ fn draw_sidebar(
     } else {
         navigation.outset(vec2(-gutter, 0.0))
     };
+    let short_search = shrimply_i18n::text("Search");
     let show_field = |ui: &mut Ui<'_>, entry: &mut TextField, field: Rect| {
         let mut component =
             nori_ui::TextField::new(entry).placeholder(if search_in_sidebar && !grouped {
-                "Search"
+                &short_search
             } else {
-                placeholder
+                search_label
             });
         if dialog.search_expanded {
             component = component.autofocus();
@@ -576,7 +577,7 @@ fn draw_sidebar(
                     ui.draw(
                         nori_ui::TextField::new(&mut empty)
                             .search()
-                            .placeholder(placeholder),
+                            .placeholder(search_label),
                         field,
                     );
                 }

@@ -14,8 +14,8 @@ Mọi codec video ngoại trừ GIF, Animated PNG, PNG, QuickTime Animation và 
 
 | Codec video | Định dạng chứa | Bộ mã hóa phần cứng | Độ trong suốt |
 | --- | --- | --- | --- |
-| H.264, H.265 | MP4, MOV, MKV, AVI | NVIDIA NVENC (Linux và Windows), VA-API (AMD và Intel trên Linux), VideoToolbox (macOS), MediaCodec (Android), WebCodecs (Web) | Không |
-| AV1 | MP4, MKV, WebM, AVI | NVIDIA NVENC (Linux và Windows), WebCodecs (Web) | Không |
+| H.264, H.265 | MP4, MOV, MKV, AVI | NVIDIA NVENC (Linux và Windows), Intel Quick Sync và AMD AMF (Windows), VA-API (AMD và Intel trên Linux), VideoToolbox (macOS), MediaCodec (Android), WebCodecs (Web) | Không |
+| AV1 | MP4, MKV, WebM, AVI | NVIDIA NVENC (Linux và Windows), Intel Quick Sync và AMD AMF (Windows), WebCodecs (Web) | Không |
 | VP8 | MKV, WebM, AVI | CPU (cùng WebCodecs khi được hỗ trợ) | MKV và WebM (máy tính) |
 | VP9 | MP4, MKV, WebM, AVI | CPU (cùng WebCodecs khi được hỗ trợ) | MKV và WebM (máy tính) |
 | ProRes | MOV, MKV, AVI | Chỉ CPU | Hồ sơ 4444 và 4444 XQ |

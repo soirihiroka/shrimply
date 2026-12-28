@@ -87,21 +87,15 @@ impl Clip<'_> {
             {
                 let video = self.inspection.video.as_mut().expect("video target");
                 let mut state = self.player;
-                if let Some([start, end]) = self.inspection.range
-                    && !matches!(self.inspection.target, InspectorTarget::Transition { .. })
-                    && !(start..end).contains(&state.position)
-                {
-                    state.position = if state.position >= end
-                        && matches!(self.inspection.target, InspectorTarget::Item(_))
-                    {
-                        playback_state::last_frame_time(end, state.frame_rate).max(start)
-                    } else {
-                        start
-                    };
-                }
                 let project = self.inspection.project.borrow();
                 let parent = matches!(self.inspection.target, InspectorTarget::Track(_))
                     .then_some(&self.media.video);
+                if parent.is_some()
+                    && let Some([start, end]) = self.inspection.range
+                    && !(start..end).contains(&state.position)
+                {
+                    state.position = start;
+                }
                 let shared = parent.and_then(|video| {
                     video.inspection_view(&self.inspection.target, &project, state)
                 });
@@ -227,43 +221,42 @@ fn waveform(
     clip: WaveformClip,
 ) {
     use shrimply_preview_render::playback::visible_times;
-    static LABEL: std::sync::LazyLock<String> =
-        std::sync::LazyLock::new(|| shrimply_i18n::text("Waveform").into_owned());
     let (position, duration) = visible_times(player, Some(clip.range));
     let fraction = panko_core::time_ratio_f64(position, duration) as f32;
-    nori_ui::scale::Scale::new(&LABEL, Action::Seek(Player::Waveform), fraction).draw_with(
-        ui,
-        bounds,
-        |ui, bounds, fraction| {
-            let head = bounds.left() + bounds.width() * fraction;
-            let accent = ui.theme.colors.accent_bg;
-            let (key, samples) = wave.gpu_pyramid();
-            ui.painter.canvas().audio_waveform(
-                ika::draw::rect([bounds.left(), bounds.top(), bounds.right(), bounds.bottom()]),
-                ika::gpu::canvas::AudioWaveform {
-                    values: ika::gpu::scene::LayerValues::with_key(
-                        Arc::clone(key),
-                        Arc::clone(samples),
-                    ),
-                    bin_count: wave.peaks.len() as u32,
-                    bin_range: clip.bin_span(wave.peaks.len()),
-                    color: accent,
-                    style: ika::gpu::canvas::AudioWaveformStyle::Centered {
-                        secondary: ui.theme.colors.view_fg.alpha_multiply(0.5),
-                        split: fraction,
-                    },
-                },
-            );
-            ui.painter.rect_filled(
-                Rect::from_xywh(
-                    (head - 0.5).clamp(bounds.left(), (bounds.right() - 1.).max(bounds.left())),
-                    bounds.top(),
-                    1.,
-                    bounds.height(),
+    nori_ui::scale::Scale::new(
+        &shrimply_i18n::text("Waveform"),
+        Action::Seek(Player::Waveform),
+        fraction,
+    )
+    .draw_with(ui, bounds, |ui, bounds, fraction| {
+        let head = bounds.left() + bounds.width() * fraction;
+        let accent = ui.theme.colors.accent_bg;
+        let (key, samples) = wave.gpu_pyramid();
+        ui.painter.canvas().audio_waveform(
+            ika::draw::rect([bounds.left(), bounds.top(), bounds.right(), bounds.bottom()]),
+            ika::gpu::canvas::AudioWaveform {
+                values: ika::gpu::scene::LayerValues::with_key(
+                    Arc::clone(key),
+                    Arc::clone(samples),
                 ),
-                0.,
-                accent,
-            );
-        },
-    );
+                bin_count: wave.peaks.len() as u32,
+                bin_range: clip.bin_span(wave.peaks.len()),
+                color: accent,
+                style: ika::gpu::canvas::AudioWaveformStyle::Centered {
+                    secondary: ui.theme.colors.view_fg.alpha_multiply(0.5),
+                    split: fraction,
+                },
+            },
+        );
+        ui.painter.rect_filled(
+            Rect::from_xywh(
+                (head - 0.5).clamp(bounds.left(), (bounds.right() - 1.).max(bounds.left())),
+                bounds.top(),
+                1.,
+                bounds.height(),
+            ),
+            0.,
+            accent,
+        );
+    });
 }

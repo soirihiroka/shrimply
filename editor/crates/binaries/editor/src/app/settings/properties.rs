@@ -130,7 +130,7 @@ impl Row {
     ) -> Self {
         let control = &property.control;
         let lock = Choice::new(
-            "Lock proportions",
+            shrimply_i18n::text("Lock proportions"),
             Command::ProjectSetting(ProjectSetting::Lock),
         )
         .selected(locked)

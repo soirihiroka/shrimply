@@ -54,12 +54,16 @@ macOS에서는 `make check`가 Python 및 문서 검사를 건너뜁니다.
 `SHRIMPLY_NORI_INSPECT=1`로 디버그 빌드를 실행하고(에디터 창을 열려면 프로젝트 경로 전달), stdin으로 줄 바꿈 구분 JSON 명령(`wait_for`, `snapshot`, `click`, `move`, `drag`, `scroll`, `press`, `type`, `screenshot`, `close`)을 전송하세요. 응답은 `id`로 매칭되어 stdout으로 반환됩니다.
 
 ```json
-{"id":0,"method":"wait_for","selector":"button.project-menu","timeout_ms":15000}
+{"id":0,"method":"wait_for","selector":"preview","timeout_ms":15000}
 {"id":1,"method":"snapshot"}
-{"id":2,"method":"click","target":"button.project-menu"}
-{"id":3,"method":"screenshot","path":"/tmp/nori-editor.png"}
-{"id":4,"method":"close"}
+{"id":2,"method":"screenshot","path":"/tmp/nori-editor.png"}
+{"id":3,"method":"screenshot","crop":"preview","path":"/tmp/nori-preview.png"}
+{"id":4,"method":"screenshot","crop":[16,48,280,120],"path":"/tmp/nori-detail.png"}
+{"id":5,"method":"click","target":"button.project-menu"}
+{"id":6,"method":"close"}
 ```
+
+편집기가 준비되어야 하는 명령을 실행하기 전에 `wait_for` 응답을 기다리세요. 전체 프레임을 캡처하려면 `crop`을 생략합니다. 일부만 캡처하려면 `snapshot`의 노드 ID(예: `preview`, `inspector`, `timeline`) 또는 논리적 창 좌표의 `[x, y, width, height]` 범위를 사용하세요. Ika는 겹치는 UI를 포함하여 합성된 픽셀을 캡처합니다. Nori는 창 인셋과 디스플레이 배율을 고려하여 정수 픽셀로 바깥쪽 반올림하고 프레임에 맞춰 자릅니다. 응답에는 물리적 픽셀 `origin`, `width`, `height`가 포함됩니다. 비어 있거나 화면 밖으로 완전히 벗어난 자르기 영역은 파일을 쓰지 않고 오류를 반환합니다.
 
 | 환경 변수 | 예시 | 효과 |
 | --- | --- | --- |

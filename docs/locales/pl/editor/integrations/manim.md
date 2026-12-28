@@ -6,6 +6,8 @@ projektu, na przezroczystym tle.
 
 Pliki Manim wymagają zatwierdzenia przed uruchomieniem. Zobacz [Zaufanie do źródeł](../integrations.md#source-trust).
 
+Sceny Manim działają tylko w lokalnych projektach desktopowych i nie są kompatybilne ze współdzielonymi projektami [Project Server](../../servers/project-server.md) ani z [edytorem webowym](../web.md). Ponieważ Manim wykonuje kod Python bezpośrednio na lokalnych plikach i może importować sąsiednie moduły lub zewnętrzne zasoby, wyrenderuj sceny Manim do plików multimedialnych przed dodaniem ich do projektu współdzielonego.
+
 ## Tworzenie sceny
 
 Shrimply korzysta z przypiętej wersji ManimGL. W systemie Windows i w pakiecie
@@ -44,7 +46,7 @@ przeciągnij go na oś czasu. Zaznacz element, aby otworzyć jego kontrolki Mani
 
 Jeśli plik definiuje wiele klas scen, wybierz jedną z nich za pomocą kontrolki
 **Scena**. Zmiana sceny czyści wartości parametrów z poprzednio wybranej sceny.
-Opcja **Antyaliasing** wygładza krawędzie i trwa dłużej.
+Opcja **Anty-aliasing** wygładza krawędzie i trwa dłużej.
 
 Po edycji kodu źródłowego Pythona kliknij przycisk przeładowania w inspektorze Manim,
 aby przebudować scenę oraz odświeżyć listę scen i parametry. Błędy Pythona

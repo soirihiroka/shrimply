@@ -15,7 +15,7 @@ Pasang [Shrimply CLI](../../editor/cli.md) atau letakkan `ebi-lsp` mandiri di `P
 
 ## Konfigurasi
 
-Untuk mengarah ke file eksekusi kustom atau menyematkan konteks proyek `.shrimp`, tambahkan ke `settings.json` Zed:
+Untuk mengarah ke file eksekusi kustom atau menyematkan konteks proyek `.shrimplydb`, tambahkan ke `settings.json` Zed:
 
 ```json
 {
@@ -30,7 +30,7 @@ Untuk mengarah ke file eksekusi kustom atau menyematkan konteks proyek `.shrimp`
     "ebi-lsp": {
       "binary": {
         "path": "/absolute/path/to/shrimply",
-        "arguments": ["ebi", "lsp", "--project", "/path/to/project.shrimp"]
+        "arguments": ["ebi", "lsp", "--project", "/path/to/project.shrimplydb"]
       }
     }
   }

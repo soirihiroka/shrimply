@@ -82,6 +82,7 @@ type ListenerEntry = (
 
 pub struct PlaybackState {
     state: Snapshot,
+    item_preview: bool,
     clock: Option<(Time, Instant)>,
     preview_pending: bool,
     start_deadline: Option<Instant>,
@@ -103,6 +104,7 @@ pub fn new(duration: Time, frame_rate: Fraction) -> SharedPlaybackState {
             playback_speed: default_playback_speed(),
             revision: 0,
         },
+        item_preview: false,
         clock: None,
         preview_pending: false,
         start_deadline: None,
@@ -111,6 +113,13 @@ pub fn new(duration: Time, frame_rate: Fraction) -> SharedPlaybackState {
         listeners: Vec::new(),
         collaborators: Rc::from([]),
     }))
+}
+
+/// An isolated item has no playable position beyond its last frame.
+pub fn new_item_preview(duration: Time, frame_rate: Fraction) -> SharedPlaybackState {
+    let player = new(duration, frame_rate);
+    player.borrow_mut().item_preview = true;
+    player
 }
 
 pub fn from_project(project: &Project) -> SharedPlaybackState {
@@ -183,7 +192,7 @@ pub fn refresh_project(state: &SharedPlaybackState, change: ProjectChange) {
         if let Some(duration) = change.duration {
             s.state.duration = duration.max(Time::ZERO);
         }
-        if change.audio {
+        if clamp_item_position(s) || change.audio {
             reset_clock(s, now);
         }
         s.state.revision = s.state.revision.wrapping_add(1);
@@ -233,7 +242,12 @@ pub fn set_duration(state: &SharedPlaybackState, duration: Time) {
         let duration = duration.max(Time::ZERO);
         (s.state.duration != duration).then(|| {
             s.state.duration = duration;
+            let moved = clamp_item_position(s);
+            if moved {
+                reset_clock(s, Instant::now());
+            }
             PlaybackEvent::State(StateChange {
+                position: moved.then_some(PositionChange::Step),
                 duration: true,
                 ..Default::default()
             })
@@ -446,20 +460,29 @@ fn set_transport(state: &SharedPlaybackState, playing: bool, speed: Option<Fract
     });
 }
 
+fn clamp_item_position(s: &mut PlaybackState) -> bool {
+    if !s.item_preview || s.state.position < s.state.duration || s.state.position == Time::ZERO {
+        return false;
+    }
+    s.state.position = last_frame_time(s.state.duration, s.state.frame_rate);
+    true
+}
+
 fn seek(state: &SharedPlaybackState, requested: Time, change: PositionChange) {
     update(state, |s| {
-        let position = requested
+        let previous = s.state.position;
+        s.state.position = requested
             .max(Time::ZERO)
             .snapped(frame_step(s.state.frame_rate));
-        if s.state.position == position {
+        clamp_item_position(s);
+        if previous == s.state.position {
             return None;
         }
         tracing::trace!(
             "Player seek: {} -> {}",
-            s.state.position.as_label(),
-            position.as_label()
+            previous.as_label(),
+            s.state.position.as_label()
         );
-        s.state.position = position;
         reset_clock(s, Instant::now());
         Some(PlaybackEvent::State(StateChange {
             position: Some(change),

@@ -8,6 +8,8 @@ Anche il binario autonomo `ebi` supporta questi strumenti.
 $ shrimply ebi check scene.ebi
 $ shrimply ebi watch scene.ebi --output preview.png
 $ shrimply ebi render scene.ebi --time 500ms --output frame.png
+$ shrimply ebi render deck.ebi --page 2 --output slide-02.png
+$ shrimply ebi pages deck.ebi --output slides/
 $ shrimply ebi video scene.ebi --output animation.mp4
 ```
 
@@ -55,9 +57,7 @@ sotto `shrimply ebi`.
   `forever` (con il prefisso finito) per animazioni indefinite esplicite.
 * `inspect`: esporta in formato JSON le dipendenze del sorgente, gli input riflessi, i tipi
   e i simboli risolti, il layout temporale, le prove di verifica e la diagnostica.
-* `render` / `video` / `watch`: esegue il rendering di un singolo fotogramma (`--time` o
-  `--frame`), esporta video MP4 H.264 oppure monitora le modifiche del filesystem per rieseguire
-  automaticamente il rendering. L'esportazione video richiede un `--duration` finito per le scene indefinite.
+* `render` / `pages` / `video` / `watch`: esegue il rendering di un singolo fotogramma (`--time`, `--frame` o `--page` in base 1), esegue il rendering di ogni pagina della presentazione in una directory di output (`pages --output DIR`), esporta video H.264 MP4 o monitora le modifiche al filesystem rieseguendo il rendering automaticamente. L'esportazione video richiede una `--duration` finita per le scene indefinite.
 * `profile`: misura i passaggi di preparazione e dei fotogrammi a freddo/caldo senza
   rasterizzare né codificare PNG.
 

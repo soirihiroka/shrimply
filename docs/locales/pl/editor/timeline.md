@@ -15,6 +15,10 @@ media w pozycji głowicy odtwarzania. Gdy zaznaczonych jest wiele ścieżek tego
 plik zostanie dodany do każdej z nich. Nowo utworzone elementy kończą się przed następnym klipem na
 tej ścieżce.
 
+Aby zamienić napisy w edytowalny tekst, zaznacz jeden lub więcej napisów, kliknij jeden z nich prawym przyciskiem myszy i wybierz **Konwertuj na klipy tekstowe**. Każdy zaznaczony napis przenosi się na nową ścieżkę wideo odpowiadającą jego ścieżce źródłowej i zachowuje swój czas początkowy i końcowy. Niezaznaczone napisy pozostają na miejscu.
+
+Aby zastąpić całą ścieżkę napisów, kliknij jej nagłówek prawym przyciskiem myszy i wybierz **Konwertuj na ścieżkę wideo**. Przekonwertowany tekst pojawia się w obrazie wideo i nie jest już uwzględniany przy eksporcie napisów. Cofnij przywraca oryginalne napisy.
+
 ## Pasek narzędzi i tryby kolizji podczas przeciągania
 
 Pionowy pasek na lewej krawędzi osi czasu steruje przyciąganiem,
@@ -41,7 +45,7 @@ narzędziami kursora oraz zachowaniem, gdy przeciągany klip nakłada się na is
   wybierz **Usuń ciszę**, aby automatycznie wyciąć ciche fragmenty.
 - Naciśnij <kbd>Ctrl+G</kbd> / <kbd>⌘G</kbd>, aby zgrupować klipy tak, by poruszały się razem
   (<kbd>Ctrl+Shift+G</kbd> / <kbd>⌘⇧G</kbd> rozgrupowuje).
-- Kliknij prawym przyciskiem zaznaczone klipy i wybierz **Zwiń sekwencję**, aby zagnieździć je bezpośrednio na
+- Kliknij prawym przyciskiem zaznaczone klipy i wybierz **Złóż sekwencję**, aby zagnieździć je bezpośrednio na
   osi czasu. Wewnątrz rozwiniętej zwiniętej sekwencji kliknij prawym przyciskiem, aby dodać ścieżki u góry
   lub u dołu, przenieść klipy z powrotem na zewnątrz albo wybrać **Odłącz folder**, aby wydzielić
   niezależną kopię.
@@ -58,12 +62,12 @@ osi czasu, co ułatwia montaż do rytmu.
 
 Przyciąganie do rytmu łączy analizę poszczególnych klipów z przyciąganiem na osi czasu:
 
-1. Zaznacz klip audio oparty na pliku i włącz **Wykrywanie rytmu** na
+1. Zaznacz klip audio oparty na pliku i włącz **Detekcja rytmu** na
    karcie Efekt w inspektorze (lub kliknij prawym przyciskiem klip audio na osi czasu i
    wybierz **Włącz wykrywanie rytmu**).
 2. Włącz Magnes (<kbd>N</kbd>) na pasku narzędzi.
 3. Kliknij prawym przyciskiem nagłówek po lewej stronie linijki czasu, aby otworzyć menu Osi czasu.
-   Sprawdź, czy opcja **Pokaż rytm** jest włączona (domyślnie).
+   Sprawdź, czy opcja **Pokaż uderzenia rytmu** jest włączona (domyślnie).
 
 ### Odczytywanie i usuwanie znaczników rytmu
 
@@ -74,19 +78,15 @@ Przyciąganie do rytmu łączy analizę poszczególnych klipów z przyciąganiem
   (w tym odtwarzaniem wstecz) i trybem powtarzania, dopasowując się do siatki klatek
   projektu.
 - Klipy bez stabilnego pulsu zgłaszają komunikat *Nie wykryto wiarygodnego rytmu*. Znaczniki rytmu
-  są automatyczne i nie można ich ręcznie przeciągać; wyłącz **Wykrywanie rytmu** na
+  są automatyczne i nie można ich ręcznie przeciągać; wyłącz **Detekcja rytmu** na
   klipie, aby je usunąć.
 
 ## Nagrywanie i przechwytywanie na żywo
 
-- Przesuń głowicę odtwarzania do czasu rozpoczęcia i kliknij ikonę Nagraj w nagłówku ścieżki wideo lub
-  audio. Odtwarzanie trwa podczas nagrywania i zatrzymuje się automatycznie
-  przed kolejnym klipem na tej ścieżce.
-- Kliknij prawym przyciskiem ikonę Nagraj na ścieżce, aby wybrać wejścia mikrofonowe,
-  **Nagrywanie ekranu** (desktop) lub wejścia kamery (web).
-- Wybierz **Dodaj → Dodaj klip… → Wideo na żywo** lub **Mikrofon na żywo**, aby umieścić
-  wielokrotnego użytku gniazdo przechwytywania na osi czasu i sterować nagrywaniem z poziomu
-  inspektora.
+- Przesuń głowicę odtwarzania do czasu rozpoczęcia i kliknij ikonę Nagrywaj w nagłówku ścieżki wideo lub dźwiękowej. Podczas przechwytywania działa odtwarzanie, które zatrzymuje się automatycznie przed kolejnym klipem na tej ścieżce.
+- Kliknij prawym przyciskiem myszy ikonę Nagrywaj na ścieżce, aby wybrać między wejściami mikrofonowymi, **Nagrywaniem ekranu** (komputer) lub wejściami kamer (przeglądarka).
+- Wybierz **Dodaj → Dodaj klip… → Wideo na żywo** lub **Mikrofon na żywo**, aby umieścić wielokrotnego użytku gniazdo przechwytywania na osi czasu i sterować nagrywaniem z Inspektora.
+- W systemie Android wybierz klip **Wideo na żywo** i wybierz kamerę w **Wejście na żywo**. Stuknij **Włącz kamerę** dla projektu lokalnego lub **Udostępnij kamerę w projekcie** dla projektu współdzielonego. Zezwól na dostęp do kamery i stuknij **Nagraj klip**. Przechwytywanie obejmuje tylko obraz. Opuszczenie edytora zatrzymuje kamerę.
 
 ## Skróty klawiszowe i presety
 

@@ -17,14 +17,13 @@ Serveurs d’inférence**, puis sélectionnez l’appareil actif sous **Calcul**
 | Outil | Utilisation | Moteur |
 | --- | --- | --- |
 | Transcrire | Faites un clic droit sur un plan audio ou une piste audio de la timeline et choisissez **Transcrire** pour générer des [sous-titres](../media.md#captions) horodatés. | Serveur d’inférence (CUDA ou CPU) |
-| Synthèse vocale | Sur une piste audio, choisissez **Ajouter → Ajouter un plan… → Synthèse vocale**, sélectionnez un modèle et un plan de référence facultatif dans Effet, puis cliquez sur **Générer**. | Serveur d’inférence (CUDA ou CPU) |
-| Générer la parole | Sélectionnez des plans de sous-titres (ou faites un clic droit sur une piste de sous-titres) et choisissez **Générer la parole** pour synthétiser un audio correspondant à la durée de chaque sous-titre. | Serveur d’inférence (CUDA ou CPU) |
+| Synthèse vocale | Sur une piste audio, choisissez **Ajouter → Ajouter un clip… → Synthèse vocale**, sélectionnez un modèle et un plan de référence facultatif dans Effet, puis cliquez sur **Générer**. | Serveur d’inférence (CUDA ou CPU) |
+| Générer la parole | Sélectionnez des plans de sous-titres (ou faites un clic droit sur une piste de sous-titres) et choisissez **Générer la voix** pour synthétiser un audio correspondant à la durée de chaque sous-titre. | Serveur d’inférence (CUDA ou CPU) |
 | Changement de voix | Ajoutez le [modificateur](../effects.md#modifier-catalog) audio Changement de voix à un plan audio et sélectionnez un modèle de voix Pneuma. | Serveur d’inférence (CUDA ou CPU) |
 
 ## Génération vidéo et audio
 
-Sur une piste vidéo ou audio, choisissez **Ajouter → Ajouter un plan… →
-Génération vidéo** ou **Génération audio**. Choisissez un modèle de serveur
+Sur une piste vidéo ou audio, choisissez **Ajouter → Ajouter un clip… → Génération vidéo** ou **Génération audio**. Choisissez un modèle de serveur
 d’inférence (CUDA) dans l’onglet Effet de l’Inspecteur, saisissez votre prompt
 et les éventuels plans média de référence, puis cliquez sur **Générer**
 (**Régénérer** remplace le plan généré).

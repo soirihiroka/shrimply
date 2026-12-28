@@ -96,7 +96,7 @@ impl TimelineTool {
         let (id, icon, label, section) = match self {
             Self::Magnet => ("magnet", "magnet-45-symbolic", "Magnet", 0),
             Self::Pointer => ("pointer", "pointer-left-symbolic", "Pointer", 1),
-            Self::Cut => ("cut", "edit-cut-symbolic", "Cut", 1),
+            Self::Cut => ("cut", "edit-cut-symbolic", "Razor", 1),
             Self::Overwrite => ("overwrite", "track-insert-symbolic", "Overwrite/Insert", 2),
             Self::Block => ("block", "track-block-symbolic", "Block", 2),
             Self::NewTrack => ("new-track", "track-move-above-symbolic", "New Track", 2),

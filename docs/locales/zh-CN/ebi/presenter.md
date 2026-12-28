@@ -12,3 +12,5 @@ Ebi 网页预览会自动以演示模式打开包含 `page()` 停顿点且时长
 ```ebi-scene
 scenes/presenter.ebi
 ```
+
+在 CLI 中，可使用 `ebi render deck.ebi --page 1 --output slide.png` 渲染单个停顿页，或使用 `ebi pages deck.ebi --output slides/` 一次性导出所有页面。

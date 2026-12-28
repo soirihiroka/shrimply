@@ -5,6 +5,8 @@ ve işlemek (render) için yerel bir Blender kurulumu kullanır. Blender kaynakl
 inceleme veya işlemeden önce onay gerektirir; bkz.
 [Kaynak güveni](../integrations.md#source-trust).
 
+Blender sahneleri yalnızca yerel masaüstü projelerinde çalışır ve paylaşılan [Project Server](../../servers/project-server.md) projeleriyle veya [web düzenleyiciyle](../web.md) uyumlu değildir. Blender yerel olarak çalıştığından ve `.blend` dosyaları harici dokulara, bağlı kütüphanelere ve proje sunucusu dışındaki diğer dosyalara bağımlı olabileceğinden, paylaşılan bir projeye eklemeden önce Blender sahnelerini medya dosyalarına işleyin.
+
 ## Kurulum
 
 macOS'ta Shrimply varsayılan olarak

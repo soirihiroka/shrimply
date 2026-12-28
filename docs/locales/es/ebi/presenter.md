@@ -12,3 +12,5 @@ Coloca `page()` en la secuencia de animación exterior donde deba pausarse la re
 ```ebi-scene
 scenes/presenter.ebi
 ```
+
+Desde la CLI, renderiza una sola parada con `ebi render deck.ebi --page 1 --output slide.png`, o exporta todas las páginas de una sola pasada con `ebi pages deck.ebi --output slides/`.

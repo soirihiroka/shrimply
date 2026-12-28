@@ -8,6 +8,8 @@
 $ shrimply ebi check scene.ebi
 $ shrimply ebi watch scene.ebi --output preview.png
 $ shrimply ebi render scene.ebi --time 500ms --output frame.png
+$ shrimply ebi render deck.ebi --page 2 --output slide-02.png
+$ shrimply ebi pages deck.ebi --output slides/
 $ shrimply ebi video scene.ebi --output animation.mp4
 ```
 
@@ -56,9 +58,7 @@ $ ebi repl
   עם התחילית הסופית) עבור אנימציות בלתי מוגבלות מפורשות.
 * `inspect`: מייצא תלויות מקור, קלטים משוקפים, טיפוסים וסמלים פתורים, פריסת
   זמן, ראיות אימות ואבחונים בפורמט JSON.
-* `render` / `video` / `watch`: מרנדר פריים יחיד (`--time` או `--frame`),
-  מייצא וידאו H.264 MP4, או עוקב אחר שינויים במערכת הקבצים ומרנדר מחדש
-  אוטומטית. ייצוא וידאו דורש `--duration` סופי עבור סצנות בלתי מוגבלות.
+* `render` / `pages` / `video` / `watch`: רנדרו פריים בודד (`--time`, `--frame`, או `--page` מבוסס 1), רנדרו כל עמוד מצגת לתיקיית פלט (`pages --output DIR`), ייצאו וידאו H.264 MP4, או עקבו אחר שינויים במערכת הקבצים ורנדרו מחדש אוטומטית. ייצוא וידאו דורש `--duration` סופי עבור סצנות ללא סוף מוגדר.
 * `profile`: מודד מעברי הכנה ופריימים קרים/חמים מבלי לבצע רסטריזציה או קידוד
   של קובצי PNG.
 

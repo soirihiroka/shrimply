@@ -12,3 +12,5 @@ Ebi 網頁預覽會自動以簡報模式開啟包含 `page()` 停頓點且時長
 ```ebi-scene
 scenes/presenter.ebi
 ```
+
+在 CLI 中，使用 `ebi render deck.ebi --page 1 --output slide.png` 算繪單一頁面，或使用 `ebi pages deck.ebi --output slides/` 一次匯出所有頁面。

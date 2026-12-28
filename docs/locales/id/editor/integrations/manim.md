@@ -6,6 +6,8 @@ latar belakang transparan.
 
 Berkas Manim memerlukan persetujuan sebelum dijalankan. Lihat [Kepercayaan sumber](../integrations.md#source-trust).
 
+Adegan Manim hanya berfungsi di proyek desktop lokal dan tidak kompatibel dengan proyek bersama [Project Server](../../servers/project-server.md) atau [editor web](../web.md). Karena Manim mengeksekusi Python secara langsung terhadap file lokal dan mungkin mengimpor modul saudara atau aset eksternal, render adegan Manim ke file media sebelum menambahkannya ke proyek bersama.
+
 ## Membuat adegan
 
 Shrimply menggunakan versi ManimGL yang ditentukan. Di Windows dan Flatpak, saat pertama

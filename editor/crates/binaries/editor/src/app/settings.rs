@@ -836,6 +836,7 @@ impl App {
             self.show_settings(Page::Category(SettingPage::Cache));
             return Ok(());
         }
+        let language = self.prefs.with(|prefs| prefs.language);
         let document = match command {
             SettingsCommand::CopyCode(code) => {
                 self.submit_clipboard(clipboard::Request::Write(clipboard::CopyText::Selection(
@@ -849,6 +850,11 @@ impl App {
             }
             command => self.settings.apply_with_path(&store, command, path)?,
         };
+        if language != self.prefs.with(|prefs| prefs.language)
+            && let Screen::Editor(editor) = &mut self.screen
+        {
+            editor.reload_document();
+        }
         if self.ui.presenter.is_some() {
             if let Some(page) = self.settings.page {
                 self.ui.dialog = Some(model::panel_dialog(Page::Category(page), &document));
@@ -970,7 +976,7 @@ impl App {
 
     pub(super) fn edit_color(&mut self, title: String, color: Color<u8>, id: SettingId) {
         self.ui.dialog = Some(
-            Dialog::single(title, "Apply", Command::ApplyColor(id))
+            Dialog::single(title, shrimply_i18n::text("Apply"), Command::ApplyColor(id))
                 .return_to(self.settings.current_page())
                 .color(color, true, false),
         );
@@ -1028,8 +1034,8 @@ impl App {
             let initial = self.appearance().theme_color();
             self.ui.dialog = Some(
                 Dialog::new(
-                    "Theme Color",
-                    vec![Choice::new("Apply", Command::ThemeColor).primary()],
+                    shrimply_i18n::text("Theme Color"),
+                    vec![Choice::new(shrimply_i18n::text("Apply"), Command::ThemeColor).primary()],
                 )
                 .color(initial, false, true)
                 .return_to(SettingPage::Appearance),

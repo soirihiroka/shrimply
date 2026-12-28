@@ -9,22 +9,27 @@
 
 ## Cài đặt bằng Flatpak
 
-Cài đặt Shrimply Dev cho tài khoản người dùng của bạn:
+Cài đặt Shrimply Tumbleweed (bản dựng cập nhật liên tục từ `main`) cho tài khoản người dùng của bạn:
 
 ```console
 $ flatpak install --user https://soirihiroka.github.io/shrimply/shrimply-tumbleweed.flatpakref
 ```
 
-Để cập nhật lên bản dựng mới nhất:
+Để cài đặt Shrimply Dev (bản dựng phát triển tích cực từ `dev`) song song với Tumbleweed:
 
 ```console
-$ flatpak update dev.shrimply.Shrimply
+$ flatpak install --user https://soirihiroka.github.io/shrimply/shrimply-dev.flatpakref
+```
+
+Để cập nhật lên các bản dựng mới nhất:
+
+```console
+$ flatpak update dev.shrimply.Shrimply dev.shrimply.Shrimply.Dev
 ```
 
 ### Gói cài đặt thủ công
 
-Các gói độc lập `shrimply-x86_64.flatpak` cũng có sẵn trên
-[GitHub Releases](https://github.com/soirihiroka/shrimply/releases).
+Các gói độc lập `shrimply-x86_64.flatpak` (Tumbleweed) và `shrimply-dev-x86_64.flatpak` (Dev) cũng có sẵn trên [GitHub Releases](https://github.com/soirihiroka/shrimply/releases).
 
 ## Chọn GPU
 

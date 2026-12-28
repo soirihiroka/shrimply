@@ -38,11 +38,12 @@ pub(super) fn number_fields(
             Vec2::splat(side),
         );
         field.min.x = (bounds.right() + FORM_GAP).min(field.right());
+        let label = shrimply_i18n::text("Lock proportions");
         ui.draw(
-            Button::new("Lock proportions", action)
+            Button::new(&label, action)
                 .role(nori_ui::Role::CheckBox)
                 .selected(locked)
-                .tooltip("Lock proportions")
+                .tooltip(&label)
                 .disabled(!enabled)
                 .style(ButtonStyle::TEXT)
                 .radius(if ui.theme.style == nori_ui::Style::LiquidGlass {

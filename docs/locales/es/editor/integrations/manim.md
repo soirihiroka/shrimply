@@ -6,6 +6,8 @@ fondo transparente.
 
 Los archivos de Manim necesitan aprobación antes de ejecutarse. Consulta [Confianza de fuentes](../integrations.md#source-trust).
 
+Las escenas de Manim solo funcionan en proyectos locales de escritorio y no son compatibles con proyectos compartidos de [Project Server](../../servers/project-server.md) ni con el [editor web](../web.md). Como Manim ejecuta Python directamente sobre archivos locales y puede importar módulos hermanos o recursos externos, renderiza las escenas de Manim a archivos multimedia antes de añadirlas a un proyecto compartido.
+
 ## Crear una escena
 
 Shrimply utiliza una versión fijada de ManimGL. En Windows y Flatpak, la primera
@@ -43,7 +45,7 @@ a la línea de tiempo. Selecciona el elemento para abrir sus controles de Manim 
 
 Si el archivo define varias clases de escena, elige una con el control **Escena**.
 Cambiar la escena borra los valores de los parámetros de la escena seleccionada
-anteriormente. **Antialiasing** suaviza los bordes y tarda más tiempo.
+anteriormente. **Suavizado** suaviza los bordes y tarda más tiempo.
 
 Después de editar el código fuente de Python, haz clic en el botón de recarga del inspector de Manim
 para reconstruir la escena y actualizar su lista de escenas y parámetros. Los errores de Python

@@ -213,7 +213,7 @@ impl Scripts {
             let row = Rect::from_xywh(bounds.left(), bounds.top(), bounds.width(), 34.);
             ui.label(row, error, 13.);
             ui.draw(
-                Button::new("Discard draft", Action::DiscardScript),
+                Button::new(&shrimply_i18n::text("Discard draft"), Action::DiscardScript),
                 row.translated(panko::vec2(0., 36.)),
             );
             bounds.min.y += 76.;
