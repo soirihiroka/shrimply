@@ -114,14 +114,9 @@ impl EditorPresentation {
                 .option_icons(icons)
                 .bound(Binding::Model(servers.clone())),
         ];
-        if self.can_retry {
-            controls.push(
-                Control::new(Kind::Action, "/source/retry", super::RETRY_LABEL)
-                    .bound(Binding::Retry(servers)),
-            );
-        }
         let model = self.model.map(Arc::new);
         if let Some(model) = &model {
+            let mut previous_group = None;
             for def in model.inputs.iter().filter(|d| {
                 (self.kind == ConfigurationKind::Regular || shrimply_tts::is_caption_input(d))
                     && is_visible(d, &self.settings.inputs)
@@ -131,7 +126,30 @@ impl EditorPresentation {
                     "/source/inputs/{}",
                     key.replace('~', "~0").replace('/', "~1")
                 );
+                let group = match self.kind {
+                    ConfigurationKind::Regular => model
+                        .groups
+                        .iter()
+                        .find(|g| g.inputs.iter().any(|input| input.as_ref() == def.key())),
+                    ConfigurationKind::Caption => None,
+                };
+                if let Some(group) = group
+                    && previous_group != Some(&group.key)
+                {
+                    controls.push(Control::tree_heading(
+                        &group.label,
+                        format!("tts:{}:{}", model.id, group.key),
+                        0,
+                        group.default_expanded,
+                    ));
+                }
+                previous_group = group.map(|g| &g.key);
                 let mut push = |control: Control, part| {
+                    let control = if group.is_some() {
+                        control.tree_child(1)
+                    } else {
+                        control
+                    };
                     controls.push(control.sensitive(sensitive).bound(Binding::Input {
                         model: model.clone(),
                         key: key.clone(),
@@ -222,10 +240,12 @@ impl EditorPresentation {
                         push(Control::new(Kind::Action, &path, label), Part::Audio(file));
                     }
                     InputDefinition::Table { label, columns, .. } => {
-                        push(
-                            Control::new(Kind::ReadOnly, &path, label).read_only(),
-                            Part::Value,
-                        );
+                        if group.is_none_or(|g| g.label.as_ref() != label) {
+                            push(
+                                Control::new(Kind::ReadOnly, &path, label).read_only(),
+                                Part::Value,
+                            );
+                        }
                         let rows = match stored {
                             Some(TtsValue::Table { rows }) => rows.as_slice(),
                             _ => &[],
@@ -263,6 +283,14 @@ impl EditorPresentation {
                     }
                 }
             }
+        }
+        // Inspector focus is indexed by row. Catalog retries can appear or
+        // disappear while typing, so keep them after the model inputs.
+        if self.can_retry {
+            controls.push(
+                Control::new(Kind::Action, "/source/retry", super::RETRY_LABEL)
+                    .bound(Binding::Retry(servers)),
+            );
         }
         controls.push(status);
         if let Some(model) = model {

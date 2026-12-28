@@ -522,6 +522,31 @@ impl InspectorControl {
         }
     }
 
+    pub(crate) fn tree_heading(
+        label: &str,
+        key: String,
+        depth: usize,
+        default_expanded: bool,
+    ) -> Self {
+        Self::new(ControlKind::ReadOnly, "", label)
+            .read_only()
+            .tree(ControlTree {
+                depth,
+                key,
+                has_children: true,
+                default_expanded,
+            })
+    }
+
+    pub(crate) fn tree_child(self, depth: usize) -> Self {
+        self.tree(ControlTree {
+            depth,
+            key: String::new(),
+            has_children: false,
+            default_expanded: false,
+        })
+    }
+
     pub fn immediate_commit(self, name: impl Into<String>) -> Self {
         self.set_commit(name, true)
     }

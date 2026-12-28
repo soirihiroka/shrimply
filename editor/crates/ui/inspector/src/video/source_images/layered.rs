@@ -61,16 +61,12 @@ pub(super) fn controls(
                 }),
         );
         let transform_depth = if has_child_layers {
-            controls.push(
-                InspectorControl::new(ControlKind::ReadOnly, "", "Transform")
-                    .read_only()
-                    .tree(crate::ControlTree {
-                        depth: layer.entry.depth + 1,
-                        key: format!("layer-transform:{}", layer.entry.path),
-                        has_children: true,
-                        default_expanded: false,
-                    }),
-            );
+            controls.push(InspectorControl::tree_heading(
+                "Transform",
+                format!("layer-transform:{}", layer.entry.path),
+                layer.entry.depth + 1,
+                false,
+            ));
             layer.entry.depth + 2
         } else {
             layer.entry.depth + 1
@@ -82,12 +78,7 @@ pub(super) fn controls(
             Some(value.id),
         );
         for control in section.controls {
-            controls.push(control.tree(crate::ControlTree {
-                depth: transform_depth,
-                key: String::new(),
-                has_children: false,
-                default_expanded: false,
-            }));
+            controls.push(control.tree_child(transform_depth));
         }
     }
     if values.iter().any(|value| {
