@@ -5539,6 +5539,7 @@ dependencies = [
  "wayland-protocols",
  "wayland-protocols-plasma",
  "web-sys",
+ "windows 0.101.0",
  "winit",
  "x11rb",
 ]

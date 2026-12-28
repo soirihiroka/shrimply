@@ -804,6 +804,10 @@ fn apply_integer_pref(store: &SharedSettings, id: Id, v: i64) -> Result<(), Stri
         Id::TimelineScrollSpeed => {
             app_settings::set_timeline_scroll_speed_pct(store, v.max(0) as u32)
         }
+        Id::TimelineWheelAxis => app_settings::set_timeline_wheel_axis(
+            store,
+            app_settings::WheelAxis::from_index(v).ok_or("Unknown wheel direction")?,
+        ),
         Id::TimelinePlayheadFollow => app_settings::set_timeline_playhead_follow(
             store,
             PlayheadFollowMode::from_index(v).ok_or("Unknown playhead follow mode")?,

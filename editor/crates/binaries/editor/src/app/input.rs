@@ -507,8 +507,7 @@ impl App {
         self.ime(winit::event::Ime::Disabled);
         self.cancel_drag();
         self.ui.cancel_controls();
-        self.cancel_scroll_session();
-        self.cancel_touch_scroll();
+        self.interrupt_scroll(true);
         self.ui.last_press = Default::default();
         self.ui.entry_press = Default::default();
         self.ui.touch_pointer = None;
@@ -520,7 +519,6 @@ impl App {
         if let Some(list) = self.scroll_target(None) {
             list.end_drag();
         }
-        self.finish_trackpad(true);
         if let Gesture::Seek(mut seek) = std::mem::take(&mut self.ui.gesture) {
             seek.flush();
         }
@@ -557,9 +555,7 @@ impl App {
             {
                 self.ui.pointer_lock_granted = None;
             }
-            self.finish_trackpad(true);
-            self.cancel_touch_scroll();
-            self.cancel_scroll_session();
+            self.interrupt_scroll(true);
         }
         if !press && button == MouseButton::Middle {
             self.release_timeline_pointer();
@@ -1213,6 +1209,17 @@ impl App {
     }
 
     pub(super) fn advance_scroll(&mut self) -> bool {
+        #[cfg(windows)]
+        if let Some(pad) = &mut self.ui.precision_touchpad
+            && pad.active()
+        {
+            if self.ui.file_picker.is_some() || self.ui.occluded {
+                self.interrupt_scroll(true);
+                return false;
+            }
+            let event = pad.poll();
+            return self.touchpad_event(event);
+        }
         let now = Instant::now();
         if let Some(origin) = self.ui.touch_scroll.poll_press(now) {
             self.ui.pointer.position = Some(origin);
@@ -1368,7 +1375,10 @@ impl App {
                 scroll(position - tracks.min)
             } else {
                 nori_ui::ScrollView::new(tracks)
-                    .wheel_axis(nori_ui::scrollbar::Axis::Horizontal)
+                    .wheel_axis(self.prefs.with(|prefs| match prefs.timeline_wheel_axis {
+                        app_settings::WheelAxis::Horizontal => Axis::Horizontal,
+                        app_settings::WheelAxis::Vertical => Axis::Vertical,
+                    }))
                     .scroll_event(
                         PointerInput::new(position, modifiers),
                         -delta,
@@ -1378,7 +1388,7 @@ impl App {
             };
             editor.timeline.pointer_event_from(event, source);
         } else if layout.preview_contains(position) {
-            let event: InputEvent = if matches!(input, ScrollUnit::Pixel) {
+            let event: InputEvent = if !wheel || delta.x != 0. {
                 InputEvent::Transform(TransformGesture::new(
                     Phase::Move,
                     position - layout.preview.min,
@@ -1501,6 +1511,46 @@ impl App {
         }
     }
 
+    #[cfg(windows)]
+    fn touchpad_event(
+        &mut self,
+        event: ::windows::core::Result<Option<nori_winit::TrackpadEvent>>,
+    ) -> bool {
+        use nori_winit::TrackpadEvent;
+        match event {
+            Ok(None) => return false,
+            Ok(Some(TrackpadEvent::Scroll {
+                phase,
+                source,
+                delta,
+            })) => {
+                self.cancel_touch_scroll();
+                for event in self
+                    .ui
+                    .scroll_session
+                    .update(phase, Some(source), Duration::ZERO)
+                {
+                    self.scroll_event(event, delta);
+                }
+            }
+            Ok(Some(TrackpadEvent::Pinch { phase, scale })) => {
+                if phase == Phase::Begin {
+                    self.cancel_scroll_session();
+                }
+                self.trackpad_update(phase, Vec2::ZERO, scale);
+                if !self.ui.touchpad_active() {
+                    self.finish_trackpad(false);
+                }
+            }
+            Err(error) => {
+                tracing::warn!(%error, "Reading Precision Touchpad input");
+                self.ui.precision_touchpad = None;
+                self.interrupt_scroll(true);
+            }
+        }
+        true
+    }
+
     /// Separate browser-only fallback: browsers lack a native trackpad pinch API
     /// and synthesize pinch gestures as Ctrl + wheel events.
     #[cfg(target_arch = "wasm32")]
@@ -1555,9 +1605,7 @@ impl App {
                 );
             }
             MouseScrollDelta::LineDelta(x, y) => {
-                self.cancel_touch_scroll();
-                self.finish_trackpad(false);
-                self.cancel_scroll_session();
+                self.interrupt_scroll(false);
                 if let Some(point) = self.ui.pointer.position {
                     self.scroll_at(
                         point,
@@ -1832,6 +1880,19 @@ impl App {
         for (_, list) in self.scroll_lists() {
             list.release(cancelled, velocity);
         }
+    }
+
+    fn interrupt_scroll(&mut self, cancelled: bool) {
+        #[cfg(windows)]
+        if let Some(pad) = &mut self.ui.precision_touchpad
+            && let Err(error) = pad.cancel()
+        {
+            tracing::warn!(%error, "Stopping Precision Touchpad input");
+            self.ui.precision_touchpad = None;
+        }
+        self.finish_trackpad(cancelled);
+        self.cancel_touch_scroll();
+        self.cancel_scroll_session();
     }
 
     fn cancel_scroll_session(&mut self) {

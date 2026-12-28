@@ -89,6 +89,7 @@ macro_rules! string_enum {
 
 string_enum!(PreviewUpsampleMethod { Nearest => "nearest", Bilinear => "bilinear" });
 string_enum!(PreviewDownsampleMethod { Nearest => "nearest", Bilinear => "bilinear", Trilinear => "trilinear" });
+string_enum!(WheelAxis { Horizontal => "horizontal", Vertical => "vertical" });
 string_enum!(PlayheadFollowMode { Edge => "edge", Page => "page", Center => "center", Off => "off" });
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum NoriAppearance {
@@ -246,6 +247,7 @@ define_settings! {
     enums {
         preview_upsample_method: PreviewUpsampleMethod => "preview_upsample_method" = PreviewUpsampleMethod::Bilinear, set_preview_upsample_method;
         preview_downsample_method: PreviewDownsampleMethod => "preview_downsample_method" = PreviewDownsampleMethod::Trilinear, set_preview_downsample_method;
+        timeline_wheel_axis: WheelAxis => "timeline_wheel_axis" = WheelAxis::Horizontal, set_timeline_wheel_axis;
         timeline_playhead_follow: PlayheadFollowMode => "timeline_playhead_follow" = PlayheadFollowMode::Edge, set_timeline_playhead_follow;
     }
     custom {
@@ -530,6 +532,7 @@ define_setting_ids! {
     TimelineSelectionFollowsPlayhead => ("timeline-selection-follows-playhead", Appearance, "Timeline", "Selection Follows Playhead", "Automatically select clips under the playhead when scrubbing or stepping", []),
     TimelineScrubStopsPlayback => ("timeline-scrub-stops-playback", Appearance, "Timeline", "Stop Playback on Scrub", "Pause playback when dragging the playhead", []),
     TimelinePlayheadFollow => ("timeline-playhead-follow", Appearance, "Timeline", "Playhead Auto-Scroll", "How the timeline follows the playhead during playback", ["Edge", "Page", "Center", "Off"]),
+    TimelineWheelAxis => ("timeline-wheel-axis", Appearance, "Timeline", "Wheel Scroll Direction", "Hold Shift to switch between scrolling through time and scrolling between tracks", ["Horizontal", "Vertical"]),
     TimelineScrollSpeed => ("timeline-scroll-speed", Appearance, "Timeline", "Horizontal Scroll Speed (%)", "Scale horizontal wheel scrolling speed on the timeline", []),
     DefaultAudioTransitionDuration => ("default-audio-transition-duration", Appearance, "Timeline", "Default Audio Crossfade (s)", "Duration in seconds used when applying default audio crossfades", []),
     PreviewZoomPan => ("preview-zoom-pan", Appearance, "Preview", "Preview zoom and pan", "Scroll to zoom; middle-drag to pan; middle-click to fit.", []),
@@ -568,6 +571,7 @@ impl SettingId {
                 i64::from(MIN_TIMELINE_SCROLL_SPEED_PCT),
                 i64::from(MAX_TIMELINE_SCROLL_SPEED_PCT),
             ),
+            Self::TimelineWheelAxis => IntegerRange::unit(0, WheelAxis::ALL.len() as i64 - 1),
             Self::TimelinePlayheadFollow => {
                 IntegerRange::unit(0, PlayheadFollowMode::ALL.len() as i64 - 1)
             }

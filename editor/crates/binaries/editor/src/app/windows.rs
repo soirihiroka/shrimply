@@ -8,6 +8,21 @@ pub(super) struct Child {
 }
 
 impl WindowState {
+    #[cfg(windows)]
+    pub(super) fn touchpad_active(&self) -> bool {
+        self.precision_touchpad
+            .as_ref()
+            .is_some_and(nori_winit::Trackpad::active)
+    }
+
+    pub(super) fn timed_animation(&self) -> bool {
+        #[cfg(windows)]
+        if self.touchpad_active() {
+            return true;
+        }
+        self.controls.animating && !cfg!(target_os = "macos")
+    }
+
     pub(super) fn is_picker(&self) -> bool {
         self.dialog
             .as_ref()
@@ -53,6 +68,10 @@ impl App {
             controls: Controls::mounted(nori_ui::Mount::new(&self.reactive, move || {
                 host.request_redraw()
             })),
+            #[cfg(windows)]
+            precision_touchpad: nori_winit::Trackpad::attach(redraw.clone())
+                .inspect_err(|error| tracing::warn!(%error, "Precision Touchpad unavailable"))
+                .ok(),
             window: Some(window),
             refresh_monitor,
             refresh_interval,

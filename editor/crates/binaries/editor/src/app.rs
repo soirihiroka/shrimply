@@ -961,6 +961,8 @@ pub(crate) struct WindowState {
     menu_bar: Option<menu_bar::SystemMenuBar>,
     #[cfg(target_os = "linux")]
     wayland_trackpad: Option<nori_winit::Trackpad>,
+    #[cfg(windows)]
+    precision_touchpad: Option<nori_winit::Trackpad>,
     #[cfg(not(target_arch = "wasm32"))]
     last_canvas: Option<(Canvas, Color)>,
     modifiers: nori::input::Modifiers,
@@ -2256,7 +2258,7 @@ impl App {
         #[cfg(not(target_os = "android"))]
         let back_animating = false;
         redraw |= self.repeat_step(event_loop);
-        let timed_animation = self.ui.controls.animating && !cfg!(target_os = "macos");
+        let timed_animation = self.ui.timed_animation();
         paced |= timed_animation || self.ui.retry_present || back_animating;
         if let Screen::Launcher(launcher) = &mut self.screen {
             redraw |= launcher.poll_refresh_hold();
@@ -2438,7 +2440,7 @@ impl App {
                 active |= app.poll_text_touch();
                 active |= app.repeat_step(event_loop)
                     || revision
-                    || (app.ui.controls.animating && !cfg!(target_os = "macos"))
+                    || app.ui.timed_animation()
                     || app.ui.retry_present;
                 let next = app
                     .ui

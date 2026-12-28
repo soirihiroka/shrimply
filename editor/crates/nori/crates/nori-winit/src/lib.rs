@@ -7,7 +7,11 @@ pub use input::{cursor_icon, keyboard_event, modifiers, physical_digit, pointer_
 pub mod menu_bar;
 pub mod popup;
 mod resize;
+#[cfg(windows)]
+mod touchpad;
 mod window;
+#[cfg(windows)]
+pub use touchpad::{Trackpad, TrackpadEvent};
 #[cfg(target_os = "linux")]
 mod x11;
 
