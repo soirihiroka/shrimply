@@ -292,8 +292,8 @@ pub fn execute(
                 }
                 last_progress = Instant::now();
                 let text: Vec<_> = shrimply_export::video::progress::rows(event)
-                    .into_iter()
-                    .map(|r| r.text)
+                    .iter()
+                    .map(ToString::to_string)
                     .collect();
                 eprintln!("{}", text.join(" | "));
             },

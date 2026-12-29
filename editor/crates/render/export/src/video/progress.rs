@@ -1,10 +1,11 @@
 //! Labels, progress and exact-time ETA shared by the native export dialogs.
 use super::ExportProgress;
+use crate::media::Timing;
 use panko_media::{completed_fraction, duration_for_frames_at_millifps, frames_per_second_milli};
 use serde::Serialize;
 use shrimply_dependency_queue::Status;
 use shrimply_i18n::{text, text_args};
-use shrimply_project_document::time_format::human_duration;
+use shrimply_project_document::time_format::{human_duration, playback_readout};
 use std::{
     collections::VecDeque,
     time::{Duration, Instant},
@@ -49,148 +50,120 @@ impl Rate {
     }
 }
 
-#[derive(Serialize)]
-pub struct Row {
-    pub text: String,
-    pub fraction: Option<f64>,
-}
+pub use crate::media::ProgressRow as Row;
 
 pub fn rows(event: ExportProgress) -> Vec<Row> {
     match event {
         ExportProgress::SettingUp(msg) => vec![Row {
-            text: text(msg).into_owned(),
-            fraction: None,
+            label: text(msg).into_owned(),
+            ..Row::default()
         }],
         ExportProgress::Finalizing => vec![Row {
-            text: text("Finishing").into_owned(),
+            label: text("Finishing").into_owned(),
             fraction: Some(1.0),
+            ..Row::default()
         }],
         ExportProgress::EncodingAudio {
             samples,
             sample_rate,
-        } => {
-            let (text, fraction) = audio_progress(samples, sample_rate);
-            vec![Row {
-                text,
-                fraction: Some(fraction),
-            }]
-        }
+        } => vec![Row {
+            label: text("Encoding audio").into_owned(),
+            ..audio_progress(samples, sample_rate)
+        }],
         ExportProgress::Jobs(jobs) => jobs
             .into_iter()
             .map(|job| {
-                let progress = job.value.map(|w| match w {
-                    Work::Video { encoded, .. } => timed_progress(
+                let mut row = match job.value {
+                    Some(Work::Video { encoded, .. }) => timed_progress(
                         encoded,
-                        encoded.current.to_string(),
-                        encoded.total.to_string(),
-                        speed(encoded.rate_milli),
-                        "%{current}/%{total} frames (%{percent}%)",
-                        "%{current}/%{total} frames (%{percent}%) · %{speed} fps · %{eta} left",
+                        format!("{}/{}", encoded.current, encoded.total),
+                        format!("{} fps", speed(encoded.rate_milli)),
+                        true,
                     ),
-                    Work::Audio {
+                    Some(Work::Audio {
                         samples,
                         sample_rate,
-                    } => audio_progress(samples, sample_rate),
-                    Work::Items { current, total } => {
-                        let f = completed_fraction(current, total);
-                        (format!("{:.0}%", f * 100.0), f)
-                    }
-                });
-                stage_row(job.label, job.status, &job.waiting_for, progress)
+                    }) => audio_progress(samples, sample_rate),
+                    Some(Work::Items { current, total }) => Row {
+                        fraction: Some(completed_fraction(current, total)),
+                        ..Row::default()
+                    },
+                    None => Row::default(),
+                };
+                row.label = text(job.label).into_owned();
+                let (status, fraction) = match job.status {
+                    Status::Complete => (text("Complete").into_owned(), Some(1.)),
+                    Status::Failed => (text("Could not export").into_owned(), row.fraction),
+                    Status::Waiting => (waiting_for(&job.waiting_for), Some(0.)),
+                    Status::Running => match row.fraction {
+                        Some(f) if f >= 1. => (text("Finishing").into_owned(), Some(1.)),
+                        Some(_) => return row,
+                        None => (text("Preparing").into_owned(), None),
+                    },
+                };
+                Row {
+                    label: row.label,
+                    detail: status,
+                    fraction,
+                    ..Row::default()
+                }
             })
             .collect(),
     }
 }
 
-fn stage_row(
-    label: &str,
-    status: Status,
-    waiting_for: &[&str],
-    progress: Option<(String, f64)>,
-) -> Row {
-    let (detail, fraction) = match status {
-        Status::Complete => (text("Complete").into_owned(), Some(1.0)),
-        Status::Failed => (text("Could not export").into_owned(), progress.map(|p| p.1)),
-        Status::Waiting => {
-            let msg = waiting_for.split_last().map_or_else(
-                || text("Preparing").into_owned(),
-                |(last, earlier)| {
-                    let last = text(last).into_owned();
-                    let stages = if earlier.is_empty() {
-                        last
-                    } else {
-                        let earlier = earlier
-                            .iter()
-                            .map(|l| text(l))
-                            .collect::<Vec<_>>()
-                            .join(", ");
-                        text_args(
-                            "%{earlier} and %{last}",
-                            &[("earlier", earlier), ("last", last)],
-                        )
-                    };
-                    text_args("Waiting for %{stages}", &[("stages", stages)])
-                },
-            );
-            (msg, Some(0.0))
-        }
-        Status::Running => match progress {
-            Some((_, f)) if f >= 1.0 => (text("Finishing").into_owned(), Some(1.0)),
-            Some((d, f)) => (d, Some(f)),
-            None => (text("Preparing").into_owned(), None),
-        },
+fn waiting_for(stages: &[&str]) -> String {
+    let Some((last, earlier)) = stages.split_last() else {
+        return text("Preparing").into_owned();
     };
-    Row {
-        text: format!("{} · {detail}", text(label)),
-        fraction,
-    }
+    let last = text(last).into_owned();
+    let stages = if earlier.is_empty() {
+        last
+    } else {
+        let earlier = earlier
+            .iter()
+            .map(|l| text(l))
+            .collect::<Vec<_>>()
+            .join(", ");
+        text_args(
+            "%{earlier} and %{last}",
+            &[("earlier", earlier), ("last", last)],
+        )
+    };
+    text_args("Waiting for %{stages}", &[("stages", stages)])
 }
 
-fn audio_progress(count: Count, sample_rate: u32) -> (String, f64) {
-    let sr = u64::from(sample_rate);
-    let fmt = |frames| {
-        let d = duration_for_frames_at_millifps(frames, sr * 1_000);
-        if d.as_secs() == 0 {
-            "0s".into()
-        } else {
-            human_duration(d)
-        }
-    };
+fn audio_progress(count: Count, sample_rate: u32) -> Row {
+    let total = panko_core::time_from_sample_frame(count.total, sample_rate);
+    let current = panko_core::time_from_sample_frame(count.current, sample_rate);
     timed_progress(
         count,
-        fmt(count.current),
-        fmt(count.total),
-        speed(count.rate_milli / sr),
-        "%{current}/%{total} (%{percent}%)",
-        "%{current}/%{total} (%{percent}%) · %{speed}× realtime · %{eta} left",
+        playback_readout(current, total, true),
+        format!("{}×", speed(count.rate_milli / u64::from(sample_rate))),
+        false,
     )
 }
 
-fn timed_progress(
-    count: Count,
-    current: String,
-    total: String,
-    speed: String,
-    untimed: &str,
-    timed: &str,
-) -> (String, f64) {
-    let fraction = completed_fraction(count.current, count.total);
-    let args = [
-        ("current", current),
-        ("total", total),
-        ("percent", format!("{:.0}", fraction * 100.0)),
-    ];
-    let detail = if count.rate_milli == 0 {
-        text_args(untimed, &args)
+fn timed_progress(count: Count, detail: String, speed: String, video: bool) -> Row {
+    let (speed, remaining) = if count.rate_milli == 0 {
+        (String::new(), String::new())
     } else {
         let eta = human_duration(duration_for_frames_at_millifps(
             count.total.saturating_sub(count.current),
             count.rate_milli,
         ));
-        let [c, t, p] = args;
-        text_args(timed, &[c, t, p, ("speed", speed), ("eta", eta)])
+        (speed, text_args("%{eta} left", &[("eta", eta)]))
     };
-    (detail, fraction)
+    Row {
+        detail,
+        fraction: Some(completed_fraction(count.current, count.total)),
+        timing: Some(Timing {
+            video,
+            speed,
+            remaining,
+        }),
+        ..Row::default()
+    }
 }
 
 fn speed(rate_milli: u64) -> String {

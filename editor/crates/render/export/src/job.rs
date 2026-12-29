@@ -10,7 +10,7 @@ use std::sync::{
 use tokio::{sync::Notify, task::JoinHandle};
 
 pub enum Update<T> {
-    Progress { rows: Vec<Row>, cancelling: bool },
+    Progress(Vec<Row>),
     Finished(Outcome<T>),
 }
 
@@ -133,10 +133,7 @@ impl<T: Send + 'static> Job<T> {
         } else {
             progress?
         };
-        Some(Update::Progress {
-            rows: progress::rows(progress),
-            cancelling,
-        })
+        Some(Update::Progress(progress::rows(progress)))
     }
 }
 

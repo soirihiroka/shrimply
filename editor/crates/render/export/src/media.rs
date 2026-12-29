@@ -30,6 +30,54 @@ pub struct Completion {
     pub title: String,
 }
 
+/// Keep measurements separate so the dialog can align changing values without
+/// parsing the translated summary used by the CLI and accessibility clients.
+#[derive(Default)]
+pub struct ProgressRow {
+    pub label: String,
+    pub fraction: Option<f64>,
+    pub detail: String,
+    pub timing: Option<Timing>,
+}
+
+pub struct Timing {
+    pub video: bool,
+    pub speed: String,
+    pub remaining: String,
+}
+
+impl ProgressRow {
+    pub fn percent(&self) -> String {
+        self.fraction
+            .map_or_else(String::new, |f| format!("{:.0}%", f * 100.))
+    }
+}
+
+impl std::fmt::Display for ProgressRow {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.label)?;
+        if !self.detail.is_empty() {
+            write!(f, " · {}", self.detail)?;
+        }
+        if let Some(timing) = &self.timing {
+            if timing.video {
+                f.write_str(" frames")?;
+            }
+            write!(f, " ({})", self.percent())?;
+            if !timing.speed.is_empty() {
+                write!(f, " · {}", timing.speed)?;
+                if !timing.video {
+                    f.write_str(" realtime")?;
+                }
+                write!(f, " · {}", timing.remaining)?;
+            }
+        } else if self.detail.is_empty() && self.fraction.is_some() {
+            write!(f, " · {}", self.percent())?;
+        }
+        Ok(())
+    }
+}
+
 /// The full project protects all input files from overwrite. Every output
 /// format uses the same timeline, even if the user changes formats in the dialog.
 pub struct Source {

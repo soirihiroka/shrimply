@@ -10,6 +10,7 @@ pub(super) enum Key {
     Scroll(&'static str),
     TextScroll(Action),
     Timeline(Axis),
+    ExportProgress(usize),
     Pane(&'static str),
 }
 
@@ -73,6 +74,27 @@ impl App {
                 form.feedback_bounds,
                 false,
             );
+        }
+        if !popup && let Some(dialog) = &self.ui.dialog {
+            let tracks = self
+                .ui
+                .nodes
+                .iter()
+                .filter(|(id, _, _)| *id == "dialog.progress");
+            for (index, (row, &(_, _, bounds))) in dialog.export_rows.iter().zip(tracks).enumerate()
+            {
+                let mut node = Node::new(Role::ProgressIndicator);
+                node.set_label(row.label.as_str());
+                node.set_description(row.detail.as_str());
+                if let Some(fraction) = row.fraction {
+                    node.set_min_numeric_value(0.);
+                    node.set_max_numeric_value(1.);
+                    node.set_numeric_value(fraction);
+                } else {
+                    node.set_busy();
+                }
+                update.push(Key::ExportProgress(index), node, bounds, false);
+            }
         }
         if !popup && self.ui.dialog.is_none() {
             for &(id, _, bounds) in &self.ui.nodes {

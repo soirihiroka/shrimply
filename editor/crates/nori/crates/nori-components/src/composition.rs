@@ -2023,7 +2023,8 @@ impl<A: Copy + Eq + Hash, T: Theme> Frame<'_, A, T> {
                 }
                 crate::Progress::Fraction(value) => Some(value),
             };
-            let bar = crate::math::progress_bar(bounds, fraction);
+            let track = crate::math::hbar(bounds, bounds.bottom() - 2., 2.);
+            let bar = crate::math::progress_bar(track, fraction);
             if bar.width() > 0. {
                 canvas.save();
                 canvas.clip_rect(rect, corners);

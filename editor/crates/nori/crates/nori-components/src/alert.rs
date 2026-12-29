@@ -32,6 +32,7 @@ impl AlertDialog {
             parent,
             title,
             message,
+            0.,
             responses.map(|label| (label, false)),
         )
     }
@@ -42,6 +43,7 @@ impl AlertDialog {
         parent: Rect,
         title: &str,
         message: &str,
+        content_width: f32,
         responses: impl Iterator<Item = (&'b str, bool)>,
     ) -> Self {
         let mut style = theme.alert_style(parent.height() <= 360.);
@@ -79,7 +81,7 @@ impl AlertDialog {
                 .max(title_font.width(title))
                 .max(wide)
         };
-        let width = (preferred + padding)
+        let width = (preferred.max(content_width) + padding)
             .ceil()
             .clamp(style.width[0], style.width[1])
             .min((parent.width() - 24.).max(1.));

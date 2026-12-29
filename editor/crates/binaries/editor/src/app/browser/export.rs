@@ -410,9 +410,16 @@ impl App {
                 }
                 export.last_update = Instant::now();
                 if let Some(dialog) = self.ui.dialog.as_mut().filter(|d| d.is_export_progress()) {
-                    let progress =
-                        export.next.as_nanos_i128() * 100 / export.duration.as_nanos_i128();
-                    dialog.message = format!("{progress}%");
+                    let label = match &export.output {
+                        Output::Png(_) => return false,
+                        Output::Media { .. } if export.video.is_some() => "Video encoding",
+                        Output::Media { .. } => "Encoding audio",
+                    };
+                    dialog.set_export_rows(vec![shrimply_export::media::ProgressRow {
+                        label: shrimply_i18n::text(label).into_owned(),
+                        fraction: Some(panko_core::time_ratio_f64(export.next, export.duration)),
+                        ..Default::default()
+                    }]);
                 }
             }
             Err(e) => {

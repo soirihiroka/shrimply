@@ -151,18 +151,30 @@ impl About {
 }
 
 impl Dialog {
-    pub(super) fn is_export_progress(&self) -> bool {
-        self.choices
-            .first()
-            .is_some_and(|choice| matches!(choice.action, Command::CancelExport))
+    pub(crate) fn is_export_progress(&self) -> bool {
+        !self.export_rows.is_empty()
     }
 
     pub(super) fn export_progress() -> Self {
-        Self::single(
+        let mut dialog = Self::single(
             shrimply_i18n::text("Exporting"),
             shrimply_i18n::text("Cancel export"),
             Command::CancelExport,
-        )
+        );
+        dialog.set_export_rows(vec![shrimply_export::media::ProgressRow {
+            label: shrimply_i18n::text("Preparing").into_owned(),
+            ..Default::default()
+        }]);
+        dialog
+    }
+
+    pub(super) fn set_export_rows(&mut self, rows: Vec<shrimply_export::media::ProgressRow>) {
+        self.message = rows
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+            .join("\n");
+        self.export_rows = rows;
     }
 }
 
@@ -2388,23 +2400,9 @@ impl App {
             return false;
         };
         match update {
-            Update::Progress { rows, cancelling } => {
-                let message = rows
-                    .into_iter()
-                    .map(|row| row.text)
-                    .collect::<Vec<_>>()
-                    .join("\n");
-                if let Some(dialog) = self
-                    .ui
-                    .dialog
-                    .as_mut()
-                    .filter(|dialog| dialog.is_export_progress())
-                {
-                    dialog.message = if cancelling {
-                        shrimply_i18n::text("Cancelling…").into_owned()
-                    } else {
-                        message
-                    };
+            Update::Progress(rows) => {
+                if let Some(dialog) = self.ui.dialog.as_mut().filter(|d| d.is_export_progress()) {
+                    dialog.set_export_rows(rows);
                 }
             }
             Update::Finished(outcome) => {

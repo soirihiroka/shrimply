@@ -121,9 +121,9 @@ pub fn progress_bar(bounds: Rect, fraction: Option<f32>) -> Rect {
     );
     Rect::from_xywh(
         bounds.left() + bounds.width() * start,
-        bounds.bottom() - 2.,
+        bounds.top(),
         bounds.width() * width,
-        2.,
+        bounds.height(),
     )
 }
 

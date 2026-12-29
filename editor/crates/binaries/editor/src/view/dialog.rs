@@ -1,4 +1,5 @@
 mod about;
+mod export;
 #[cfg(not(target_arch = "wasm32"))]
 mod location;
 mod shortcut;
@@ -24,7 +25,7 @@ pub(super) fn draw(
     ui: &mut Ui<'_>,
     body: Rect,
     pointer: Pointer,
-    nodes: Option<&mut Nodes>,
+    mut nodes: Option<&mut Nodes>,
     appearance: Appearance,
 ) {
     #[cfg(any(target_arch = "wasm32", target_os = "android"))]
@@ -110,23 +111,33 @@ pub(super) fn draw(
                 .map(|c| (c.label.as_str(), c.selected)),
         )
         .chain(submit.map(|label| (label, false)));
+    let exporting = dialog.is_export_progress();
     let alert = nori_ui::AlertDialog::with_response_icons(
         &ui.theme,
         body,
         &dialog.title,
-        &dialog.message,
+        if exporting { "" } else { &dialog.message },
+        if exporting {
+            export::preferred_width()
+        } else {
+            0.
+        },
         responses,
     );
+    let width = alert.size.x - alert.style.inset * 2.;
+    let progress = exporting.then(|| export::Layout::new(ui, width, alert.style));
     let form_layout = dialog
         .form
         .as_deref()
-        .map(|f| super::form::Layout::new(f, ui, alert.size.x - alert.style.inset * 2.));
+        .map(|f| super::form::Layout::new(f, ui, width));
     let activity = if dialog.busy {
         ui.theme.spinner_style().default_diameter()
     } else {
         0.
     };
-    let alert = if form_layout.is_none() && dialog.input.is_some() {
+    let alert = if let Some(layout) = &progress {
+        alert.extra(layout.height(dialog.export_rows.len()))
+    } else if form_layout.is_none() && dialog.input.is_some() {
         alert.with_input()
     } else {
         alert.extra(activity + form_layout.as_ref().map_or(0., |layout| layout.height))
@@ -150,6 +161,9 @@ pub(super) fn draw(
                         nori_ui::Spinner::default(),
                         Rect::from_center_size(extra.center(), vec2(activity, activity)),
                     );
+                }
+                if let Some(layout) = &progress {
+                    layout.draw(ui, extra, &dialog.export_rows, nodes.as_deref_mut());
                 }
                 if message.height() > 0.
                     && let Some(nodes) = nodes

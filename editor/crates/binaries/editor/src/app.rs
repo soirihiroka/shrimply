@@ -581,6 +581,7 @@ pub struct Dialog {
     #[cfg(not(target_arch = "wasm32"))]
     recovery: Option<Box<media_recovery::Recovery>>,
     export_page: Option<Box<export::Page>>,
+    pub(crate) export_rows: Vec<shrimply_export::media::ProgressRow>,
     caption: Option<Box<caption::Page>>,
     speech_job: Option<caption::Job>,
     pub title: String,
@@ -639,6 +640,7 @@ impl Dialog {
             #[cfg(not(target_arch = "wasm32"))]
             recovery: None,
             export_page: None,
+            export_rows: Vec::new(),
             caption: None,
             speech_job: None,
             message: String::new(),
