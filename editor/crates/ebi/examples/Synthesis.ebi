@@ -1,0 +1,170 @@
+# A listening tour of the building blocks. No samples or backing track.
+# 0s, 1s, 2s — The same 3 ms noise strike, dry and through two different bodies.
+let wood = [
+  ResonantMode(372, 320ms, 0.33),
+  ResonantMode(1020, 180ms, 0.22),
+  ResonantMode(1892, 100ms, 0.17),
+  ResonantMode(3070, 54ms, 0.08),
+]
+let bell = [
+  ResonantMode(523, 2350ms, 0.18),
+  ResonantMode(1048, 2050ms, 0.11),
+  ResonantMode(1244, 1600ms, 0.07),
+  ResonantMode(1567, 950ms, 0.064),
+  ResonantMode(2141, 840ms, 0.06),
+  ResonantMode(3045, 650ms, 0.034),
+  ResonantMode(4210, 480ms, 0.02),
+]
+Synth(
+  60,
+  1s,
+  wave = "noise",
+  seed = 31,
+  gain = 0.52,
+  attack = 0ms,
+  decay = 3ms,
+  sustain = 0,
+)
+Synth(
+  60,
+  1s,
+  wave = "noise",
+  seed = 31,
+  gain = 0.52,
+  attack = 0ms,
+  decay = 3ms,
+  sustain = 0,
+  effects = [Resonate(wood, 1)],
+)
+Synth(
+  60,
+  2500ms,
+  wave = "noise",
+  seed = 31,
+  gain = 0.52,
+  attack = 0ms,
+  decay = 3ms,
+  sustain = 0,
+  effects = [Resonate(bell, 1)],
+)
+
+# 4.5s, 7s — A plucked voicing with and without a soundboard.
+let body = [
+  ResonantMode(104, 200ms, 0.007),
+  ResonantMode(198, 170ms, 0.006),
+  ResonantMode(287, 115ms, 0.006),
+  ResonantMode(401, 90ms, 0.004),
+  ResonantMode(559, 86ms, 0.004),
+]
+fn chord(amount: Number): Audio {
+  return Audio(
+    stagger = 100ms,
+    children = [40, 47, 54, 55, 59, 64].map(
+      fn (n: Number): Audio {
+        return Synth(
+          n,
+          2s,
+          wave = "pluck",
+          width = 0.19,
+          damping = 0.32,
+          seed = n,
+          release = 260ms,
+          gain = 0.28,
+          effects = [Resonate(body, amount), AudioFilter("highpass", 70, 0.7)],
+        )
+      },
+    ),
+  )
+}
+chord(0)
+chord(0.52)
+
+# 9.5s — Electric keys. The modulation falls away earlier than the fundamental.
+let index = Curve(
+  keys = [
+    Keyframe(0ms, 3.7),
+    Keyframe(75ms, 1.4),
+    Keyframe(340ms, 0.32),
+    Keyframe(2s, 0.08),
+  ],
+)
+Audio(
+  stagger = 250ms,
+  children = [52, 59, 66, 67, 71, 76, 78].map(
+    fn (n: Number): Audio {
+      return Synth(
+        n,
+        2s,
+        ratio = 3.01,
+        fm_curve = index,
+        decay = 1350ms,
+        sustain = 0,
+        release = 180ms,
+        gain = 0.26,
+        pan = (n - 65) / 24,
+        send = 0.18,
+        effects = [Echo(375ms, 0.38, 0.32)],
+      )
+    },
+  ),
+)
+
+# 13s — Scan three hand-drawn cycles, then return to the first.
+let shapes = [
+  [0, 0.71, 1, 0.71, 0, -0.71, -1, -0.71],
+  [0, 1, 0, 0.45, 0, -1, 0, -0.45],
+  [1, 1, 1, 1, -1, -1, -1, -1],
+]
+let sweep = Curve(
+  keys = [
+    Keyframe(0ms, 0),
+    Keyframe(1s, 1),
+    Keyframe(2s, 0.25),
+    Keyframe(2500ms, 0.9),
+    Keyframe(3s, 0),
+  ],
+)
+let tone = Curve(
+  keys = [
+    Keyframe(0ms, 360),
+    Keyframe(1s, 2600),
+    Keyframe(2s, 500),
+    Keyframe(3s, 1800),
+  ],
+)
+Synth(
+  40,
+  3s,
+  tables = shapes,
+  morph = sweep,
+  attack = 80ms,
+  release = 460ms,
+  gain = 0.23,
+  effects = [AudioFilter("lowpass", tone, 1.25)],
+)
+
+# 16s — Fold a sine, shift its partials, then let the repeats decay.
+Audio(
+  stagger = 250ms,
+  children = [64, 71, 76, 78, 83, 88, 83, 78, 76].map(
+    fn (n: Number): Audio {
+      return Synth(
+        n,
+        2s,
+        attack = 3ms,
+        decay = 510ms,
+        sustain = 0,
+        release = 300ms,
+        gain = 0.35,
+        pan = (n - 76) / 16,
+        send = 0.24,
+        effects = [
+          Wavefold(2.6),
+          RingMod(143, 0.44),
+          AudioFilter("lowpass", 4200, 0.65),
+          Echo(375ms, 0.45, 0.41),
+        ],
+      )
+    },
+  ),
+)

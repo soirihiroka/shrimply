@@ -317,6 +317,7 @@ impl Animation {
             element_index,
             flow_controlled,
             code_views: _,
+            audio: _,
         } = self;
         let channels = serialize_channels(list_views, &cells)?;
         let code_events = serialize_code_events(self, &signatures)?;

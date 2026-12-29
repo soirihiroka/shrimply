@@ -40,6 +40,8 @@ impl InspectorListState {
                     | "text"
                     | "caption-text"
                     | "tts"
+                    | "keyboard"
+                    | "keyboard-note"
                     | "ebi-parameters"
                     | "signals"
             ),

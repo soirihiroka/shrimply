@@ -2,6 +2,7 @@
 #[macro_use]
 mod macros;
 pub mod args;
+pub mod audio;
 pub mod cache;
 pub mod code;
 mod collection;

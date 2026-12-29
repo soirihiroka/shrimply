@@ -12,7 +12,7 @@ mod tracks;
 pub use crate::math::{item_rect, row_screen_y, row_y};
 use decoration::{Icon, draw_collaborator_selection, draw_framed_rect, draw_icon};
 pub(crate) use decoration::{draw_label, draw_playhead};
-pub(crate) use items::video_item_icon;
+pub(crate) use items::{audio_colors, video_item_icon};
 pub(crate) use previews::MovePreview;
 use previews::*;
 use tracks::{TrackDrawInput, draw_tracks};

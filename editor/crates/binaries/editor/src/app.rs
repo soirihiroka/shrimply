@@ -157,6 +157,8 @@ pub enum Action {
     Seek(Player),
     ProjectSettings,
     SequenceBack,
+    #[cfg(not(target_arch = "wasm32"))]
+    RecordNotes,
     MediaFile(usize),
     Property(usize, usize),
     CurvePoint(usize),
@@ -3058,6 +3060,9 @@ impl ApplicationHandler<Event> for App {
                 | WindowEvent::KeyboardInput { .. }
                 | WindowEvent::Ime(_) => {}
                 WindowEvent::Focused(false) => {
+                    if let Screen::Editor(editor) = &mut self.screen {
+                        editor.timeline.silence_keys();
+                    }
                     if !self.window().has_focus() {
                         self.close_dropdown();
                         self.window().request_redraw();
@@ -3222,8 +3227,17 @@ impl App {
                     self.ui.dispatching_key = Some((event.physical_key, event.repeat));
                     self.key(event_loop, keyboard, event.text.as_deref());
                     self.ui.dispatching_key = None;
-                } else if self.ui.presenter.is_some() || !self.preview_key(keyboard) {
-                    return;
+                } else {
+                    let played = if let Screen::Editor(editor) = &mut self.screen {
+                        editor
+                            .timeline
+                            .roll_key(keyboard, input::piano_pitch(event.physical_key))
+                    } else {
+                        false
+                    };
+                    if !played && (self.ui.presenter.is_some() || !self.preview_key(keyboard)) {
+                        return;
+                    }
                 }
             }
             WindowEvent::Ime(event) => self.ime(event),
@@ -3252,6 +3266,9 @@ impl App {
             #[cfg(not(target_arch = "wasm32"))]
             WindowEvent::DroppedFile(path) => self.ui.file_drag.dropped.push(path),
             WindowEvent::Focused(false) => {
+                if let Screen::Editor(editor) = &mut self.screen {
+                    editor.timeline.silence_keys();
+                }
                 #[cfg(not(target_arch = "wasm32"))]
                 let popup_focused = self.gpu.as_ref().is_some_and(Gpu::popup_has_focus);
                 #[cfg(target_arch = "wasm32")]

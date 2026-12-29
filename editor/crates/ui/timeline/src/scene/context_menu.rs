@@ -653,7 +653,9 @@ impl Scene {
             A::DeleteTrack => self.key_action(TimelineCommand::Delete)?,
             A::Copy | A::Cut => {
                 let project = self.project.borrow();
-                self.clipboard = items::copy_items(&project, &self.context.selected).map(Rc::new);
+                self.clipboard = items::copy_items(&project, &self.context.selected)
+                    .map(context_edits::ClipboardContent::Clips)
+                    .map(Rc::new);
                 if self.clipboard.is_none() {
                     return Err("No timeline items are selected to copy".into());
                 }

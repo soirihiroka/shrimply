@@ -115,6 +115,8 @@ pub(crate) fn audio_title(item: &shrimply_project_document::project::AudioItem) 
         AudioSource::Media => "Audio",
         AudioSource::FoldedSequence(_) => "Sequence",
         AudioSource::Tts(_) => "Text to Speech",
+        AudioSource::Ebi(_) => "Ebi",
+        AudioSource::Keyboard(_) => "Keyboard",
         AudioSource::Generator(_) => "Audio Generator",
         AudioSource::Live(_) => "Live Audio",
     }

@@ -3,7 +3,7 @@ use std::{collections::BTreeMap, sync::Arc};
 use serde::{Deserialize, Serialize};
 use shrimply_resource_pipeline::fingerprint;
 
-use super::{Project, VideoItemContent};
+use super::{AudioSource, Project, VideoItemContent};
 
 const MAX_PATH_BYTES: usize = 240;
 pub const MAX_TEXT_FILE_BYTES: usize = 256 * 1024;
@@ -127,6 +127,39 @@ fn move_inputs<T>(inputs: &mut BTreeMap<String, T>, prefix: &str, to: &str) {
 }
 
 impl Project {
+    /// Copy reflected inputs while a scene and its soundtrack are grouped.
+    /// Ungrouping leaves each clip with its own last settings.
+    pub fn sync_ebi_audio(&mut self, address: &super::ItemAddress) -> bool {
+        let Some(video) = self.video_item(address) else {
+            return false;
+        };
+        let (VideoItemContent::Ebi(settings), Some(group)) = (&video.content, video.group_id)
+        else {
+            return false;
+        };
+        let linked = |audio: &super::AudioItem| {
+            audio.group_id == Some(group)
+                && audio.file == video.file
+                && audio.project_text_path() == video.project_text_path()
+                && matches!(&audio.source,AudioSource::Ebi(s) if s.parameters!=settings.parameters)
+        };
+        let ids: Vec<_> = self
+            .audio_items()
+            .filter(|i| linked(i))
+            .map(|i| i.id)
+            .collect();
+        if ids.is_empty() {
+            return false;
+        }
+        let parameters = settings.parameters.clone();
+        for audio in self.audio_items_mut().filter(|i| ids.contains(&i.id)) {
+            if let AudioSource::Ebi(s) = &mut audio.source {
+                s.parameters.clone_from(&parameters);
+            }
+        }
+        true
+    }
+
     pub fn move_text_file(&mut self, from: &str, to: String, expected: &str) -> Result<(), String> {
         let text = self.text_files.verify(from, expected)?.clone();
         validate_text_path(&to)?;
@@ -144,15 +177,23 @@ impl Project {
         candidate.validate()?;
         self.text_files = candidate;
         let old_input_prefix = format!("{from}::");
-        for item in self.video_items_mut() {
-            if let VideoItemContent::Ebi(settings) = &mut item.content
-                && settings.project_file.is_some()
-            {
+        let rename = |settings: &mut super::EbiItem| {
+            if settings.project_file.is_some() {
                 if settings.project_file.as_deref() == Some(from) {
                     settings.project_file = Some(to.clone());
                 }
                 move_inputs(&mut settings.parameters, &old_input_prefix, &to);
                 move_inputs(&mut settings.connections, &old_input_prefix, &to);
+            }
+        };
+        for item in self.video_items_mut() {
+            if let VideoItemContent::Ebi(settings) = &mut item.content {
+                rename(settings);
+            }
+        }
+        for item in self.audio_items_mut() {
+            if let AudioSource::Ebi(settings) = &mut item.source {
+                rename(settings);
             }
         }
         Ok(())
@@ -160,19 +201,21 @@ impl Project {
 
     pub fn validate_text_files(&self) -> Result<(), String> {
         self.text_files.validate()?;
-        for item in self.video_items() {
-            if let Some(path) = item.project_text_path() {
-                if !item.file.as_os_str().is_empty() {
+        let video = self
+            .video_items()
+            .map(|i| (i.id, &i.file, i.project_text_path()));
+        let audio = self
+            .audio_items()
+            .map(|i| (i.id, &i.file, i.project_text_path()));
+        for (id, file, path) in video.chain(audio) {
+            if let Some(path) = path {
+                if !file.as_os_str().is_empty() {
                     return Err(format!(
-                        "Ebi clip {} has both a media path and a project file",
-                        item.id
+                        "Ebi clip {id} has both a media path and a project file"
                     ));
                 }
                 if self.text_files.get(path).is_none() {
-                    return Err(format!(
-                        "Ebi clip {} uses missing project file {path:?}",
-                        item.id
-                    ));
+                    return Err(format!("Ebi clip {id} uses missing project file {path:?}"));
                 }
             }
         }

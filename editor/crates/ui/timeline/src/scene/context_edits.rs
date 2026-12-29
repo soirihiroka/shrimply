@@ -2,8 +2,14 @@ use super::*;
 use crate::project::{ItemAddress, ItemMut, ItemRef, TrackAddress};
 use crate::timeline_operation::SequenceTimeline;
 
+pub(super) enum ClipboardContent {
+    Clips(TimelineClipboard),
+    Note(project::KeyboardNote),
+}
+
 pub struct ClipboardPaste {
-    clipboard: Option<Rc<TimelineClipboard>>,
+    clipboard: Option<Rc<ClipboardContent>>,
+    roll: Option<uuid::Uuid>,
     project: std::rc::Weak<RefCell<Project>>,
     placement: crate::import_queue::Placement,
     sequence: Option<uuid::Uuid>,
@@ -169,6 +175,7 @@ impl Scene {
     pub fn clipboard_paste(&self) -> ClipboardPaste {
         ClipboardPaste {
             clipboard: self.clipboard.clone(),
+            roll: selection_state::piano_roll(&self.selection).map(|roll| roll.clip),
             project: Rc::downgrade(&self.project),
             placement: self.external_placement(None),
             sequence: self.project.borrow().active_sequence(),
@@ -179,8 +186,19 @@ impl Scene {
         &self,
         paste: &ClipboardPaste,
     ) -> Result<crate::import_queue::Placement, String> {
+        if paste.roll.is_some() {
+            return Err("Paste media and text on the parent timeline".into());
+        }
+        self.checked_placement(paste)
+    }
+
+    fn checked_placement(
+        &self,
+        paste: &ClipboardPaste,
+    ) -> Result<crate::import_queue::Placement, String> {
         if !paste.project.ptr_eq(&Rc::downgrade(&self.project))
             || paste.sequence != self.project.borrow().active_sequence()
+            || paste.roll != selection_state::piano_roll(&self.selection).map(|roll| roll.clip)
         {
             return Err("The project changed while reading the clipboard".into());
         }
@@ -193,7 +211,7 @@ impl Scene {
         let Some(clipboard) = items::copy_items(&project, &self.context.selected) else {
             return Ok(());
         };
-        paste.clipboard = Some(Rc::new(clipboard));
+        paste.clipboard = Some(Rc::new(ClipboardContent::Clips(clipboard)));
         paste.placement.start = self
             .context
             .selected
@@ -206,11 +224,18 @@ impl Scene {
     }
 
     pub fn paste_clipboard(&mut self, paste: &ClipboardPaste) -> Result<(), String> {
-        let placement = self.check_paste(paste)?;
+        let placement = self.checked_placement(paste)?;
         let clipboard = paste
             .clipboard
             .as_ref()
             .ok_or("Timeline clipboard is empty")?;
+        let clipboard = match (clipboard.as_ref(), paste.roll) {
+            (ClipboardContent::Clips(clips), None) => clips,
+            (ClipboardContent::Note(note), Some(_)) => {
+                return self.paste_note(note.clone(), Some(placement.start));
+            }
+            _ => return Err("Paste notes in a keyboard clip and clips on a timeline".into()),
+        };
         let mut edited = self.project.borrow().clone();
         let selection = items::paste_items(&mut edited, clipboard, placement.start);
         if selection.is_empty() {

@@ -188,13 +188,6 @@ pub fn prepare(
                 replace_source::apply(&mut prepared, req, default_visual_duration, project_path)
             }
             EditOperation::InsertProjectEbi(req) => {
-                if req
-                    .track
-                    .as_ref()
-                    .is_some_and(|t| t.kind() != ClipKind::Video)
-                {
-                    return Err("Ebi insertion requires a video track".into());
-                }
                 let entry = ImportEntry {
                     source: req.path.clone(),
                     targets: req.track.iter().cloned().collect(),
@@ -819,6 +812,25 @@ fn insert_resolved_entries(
                     )?);
                 }
                 let new_ids: HashSet<_> = item_ids(project).difference(&before).copied().collect();
+                if info.visual_kind == Some(native::VisualMediaKind::Ebi) && new_ids.len() > 1 {
+                    let group = Some(shrimply_timeline_edit::next_group_id(project));
+                    for item in project
+                        .video_tracks
+                        .iter_mut()
+                        .flat_map(|t| &mut t.items)
+                        .filter(|i| new_ids.contains(&i.id))
+                    {
+                        item.group_id = group;
+                    }
+                    for item in project
+                        .audio_tracks
+                        .iter_mut()
+                        .flat_map(|t| &mut t.items)
+                        .filter(|i| new_ids.contains(&i.id))
+                    {
+                        item.group_id = group;
+                    }
+                }
                 apply_initial_properties(project, &new_ids, &entry.properties)?;
                 changed.extend(new_ids);
             }

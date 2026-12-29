@@ -26,6 +26,7 @@ mod export_selection;
 mod frame;
 mod input;
 mod keyboard;
+mod roll;
 pub use keyboard::{TimelineCommand, TrackDeletion};
 mod placement;
 pub(crate) use placement::ImportDrag;
@@ -113,6 +114,7 @@ pub(super) struct TouchState {
 pub struct Requests {
     pub context_menu: Option<(Vec2, bool)>,
     track_toggle: Option<TrackKey>,
+    open_keyboard: Option<project::ItemAddress>,
     open_sequence: Option<(uuid::Uuid, Option<Time>)>,
     pub track_add: Option<TrackAddMenuRequest>,
     pub track_record: Option<TrackRecordingRequest>,
@@ -212,7 +214,7 @@ pub struct Scene {
     initial_center: Option<Time>,
     controls: TrackControlsState,
     drags: ActiveDrags,
-    clipboard: Option<Rc<TimelineClipboard>>,
+    clipboard: Option<Rc<context_edits::ClipboardContent>>,
     pub property_clipboard: shrimply_property_transfer::SharedClipboard,
     #[cfg(target_arch = "wasm32")]
     pub media_info: HashMap<std::path::PathBuf, Arc<import::MediaInfo>>,
@@ -237,6 +239,7 @@ pub struct Scene {
     _recording_preview: nori_signals::Effect,
     performance: crate::performance::State,
     media_refresh: Rc<MediaRefresh>,
+    roll: roll::View,
     viewport: Rect,
     context: context_menu::Context,
     #[cfg(not(target_arch = "wasm32"))]
@@ -426,6 +429,7 @@ impl Scene {
             _recording_preview: recording_preview,
             performance,
             media_refresh,
+            roll: Default::default(),
             viewport: Rect::from_min_size(Vec2::ZERO, Vec2::ZERO),
             context: Default::default(),
             #[cfg(not(target_arch = "wasm32"))]
@@ -470,7 +474,11 @@ impl Scene {
     }
 
     pub fn track_label_width(&self) -> f32 {
-        self.view.label_width() as f32
+        if self.in_roll() {
+            roll::KEYS
+        } else {
+            self.view.label_width() as f32
+        }
     }
 
     pub fn tracks_changed(&mut self) -> bool {
@@ -496,7 +504,7 @@ impl Scene {
         if self.screen_recording.is_some() {
             return true;
         }
-        self.active_audio_recording.is_some()
+        self.active_audio_recording.is_some() || self.recording_notes()
     }
 
     fn redraw_pending(&self) -> bool {
@@ -513,6 +521,18 @@ impl Scene {
             .with(|p| p.default_visual_duration)
     }
 
+    fn snap_radius(&self, invert: bool) -> Option<u32> {
+        match (self.app_settings.tools.get().snap_radius_px, invert) {
+            (Some(_), true) => None,
+            (None, true) => Some(
+                self.app_settings
+                    .snapshot
+                    .with(|p| p.timeline_snap_radius_px),
+            ),
+            (radius, false) => radius,
+        }
+    }
+
     fn update_snapping(&mut self, project: &Project, playhead: Time) {
         let tools = self.app_settings.tools.get();
         let invert_snap = matches!(
@@ -523,15 +543,7 @@ impl Scene {
                 | DragMode::Transition
                 | DragMode::Cut
         ) && self.pointer.modifiers.shift;
-        let snap_radius = match (tools.snap_radius_px, invert_snap) {
-            (Some(_), true) => None,
-            (None, true) => Some(
-                self.app_settings
-                    .snapshot
-                    .with(|p| p.timeline_snap_radius_px),
-            ),
-            (radius, false) => radius,
-        };
+        let snap_radius = self.snap_radius(invert_snap);
         let distance =
             snap_radius.map(|radius| crate::math::snap_distance(self.view, f64::from(radius)));
         crate::snapping::update(

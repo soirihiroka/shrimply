@@ -1041,11 +1041,13 @@ impl InspectorController {
         if !edit(&mut project)? {
             return Ok(());
         }
+        let linked = matches!(target,InspectorTarget::Item(address @ ItemAddress::Video{..}) if project.sync_ebi_audio(address));
         commit_project(&project, commit);
         let duration = affects_duration.then(|| project.duration());
         let mut change = refresh.unwrap_or_else(|| {
             crate::refresh::target_change(target, duration, kind != EditKind::Live)
         });
+        change.audio |= linked;
         if affects_duration {
             change.duration = duration;
         }
@@ -1120,7 +1122,11 @@ pub(crate) fn target_details(project: &Project, target: &InspectorTarget) -> Vec
                     audio_title(i),
                     i.start,
                     i.end,
-                    (!matches!(&i.source, AudioSource::Generator(_))).then_some(i.source_duration),
+                    (!matches!(
+                        &i.source,
+                        AudioSource::Generator(_) | AudioSource::Keyboard(_) | AudioSource::Ebi(_)
+                    ))
+                    .then_some(i.source_duration),
                     Some(i.time_offset),
                     None,
                     i.uses_file_asset().then_some(i.file.path()),

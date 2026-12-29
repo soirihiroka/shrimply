@@ -674,11 +674,36 @@ impl InspectorController {
                 let audio_gen = None;
                 let project = self.project.borrow();
                 let audio = project.audio_item(address).expect("audio must be valid");
+                if matches!(audio.source, AudioSource::Ebi(_)) {
+                    use crate::video::ebi_inspection::{Inspection, Source};
+                    ebi = Some(Inspection {
+                        source: Source::resolve(&project, audio.project_text_path(), &audio.file),
+                        duration: Some(audio.source_duration),
+                        tree: None,
+                        diagnostic: None,
+                    });
+                }
                 let runtime = crate::model::target_runtime(&project, &self.playback_state, &target);
-                (
-                    crate::audio_modifiers::audio_title(audio).into(),
-                    audio_categories(address, audio, project.fps, runtime, tts, audio_gen),
-                )
+                if let AudioSource::Keyboard(k) = &audio.source
+                    && let Some(roll) =
+                        shrimply_timeline_edit::selection_state::piano_roll(&self.selection_state)
+                            .filter(|r| r.clip == audio.id)
+                {
+                    let note = k.notes.iter().position(|n| Some(n.id) == roll.note);
+                    let title = if note.is_some() { "Note" } else { "Keyboard" };
+                    (
+                        title.into(),
+                        vec![InspectorCategory::effect(
+                            "audio",
+                            vec![keyboard_item(k, note, runtime).boxed()],
+                        )],
+                    )
+                } else {
+                    (
+                        crate::audio_modifiers::audio_title(audio).into(),
+                        audio_categories(address, audio, project.fps, runtime, tts, audio_gen),
+                    )
+                }
             }
             InspectorTarget::Item(address @ ItemAddress::Video { .. }) => {
                 let (title, cats, inspection) = self.build_video_categories(
@@ -1200,6 +1225,9 @@ fn audio_categories(
     if let Some(card) = audio_gen {
         items.push(card.boxed());
     }
+    if let AudioSource::Keyboard(k) = &audio.source {
+        items.insert(0, keyboard_item(k, None, runtime).boxed());
+    }
     if let AudioSource::Generator(generator) = &audio.source {
         items.push(audio_generator_item(generator, runtime).boxed());
     }
@@ -1231,6 +1259,93 @@ fn audio_categories(
         InspectorCategory::effect("audio", items),
         InspectorCategory::source(),
     ]
+}
+
+fn keyboard_item(
+    k: &shrimply_project_document::project::Keyboard,
+    index: Option<usize>,
+    runtime: InspectorRuntime,
+) -> InspectorItem {
+    use crate::present::{SectionBuilder, int_range, range};
+    use shrimply_project_document::project::KeyboardSound::*;
+    let mut b = SectionBuilder::new("/source", runtime);
+    let commit = "edit-keyboard";
+    let integer = |path: String, label: &str, value: u32, min: f64, max: f64| {
+        InspectorControl::new(ControlKind::Number, path, label)
+            .value(value.to_string())
+            .number(int_range(min, max, ""))
+            .integer()
+            .immediate_commit(commit)
+    };
+    if let Some(i) = index {
+        let n = &k.notes[i];
+        let path = |field: &str| format!("/source/notes/{i}/{field}");
+        b.add(integer(
+            path("pitch"),
+            "Pitch (MIDI)",
+            n.pitch.into(),
+            0.,
+            127.,
+        ));
+        b.add(integer(
+            path("velocity"),
+            "Velocity",
+            n.velocity.into(),
+            1.,
+            127.,
+        ));
+        b.add(integer(
+            path("start"),
+            "Start (ticks)",
+            n.start,
+            0.,
+            u32::MAX.into(),
+        ));
+        b.add(integer(
+            path("length"),
+            "Length (ticks)",
+            n.length,
+            1.,
+            u32::MAX.into(),
+        ));
+        b.add(
+            InspectorControl::new(ControlKind::Number, path("pan"), "Pan")
+                .value(n.pan.to_string())
+                .number(range(-1., 1., ""))
+                .immediate_commit(commit),
+        );
+        InspectorItem::new("keyboard-note", "Note", b.finish(None))
+    } else {
+        b.add(
+            InspectorControl::new(ControlKind::Text, b.path("name"), "Name")
+                .value(k.name.as_ref())
+                .immediate_commit("rename-keyboard"),
+        );
+        b.enum_choice(
+            "sound",
+            "Instrument",
+            k.sound,
+            &[
+                (Piano, "Piano"),
+                (Guitar, "Guitar"),
+                (Bow, "Bowed string"),
+                (Flute, "Flute"),
+                (Clarinet, "Clarinet"),
+                (Horn, "Horn"),
+                (Voice, "Voice"),
+                (Drums, "Drum kit"),
+            ],
+            commit,
+        );
+        b.add(integer(
+            b.path("bpm"),
+            "Tempo (BPM)",
+            k.bpm.into(),
+            20.,
+            400.,
+        ));
+        InspectorItem::new("keyboard", "Keyboard", b.finish(None))
+    }
 }
 
 fn audio_generator_item(generator: &AudioGenerator, runtime: InspectorRuntime) -> InspectorItem {
@@ -1296,7 +1411,10 @@ fn audio_playback_item(audio: &AudioItem, runtime: InspectorRuntime) -> Inspecto
         "",
     ));
     let mut values = vec![("/enabled".into(), Value::Bool(true))];
-    if matches!(audio.source, AudioSource::Generator(_)) {
+    if matches!(
+        audio.source,
+        AudioSource::Generator(_) | AudioSource::Keyboard(_)
+    ) {
         return InspectorItem::new("output", "Output", section)
             .reset(BasicInspectorAction::ResetFields { values });
     }

@@ -1,0 +1,102 @@
+# The same tube and jet at two breath pressures. No pitch automation.
+fn pipe(p: Number, level: Number): Audio {
+  return WindVoice(
+    69,
+    1500ms,
+    pressure = p,
+    gain = level,
+    attack = 28ms,
+    release = 135ms,
+  )
+}
+pipe(0.8, 0.63)
+pipe(1.8, 0.128)
+
+# 3s — Open and close two holes during one sustained breath.
+let first = Curve(
+  keys = [
+    Keyframe(0ms, 0),
+    Keyframe(760ms, 0),
+    Keyframe(820ms, 1),
+    Keyframe(1540ms, 1),
+    Keyframe(1600ms, 0),
+    Keyframe(2350ms, 0),
+    Keyframe(2410ms, 1),
+    Keyframe(3130ms, 1),
+    Keyframe(3190ms, 0),
+    Keyframe(4s, 0),
+  ],
+)
+let second = Curve(
+  keys = [
+    Keyframe(0ms, 0),
+    Keyframe(1510ms, 0),
+    Keyframe(1570ms, 1),
+    Keyframe(2380ms, 1),
+    Keyframe(2440ms, 0),
+    Keyframe(4s, 0),
+  ],
+)
+WindVoice(
+  69,
+  4s,
+  length_mm = 384,
+  diameter_mm = 16,
+  holes = [ToneHole(0.68, 9, second), ToneHole(0.8, 9, first)],
+  pressure = 0.94,
+  embouchure = 0.3,
+  gain = 0.57,
+  attack = 38ms,
+  release = 160ms,
+)
+
+# 7s — The five oral shapes with the same fold tension and pressure.
+VocalVoice(51, 1s, vowel = "a", gain = 0.62, attack = 42ms, release = 96ms)
+VocalVoice(51, 1s, vowel = "e", gain = 0.63, attack = 42ms, release = 96ms)
+VocalVoice(51, 1s, vowel = "i", gain = 0.69, attack = 42ms, release = 96ms)
+VocalVoice(51, 1s, vowel = "o", gain = 0.5, attack = 42ms, release = 96ms)
+VocalVoice(51, 1s, vowel = "u", gain = 0.31, attack = 42ms, release = 96ms)
+
+# 12s — Simultaneously change the vocal tract, lung pressure and fold tension.
+let shape = Curve(
+  keys = [
+    Keyframe(0ms, 0),
+    Keyframe(580ms, 0),
+    Keyframe(1600ms, 1),
+    Keyframe(2100ms, 1),
+    Keyframe(3s, 0),
+  ],
+)
+let breath = Curve(
+  keys = [
+    Keyframe(0ms, 0.46),
+    Keyframe(210ms, 1),
+    Keyframe(2200ms, 0.94),
+    Keyframe(3s, 0.5),
+  ],
+)
+let inflection = Curve(
+  keys = [
+    Keyframe(0ms, -0.4),
+    Keyframe(100ms, 0),
+    Keyframe(1250ms, 0),
+    Keyframe(1460ms, 2),
+    Keyframe(3s, 2),
+  ],
+)
+VocalVoice(
+  55,
+  3s,
+  vowel = "a",
+  to_vowel = "i",
+  articulation = shape,
+  motion = breath,
+  pitch_curve = inflection,
+  vibrato = 0.12,
+  rate = 5.2,
+  air = 0.024,
+  gain = 0.41,
+  attack = 40ms,
+  release = 175ms,
+  send = 0.15,
+)

@@ -482,6 +482,8 @@ fn layout_time_map(
 
 #[derive(Clone, Debug, Serialize)]
 pub struct DurationReport {
+    pub has_audio: bool,
+    pub has_layers: bool,
     pub duration: ebi_core::Fraction,
     pub indefinite: bool,
     pub event_index: std::sync::Arc<ebi_core::EventIndex>,
@@ -502,6 +504,8 @@ impl DurationReport {
         let frames = ebi_core::math::frame_count(animation.duration, animation.rate)
             .map_err(|e| diag("S304", e, ""))?;
         Ok(Self {
+            has_audio: !animation.audio.is_empty(),
+            has_layers: !animation.layers.is_empty(),
             duration: animation.duration,
             indefinite: animation.indefinite,
             event_index: prepared.time_map.event_index(),

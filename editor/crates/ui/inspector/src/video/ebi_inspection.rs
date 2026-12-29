@@ -5,7 +5,9 @@ use ebi_lang::{
 use shrimply_asset::Asset;
 use shrimply_editor_state::playback_state::ProjectChange;
 use shrimply_project_document::Time;
-use shrimply_project_document::project::{ItemAddress, VideoItemContent, text_digest};
+use shrimply_project_document::project::{
+    AudioSource, ItemRef, Project, VideoItemContent, text_digest,
+};
 use std::{path::Path, sync::Arc};
 
 use crate::{InspectorController, InspectorTarget, list::InspectorListState};
@@ -18,6 +20,24 @@ pub enum Source {
 }
 
 impl Source {
+    pub(crate) fn resolve(project: &Project, entry: Option<&str>, file: &Asset) -> Self {
+        let Some(path) = entry else {
+            return Source::External(file.clone());
+        };
+        project
+            .text_files
+            .snapshot()
+            .get(path)
+            .cloned()
+            .map_or_else(
+                || Source::Missing(path.to_owned()),
+                |text| Source::Embedded {
+                    path: path.to_owned(),
+                    text,
+                },
+            )
+    }
+
     pub fn external_revision(&self) -> Option<(u64, Option<usize>)> {
         let Self::External(asset) = self else {
             return None;
@@ -67,15 +87,20 @@ impl InspectorController {
         if original.as_ref() == text {
             return Ok(());
         }
-        let InspectorTarget::Item(address @ ItemAddress::Video { .. }) = target else {
+        let InspectorTarget::Item(address) = target else {
             return Err("Select an Ebi clip to save its source".into());
         };
         let mut project = self.project.borrow_mut();
-        let item = project
-            .video_item(address)
-            .ok_or("Ebi clip is unavailable")?;
-        if !matches!(item.content, VideoItemContent::Ebi(_)) || item.source_path() != source.path()
-        {
+        let (entry, file) = match project.item(address) {
+            Some(ItemRef::Video(i)) if matches!(i.content, VideoItemContent::Ebi(_)) => {
+                (i.project_text_path(), &i.file)
+            }
+            Some(ItemRef::Audio(i)) if matches!(i.source, AudioSource::Ebi(_)) => {
+                (i.project_text_path(), &i.file)
+            }
+            _ => return Err("Ebi clip is unavailable".into()),
+        };
+        if entry.map_or_else(|| file.path(), Path::new) != source.path() {
             return Err("The Ebi clip source changed".into());
         }
         *original = match source {
@@ -106,6 +131,7 @@ impl InspectorController {
         drop(project);
         self.refresh(ProjectChange {
             video: true,
+            audio: true,
             inspector: true,
             ..Default::default()
         });
@@ -225,6 +251,7 @@ impl Node {
             .and_then(|o| o.binding.as_deref())
             .map(str::to_owned);
         let (label, detail) = match animation.node.as_ref() {
+            plan::Node::Sound { duration, .. } => ("Audio", Some(format!("{duration}s"))),
             plan::Node::Hold(duration) => ("Wait", duration.map(|t| format!("{t}s"))),
             plan::Node::WaitUntil(at) => ("Wait until", Some(format!("{at}s"))),
             plan::Node::Element(el) => return Self::element(el, range, children),

@@ -163,6 +163,7 @@ pub fn draw_labeled_item_box(
     item_bounds: Rect,
     fill: Color,
     border_color: Color,
+    background: Color,
     label: &str,
 ) {
     if item_bounds.width() <= 0.0 || item_bounds.height() <= 0.0 {
@@ -170,7 +171,7 @@ pub fn draw_labeled_item_box(
     }
     painter.rect_filled(item_bounds, 0., fill);
     draw_item_border(painter, item_bounds, border_color);
-    let text_color = if fill.to_linear().rec709_luma() >= 0.179 {
+    let text_color = if background.lerp(fill, fill.a).to_linear().rec709_luma() >= 0.179 {
         Color::BLACK
     } else {
         Color::WHITE

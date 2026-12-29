@@ -127,7 +127,7 @@ else
 	@test -f "$(FFMPEG_PREFIX)/include/libavcodec/avcodec.h" && test -f "$(FFMPEG_PREFIX)/lib/libavcodec.so" || { echo "Missing packaged FFmpeg under $(FFMPEG_PREFIX)" >&2; exit 1; }
 	@$(HOST_MEDIA_ENV) "$(FFMPEG_PREFIX)/bin/ffmpeg" -version | awk -v required="$$(cat external/ffmpeg/RELEASE)" 'NR == 1 { actual = $$3; sub(/^n/, "", actual) } END { if (actual != required || !required) { print "Expected project FFmpeg " required ", found " actual > "/dev/stderr"; exit 1 } }'
 endif
-native-deps ebi-check: linux-ffmpeg
+native-deps ebi-check ebi-audio: linux-ffmpeg
 endif
 native-deps:
 	@$(PKG_CONFIG) --exists libpipewire-0.3 || { echo "Missing PipeWire development files (pkg-config: libpipewire-0.3)" >&2; exit 1; }
@@ -343,6 +343,9 @@ windows-package:
 
 	powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File packaging/windows/package.ps1
 
+ebi-audio:
+	$(HOST_MEDIA_ENV) $(CARGO) run --release --locked --manifest-path editor/crates/ebi/Cargo.toml -p ebi-cli -- audio $(ARGS)
+
 ebi-check:
 	$(HOST_MEDIA_ENV) $(MAKE) -C editor/crates/ebi check CARGO="$(CARGO)"
 
@@ -549,7 +552,7 @@ ANDROID_MEDIA_ENV = SYSTEM_DEPS_LINK=static PKG_CONFIG_ALLOW_CROSS=1 PKG_CONFIG_
 .PHONY: windows-native-deps windows-build windows-dev windows-check windows-package
 .PHONY: android-deps android-native android-build android-check android-install android-device-check android-dependency-check
 .PHONY: check lint test fmt fmt-check docs docs-check dev-compute-server compute-server-check manim manim-python-check
-.PHONY: ebi-check dev-project-server project-server project-server-release project-server-check project-server-smoke
+.PHONY: ebi-check ebi-audio dev-project-server project-server project-server-release project-server-check project-server-smoke
 
 .PHONY: nori-build nori-release nori-check dev-nori nori-dev
 
@@ -558,7 +561,7 @@ ANDROID_MEDIA_ENV = SYSTEM_DEPS_LINK=static PKG_CONFIG_ALLOW_CROSS=1 PKG_CONFIG_
 prepare-rust-sources:
 	@$(PYTHON) packaging/native_sources.py winit wgpu
 
-build release fmt fmt-check lint test clean macos-release windows-package nori-check nori-build nori-release ebi-check android-check android-dependency-check: | prepare-rust-sources
+build release fmt fmt-check lint test clean macos-release windows-package nori-check nori-build nori-release ebi-check ebi-audio android-check android-dependency-check: | prepare-rust-sources
 
 .PHONY: project-server-verify
 VERUS ?= verus

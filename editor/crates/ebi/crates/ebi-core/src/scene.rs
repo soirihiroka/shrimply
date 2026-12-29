@@ -577,6 +577,8 @@ pub struct Animation {
     pub indefinite: bool,
     pub background: Color,
     pub layers: Vector<Layer>,
+    #[serde(default, skip_serializing_if = "Vector::is_empty")]
+    pub audio: Vector<crate::audio::Event>,
     /// Each property has its own sorted track index; sampling uses binary search.
     pub tracks: OrdMap<String, OrdMap<Property, Vector<Track>>>,
     #[serde(default)]
@@ -607,6 +609,7 @@ impl Animation {
             indefinite: false,
             background: Color::parse("window_bg_dark").expect("shared Adwaita background color"),
             layers: Vector::new(),
+            audio: Vector::new(),
             tracks: OrdMap::new(),
             reactive: Default::default(),
             list_views: Default::default(),

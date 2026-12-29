@@ -297,6 +297,9 @@ impl Scene {
         resolved: &nori_ui::ResolvedTheme,
         drop_clip: Option<&project::ItemAddress>,
     ) {
+        if self.draw_roll(painter, resolved, true) {
+            return;
+        }
         use crate::drawing::{draw_collaborators, draw_playhead, draw_timeline_overscroll};
         let view = self.presented_view();
         let width = f64::from(self.viewport.width());

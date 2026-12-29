@@ -185,7 +185,7 @@ pub(super) fn draw(editor: &mut Editor, ui: &mut Ui<'_>, layout: &Layout, mut ct
             timeline.draw_overlay(&ui.painter, &ui.theme, ctx.drop_clip);
             canvas.restore();
             let project = editor.session.project.borrow();
-            if let Some(id) = project.active_sequence() {
+            if timeline.in_roll() || project.active_sequence().is_some() {
                 let rail = Rect::from_min_size(tracks.min, Vec2::splat(ToolRail::WIDTH));
                 ui.draw(
                     ToolRail::button(
@@ -196,8 +196,39 @@ pub(super) fn draw(editor: &mut Editor, ui: &mut Ui<'_>, layout: &Layout, mut ct
                     ToolRail::new(rail).slot(),
                 );
                 let width = timeline.track_label_width() - rail.width();
+                #[cfg(not(target_arch = "wasm32"))]
+                let width = if timeline.in_roll() {
+                    let button = Rect::from_xywh(
+                        rail.right() + width - rail.width(),
+                        rail.top(),
+                        rail.width(),
+                        rail.height(),
+                    );
+                    let (icon, label) = if timeline.recording_notes() {
+                        ("media-playback-stop-symbolic", "Stop recording notes")
+                    } else {
+                        ("media-record-symbolic", "Record notes")
+                    };
+                    ui.draw(
+                        ToolRail::button(&shrimply_i18n::text(label), Action::RecordNotes)
+                            .child(Icon::new(icon)),
+                        ToolRail::new(button).slot(),
+                    );
+                    width - rail.width()
+                } else {
+                    width
+                };
+                let title = if timeline.in_roll() {
+                    timeline
+                        .roll_title(&project)
+                        .map(std::borrow::Cow::Borrowed)
+                } else {
+                    project
+                        .active_sequence()
+                        .and_then(|id| project.sequence_name(id))
+                };
                 if width > 0.
-                    && let Some(name) = project.sequence_name(id)
+                    && let Some(name) = title
                 {
                     ui.label(
                         Rect::from_xywh(rail.right(), rail.top(), width, rail.height()),

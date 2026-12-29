@@ -60,7 +60,7 @@ pub use crate::caption::{
 pub use asset_files::AssetOrigin;
 pub use audio_generator::{
     AudioGenerator, AudioWaveform, DEFAULT_AUDIO_GENERATOR_FREQUENCY_HZ,
-    DEFAULT_AUDIO_GENERATOR_PULSE_WIDTH,
+    DEFAULT_AUDIO_GENERATOR_PULSE_WIDTH, Keyboard, KeyboardNote, KeyboardSound,
 };
 pub use changes::{ChangeError, ProjectChanges};
 pub use codec::*;
@@ -649,6 +649,8 @@ pub enum AudioSource {
     FoldedSequence(SequenceReference),
     Tts(Box<shrimply_tts::TtsSettings>),
     Generator(Box<AudioGenerator>),
+    Keyboard(Box<Keyboard>),
+    Ebi(Box<EbiItem>),
     Live(Box<LiveClip>),
 }
 
@@ -680,8 +682,21 @@ default_struct! {
 }
 
 impl AudioItem {
+    pub fn needs_project_mix(&self) -> bool {
+        matches!(
+            self.source,
+            AudioSource::FoldedSequence(_) | AudioSource::Ebi(_) | AudioSource::Keyboard(_)
+        )
+    }
+    pub fn project_text_path(&self) -> Option<&str> {
+        match &self.source {
+            AudioSource::Ebi(settings) => settings.project_file.as_deref(),
+            _ => None,
+        }
+    }
     pub fn uses_file_asset(&self) -> bool {
         matches!(self.source, AudioSource::Media | AudioSource::Tts(_))
+            || matches!(self.source, AudioSource::Ebi(_)) && self.project_text_path().is_none()
             || self.has_recorded_live_media()
     }
 

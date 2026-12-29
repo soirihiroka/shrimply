@@ -17,6 +17,22 @@ use winit::{
 
 const SCROLL_LINE: f32 = 32.0;
 
+// Keep a key's pitch stable across keyboard layouts and modifier changes.
+pub(super) fn piano_pitch(physical: PhysicalKey) -> Option<u8> {
+    use winit::keyboard::KeyCode::*;
+    let PhysicalKey::Code(code) = physical else {
+        return None;
+    };
+    [
+        KeyZ, KeyS, KeyX, KeyD, KeyC, KeyV, KeyG, KeyB, KeyH, KeyN, KeyJ, KeyM, KeyQ, Digit2, KeyW,
+        Digit3, KeyE, KeyR, Digit5, KeyT, Digit6, KeyY, Digit7, KeyU, KeyI, Digit9, KeyO, Digit0,
+        KeyP,
+    ]
+    .iter()
+    .position(|key| *key == code)
+    .map(|index| 48 + index as u8)
+}
+
 impl Dialog {
     fn sidebar_action(&self, action: Action) -> bool {
         match action {
@@ -2077,6 +2093,18 @@ impl App {
             return;
         }
         let focus = self.shortcut_focus();
+        if matches!(focus, Scope::Timeline | Scope::Editor)
+            && self.ui.no_overlay()
+            && let Screen::Editor(editor) = &mut self.screen
+            && editor.timeline.roll_key(
+                event,
+                self.ui
+                    .dispatching_key
+                    .and_then(|(key, _)| piano_pitch(key)),
+            )
+        {
+            return;
+        }
         let command =
             chord.and_then(|chord| self.shortcuts.with(|map| map.resolve(focus.chain(), chord)));
         if focus.chain().contains(&Scope::Text) {

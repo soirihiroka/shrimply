@@ -20,6 +20,7 @@ pub struct TrackAddressGap {
 
 /// Stable addresses survive document replacement, unlike track and item indices.
 pub struct EditorSelection {
+    roll: Option<PianoRoll>,
     items: Vec<ItemAddress>,
     focused_item: Option<ItemAddress>,
     tracks: Vec<TrackAddress>,
@@ -42,6 +43,7 @@ impl EditorSelection {
             })
         };
         Self {
+            roll: piano_roll(selection),
             items: selected_item_addresses(selection, project),
             focused_item: focused_item_address(selection, project),
             tracks: selected_track_addresses(selection, project),
@@ -70,7 +72,16 @@ impl EditorSelection {
 
     pub fn restore(self, selection: &SharedSelectionState, project: &Project) {
         if !self.items.is_empty() {
-            set_selected_item_addresses(selection, project, self.items, self.focused_item);
+            let roll = self.roll.and_then(|mut roll| {
+                let item = project.audio_item(self.focused_item.as_ref()?)?;
+                let shrimply_project_document::project::AudioSource::Keyboard(k) = &item.source
+                else {
+                    return None;
+                };
+                roll.note = roll.note.filter(|id| k.notes.iter().any(|n| n.id == *id));
+                (item.id == roll.clip).then_some(roll)
+            });
+            select_addresses(selection, project, self.items, self.focused_item, roll);
         } else if !self.tracks.is_empty() {
             set_selected_track_addresses(selection, project, self.tracks, self.focused_track);
         } else if let Some(gap) = self.gap {
@@ -111,6 +122,7 @@ impl EditorSelection {
 
 #[derive(Clone, Default, PartialEq)]
 struct SelectionData {
+    roll: Option<PianoRoll>,
     item_addresses: Vec<ItemAddress>,
     focused_item_address: Option<ItemAddress>,
     // Compatibility for callers that still select root items by vector index.
@@ -299,6 +311,25 @@ pub fn selected_item_addresses(
         .collect()
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PianoRoll {
+    pub clip: uuid::Uuid,
+    pub note: Option<uuid::Uuid>,
+}
+
+pub fn piano_roll(state: &SharedSelectionState) -> Option<PianoRoll> {
+    state.borrow().data.roll
+}
+pub fn set_piano_roll(state: &SharedSelectionState, value: Option<PianoRoll>) {
+    mutate_selection(state, |s| {
+        if s.data.roll == value {
+            return false;
+        }
+        s.data.roll = value;
+        true
+    });
+}
+
 pub fn focused_item_address(
     state: &SharedSelectionState,
     project: &Project,
@@ -469,6 +500,15 @@ pub fn set_selected_item_addresses(
     selected_items: Vec<ItemAddress>,
     focused_item: Option<ItemAddress>,
 ) {
+    select_addresses(state, project, selected_items, focused_item, None);
+}
+fn select_addresses(
+    state: &SharedSelectionState,
+    project: &Project,
+    selected_items: Vec<ItemAddress>,
+    focused_item: Option<ItemAddress>,
+    roll: Option<PianoRoll>,
+) {
     assert!(
         focused_item
             .as_ref()
@@ -492,6 +532,7 @@ pub fn set_selected_item_addresses(
     replace_selection(
         state,
         SelectionData {
+            roll,
             item_addresses: selected_items,
             focused_item_address: focused_item,
             legacy_items,

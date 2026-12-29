@@ -168,6 +168,19 @@ pub fn hit_gap_at(
     )
 }
 
+pub(crate) fn resize_edge_at(start: f64, end: f64, x: f64, width: f64) -> Option<(ItemEdge, f64)> {
+    if x < start || x > end {
+        return None;
+    }
+    let (edge, pos) = if x - start <= end - x {
+        (ItemEdge::Start, start)
+    } else {
+        (ItemEdge::End, end)
+    };
+    let distance = (x - pos).abs();
+    (distance <= width).then_some((edge, distance))
+}
+
 pub fn hit_resize_handle_at(
     project: &Project,
     view: TimelineViewState,
@@ -186,7 +199,7 @@ pub fn hit_resize_handle_at(
     let min_time = Time::from_seconds_f64(x_to_time(x - handle_width - 1.0, view));
     let max_time = Time::from_seconds_f64(x_to_time(x + handle_width + 1.0, view));
     let origin = view.timeline_x();
-    let mut hit: Option<(ItemKey, ItemEdge, f64, f64)> = None;
+    let mut hit: Option<(ItemKey, ItemEdge, f64)> = None;
     dispatch_track_kind!(kind, |T| {
         for (item_index, item) in timeline_search::overlapping_disjoint(
             T::tracks(project).get(track_index)?.items(),
@@ -195,29 +208,10 @@ pub fn hit_resize_handle_at(
         ) {
             let start_x = time_to_x(item.start().as_secs_f64(), origin, view);
             let end_x = time_to_x(item.end().as_secs_f64(), origin, view);
-            let (edge, dist, edge_x) = if (x - start_x).abs() <= (x - end_x).abs() {
-                (ItemEdge::Start, (x - start_x).abs(), start_x)
-            } else {
-                (ItemEdge::End, (x - end_x).abs(), end_x)
-            };
-            if (edge == ItemEdge::Start && x < edge_x)
-                || (edge == ItemEdge::End && x > edge_x)
-                || dist > handle_width
-                || x < start_x - handle_width
-                || x > end_x + handle_width
-            {
+            let Some((edge, dist)) = resize_edge_at(start_x, end_x, x, handle_width) else {
                 continue;
-            }
-            let replace = hit.is_none_or(|(_, prev_edge, prev_x, prev_dist)| {
-                dist < prev_dist
-                    || ((dist - prev_dist).abs() <= f64::EPSILON
-                        && (edge_x - prev_x).abs() <= f64::EPSILON
-                        && ((prev_edge == ItemEdge::End && edge == ItemEdge::Start && x > edge_x)
-                            || (prev_edge == ItemEdge::Start
-                                && edge == ItemEdge::End
-                                && x < edge_x)))
-            });
-            if replace {
+            };
+            if hit.is_none_or(|(_, _, prev_dist)| dist < prev_dist) {
                 hit = Some((
                     ItemKey {
                         kind,
@@ -225,13 +219,12 @@ pub fn hit_resize_handle_at(
                         item_index,
                     },
                     edge,
-                    edge_x,
                     dist,
                 ));
             }
         }
     });
-    hit.map(|(key, edge, _, _)| (key, edge))
+    hit.map(|(key, edge, _)| (key, edge))
 }
 
 pub fn hit_transition_at(

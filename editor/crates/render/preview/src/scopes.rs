@@ -17,7 +17,7 @@ use shrimply_nori_components::{
 #[cfg(not(target_arch = "wasm32"))]
 use shrimply_project_document::project::AudioTrack;
 use shrimply_project_document::{
-    project::{AudioItem, AudioSource, ItemAddress, Project, VideoItemContent},
+    project::{AudioItem, ItemAddress, Project, VideoItemContent},
     time_format::playback_time,
 };
 use shrimply_timeline_edit::selection_state::{self, SharedSelectionState};
@@ -228,7 +228,7 @@ impl Pane {
                         .unwrap_or(position)
                 });
                 let window = Window::in_clip(item, interval);
-                let window = if matches!(item.source, AudioSource::FoldedSequence(_)) {
+                let window = if item.needs_project_mix() {
                     Window {
                         start: item.start.saturating_add(window.start),
                         end: item.start.saturating_add(window.end),
@@ -236,7 +236,7 @@ impl Pane {
                 } else {
                     window
                 };
-                let display_position = if matches!(item.source, AudioSource::FoldedSequence(_)) {
+                let display_position = if item.needs_project_mix() {
                     position.clamp(item.start, item.end)
                 } else {
                     position.saturating_sub(item.start)
@@ -621,7 +621,7 @@ impl Audio {
             self.key = Some(key);
             changed = true;
             let source = match item {
-                Some(item) if matches!(item.source, AudioSource::FoldedSequence(_)) => {
+                Some(item) if item.needs_project_mix() => {
                     let mut isolated = shrimply_audio_engine::mixer::audio_snapshot(project);
                     isolated.audio_tracks = vec![AudioTrack {
                         items: vec![item.clone()].into(),

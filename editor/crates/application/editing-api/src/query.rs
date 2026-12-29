@@ -771,6 +771,7 @@ fn push_presentation<'a>(
                 .map(|a| a.path().to_string_lossy().into_owned()),
             project_file: match item {
                 ItemRef::Video(i) => i.project_text_path().map(str::to_owned),
+                ItemRef::Audio(i) => i.project_text_path().map(str::to_owned),
                 _ => None,
             },
             enabled,
@@ -815,6 +816,8 @@ fn audio_source_kind(source: &AudioSource) -> &'static str {
         AudioSource::Media => "media",
         AudioSource::FoldedSequence(_) => "folded_sequence",
         AudioSource::Tts(_) => "tts",
+        AudioSource::Ebi(_) => "ebi",
+        AudioSource::Keyboard(_) => "keyboard",
         AudioSource::Generator(_) => "generator",
         AudioSource::Live(_) => "live",
     }

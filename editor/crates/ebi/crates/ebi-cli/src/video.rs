@@ -1,5 +1,5 @@
 //! Exact-time Ebi video export with the host GPU encoder or standalone FFmpeg.
-use crate::{Args, atomic_file, elapsed_micros, ensure, parent_dir, prepare_scene, read_bounded};
+use crate::{Args, atomic_file, elapsed_micros, ensure, prepare_scene, read_bounded};
 use ebi_lang::Prepared;
 use ebi_render::Renderer;
 use serde_json::{Value, json};
@@ -59,19 +59,7 @@ pub(super) fn render(
         output.extension().and_then(|s| s.to_str()) == Some("mp4"),
         "video supports H.264 MP4; use an .mp4 output path",
     )?;
-    if let Ok(canon) = output.canonicalize() {
-        let root = parent_dir(&args.path);
-        if prepared.dependencies.keys().any(|dep| {
-            root.join(ebi_lang::source::dependency_path(dep))
-                .canonicalize()
-                .is_ok_and(|input| input == canon)
-        }) {
-            return Err(format!(
-                "Video export would overwrite a scene input: {}",
-                canon.display()
-            ));
-        }
-    }
+    crate::check_output(&prepared, args, output)?;
     let animation = &prepared.animation;
     let (rate, width, height) = (animation.rate, animation.width, animation.height);
     ensure(

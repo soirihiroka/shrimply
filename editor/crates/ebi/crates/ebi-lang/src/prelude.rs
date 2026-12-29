@@ -803,6 +803,7 @@ pub fn types() -> &'static std::collections::BTreeMap<&'static str, TypeDeclarat
             ("Font", Plain(Type::Font)),
             ("Data", Plain(Type::Data)),
             ("Animation", Plain(Type::Animation)),
+            ("Audio", Plain(Type::Animation)),
             ("DataFrame", Container(|row| Type::DataFrame { row, groups: Vec::new() })),
             ("Curve", Container(Type::Curve)),
         ] {

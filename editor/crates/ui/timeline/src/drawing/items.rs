@@ -71,6 +71,7 @@ pub fn draw_labeled_clip(
         } else {
             draw.theme.sidebar_border
         },
+        draw.theme.view_bg,
         text,
     );
 }
@@ -411,6 +412,20 @@ fn draw_source_events(draw: &TimelineDraw<'_>, item: &VideoItem, events: &Events
     );
 }
 
+pub(crate) fn audio_colors(item: &AudioItem) -> (Color, Color) {
+    let (fill, accent) = match item.live_state() {
+        Some(crate::project::LiveClipState::Live) => (Color::RED5, Color::RED1),
+        Some(crate::project::LiveClipState::Invalidated) => (Color::ORANGE5, Color::ORANGE1),
+        _ => (Color::GREEN5, Color::GREEN1),
+    };
+    let fill_color = fill.alpha_multiply(0.55);
+    if item.enabled {
+        (fill_color, accent)
+    } else {
+        (fill_color.alpha_multiply(0.4), accent.alpha_multiply(0.5))
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn draw_audio_clip(
     draw: &TimelineDraw<'_>,
@@ -423,7 +438,7 @@ pub fn draw_audio_clip(
     detailed: bool,
 ) {
     let waveform = if waveform::supports(item) {
-        let sequence = matches!(item.source, AudioSource::FoldedSequence(_));
+        let sequence = item.needs_project_mix();
         let state = if sequence && !draw.waveforms.contains_key(&item.id) {
             WaveformState::Loading
         } else {
@@ -439,17 +454,7 @@ pub fn draw_audio_clip(
     } else {
         WaveformState::Loaded(None)
     };
-    let (fill, accent) = match item.live_state() {
-        Some(crate::project::LiveClipState::Live) => (Color::RED5, Color::RED1),
-        Some(crate::project::LiveClipState::Invalidated) => (Color::ORANGE5, Color::ORANGE1),
-        _ => (Color::GREEN5, Color::GREEN1),
-    };
-    let fill_color = fill.alpha_multiply(0.55);
-    let (fill_color, accent) = if item.enabled {
-        (fill_color, accent)
-    } else {
-        (fill_color.alpha_multiply(0.4), accent.alpha_multiply(0.5))
-    };
+    let (fill_color, accent) = audio_colors(item);
     let (clip_x, clip_width) = draw_audio_body(
         draw,
         item,
@@ -464,7 +469,42 @@ pub fn draw_audio_clip(
         detailed,
     );
     let mut label = rect(clip_x, y, clip_width, TRACK_HEIGHT);
-    if let AudioSource::FoldedSequence(reference) = item.source {
+    if let AudioSource::Keyboard(k) = &item.source {
+        label.max.y = label.top() + SEQUENCE_HEADER;
+        let mut title = label;
+        if k.notes.is_empty() {
+            title.min.x += ITEM_ICON_SIZE + ITEM_ICON_PADDING;
+        }
+        draw_label(draw.painter, title, k.title(), accent);
+        if !k.notes.is_empty() {
+            let low = k.notes.iter().map(|n| n.pitch).min().unwrap();
+            let high = k.notes.iter().map(|n| n.pitch).max().unwrap();
+            let rows = f64::from(high - low);
+            let step = (TRACK_HEIGHT - f64::from(SEQUENCE_HEADER) - 5.) / rows.max(8.);
+            let scale = clip_width
+                / range
+                    .1
+                    .saturating_sub(range.0)
+                    .as_secs_f64()
+                    .max(f64::EPSILON);
+            let start = clip_x - time_offset.as_secs_f64() * scale;
+            let painter = draw
+                .painter
+                .with_clip_rect(rect(clip_x, y, clip_width, TRACK_HEIGHT));
+            for n in &k.notes {
+                let x = start + k.time(n.start).as_secs_f64() * scale;
+                let w = k.time(n.length).as_secs_f64() * scale;
+                let top = y
+                    + (TRACK_HEIGHT + f64::from(SEQUENCE_HEADER)) / 2.
+                    + (f64::from(high - n.pitch) - rows / 2.) * step;
+                painter.rect_filled(
+                    rect(x, top - 1., (w - 1.).max(1.), step.clamp(1.5, 3.)),
+                    0.75,
+                    accent,
+                );
+            }
+        }
+    } else if let AudioSource::FoldedSequence(reference) = item.source {
         label.max.y = label.top() + SEQUENCE_HEADER;
         draw_sequence_name(draw, reference.sequence_id, label, accent);
     } else if detailed {
@@ -481,7 +521,8 @@ pub fn draw_audio_clip(
         match &item.source {
             AudioSource::FoldedSequence(_) => Some(Icon("layers-and-objects-symbolic")),
             AudioSource::Tts(_) => Some(Icon("font-x-generic-symbolic")),
-            AudioSource::Generator(_) => Some(Icon("sound-symbolic")),
+            AudioSource::Keyboard(k) if k.notes.is_empty() => Some(Icon("sound-symbolic")),
+            AudioSource::Generator(_) | AudioSource::Ebi(_) => Some(Icon("sound-symbolic")),
             _ => None,
         }
     };
@@ -640,6 +681,9 @@ fn draw_audio_body(
         );
     }
 
+    if matches!(item.source, AudioSource::Keyboard(_)) {
+        return (clip_x, clip_width);
+    }
     let mut batch = draw.batch.borrow_mut();
     let baseline = y + TRACK_HEIGHT - 3.0;
     let header = if matches!(item.source, AudioSource::FoldedSequence(_)) {

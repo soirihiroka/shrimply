@@ -122,6 +122,31 @@ impl Runtime<'_, '_> {
         result.map_err(self.err("S306", span))
     }
 
+    pub(super) fn read_sample_resource(
+        &mut self,
+        args: &crate::prelude::ArgMap,
+        span: Span,
+    ) -> Result<Value, Diagnostic> {
+        let path = ebi_core::args::Args::new(args)
+            .str("src")
+            .and_then(|src| self.resolve_path(src, true, false))
+            .map_err(self.err("S201", span))?;
+        let (bytes, version) = self.read_tracked_bytes(path.clone(), span)?;
+        let key = digest_json(&(SEMANTICS_VERSION, "wav", path, &version))
+            .map_err(self.err("S305", span))?;
+        self.cached_asset(key, |rt| {
+            let src =
+                ebi_core::audio::Source::wav(&bytes, version.into(), rt.limits.data.max_bytes)?;
+            crate::animation_plan::sound::sound(
+                &Default::default(),
+                src,
+                Box::default(),
+                Box::default(),
+            )
+        })
+        .map_err(self.err("S305", span))
+    }
+
     pub(super) fn read_video_resource(
         &mut self,
         args: &crate::prelude::ArgMap,

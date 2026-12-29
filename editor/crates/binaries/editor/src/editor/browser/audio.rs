@@ -535,7 +535,7 @@ impl Editor {
         let mut failure = None;
         for track in project.all_audio_tracks() {
             for item in &track.items {
-                if matches!(item.source, project::AudioSource::FoldedSequence(_)) {
+                if item.needs_project_mix() {
                     continue;
                 }
                 if (!track.enabled || !item.enabled)
@@ -783,7 +783,7 @@ impl Media {
         inspection: &mut Media,
     ) -> Result<Option<waveform::Waveform>, String> {
         let item = &project.audio_tracks[0].items[0];
-        if matches!(item.source, project::AudioSource::FoldedSequence(_)) {
+        if item.needs_project_mix() {
             if self.decoding.is_some() {
                 return Ok(None);
             }
@@ -862,6 +862,9 @@ impl Media {
         let tracks = Array::new();
         for audio in AudioClip::inputs(&mix.project)? {
             let item = audio.item;
+            if item.needs_project_mix() {
+                continue;
+            }
             if item.track_id != 0 {
                 return Err(format!(
                     "Cannot select audio stream {} in {}",
@@ -1195,6 +1198,7 @@ impl Playback {
         if !project.audio_items().any(|item| {
             item.enabled
                 && (force_mix
+                    || item.needs_project_mix()
                     || item.transitions.to_next.is_some()
                     || item.modifiers.iter().any(|m| m.affects_audio())
                     || project::playback_speed_const(&item.playback_speed)
@@ -1711,7 +1715,7 @@ impl Media {
         let sources = self.sources.borrow();
         let rate = spectrogram::SAMPLE_RATE;
         if let Some(item) = item
-            && !matches!(item.source, project::AudioSource::FoldedSequence(_))
+            && !item.needs_project_mix()
         {
             let Some(source) = sources.sound(item) else {
                 return Ok(None);

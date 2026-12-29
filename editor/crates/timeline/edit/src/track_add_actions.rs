@@ -20,6 +20,7 @@ pub enum TrackAddAction {
     Browser,
     WebAnimation,
     TextToSpeech,
+    Keyboard,
     AudioGenerator,
     AudioGeneration,
     LiveMicrophone,
@@ -41,6 +42,7 @@ impl TrackAddAction {
             Self::Browser => "Browser…",
             Self::WebAnimation => "Web Animation…",
             Self::TextToSpeech => "Text to Speech",
+            Self::Keyboard => "Keyboard",
             Self::AudioGenerator => "Audio Generator",
             Self::AudioGeneration => "Audio Generation",
             Self::LiveMicrophone => "Live Microphone",
@@ -61,7 +63,7 @@ impl TrackAddAction {
             Self::Browser => "network-server-symbolic",
             Self::WebAnimation => "code-symbolic",
             Self::TextToSpeech => "font-x-generic-symbolic",
-            Self::AudioGenerator => "sound-symbolic",
+            Self::Keyboard | Self::AudioGenerator => "sound-symbolic",
             Self::AudioGeneration => "magic-wand-symbolic",
             Self::LiveMicrophone => "audio-input-microphone-symbolic",
         }
@@ -102,6 +104,7 @@ pub const fn track_add_menu(kind: TrackKind) -> &'static [TrackAddMenuEntry] {
             Action(LiveMicrophone),
             Separator,
             Action(TextToSpeech),
+            Action(Keyboard),
             Action(AudioGenerator),
             Action(AudioGeneration),
         ],
@@ -202,6 +205,12 @@ pub fn prepare_track_add(
         TrackAddAction::TextToSpeech => audio(
             AudioItem::builder(start, end)
                 .source(AudioSource::Tts(Box::default()))
+                .build(),
+        ),
+        TrackAddAction::Keyboard => audio(
+            AudioItem::builder(start, end)
+                .source_duration(end.saturating_sub(start))
+                .source(AudioSource::Keyboard(Box::default()))
                 .build(),
         ),
         TrackAddAction::AudioGenerator => audio(

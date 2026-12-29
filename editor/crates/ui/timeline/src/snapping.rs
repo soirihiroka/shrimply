@@ -81,6 +81,37 @@ impl TLSnappable for TimelineSnappable<'_> {
     }
 }
 
+/// Register the stationary notes once per gesture. The musical grid is periodic,
+/// so even a long score only needs one nearest-target lookup.
+pub(crate) fn keyboard(
+    k: &crate::project::Keyboard,
+    ignore: Option<uuid::Uuid>,
+    ticks: std::ops::Range<u32>,
+    step: u32,
+    playhead: Time,
+) -> SnapRepo {
+    let beats = k
+        .notes
+        .iter()
+        .filter(|n| Some(n.id) != ignore)
+        .flat_map(|n| [k.time(n.start), k.time(n.start.saturating_add(n.length))])
+        .chain([k.time(ticks.start), playhead.snapped(k.time(1))])
+        .collect();
+    let mut repo = SnapRepo::new(SnapSources {
+        snappables: [TimelineSnappable::Globals {
+            duration: k.time(ticks.end),
+            beats,
+        }],
+        candidates: Vec::new(),
+        offsets: Vec::new(),
+        frame_step: k.time(1),
+        distance: None,
+    });
+    let spacing = k.time(step);
+    repo.set_nearest_sources(vec![Box::new(move |time| Some(time.snapped(spacing)))]);
+    repo
+}
+
 pub struct Request<'a> {
     pub dragged_group: Option<&'a crate::items::DraggedGroup>,
     pub resize_drag: Option<&'a crate::items::ResizeDrag>,

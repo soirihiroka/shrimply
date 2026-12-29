@@ -49,7 +49,7 @@ register! { Editor {
     FULLSCREEN ("fullscreen-preview", "Fullscreen Preview"): { Apple: ["Primary+Secondary+F"], Standard: ["F11"] } => Sync(|app, el| app.activate(Action::Fullscreen, el));
     CLOSE ("close", "Close Window"): ["Primary+W"] once => Sync(|app, el| {
         if let Screen::Editor(editor) = &app.screen
-            && editor.session.project.borrow().active_sequence().is_some()
+            && (editor.timeline.in_roll() || editor.session.project.borrow().active_sequence().is_some())
         {
             app.activate(Action::SequenceBack, el);
         } else {
@@ -329,8 +329,16 @@ impl App {
                 }
             }
             Action::ClearSearch => self.clear_search(),
+            #[cfg(not(target_arch = "wasm32"))]
+            Action::RecordNotes => {
+                self.active_editor()?.timeline.record_notes()?;
+                self.pane_focus = Some(Pane::Timeline);
+            }
             Action::SequenceBack => {
-                self.active_editor()?.timeline.navigate_sequence(None)?;
+                let timeline = &mut self.active_editor()?.timeline;
+                if !timeline.leave_roll() {
+                    timeline.navigate_sequence(None)?;
+                }
                 self.pane_focus = Some(Pane::Timeline);
             }
             Action::MediaFile(index) => {

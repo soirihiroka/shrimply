@@ -76,7 +76,12 @@ impl NaturalEndMarker {
         time_offset: Time,
         keyframe_origin: Time,
     ) -> Self {
-        if matches!(&item.source, project::AudioSource::Generator(_)) {
+        if matches!(
+            &item.source,
+            project::AudioSource::Generator(_)
+                | project::AudioSource::Keyboard(_)
+                | project::AudioSource::Ebi(_)
+        ) {
             return Self::plain(start, end);
         }
         let (real_start, real_end) = project::media_real_span(

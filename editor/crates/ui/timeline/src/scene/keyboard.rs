@@ -81,6 +81,7 @@ impl Scene {
                 );
                 return Ok(None);
             }
+            _ if self.in_roll() => return self.roll_command(action),
             TimelineCommand::ScrollUp | TimelineCommand::ScrollDown => {
                 let viewport = self.track_viewport();
                 let max = max_scroll_y(viewport.track_content_height, viewport.height);

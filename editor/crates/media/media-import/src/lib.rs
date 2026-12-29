@@ -356,7 +356,6 @@ pub fn inspect_project_ebi(
         &sources,
         project.canvas_size,
         default_visual_duration,
-        false,
     )?;
     ebi_info(
         snapshot,
@@ -382,7 +381,7 @@ pub fn inspect_project_ebi_bundle(
     )
 }
 
-fn project_ebi_source(
+pub fn project_ebi_source(
     project: &shrimply_project_document::project::Project,
     entry: &str,
 ) -> Result<(AssetSnapshot, impl ebi_lang::Sources), String> {
@@ -430,7 +429,7 @@ fn ebi_bundle(
     canvas_size: CanvasSize,
     default_duration: Time,
 ) -> Result<(MediaInfo, Vec<String>), String> {
-    let report = ebi_report(entry, sources, canvas_size, default_duration, true)?;
+    let report = ebi_report(entry, sources, canvas_size, default_duration)?;
     let mut paths: Vec<_> = report
         .dependencies
         .keys()
@@ -450,20 +449,14 @@ fn ebi_report(
     sources: &dyn ebi_lang::Sources,
     canvas_size: CanvasSize,
     default_duration: Time,
-    bundle: bool,
 ) -> Result<ebi_lang::DurationReport, String> {
     let mut engine = ebi_lang::Engine::default();
     engine.viewport.width = canvas_size.width.max(1);
     engine.viewport.height = canvas_size.height.max(1);
-    // Duration-only evaluation can omit resources used purely for drawing.
     let evaluate = |engine: &mut ebi_lang::Engine| {
-        if bundle {
-            engine
-                .prepare(entry, sources, &Default::default())
-                .and_then(ebi_lang::DurationReport::from_prepared)
-        } else {
-            engine.duration(entry, sources, &Default::default())
-        }
+        engine
+            .prepare(entry, sources, &Default::default())
+            .and_then(ebi_lang::DurationReport::from_prepared)
     };
     evaluate(&mut engine)
         .or_else(|error| {
@@ -515,6 +508,13 @@ fn ebi_info(
         VisualMediaKind::Ebi,
         clamped_canvas(canvas_size),
     );
+    if report.has_audio {
+        info.audio_streams = 1;
+        if !report.has_layers {
+            info.video_streams = 0;
+            info.video_sizes.clear();
+        }
+    }
     info.project_file = project_file.map(str::to_owned);
     info.video_fps = Some(report.viewport.rate);
     Ok(info)
@@ -568,7 +568,7 @@ pub fn inspect_asset(
                 .and_then(|v| v.to_str())
                 .ok_or("Ebi filename must be UTF-8")?;
             let sources = ebi_lang::FileSources::new(parent)?;
-            let report = ebi_report(entry, &sources, canvas_size, default_visual_duration, false)?;
+            let report = ebi_report(entry, &sources, canvas_size, default_visual_duration)?;
             ebi_info(snapshot, None, canvas_size, default_visual_duration, report)
         }
         FileKind::Vtt => {
@@ -871,7 +871,13 @@ impl MediaInfo {
         range: std::ops::Range<Time>,
         group_id: Option<u64>,
     ) -> AudioItem {
-        AudioItem::builder(range.start, range.end)
+        let mut builder = AudioItem::builder(range.start, range.end);
+        if self.visual_kind == Some(VisualMediaKind::Ebi)
+            && let VideoItemContent::Ebi(settings) = video_content_for_import(self)
+        {
+            builder = builder.source(shrimply_project_document::AudioSource::Ebi(settings));
+        }
+        builder
             .gain_db(0.0)
             .source_duration(self.duration)
             .repeat_strategy(repeat_strategy_for_import(self))

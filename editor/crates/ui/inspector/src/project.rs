@@ -471,9 +471,13 @@ impl crate::InspectorController {
         let video = project
             .video_items()
             .any(|clip| clip.project_text_path().is_some());
+        let audio = project
+            .audio_items()
+            .any(|i| i.project_text_path().is_some());
         self.project.replace(project);
         self.refresh(ProjectChange {
             video,
+            audio,
             inspector: true,
             ..Default::default()
         });

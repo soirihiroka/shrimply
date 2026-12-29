@@ -173,22 +173,7 @@ impl InspectorController {
         );
         let mut tracker = self.ebi_reflection.borrow_mut();
         let state = tracker.snapshot(item, viewport, &project.project_sources());
-        let file = if let Some(path) = item.project_text_path() {
-            project
-                .text_files
-                .snapshot()
-                .get(path)
-                .cloned()
-                .map_or_else(
-                    || Source::Missing(path.to_owned()),
-                    |text| Source::Embedded {
-                        path: path.to_owned(),
-                        text,
-                    },
-                )
-        } else {
-            Source::External(item.file.clone())
-        };
+        let file = Source::resolve(&project, item.project_text_path(), &item.file);
         let diagnostic = match &state {
             Ok(Some(s)) => s.diagnostic.as_ref().map(ToString::to_string),
             Err(e) => Some(e.clone()),

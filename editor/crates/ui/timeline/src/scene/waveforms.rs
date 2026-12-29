@@ -59,7 +59,7 @@ impl Waveforms {
                 if self.values.get(&item.id).is_some_and(Option::is_none) {
                     return None;
                 }
-                if matches!(item.source, project::AudioSource::FoldedSequence(_))
+                if item.needs_project_mix()
                     && inspected != Some(item.id)
                     && !visible.contains(&item.id)
                 {

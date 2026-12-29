@@ -125,6 +125,10 @@ impl Runtime<'_, '_> {
             let value = self.read_puppet_resource(args, span)?;
             args.insert("asset".into(), value);
         }
+        if name == "WavSample" {
+            let value = self.read_sample_resource(args, span)?;
+            args.insert("asset".into(), value);
+        }
         if name == "Video" {
             let value = self.read_video_resource(args, span)?;
             args.insert("asset".into(), value);

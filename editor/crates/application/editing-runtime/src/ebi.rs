@@ -187,6 +187,7 @@ pub(super) async fn set_ebi_clip(
     if !reflection::patch(item, &prepared, &request.parameters, &request.reset_keys)? {
         return Err("requested Ebi values are already set".into());
     }
+    project.sync_ebi_audio(address);
     context
         .commit(project, &original, "Set Ebi inputs", None, &canceled)
         .await?;

@@ -173,12 +173,12 @@ pub(crate) fn validate_deferred(
             if let Some(s) = &req.scope {
                 resolve_scope(project, s)?;
             }
-            if req
-                .track
-                .as_ref()
-                .is_some_and(|t| t.kind() != ClipKind::Video || project.track(t).is_none())
-            {
-                return Err("Ebi insertion requires an existing video target track".into());
+            if req.track.as_ref().is_some_and(|t| {
+                !matches!(t.kind(), ClipKind::Video | ClipKind::Audio) || project.track(t).is_none()
+            }) {
+                return Err(
+                    "Ebi insertion requires an existing audio or video target track".into(),
+                );
             }
             crate::text_files::require_exists(project, &req.path)?;
         }

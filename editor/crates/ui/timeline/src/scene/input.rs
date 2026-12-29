@@ -116,6 +116,9 @@ impl Scene {
     }
 
     fn dispatch_pointer(&mut self, event: PointerEvent<'_>, source: nori_ui::ScrollInput) {
+        if self.roll_pointer(event) {
+            return;
+        }
         match event {
             PointerEvent::Hover(input) | PointerEvent::Samples { input, .. } => {
                 let history = match event {
@@ -184,7 +187,7 @@ impl Scene {
         let previous = self.touch.input.single_contact();
         let actions = self.touch.input.update(changes);
         if let Some((origin, point)) = self.touch.input.single_contact() {
-            if previous.is_none() {
+            if previous.is_none() && !self.in_roll() {
                 let project = self.project.borrow();
                 let view = self.presented_view();
                 self.touch.button =
@@ -383,13 +386,17 @@ impl Scene {
         self.sync_revision();
         self.media_refresh.redraw.set(false);
         self.controls.animating = false;
-        frame::draw(self, painter, theme);
+        if !self.draw_roll(painter, theme, false) {
+            frame::draw(self, painter, theme);
+        }
     }
 
     /// Apply worker results and recording edits outside tracked paint, even when hidden.
     pub fn poll(&mut self, size: Option<Vec2>) -> bool {
-        let mut changed = false;
-        if let Some(point) = self.touch.input.poll_long_press() {
+        let mut changed = self.poll_roll();
+        if !self.in_roll()
+            && let Some(point) = self.touch.input.poll_long_press()
+        {
             self.prepare_input(None);
             self.open_context_menu(point, true);
             changed = true;
@@ -507,6 +514,9 @@ impl Scene {
     }
 
     pub fn cursor_at(&self, point: Vec2) -> Cursor {
+        if let Some(cursor) = self.roll_cursor(point) {
+            return cursor;
+        }
         match self.view.drag_mode {
             DragMode::ResizeItem | DragMode::Cue => Cursor::ResizeHorizontal,
             DragMode::Transition => {
@@ -539,6 +549,7 @@ impl Scene {
     }
 
     pub(super) fn pointer_cancelled(&mut self) {
+        self.roll.cancel_drag();
         self.media_refresh.redraw.set(true);
         self.pointer.cancel();
         if let Some(tb) = &mut self.touch.button {
@@ -577,6 +588,9 @@ impl Scene {
                 drop(project);
                 playback_state::refresh_project(&self.player, change);
             }
+        }
+        if let Some(address) = self.pending.open_keyboard.take() {
+            self.open_roll(address);
         }
         if let Some((id, cursor)) = self.pending.open_sequence.take()
             && let Err(error) = self.navigate_sequence_at(Some(id), cursor)

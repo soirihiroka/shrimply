@@ -79,6 +79,9 @@ pub fn snapshot_assets(project: &Project) -> Result<Vec<AssetSnapshot>, String> 
     if project
         .video_items()
         .any(|i| i.project_text_path().is_some())
+        || project
+            .audio_items()
+            .any(|i| i.project_text_path().is_some())
     {
         assets.extend(
             project

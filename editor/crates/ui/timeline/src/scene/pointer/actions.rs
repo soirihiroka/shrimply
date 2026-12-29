@@ -52,6 +52,11 @@ pub(super) fn begin_pointer_action(
     use nori::slider::Begin;
     let (horizontal, vertical) = runtime.scrollbars_for(viewport);
     let tx = view.timeline_x();
+    let open = if double_click && tools.cursor == CursorTool::Pointer {
+        hit_item_at(project, view, x, y).and_then(|key| selection_state::item_address(project, key))
+    } else {
+        None
+    };
     runtime.view.drag_mode = if vertical.is_some_and(|bar| {
         runtime
             .scroll
@@ -67,10 +72,14 @@ pub(super) fn begin_pointer_action(
         == Begin::Drag
     {
         DragMode::SliderMove
-    } else if double_click
-        && tools.cursor == CursorTool::Pointer
-        && let Some(key) = hit_item_at(project, view, x, y)
-        && let Some(address) = selection_state::item_address(project, key)
+    } else if let Some(address) = &open
+        && project
+            .audio_item(address)
+            .is_some_and(|i| matches!(i.source, project::AudioSource::Keyboard(_)))
+    {
+        runtime.pending.open_keyboard = open;
+        DragMode::None
+    } else if let Some(address) = open
         && let Some(target) = items::sequence_target(
             project,
             &address,

@@ -1,0 +1,166 @@
+# Ludwig van Beethoven, Symphony No. 9, Op. 125, finale (1824).
+# An original Ebi setting of the public-domain Ode to Joy melody in D major.
+# ebi audio examples/OdeToJoy.ebi --duration 39s --output OdeToJoy.wav
+
+let beat = 60s / 112
+let body = [
+  ResonantMode(103, 180ms, 0.006),
+  ResonantMode(192, 155ms, 0.007),
+  ResonantMode(298, 113ms, 0.008),
+  ResonantMode(421, 90ms, 0.006),
+]
+let breath = Curve(
+  keys = [
+    Keyframe(0ms, 0.54),
+    Keyframe(90ms, 1),
+    Keyframe(360ms, 0.92),
+    Keyframe(500ms, 0.76),
+  ],
+)
+
+fn sequence(parts: List<Audio>): Audio {
+  return Audio(flow = "sequence", children = parts)
+}
+
+# Play a flute over a quieter stopped reed. Breath follows the gate on resize.
+fn key(n: Number, beats: Number): Audio {
+  let span = beat * beats
+  return <Audio>
+    {WindVoice(
+      n,
+      span,
+      driver = "jet",
+      pressure = 1,
+      embouchure = 0.27,
+      air = 0.025,
+      resonance = 0.96,
+      flare = 0.35,
+      seed = n,
+      motion = breath,
+      vibrato = 0.051,
+      gain = 0.57,
+      attack = 21ms,
+      release = 52ms,
+      pan = 0.14,
+      send = 0.25,
+    )}
+    {WindVoice(
+      n - 12,
+      span,
+      driver = "reed",
+      pressure = 0.91,
+      closure = 0.95,
+      air = 0.026,
+      motion = breath,
+      seed = n + 12,
+      gain = 0.36,
+      effects = [AudioFilter("lowpass", 2150, 0.61)],
+      attack = 38ms,
+      pitch = -0.04,
+      vibrato = 0.06,
+      release = 72ms,
+      pan = -0.18,
+      send = 0.24,
+    )}
+  </Audio>
+}
+
+fn pluck(n: Number, side: Number): Audio {
+  return StringVoice(
+    n,
+    beat,
+    driver = "pick",
+    position = 0.18,
+    pickup = 0.31,
+    stiffness = 0.0001,
+    loss = 3.7,
+    hardness = 0.74,
+    damping = 0.39,
+    release = 93ms,
+    gain = 0.223,
+    pan = side,
+    send = 0.22,
+    effects = [Resonate(body, 0.32), AudioFilter("highpass", 70, 0.7)],
+  )
+}
+
+# Keep the accompaniment ringing across the half-beat fingerpicking pattern.
+fn bar(bass: Number, third: Number, melody: Audio): Audio {
+  let fifth = bass + 7
+  return <Audio duration={beat * 4}>
+    {melody}
+    {StringVoice(
+      bass,
+      beat * 4,
+      driver = "hammer",
+      position = 0.173,
+      pickup = 0.32,
+      stiffness = 0.00024,
+      hardness = 0.17,
+      loss = 1.16,
+      gain = 0.29,
+      attack = 7ms,
+      release = 210ms,
+      send = 0.15,
+    )}
+    {Audio(
+      stagger = beat / 2,
+      children = [
+        pluck(bass, -0.32),
+        pluck(fifth, 0.32),
+        pluck(third + 12, -0.52),
+        pluck(bass + 12, 0.48),
+        pluck(fifth, -0.32),
+        pluck(bass + 12, 0.32),
+        pluck(third + 12, -0.52),
+      ],
+    )}
+  </Audio>
+}
+
+fn quarters(a: Number, b: Number, c: Number, d: Number): Audio {
+  return sequence([key(a, 1), key(b, 1), key(c, 1), key(d, 1)])
+}
+
+let intro = sequence([bar(38, 42, wait(4 * beat)), bar(45, 49, wait(4 * beat))])
+let theme = sequence(
+  [
+    bar(38, 42, quarters(66, 66, 67, 69)),
+    bar(45, 49, quarters(69, 67, 66, 64)),
+    bar(38, 42, quarters(62, 62, 64, 66)),
+  ],
+)
+let question = sequence(
+  [theme, bar(45, 49, sequence([key(66, 1.5), key(64, 0.5), key(64, 2)]))],
+)
+let answer = sequence(
+  [theme, bar(38, 42, sequence([key(64, 1.5), key(62, 0.5), key(62, 2)]))],
+)
+let bridge = sequence(
+  [
+    bar(43, 47, quarters(64, 64, 66, 62)),
+    bar(
+      38,
+      42,
+      sequence(
+        [key(64, 1), key(66, 0.5), key(67, 0.5), key(66, 1), key(62, 1)],
+      ),
+    ),
+    bar(
+      43,
+      47,
+      sequence(
+        [key(64, 1), key(66, 0.5), key(67, 0.5), key(66, 1), key(64, 1)],
+      ),
+    ),
+    bar(45, 49, sequence([key(62, 1), key(64, 1), key(57, 2)])),
+  ],
+)
+
+# Each four-bar phrase is an exit. The closing statement resolves to D.
+Arrange(
+  intro = intro,
+  phrases = [question, answer, bridge],
+  ending = sequence([answer, wait(beat)]),
+  duration = "match_parent",
+)
