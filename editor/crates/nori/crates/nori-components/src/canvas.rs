@@ -55,6 +55,7 @@ pub struct FontId {
     size: Option<f32>,
     weight: Option<FontWeight>,
     style: Option<FontStyle>,
+    tabular_digits: bool,
 }
 
 impl FontId {
@@ -64,6 +65,7 @@ impl FontId {
             size: None,
             weight: None,
             style: None,
+            tabular_digits: false,
         }
     }
 
@@ -85,11 +87,14 @@ impl FontId {
 
     pub const fn proportional(size: f32) -> Self {
         Self {
-            role: TextRole::Body,
             size: Some(size),
-            weight: None,
-            style: None,
+            ..Self::role(TextRole::Body)
         }
+    }
+
+    pub fn tabular_digits(mut self) -> Self {
+        self.tabular_digits = true;
+        self
     }
 
     pub fn semibold(self) -> Self {
@@ -134,6 +139,14 @@ impl FontId {
     fn with_resolved<R>(self, f: impl FnOnce(&TextStyle, f32, FontWeight, FontStyle) -> R) -> R {
         TYPOGRAPHY.with_borrow(|typography| {
             let base = typography.resolve(self.role);
+            let base = if self.tabular_digits {
+                &TextStyle {
+                    tabular_digits: true,
+                    ..base.clone()
+                }
+            } else {
+                base
+            };
             let size = self.size.unwrap_or_else(|| sp(base.size)).max(1.);
             f(
                 base,
@@ -168,6 +181,7 @@ impl FontId {
                 || target.weight != weight
                 || target.style != style
                 || target.tracking != base.tracking
+                || target.tabular_digits != base.tabular_digits
                 || (!Arc::ptr_eq(target.families.native_names(), base.families.native_names())
                     && target.families != base.families)
             {
@@ -179,11 +193,10 @@ impl FontId {
 
 fn make_text_style(base: &TextStyle, size: f32, weight: FontWeight, style: FontStyle) -> TextStyle {
     TextStyle {
-        families: base.families.clone(),
         size,
         weight,
         style,
-        tracking: base.tracking,
+        ..base.clone()
     }
 }
 
@@ -246,6 +259,7 @@ type TextKey = (
     Option<u32>,
     TextFlow,
     Arc<str>,
+    bool,
 );
 type TextCacheState = (
     Option<ika_fonts::FontEpoch>,
@@ -504,6 +518,7 @@ fn cached_layout(
             width.map(f32::to_bits),
             flow,
             names,
+            base.tabular_digits,
         );
         if let Some(layout) = cache.cache_get(&key) {
             *scratch = key.0;
@@ -833,6 +848,13 @@ impl<'a> Painter<'a> {
             None => self.draw_text(origin, &layout, color),
         }
         layout.size.x
+    }
+
+    pub fn trailing_text_ellipsized(&self, bounds: Rect, text: &str, font: FontId, color: Color) {
+        if let Some(layout) = ellipsized_layout_font(text, font, bounds.width()) {
+            let (_, y) = self.label_placement(&layout, bounds.width(), bounds.center().y);
+            self.draw_text(vec2(bounds.right() - layout.size.x, y), &layout, color);
+        }
     }
 
     pub fn centered_text_ellipsized(&self, bounds: Rect, text: &str, font: FontId, color: Color) {

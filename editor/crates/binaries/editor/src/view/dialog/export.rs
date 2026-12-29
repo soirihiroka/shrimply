@@ -1,10 +1,12 @@
 use super::{FontId, Nodes, Rect, Ui};
-use nori_ui::{LinearProgress, Readout, theme::AlertStyle};
+use nori_ui::{LinearProgress, theme::AlertStyle};
 use shrimply_export::media::ProgressRow;
 
 // Reserve the metric columns before the encoder reports its first sample.
 pub(super) fn preferred_width() -> f32 {
-    FontId::monospace().width("000000/000000  0000.0 fps  00h 00m 00s left")
+    FontId::body()
+        .tabular_digits()
+        .width("000000/000000  0000.0 fps  00h 00m 00s left")
 }
 
 pub(super) struct Layout {
@@ -17,13 +19,13 @@ pub(super) struct Layout {
 impl Layout {
     pub(super) fn new(ui: &Ui<'_>, width: f32, style: AlertStyle) -> Self {
         Self {
-            line: FontId::monospace()
-                .line_height()
-                .max(FontId::body().line_height())
-                .ceil(),
+            line: FontId::body().line_height().ceil(),
             gap: style.title_gap,
             bar_height: LinearProgress::height(ui.theme.style),
-            stacked: width < FontId::monospace().width("00000/00000  000.0 fps  00m 00s left"),
+            stacked: width
+                < FontId::body()
+                    .tabular_digits()
+                    .width("00000/00000  000.0 fps  00m 00s left"),
         }
     }
 
@@ -44,8 +46,9 @@ impl Layout {
         mut nodes: Option<&mut Nodes>,
     ) {
         let color = ui.colors().on_dialog;
-        let font = FontId::monospace();
+        let font = FontId::body().tabular_digits();
         let percent = font.width("100%").ceil();
+        let metrics = FontId::supporting().tabular_digits();
         let width = area.width();
         bars.resize_with(rows.len(), LinearProgress::default);
         let mut y = area.top();
@@ -57,12 +60,11 @@ impl Layout {
                 FontId::body().semibold(),
                 color,
             );
-            ui.draw(
-                Readout {
-                    text: &row.percent(),
-                    trailing: true,
-                },
+            ui.painter.trailing_text_ellipsized(
                 line(width - percent, y, percent),
+                &row.percent(),
+                font,
+                color,
             );
 
             let track = Rect::from_xywh(
@@ -98,18 +100,8 @@ impl Layout {
                     (&timing.speed, rate),
                     (&timing.remaining, eta),
                 ] {
-                    if font.width(value) <= bounds.width() {
-                        ui.draw(
-                            Readout {
-                                text: value,
-                                trailing: true,
-                            },
-                            bounds,
-                        );
-                    } else {
-                        ui.painter
-                            .text_ellipsized(bounds, value, FontId::supporting(), color);
-                    }
+                    ui.painter
+                        .trailing_text_ellipsized(bounds, value, metrics, color);
                 }
             } else {
                 ui.painter.text_ellipsized(

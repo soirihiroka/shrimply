@@ -118,7 +118,7 @@ pub fn ui_text_block(
 ) -> Result<Paragraph, String> {
     use parley::{
         StyleProperty,
-        setting::{FontVariation, Tag},
+        setting::{FontFeature, FontVariation, Tag},
     };
     // The SF system face defaults to display outlines at 28 pt. Match
     // Core Text's optical size and its medium and semibold axis positions.
@@ -151,6 +151,12 @@ pub fn ui_text_block(
             if sf {
                 builder.push_default(StyleProperty::FontVariations(parley::FontVariations::List(
                     std::borrow::Cow::Borrowed(&sf_axes),
+                )));
+            }
+            if style.tabular_digits {
+                const TABULAR: [FontFeature; 1] = [FontFeature::new(Tag::new(b"tnum"), 1)];
+                builder.push_default(StyleProperty::FontFeatures(parley::FontFeatures::List(
+                    std::borrow::Cow::Borrowed(&TABULAR),
                 )));
             }
             builder.push_default(StyleProperty::LetterSpacing(style.tracking));
