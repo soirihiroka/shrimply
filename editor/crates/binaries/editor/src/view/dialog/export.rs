@@ -22,6 +22,8 @@ impl Layout {
         let mut bar = ui.theme.scale_style(0., 0.);
         // Material's interactive slider track is thicker than a progress bar.
         bar.thickness = bar.thickness.min(6.);
+        // Keep progress visible when LiquidGlass dims unfocused sliders.
+        bar.highlight = bar.highlight.with_alpha(1.);
         Self {
             line: FontId::monospace()
                 .line_height()
