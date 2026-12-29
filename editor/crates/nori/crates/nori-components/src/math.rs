@@ -109,22 +109,106 @@ pub(crate) fn inset_xy(rect: Rect, x: f32, y: f32) -> Rect {
     rect.outset(-vec2(x, y).clamp(Vec2::ZERO, rect.size().max(Vec2::ZERO) * 0.5))
 }
 
-// GTK's indeterminate progress button sweeps one quarter of the bar
-// across the width and back over a two-second cycle.
 pub fn progress_bar(bounds: Rect, fraction: Option<f32>) -> Rect {
-    let (start, width) = fraction.map_or_else(
-        || {
-            let phase = (activity_elapsed().as_millis() % 2000) as f32 / 1000.;
-            ((1. - (phase - 1.).abs()) * 0.75, 0.25)
-        },
-        |fraction| (0., fraction),
-    );
+    match fraction {
+        Some(f) => Rect::from_min_size(bounds.min, vec2(bounds.width() * f, bounds.height())),
+        None => progress_pulse(bounds, 0.25),
+    }
+}
+
+pub(crate) fn progress_pulse(bounds: Rect, fraction: f32) -> Rect {
+    let phase = (activity_elapsed().as_millis() % 2000) as f32 / 1000.;
+    let width = bounds.width() * fraction;
     Rect::from_xywh(
-        bounds.left() + bounds.width() * start,
+        bounds.left() + (bounds.width() - width) * (1. - (phase - 1.).abs()),
         bounds.top(),
-        bounds.width() * width,
+        width,
         bounds.height(),
     )
+}
+
+// AndroidX LinearIndeterminateProgressEasing and the two staggered sweeps.
+fn emphasized_accelerate(t: f32) -> f32 {
+    nori::animation::cubic_bezier(t, 0.3, 0., 0.8, 0.15)
+}
+
+pub(crate) fn progress_lines(fraction: Option<f32>, elapsed: Duration) -> [[f32; 2]; 2] {
+    if let Some(f) = fraction {
+        return [[0., f], [0., 0.]];
+    }
+    let ms = (elapsed.as_millis() % 1750) as f32;
+    let line = |start: f32, duration: f32| {
+        let edge =
+            |delay: f32| emphasized_accelerate(((ms - start - delay) / duration).clamp(0., 1.));
+        [edge(250.), edge(0.)]
+    };
+    // Draw left to right, with the second sweep behind the first.
+    [line(650., 850.), line(0., 1000.)]
+}
+
+pub(crate) fn wave_amplitude(
+    motion: &mut nori::animation::Transition,
+    fraction: Option<f32>,
+) -> f32 {
+    use nori::animation::{Timing, Transition, cubic_bezier};
+    let Some(f) = fraction else {
+        *motion = Transition::new(1.);
+        return 1.;
+    };
+    if f == 0. || f == 1. {
+        *motion = Transition::default();
+        return 0.;
+    }
+    // Material 3 flattens the ends of a determinate run over DurationLong2.
+    let wavy = f > 0.1 && f < 0.95;
+    let timing = Timing {
+        duration: Duration::from_millis(500),
+        easing: if wavy {
+            |t| cubic_bezier(t as f32, 0.2, 0., 0., 1.) as f64
+        } else {
+            |t| emphasized_accelerate(t as f32) as f64
+        },
+    };
+    motion.advance(Instant::now(), f64::from(wavy), timing);
+    motion.value() as f32
+}
+
+/// Alternating quadratic half-waves. Trim the first and last curves before
+/// stroking so the rounded caps follow the moving wave at both ends.
+pub(crate) fn progress_wave(
+    bounds: Rect,
+    wavelength: f32,
+    amplitude: f32,
+    elapsed: Duration,
+) -> ika::draw::Path {
+    use lyon_path::{geom::QuadraticBezierSegment, math::point};
+    let mut path = ika::draw::Path::builder();
+    let step = wavelength * 0.5;
+    let phase = elapsed.subsec_nanos() as f32 / 1_000_000_000.;
+    let y = bounds.center().y;
+    let mut x = bounds.left() - phase * wavelength;
+    let mut offset = bounds.height() * amplitude;
+    while x < bounds.right() {
+        let next = x + step;
+        if next > bounds.left() {
+            let curve = QuadraticBezierSegment {
+                from: point(x, y),
+                ctrl: point(x + step * 0.5, y + offset),
+                to: point(next, y),
+            };
+            let start = ((bounds.left() - x) / step).max(0.);
+            let end = ((bounds.right() - x) / step).min(1.);
+            let segment = curve.split_range(start..end);
+            if x <= bounds.left() {
+                path.begin(segment.from);
+            }
+            path.quadratic_bezier_to(segment.ctrl, segment.to);
+        }
+        x = next;
+        offset = -offset;
+    }
+    path.end(false);
+    path.build()
 }
 
 pub(crate) fn activity_elapsed() -> Duration {

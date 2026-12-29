@@ -1,8 +1,5 @@
 use super::{FontId, Nodes, Rect, Ui};
-use nori_ui::{
-    Readout, Theme,
-    theme::{AlertStyle, ScaleStyle},
-};
+use nori_ui::{LinearProgress, Readout, theme::AlertStyle};
 use shrimply_export::media::ProgressRow;
 
 // Reserve the metric columns before the encoder reports its first sample.
@@ -13,30 +10,25 @@ pub(super) fn preferred_width() -> f32 {
 pub(super) struct Layout {
     line: f32,
     gap: f32,
-    bar: ScaleStyle,
+    bar_height: f32,
     stacked: bool,
 }
 
 impl Layout {
     pub(super) fn new(ui: &Ui<'_>, width: f32, style: AlertStyle) -> Self {
-        let mut bar = ui.theme.scale_style(0., 0.);
-        // Material's interactive slider track is thicker than a progress bar.
-        bar.thickness = bar.thickness.min(6.);
-        // Keep progress visible when LiquidGlass dims unfocused sliders.
-        bar.highlight = bar.highlight.with_alpha(1.);
         Self {
             line: FontId::monospace()
                 .line_height()
                 .max(FontId::body().line_height())
                 .ceil(),
             gap: style.title_gap,
-            bar,
+            bar_height: LinearProgress::height(ui.theme.style),
             stacked: width < FontId::monospace().width("00000/00000  000.0 fps  00m 00s left"),
         }
     }
 
     fn row_height(&self) -> f32 {
-        self.line * if self.stacked { 3. } else { 2. } + self.gap + self.bar.thickness
+        self.line * if self.stacked { 3. } else { 2. } + self.gap + self.bar_height
     }
 
     pub(super) fn height(&self, count: usize) -> f32 {
@@ -48,15 +40,16 @@ impl Layout {
         ui: &mut Ui<'_>,
         area: Rect,
         rows: &[ProgressRow],
+        bars: &mut Vec<LinearProgress>,
         mut nodes: Option<&mut Nodes>,
     ) {
         let color = ui.colors().on_dialog;
         let font = FontId::monospace();
         let percent = font.width("100%").ceil();
         let width = area.width();
-        let radius = self.bar.thickness * 0.5;
+        bars.resize_with(rows.len(), LinearProgress::default);
         let mut y = area.top();
-        for row in rows {
+        for (row, bar) in rows.iter().zip(bars) {
             let line = |x, y, w| Rect::from_xywh(area.left() + x, y, w, self.line);
             ui.painter.text_ellipsized(
                 line(0., y, width - percent - self.gap),
@@ -76,14 +69,9 @@ impl Layout {
                 area.left(),
                 y + self.line + self.gap * 0.5,
                 width,
-                self.bar.thickness,
+                self.bar_height,
             );
-            ui.painter.rect_filled(track, radius, self.bar.track);
-            let fill = nori_ui::progress_bar(track, row.fraction.map(|f| f as f32));
-            ui.controls.animating |= row.fraction.is_none();
-            if fill.width() > 0. {
-                ui.painter.rect_filled(fill, radius, self.bar.highlight);
-            }
+            bar.draw(ui, track, row.fraction.map(|f| f as f32));
             if let Some(nodes) = nodes.as_deref_mut() {
                 nodes.push((
                     "dialog.progress",

@@ -163,7 +163,13 @@ pub(super) fn draw(
                     );
                 }
                 if let Some(layout) = &progress {
-                    layout.draw(ui, extra, &dialog.export_rows, nodes.as_deref_mut());
+                    layout.draw(
+                        ui,
+                        extra,
+                        &dialog.export_rows,
+                        &mut dialog.export_bars,
+                        nodes.as_deref_mut(),
+                    );
                 }
                 if message.height() > 0.
                     && let Some(nodes) = nodes
