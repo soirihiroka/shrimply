@@ -4,7 +4,7 @@ use crate::{
     draw::{self, PathMeasure},
     fonts::{
         Font, TextSegment,
-        portable::shaping::{MAX_TEXT_BYTES, Options, glyph_outlines, shape},
+        portable::shaping::{MAX_TEXT_BYTES, Options, glyph_outlines, paragraph, shape},
         typography::FontStyle,
     },
 };
@@ -229,7 +229,7 @@ impl<'a, 'input: 'a> Layout<'a, 'input> {
         if self.positions.len() == MAX_DEPTH {
             return Err("SVG text nesting exceeds the image budget".into());
         }
-        const UNSUPPORTED: [&str; 10] = [
+        const UNSUPPORTED: &[&str] = &[
             "textLength",
             "lengthAdjust",
             "dominant-baseline",
@@ -239,12 +239,9 @@ impl<'a, 'input: 'a> Layout<'a, 'input> {
             "font-stretch",
             "direction",
             "writing-mode",
-            "word-spacing",
         ];
-        if UNSUPPORTED.iter().any(|n| property(node, n).is_some()) {
-            return Err(
-                "SVG text positioning or styling is outside Ika's supported text runs".into(),
-            );
+        if let Some(name) = UNSUPPORTED.iter().find(|n| property(node, n).is_some()) {
+            return Err(format!("Unsupported SVG text property: {name}"));
         }
         if multi
             && ["fill", "stroke"]
@@ -276,10 +273,18 @@ impl<'a, 'input: 'a> Layout<'a, 'input> {
             self.text_path = Some(tp);
         }
         self.events.push(Event::Open(node));
-        let preserve = node
-            .ancestors()
-            .find_map(|a| a.attribute(("http://www.w3.org/XML/1998/namespace", "space")))
-            == Some("preserve");
+        let (preserve_spaces, preserve_breaks) = match property(node, "white-space") {
+            Some("pre" | "pre-wrap" | "break-spaces") => (true, true),
+            Some("pre-line") => (false, true),
+            Some("normal" | "nowrap") => (false, false),
+            Some(value) => return Err(format!("Unsupported SVG white-space: {value}")),
+            None => {
+                let space = node
+                    .ancestors()
+                    .find_map(|a| a.attribute(("http://www.w3.org/XML/1998/namespace", "space")));
+                (space == Some("preserve"), false)
+            }
+        };
         for child in node.children() {
             if child.has_tag_name((NAMESPACE, "tspan"))
                 || child.has_tag_name((NAMESPACE, "textPath"))
@@ -293,8 +298,28 @@ impl<'a, 'input: 'a> Layout<'a, 'input> {
             } else if child.is_text()
                 && let Some(text) = child.text()
             {
-                let text = self.whitespace(text, preserve);
-                self.run(&text, &font, &options, alignment)?;
+                let text = self.whitespace(text, preserve_spaces, preserve_breaks);
+                if text.len() > MAX_TEXT_BYTES {
+                    return Err("SVG text run exceeds its byte budget".into());
+                }
+                let step = if text.contains('\n') {
+                    line_height(node, &font, &options)?
+                } else {
+                    0.
+                };
+                for (i, line) in text.split('\n').enumerate() {
+                    if i != 0 {
+                        // A preserved break can carry the initial x/y on an empty line.
+                        let pos = self.position(self.char_index);
+                        self.char_index += 1;
+                        let start = DVec2::new(
+                            pos.x.unwrap_or(self.anchor_start),
+                            pos.y.unwrap_or(self.cursor.y) + step,
+                        );
+                        self.chunk(start + pos.offset, alignment);
+                    }
+                    self.run(line, &font, &options, alignment)?;
+                }
             }
         }
         self.events.push(Event::Close);
@@ -315,9 +340,6 @@ impl<'a, 'input: 'a> Layout<'a, 'input> {
     ) -> Result<(), String> {
         if text.is_empty() {
             return Ok(());
-        }
-        if text.len() > MAX_TEXT_BYTES {
-            return Err("SVG text run exceeds its byte budget".into());
         }
         if !self.positions.iter().any(|s| {
             !s.rotation.is_empty() || s.coords.iter().any(|c| self.char_index - s.start < c.len())
@@ -457,10 +479,16 @@ impl<'a, 'input: 'a> Layout<'a, 'input> {
         }
     }
 
-    fn whitespace(&mut self, text: &str, preserve: bool) -> String {
+    fn whitespace(&mut self, text: &str, preserve_spaces: bool, preserve_breaks: bool) -> String {
         let mut result = String::with_capacity(text.len());
         for ch in text.chars() {
-            if ch.is_ascii_whitespace() && !preserve {
+            if preserve_breaks && matches!(ch, '\r' | '\n') {
+                self.pending_space = false;
+                self.have_text = false;
+                result.push('\n');
+                continue;
+            }
+            if ch.is_ascii_whitespace() && !preserve_spaces {
                 self.pending_space = self.have_text;
                 continue;
             }
@@ -513,6 +541,35 @@ fn inherited_font_size(node: Node<'_, '_>) -> Result<f64, String> {
     }
 }
 
+fn line_height(node: Node<'_, '_>, font: &Font, options: &Options) -> Result<f64, String> {
+    let size = options.size;
+    let height = match property(node, "line-height") {
+        Some("normal") | None => {
+            // Keep fractional font metrics in SVG user units, before the viewport transform.
+            let layout = paragraph(font, " ", options)?;
+            let run = layout
+                .lines()
+                .flat_map(|l| l.runs())
+                .next()
+                .ok_or("SVG text has no font metrics")?;
+            let m = run.font_metrics();
+            f64::from(m.ascent + m.descent + m.leading)
+        }
+        Some(value) => {
+            let len = parse_length(value)?;
+            if len.unit == svgtypes::LengthUnit::None {
+                len.number * size
+            } else {
+                length(len, size, size)?
+            }
+        }
+    };
+    if !height.is_finite() || height < 0. {
+        return Err("Invalid SVG line height".into());
+    }
+    Ok(height)
+}
+
 fn typography(node: Node<'_, '_>) -> Result<(Font, Options), String> {
     let size = inherited_font_size(node)?;
     if size <= 0. {
@@ -522,10 +579,12 @@ fn typography(node: Node<'_, '_>) -> Result<(Font, Options), String> {
         Font::family(f, Font::DEFAULT_FAMILY)
     })?;
     let mut options = Options::new(size);
-    options.tracking = match property(node, "letter-spacing") {
-        Some("normal") | None => 0.,
-        Some(v) => length(parse_length(v)?, size, size)?,
+    let spacing = |name| match property(node, name) {
+        Some("normal") | None => Ok(0.),
+        Some(v) => length(parse_length(v)?, size, size),
     };
+    options.tracking = spacing("letter-spacing")?;
+    options.word_spacing = spacing("word-spacing")?;
     options.weight = match property(node, "font-weight") {
         Some("bold" | "bolder") => 700,
         Some("normal") | None => 400,

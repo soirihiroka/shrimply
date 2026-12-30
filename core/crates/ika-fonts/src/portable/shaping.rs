@@ -36,6 +36,7 @@ pub struct Options {
     pub vertical: bool,
     pub alignment: Alignment,
     pub tracking: f64,
+    pub word_spacing: f64,
     pub line_spacing: f64,
     pub width: Option<f64>,
     pub overflow_wrap: Option<OverflowWrap>,
@@ -52,6 +53,7 @@ impl Options {
             vertical: false,
             alignment: Alignment::Left,
             tracking: 0.,
+            word_spacing: 0.,
             line_spacing: 1.,
             width: None,
             overflow_wrap: None,
@@ -87,6 +89,7 @@ struct Key {
     vertical: bool,
     alignment: u8,
     tracking: u64,
+    word_spacing: u64,
     line_spacing: u64,
     width: Option<u64>,
     wrap: u8,
@@ -116,8 +119,8 @@ fn validate_options(options: &Options) -> Result<(), String> {
     if !options.size.is_finite() || options.size <= 0. || options.size > f64::from(f32::MAX) {
         return Err("font size must be finite and positive".into());
     }
-    if !options.tracking.is_finite() {
-        return Err("tracking must be finite".into());
+    if !(options.tracking as f32).is_finite() || !(options.word_spacing as f32).is_finite() {
+        return Err("letter and word spacing must be finite".into());
     }
     if !options.line_spacing.is_finite()
         || options.line_spacing <= 0.
@@ -191,6 +194,9 @@ pub fn paragraph(font: &Font, text: &str, options: &Options) -> Result<Paragraph
             apply_styles(builder, text, &options.inline_styles);
             if options.tracking != 0. {
                 builder.push_default(StyleProperty::LetterSpacing(options.tracking as f32));
+            }
+            if options.word_spacing != 0. {
+                builder.push_default(StyleProperty::WordSpacing(options.word_spacing as f32));
             }
             if (options.line_spacing - 1.).abs() > f64::EPSILON {
                 builder.push_default(StyleProperty::LineHeight(LineHeight::FontSizeRelative(
@@ -267,6 +273,7 @@ pub fn shape(font: &Font, text: &str, options: &Options) -> Result<Arc<ShapedTex
         vertical: options.vertical,
         alignment: alignment_tag(options.alignment),
         tracking: options.tracking.to_bits(),
+        word_spacing: options.word_spacing.to_bits(),
         line_spacing: options.line_spacing.to_bits(),
         width: options.width.map(f64::to_bits),
         wrap: wrap_tag(options.overflow_wrap),
