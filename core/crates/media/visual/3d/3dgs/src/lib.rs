@@ -21,7 +21,7 @@ pub type AnimatedTransform3d = Transform3D<AnimatedVec3, TimelineValue<RotationO
 pub type Camera3d = Camera3D<AnimatedVec3, TimelineValue<f32>>;
 pub type CameraProjection = Projection;
 
-pub use ply::{Gaussian, GaussianCloud, PlyError, load_gaussian_ply};
+pub use ply::{Gaussian, GaussianCloud, PlyError, decode_gaussian_ply, load_gaussian_ply};
 
 #[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
 pub struct GaussianScene {

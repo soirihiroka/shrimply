@@ -600,3 +600,7 @@ prepare-wgpu:
 	@$(PYTHON) ../../../packaging/native_sources.py wgpu
 
 fmt fmt-check check test build web-bindings web-check lsp-build lsp-check headless-check run: | prepare-wgpu
+
+.PHONY: train-material
+train-material:
+	$(CARGO) run -p ebi-core --example train_material -- $(ARGS)

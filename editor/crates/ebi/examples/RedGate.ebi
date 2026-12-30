@@ -1,0 +1,215 @@
+# Red Gate | Through a sandstone window at dawn
+# Neural materials. See sunpass/README.md for training and model format.
+# World coordinates are east, north, elevation in metres. North is into the frame.
+import "./RedGateSound" as sound
+import "./sunpass/Neural" as neural
+type P = List<Length, 3>
+
+let unit = 100pt
+# Independently adjustable from 0 to 1.
+let sand_relief = 0.43
+let rock_relief = 0.734
+let bark_strength = 0.78
+let leaf_strength = 0.68
+let eye = 0.121
+let sun_x = -0.365
+
+fn world(x: Number, y: Number, z: Number): P {
+  return [-unit * y, unit * x, unit * z]
+}
+
+fn seed(i: Number): Number {
+  return fract(sin(i * 73.743 + 5.33) * 3271.75)
+}
+
+type Block = {
+  center: List<Number, 3>,
+  radius: List<Number, 3>,
+  shape: List<Number, 4>,
+}
+fn stone(
+  x: Number,
+  y: Number,
+  z: Number,
+  w: Number,
+  d: Number,
+  h: Number,
+  yaw: Number,
+  shear: Number,
+  slope: Number,
+): Block {
+  return {
+    center = [x, y, z],
+    radius = [w, d, h],
+    shape = [yaw, shear, slope, 0.83 + 0.64 * seed(x + z)],
+  }
+}
+# West abutment, gently undercut towards the opening.
+let gate = [
+  stone(-5.97, 11.32, 1.04, 1.87, 1.73, 1.72, 0.05, 0.02, -0.18),
+  stone(-5.78, 11.54, 3.05, 1.66, 1.29, 2.15, 0.22, 0.26, 0.15),
+  stone(-5.08, 11.15, 3.98, 1.58, 1.21, 1.38, -0.08, 0.32, 0.19),
+  stone(-4.21, 11.09, 4.34, 1.32, 1.06, 0.88, 0.07, 0.57, 0.31),
+  stone(-6.74, 10.73, 2.36, 1.02, 1.43, 2.51, 0.5, 0.46, -0.52),
+  stone(-5.63, 10.12, 2.02, 0.84, 0.98, 2.11, -0.41, -0.28, 0.36),
+  stone(-4.83, 10.01, 0.56, 0.95, 1.13, 1.19, -0.21, -0.39, 0.37),
+  stone(-3.94, 10.82, 0.37, 0.54, 0.94, 0.68, 0.06, 0.17, -0.38),
+  # Crown and the remaining bands of harder caprock.
+  stone(-2.19, 11.21, 4.97, 2.45, 0.93, 0.63, 0.02, 0.05, 0.14),
+  stone(-0.63, 11.29, 5.14, 2.06, 1.17, 0.78, -0.03, 0.12, -0.16),
+  stone(-2.73, 11.61, 5.44, 2.25, 0.87, 0.49, -0.16, 0.11, 0.06),
+  stone(-1.18, 10.83, 5.21, 2.31, 0.66, 0.38, 0.05, -0.16, -0.07),
+  stone(0.98, 11.22, 4.72, 1.86, 1.19, 1.04, 0.07, -0.29, -0.37),
+  stone(1.41, 11.72, 4.09, 1.31, 1.06, 1.03, -0.2, -0.49, -0.61),
+  # The broken eastern wall.
+  stone(2.86, 11.89, 3.47, 1.83, 1.51, 2.51, -0.17, -0.14, 0.15),
+  stone(2.96, 11.02, 1.12, 2.08, 1.84, 2.48, 0.09, 0.12, -0.47),
+  stone(2.71, 10.05, 2.25, 1.02, 1.27, 2.51, 0.31, 0.35, -0.51),
+  stone(3.83, 10.8, 3.06, 1.11, 1.13, 3.35, 0.11, -0.07, 0.34),
+  stone(4.61, 10.65, 1.72, 1.37, 1.56, 2.93, 0.31, -0.1, -0.73),
+  stone(1.76, 10.1, 0.88, 1.25, 1.08, 1.36, -0.53, 0.25, 0.47),
+  stone(5.11, 11.25, 3.09, 1.17, 1.82, 3.48, -0.2, -0.38, -0.31),
+  # Slanted bedding, isolated buttresses and talus break up the far skyline.
+  stone(-3.17, 40.38, 2.5, 4.76, 3.42, 2.87, 0.23, 0.22, -0.21),
+  stone(-1.09, 39.33, 3.11, 2.23, 1.78, 3.81, 0.29, 0.21, -0.35),
+  stone(0.79, 39.62, 2.79, 1.23, 2.17, 3.56, 0.23, 0.17, -0.29),
+  stone(1.79, 38.87, 2.05, 1.33, 1.12, 2.91, -0.31, 0.41, 0.16),
+  stone(2.97, 38.99, 1.96, 1.19, 1.13, 2.04, 0.16, -0.34, -0.83),
+  stone(-1.87, 35.4, 1.66, 2.67, 1.49, 1.93, -0.43, 0.28, -0.52),
+  stone(0.04, 34.7, 1.11, 2.96, 1.43, 1.83, -0.23, 0.11, -0.5),
+  stone(4.37, 45.7, 1.09, 3.72, 2.25, 2.12, 0.05, -0.33, -0.28),
+  stone(8.9, 34.1, 1.71, 3.62, 3.63, 2.39, -0.26, 0.41, 0.49),
+  stone(7.83, 31.0, 1.39, 2.46, 1.66, 1.49, -0.18, 0.37, 0.38),
+  stone(9.71, 34.9, 3.41, 1.63, 1.82, 3.71, -0.61, 0.56, 0.2),
+  stone(10.93, 35.28, 4.03, 1.23, 1.19, 3.72, 0.25, 0.42, -0.21),
+  stone(11.94, 36.21, 3.07, 1.18, 2.47, 3.64, 0.31, 0.53, -0.7),
+  stone(8.51, 33.74, 2.68, 1.29, 3.06, 3.06, 0.45, 0.54, 0.49),
+  stone(9.44, 30.6, 2.39, 1.73, 1.03, 2.53, 0.27, 0.48, 0.81),
+  stone(7.43, 32.08, 2.72, 0.92, 1.34, 2.13, 0.19, 0.47, -0.37),
+  stone(6.34, 32.8, 1.94, 1.16, 2.11, 1.36, -0.16, 0.31, 0.56),
+  stone(12.93, 31.46, 2.36, 1.97, 2.04, 2.77, 0.39, 0.57, 0.68),
+  stone(13.75, 34.2, 3.67, 1.73, 1.98, 2.97, 0.16, 0.09, 0.37),
+  stone(14.72, 38.1, 2.64, 3.75, 1.65, 3.63, -0.07, -0.54, -0.36),
+  stone(17.12, 17.31, 2.31, 1.84, 1.86, 3.71, 0.31, -0.25, -0.41),
+  stone(19.04, 17.53, 1.12, 1.66, 2.01, 3.41, -0.22, 0.09, 0.17),
+  stone(-4.89, 11.12, 1.74, 0.87, 1.05, 1.58, 0.14, -0.24, -0.21),
+  stone(-4.61, 11.42, 2.92, 0.84, 1.11, 1.16, 0.42, 0.21, 0.51),
+  stone(-4.18, 11.55, 3.62, 0.74, 0.88, 0.89, 0.28, 0.24, 0.78),
+  stone(-4.45, 9.54, 0.11, 1.13, 1.05, 0.83, 0.12, 0.06, -0.46),
+  stone(-3.64, 9.79, 0.08, 0.82, 1.26, 0.41, 0.38, -0.19, 0.04),
+  stone(-6.91, 11.47, 2.0, 1.12, 1.56, 2.85, 0.16, 0.12, 0.19),
+  stone(7.46, 8.53, 0.67, 1.14, 1.87, 2.39, 0.84, -0.31, 0.24),
+  stone(8.17, 8.31, 1.81, 1.41, 2.11, 3.12, -0.26, 0.16, -0.61),
+  stone(9.86, 7.19, 2.16, 1.87, 2.21, 3.13, -0.15, 0.39, 0.61),
+  stone(-1.03, 4.48, 0.29, 1.05, 0.63, 0.93, -0.72, 0.29, 0.15),
+  stone(-1.59, 3.77, 0.16, 0.67, 0.96, 0.38, -0.27, 0.13, -0.69),
+  # Detail on the near bank and a raking edge of the far wall.
+  stone(1.95, 2.65, 0.43, 1.12, 1.67, 0.87, -0.29, 0.16, 0.24),
+  stone(2.91, 2.23, 0.88, 1.49, 1.16, 1.52, 0.15, 0.36, 0.14),
+  stone(3.33, 1.44, 1.93, 1.23, 0.86, 2.35, -0.28, -0.07, 0.42),
+  stone(1.42, 3.06, 0.44, 0.94, 0.89, 0.65, 0.34, -0.19, -0.52),
+  stone(0.17, 2.43, 0.14, 0.71, 0.75, 0.55, 0.39, -0.13, -0.28),
+  stone(0.44, 2.71, 0.52, 0.65, 0.69, 0.41, -0.61, 0.12, 0.21),
+  stone(-0.79, 2.72, 0.07, 0.69, 0.61, 0.35, 0.41, 0.19, -0.37),
+  stone(-1.62, 2.91, 0.24, 0.51, 0.77, 0.41, 0.73, 0.23, 0.22),
+  stone(-2.02, 2.81, 0.17, 0.39, 0.44, 0.32, 0.37, -0.46, 0.21),
+  stone(3.97, 6.75, 0.43, 1.48, 1.62, 1.16, -0.54, 0.08, 0.27),
+  stone(6.64, 7.68, 1.17, 1.06, 2.01, 1.46, 0.61, -0.21, 0.37),
+  stone(7.46, 7.32, 1.44, 1.09, 1.21, 1.52, 0.22, -0.37, -0.51),
+  stone(10.49, 5.23, 1.51, 2.39, 1.96, 2.93, 0.06, 0.27, 0.37),
+  # Nearest shelves.
+  stone(1.96, 5.62, 0.36, 1.87, 1.23, 1.19, 0.23, -0.14, 0.39),
+  stone(0.78, 4.28, 0.33, 1.36, 0.89, 0.82, -0.46, 0.32, 0.51),
+  stone(-0.27, 4.06, 0.31, 0.87, 1.14, 0.53, -0.23, -0.07, 0.14),
+  stone(-5.78, 5.82, 0.34, 1.03, 1.15, 0.92, 0.34, -0.32, -0.6),
+  stone(-5.79, 3.63, 0.26, 0.84, 0.94, 0.57, -0.56, -0.19, -0.28),
+  stone(-5.44, 3.61, 0.05, 0.69, 0.54, 0.44, -0.05, 0.05, -0.31),
+]
+let soil = neural.soil(read<neural.Decoder>("sunpass/soil.json"))
+let patina = neural.patina(read<neural.Decoder>("sunpass/rock.json"))
+mut time = 0
+sig wind = 0.57 * sin(time * TAU * 1.21) + 0.145 * sin(time * TAU * 3.62)
+let dust = [
+  {
+    center = world(-1.8, 13.7, 1.24),
+    sigma = [740pt, 428pt, 105pt],
+    wave = [0.7, 0.5, 3.6],
+    phase = 0,
+    contrast = 0.19,
+    extinction = 0.000018,
+  },
+]
+let canvas = element_bounds(<Box w-full h-full />)
+let fit = 2 * max(canvas.max[0] / 1440pt, canvas.max[1] / 810pt)
+
+# Rise from the lip of the sandbar, looking across the arch from the west.
+sig move = floor(1000000 * time * (0.72 + time * (1.14 - 0.86 * time))) /
+  1000000
+sig lift = floor(1000000 * time * time * (3 - 2 * time)) / 1000000
+sig reveal = min(1, time * 2.8)
+sig macro = (1 - reveal) * (1 - reveal) * (1 + 2 * reveal)
+sig pitch = 12 + 9 * macro - 19 * lift
+sig slide = move * (1 - 0.94 * macro)
+sig rise = lift * (1 - 0.68 * macro)
+sig theta = floor(pitch * 17453.293) / 1000000
+sig camera = Camera3D(
+  azimuth = -37deg,
+  elevation = pitch * 1deg,
+  focal_distance = 1000pt,
+  perspective = true,
+  target = [
+    -unit * (3.93 + 1.11 * slide + 7.986 * cos(theta)),
+    unit * (-4.39 + 0.77 * slide + 6.018 * cos(theta)),
+    unit * (eye + 1.375 * rise - 10 * sin(theta)),
+  ],
+  zoom = fit * (0.738 + 0.31 * macro),
+)
+<Scene3D
+  w-full
+  h-full
+  camera={camera}
+  renderer="ray_tracing"
+  ray_samples={16}
+  ray_sun_radius={0.62deg}
+  ray_exposure={-0.36}
+  ray_light={[sun_x, sin(theta + 0.268), -cos(theta + 0.268), 4.51]}
+  ray_bounces={1}
+  ray_sun={[1, 0.723, 0.497]}
+  ray_sky={[0.68, 0.77, 0.96]}
+  ray_scatter={[1, 0.752, 0.58, 0.604]}
+  ray_volume={dust}
+  ray_wind={wind}
+  # Stem locations on the two banks and beyond the arch.
+  ray_trees={[
+    [-4.49, 8.74, 2.42, 1.21],
+    [-4.03, 12.8, 1.48, 0.83],
+    [-0.62, 7.97, 2.73, 1.42],
+    [0.74, 8.08, 1.79, 0.91],
+    [1.41, 6.61, 3.8, 1.84],
+    [3.92, 7.54, 2.65, 1.41],
+    [-2.31, 15.8, 1.93, 1.09],
+    [1.64, 16.92, 2.36, 1.28],
+    [2.91, 17.5, 1.66, 1.08],
+  ]}
+  ray_bed={[0.039, 0.493, sand_relief, 0.035]}
+  ray_strata={[0.41, 0.505, rock_relief, 0.63]}
+  ray_botany={[0.026, 0.006, bark_strength, leaf_strength]}
+  ray_water={[0.075, 0.034, 5.6, 6 * time]}
+  ray_landscape={{
+    scale = unit,
+    path = [-2.65, 1.51, 0.387, -3.12],
+    slope = [0.007, 2.1, 0.079, 0.04],
+
+    seed = 873,
+    blocks = gate,
+    scatter = [2475, 7100, 386, 141],
+    soil = soil,
+    rock = patina,
+  }}
+/>
+Animation(
+  children = [
+    animate(time, to = 1, duration = 6s, ease = "linear"),
+    sound.score(),
+  ],
+)

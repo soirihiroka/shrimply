@@ -1,0 +1,49 @@
+# Ebi | Stone under a grazing sun
+# The camera stays fixed. Increase magnification to inspect the same point.
+import "./sunpass/Neural" as neural
+let magnification = 1
+let soil_fraction = 0
+let feature_size = 0.042
+let persistence = 0.519
+let roughness = 0.32
+let canvas = element_bounds(<Box w-full h-full />)
+let camera = Camera3D(
+  azimuth = 0deg,
+  elevation = 14deg,
+  focal_distance = 100pt,
+  perspective = true,
+  target = [0pt, 0pt, 13pt],
+  zoom = magnification * canvas.max[0] / 95pt,
+)
+let soil = neural.soil(read<neural.Decoder>("sunpass/soil.json"))
+<Scene3D
+  w-full
+  h-full
+  renderer="ray_tracing"
+  camera={camera}
+  ray_bed={[feature_size, persistence, roughness, soil_fraction]}
+  ray_strata={[0.149, 0.505, 0.734, 0.63]}
+  ray_samples={8}
+  ray_bounces={1}
+  ray_sun_radius={0.62deg}
+  ray_sun={[1, 0.866, 0.73]}
+  ray_light={[-0.84, 0.58, 0.23, 3.71]}
+  ray_sky={[0.67, 0.79, 1]}
+  ray_exposure={-0.55}
+  ray_landscape={{
+    scale = 100pt,
+    path = [0, 0, 0, 0],
+    slope = [0, 0, 0, 0],
+    scatter = [0, 0, 0, 0],
+    seed = 873,
+    blocks = [
+      {
+        center = [0, 0, 0.08],
+        radius = [0.34, 0.23, 0.21],
+        shape = [0.26, -0.26, 0.13, 0.74],
+      },
+    ],
+    soil = soil,
+    rock = read<neural.Decoder>("sunpass/rock.json"),
+  }}
+/>

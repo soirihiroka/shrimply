@@ -1,0 +1,46 @@
+# Ebi | Bark and leaf close-ups
+# The camera stays fixed. Increase magnification to inspect the same point.
+import "./sunpass/Neural" as neural
+let magnification = 4
+# For the crown use [0pt, 0pt, 146pt] at 1×.
+# For a single leaf use [0pt, -11.83pt, 151.71pt] at 5×, 20×, 80× or 320×.
+let focus = [0pt, -2.4pt, 33pt]
+let bark_strength = 0.78
+let leaf_strength = 0.68
+let canvas = element_bounds(<Box w-full h-full />)
+let camera = Camera3D(
+  azimuth = 0deg,
+  elevation = 3deg,
+  focal_distance = 350pt,
+  perspective = true,
+  target = focus,
+  zoom = magnification * canvas.max[0] / 38pt,
+)
+let soil = neural.soil(read<neural.Decoder>("sunpass/soil.json"))
+<Scene3D
+  w-full
+  h-full
+  renderer="ray_tracing"
+  camera={camera}
+  ray_trees={[[0, 0, 2, 1.03]]}
+  ray_botany={[0.026, 0.006, bark_strength, leaf_strength]}
+  ray_bed={[0.042, 0.519, 0.32, 0]}
+  ray_samples={8}
+  ray_bounces={1}
+  ray_sun_radius={0.62deg}
+  ray_sun={[1, 0.866, 0.73]}
+  # Use [-0.7, 0.1, 0.03, 5.4] to light the leaf from the side.
+  ray_light={[-0.74, 0.58, 0.63, 3.6]}
+  ray_sky={[0.67, 0.79, 1]}
+  ray_exposure={-0.55}
+  ray_landscape={{
+    scale = 100pt,
+    path = [0, 0, 0, 0],
+    slope = [0, 0, 0, 0],
+    scatter = [0, 0, 0, 0],
+    seed = 873,
+    blocks = [],
+    soil = soil,
+    rock = read<neural.Decoder>("sunpass/rock.json"),
+  }}
+/>

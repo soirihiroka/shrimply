@@ -450,6 +450,8 @@ fn tessellate_vertices<T>(
 /// with the path so separate parts can cross in the same WebGPU depth pass.
 pub fn depth_stroke(
     points: &[[f32; 3]],
+    gradient: [f32; 2],
+    pressure: Option<&[f32]>,
     width: f32,
     progress: f32,
     tolerance: f32,
@@ -468,38 +470,52 @@ pub fn depth_stroke(
     } else {
         f32::INFINITY
     };
-    let mut path = Path::builder_with_attributes(1);
-    path.begin(point(first[0], first[1]), &[first[2]]);
+    if let Some(levels) = pressure
+        && (levels.len() != points.len() || levels.iter().any(|x| !(0. ..=1.).contains(x)))
+    {
+        return Err("invalid stroke pressure".into());
+    }
+    let level = |i: usize| pressure.map_or(1., |v| v[i].max(0.0001));
+    let mut path = Path::builder_with_attributes(2);
+    path.begin(point(first[0], first[1]), &[first[2], level(0)]);
     let mut previous = first;
-    for &next in rest {
+    for (i, &next) in rest.iter().enumerate() {
         let length = measure(previous, next);
         if remaining < length {
             let amount = remaining / length;
             let [x, y, depth] =
                 std::array::from_fn(|i| previous[i] + (next[i] - previous[i]) * amount);
-            path.line_to(point(x, y), &[depth]);
+            path.line_to(
+                point(x, y),
+                &[depth, level(i) + (level(i + 1) - level(i)) * amount],
+            );
             break;
         }
-        path.line_to(point(next[0], next[1]), &[next[2]]);
+        path.line_to(point(next[0], next[1]), &[next[2], level(i + 1)]);
         remaining -= length;
         previous = next;
     }
-    path.end(false);
+    path.end(progress >= 1. && points.len() > 2 && points.last() == points.first());
+    let mut style = StrokeOptions::default()
+        .with_line_width(width)
+        .with_line_join(LineJoin::Round)
+        .with_line_cap(LineCap::Round);
+    if pressure.is_some() {
+        style = style.with_variable_line_width(1);
+    }
     tessellate_vertices(
         &path.build(),
-        Some(
-            StrokeOptions::default()
-                .with_line_width(width)
-                .with_line_join(LineJoin::Round)
-                .with_line_cap(LineCap::Round),
-        ),
+        Some(style),
         FillRule::NonZero,
         tolerance,
         work,
         |_| unreachable!("depth strokes only tessellate a stroke"),
         |mut vertex| {
             let position = vertex.position();
-            [position.x, position.y, vertex.interpolated_attributes()[0]]
+            let delta = position - vertex.position_on_path();
+            let z =
+                vertex.interpolated_attributes()[0] + delta.x * gradient[0] + delta.y * gradient[1];
+            [position.x, position.y, z.clamp(0., 1.)]
         },
     )
 }

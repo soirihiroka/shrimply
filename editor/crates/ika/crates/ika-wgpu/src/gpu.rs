@@ -84,6 +84,17 @@ impl_reflected_upload!(
     crate::shaders::geometry::Clip,
 );
 
+// Each ray record consists of whole 16-byte vectors. The reflected
+// layout asserts their sizes and offsets at compile time.
+#[cfg(not(target_arch = "wasm32"))]
+impl_reflected_upload!(
+    crate::shaders::scene_raytrace::RtField,
+    crate::shaders::scene_raytrace::RtFieldNode,
+    crate::shaders::scene_raytrace::RtTriangle,
+    crate::shaders::scene_raytrace::RtInstance,
+    crate::shaders::scene_raytrace::RtBvhNode,
+);
+
 pub(crate) fn cache_try_get_or_insert<K: Eq + Hash + Clone, V, E>(
     cache: &mut Cache<K, V>,
     key: K,

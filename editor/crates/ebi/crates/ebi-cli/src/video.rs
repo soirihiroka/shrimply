@@ -22,13 +22,18 @@ pub struct VideoExport<'a> {
     pub prepared: Prepared,
 }
 
-type HardwareEncoder = (
+type Encoder = (
     &'static str,
     &'static [&'static str],
     &'static [&'static str],
 );
 
-const ENCODERS: &[HardwareEncoder] = &[
+const SOFTWARE: Encoder = (
+    "libx264",
+    &[],
+    &["-pix_fmt", "yuv420p", "-preset", "slow", "-crf", "14"],
+);
+const HARDWARE: &[Encoder] = &[
     ("h264_nvenc", &[], &["-pix_fmt", "yuv420p"]),
     (
         "h264_videotoolbox",
@@ -78,8 +83,8 @@ pub(super) fn render(
     }
     let (encoder, started) = if let Some(export) = native {
         ensure(
-            args.ffmpeg.is_none(),
-            "--ffmpeg is available in the standalone ebi executable",
+            args.ffmpeg.is_none() && args.encoder.is_none(),
+            "--ffmpeg and --encoder are available in the standalone ebi executable",
         )?;
         let started = Instant::now();
         (
@@ -92,7 +97,7 @@ pub(super) fn render(
             started,
         )
     } else {
-        encode(&prepared, output, args.ffmpeg.as_deref(), frames)?
+        encode(&prepared, output, args, frames)?
     };
     Ok(json!({
         "ok": true, "output": output, "encoder": encoder, "frames": frames,
@@ -108,12 +113,19 @@ fn ffmpeg_cmd(executable: &Path, device: &[&str]) -> Command {
     cmd
 }
 
-fn ffmpeg(
-    override_path: Option<&Path>,
-    size: &str,
-    rate: &str,
-) -> Result<(PathBuf, HardwareEncoder), String> {
-    let executable = override_path.map(Path::to_owned).unwrap_or_else(|| {
+fn ffmpeg(args: &Args, size: &str, rate: &str) -> Result<(PathBuf, Encoder), String> {
+    let requested = args.encoder.as_deref();
+    let encoders = if requested == Some(SOFTWARE.0) {
+        std::slice::from_ref(&SOFTWARE)
+    } else {
+        HARDWARE
+    };
+    if let Some(name) = requested
+        && !encoders.iter().any(|e| e.0 == name)
+    {
+        return Err(format!("unsupported H.264 encoder '{name}'"));
+    }
+    let executable = args.ffmpeg.clone().unwrap_or_else(|| {
         let bundled = std::env::current_exe().ok().map(|app| {
             app.with_file_name(format!("shrimply-ffmpeg{}", std::env::consts::EXE_SUFFIX))
         });
@@ -159,7 +171,10 @@ fn ffmpeg(
     }
     let listing = String::from_utf8_lossy(&probe.stdout);
     let mut failures = Vec::new();
-    for &(name, device, output_args) in ENCODERS {
+    for &(name, device, output_args) in encoders {
+        if requested.is_some_and(|s| s != name) {
+            continue;
+        }
         if !listing
             .lines()
             .any(|l| l.split_ascii_whitespace().nth(1) == Some(name))
@@ -183,7 +198,8 @@ fn ffmpeg(
         ));
     }
     Err(format!(
-        "No usable hardware H.264 encoder for {size} at {rate} fps. {}",
+        "No usable {} H.264 encoder for {size} at {rate} fps. {}",
+        requested.unwrap_or("hardware"),
         failures.join("\n")
     ))
 }
@@ -191,18 +207,17 @@ fn ffmpeg(
 fn encode(
     prepared: &Prepared,
     output: &Path,
-    ffmpeg_override: Option<&Path>,
+    args: &Args,
     frames: u64,
 ) -> Result<(String, Instant), String> {
     let mut renderer = Renderer::default();
     let (scene, mut options) = prepare_scene(prepared, &mut renderer)?;
     options.encode_png = false;
-    renderer.record(&scene, scene.animation().frame_time(0)?, &options)?;
     let (size, fps) = (
         format!("{}x{}", options.width, options.height),
         prepared.animation.rate.to_string(),
     );
-    let (executable, (codec, device, output_args)) = ffmpeg(ffmpeg_override, &size, &fps)?;
+    let (executable, (codec, device, output_args)) = ffmpeg(args, &size, &fps)?;
     atomic_file(output, ".ebi-video-", ".mp4", |temporary| {
         let mut errors = tempfile::tempfile().map_err(|e| e.to_string())?;
         let mut encoder = ffmpeg_cmd(&executable, device)

@@ -6,9 +6,9 @@ use super::{Scene, Surface};
 use crate::gpu::scene::{self, DrawCommand};
 use crate::gpu::{
     canvas::Bitmap,
-    raytrace::{Plan, RaytraceParams, RtTriangle},
+    raytrace::{Batch, Plan, RaytraceParams, RtTriangle},
 };
-use panko::{Color, Mat4, Vec3};
+use panko::{Color, Vec3};
 
 impl Scene<Surface> {
     /// Explicit CPU readback for clients requesting a bitmap.
@@ -67,8 +67,16 @@ impl Scene<Surface> {
         if textures.len() != self.meshes.len() {
             return Err("ray-tracing texture slots must match mesh count".into());
         }
-        let mut triangles =
-            Vec::with_capacity(self.meshes.iter().map(|m| m.indices.len() / 3).sum());
+        let count = self
+            .meshes
+            .iter()
+            .try_fold(0usize, |n, m| n.checked_add(m.indices.len() / 3))
+            .ok_or("too many ray-tracing triangles")?;
+        if count > (128 << 20) / size_of::<RtTriangle>() {
+            return Err("ray-tracing geometry exceeds the WebGPU storage buffer budget".into());
+        }
+        let mut triangles = Vec::with_capacity(count);
+        let mut batches = Vec::new();
         let mut slots = std::collections::HashMap::new();
         let mut atlas = Vec::new();
         for (mesh, texture) in self.meshes.iter().zip(textures) {
@@ -79,29 +87,42 @@ impl Scene<Surface> {
                 })
             });
             let m = &mesh.material;
-            let cam = Mat4::from_affine_rows(mesh.camera);
-            let norm_mat = cam.normal_matrix();
-            let xform_pos = |p: [f32; 3]| cam.transform_point3(Vec3::from_array(p));
-            let xform_norm = |n: [f32; 3]| {
-                (norm_mat * Vec3::from_array(n))
-                    .try_normalize()
-                    .unwrap_or(Vec3::Z)
-            };
-
+            if mesh.indices.is_empty() {
+                continue;
+            }
+            batches.push(Batch {
+                tints: mesh.tints.clone(),
+                triangles: triangles.len()..triangles.len() + mesh.indices.len() / 3,
+                transforms: std::iter::once(mesh.camera)
+                    .chain(mesh.instances.iter().copied())
+                    .collect(),
+            });
             let has_tex = if slot.is_some() { 1. } else { 0. };
             let cutoff = m.alpha_cutoff.unwrap_or(-1.0);
             let wrap_x = m.wrap[0] as f32;
             let wrap_y = m.wrap[1] as f32;
+            // Object-space materials reuse the triangle's UV slots for relief and grain.
+            let object_space =
+                m.ray_triplanar.is_some() || (slot.is_none() && m.ray_grain.is_some());
+            let grain = m
+                .ray_grain
+                .map_or([0.; 2], |[scale, depth]| [1. / scale, depth / scale]);
+            let flags = u32::from(m.nearest)
+                | (u32::from(!m.lit) << 1)
+                | (u32::from(object_space) << 2)
+                | (((m.ray_transmission.clamp(0., 1.) * 255.).round() as u32) << 3);
 
             for &tri in mesh.indices.as_chunks::<3>().0 {
                 let indices = tri.map(|i| i as usize);
-                let [v0, v1, v2] = indices.map(|i| xform_pos(mesh.vertices[i]));
+                let [v0, v1, v2] = indices.map(|i| Vec3::from_array(mesh.vertices[i]));
                 let face_n = (v1 - v0).cross(v2 - v0).try_normalize().unwrap_or(Vec3::Z);
                 let [n0, n1, n2] = indices.map(|i| {
                     if mesh.normals[i] == [0.0; 3] {
                         face_n
                     } else {
-                        xform_norm(mesh.normals[i])
+                        Vec3::from_array(mesh.normals[i])
+                            .try_normalize()
+                            .unwrap_or(face_n)
                     }
                 });
                 let color_at = |idx: usize| {
@@ -113,11 +134,24 @@ impl Scene<Surface> {
                         })
                 };
                 let uv_at = |idx: usize| m.uvs.get(idx).copied().unwrap_or([0.0, 0.0]);
-                let [uv0, uv1, uv2] = indices.map(uv_at);
+                let [uv0, uv1, uv2] = if object_space {
+                    [[0.; 2], [0.; 2], grain]
+                } else {
+                    indices.map(uv_at)
+                };
                 let [c0, c1, c2] = indices.map(color_at);
                 triangles.push(RtTriangle::new(
                     [v0.x, v0.y, v0.z, 0.42],
-                    [v1.x, v1.y, v1.z, 0.05],
+                    [
+                        v1.x,
+                        v1.y,
+                        v1.z,
+                        if m.ray_subsurface > 0. {
+                            -m.ray_subsurface
+                        } else {
+                            m.ray_ior
+                        },
+                    ],
                     [v2.x, v2.y, v2.z, cutoff],
                     [n0.x, n0.y, n0.z, has_tex],
                     [n1.x, n1.y, n1.z, wrap_x],
@@ -125,31 +159,38 @@ impl Scene<Surface> {
                     c0,
                     c1,
                     c2,
-                    [uv0[0], uv0[1], uv1[0], uv1[1]],
+                    match m.ray_triplanar {
+                        Some([size, height]) => {
+                            [1. / size, height / size, u8::from(m.ray_pbr) as f32, 0.]
+                        }
+                        None => [uv0[0], uv0[1], uv1[0], uv1[1]],
+                    },
                     [
                         uv2[0],
                         uv2[1],
                         slot.unwrap_or_default() as f32,
-                        (u32::from(m.nearest) | (u32::from(!m.lit) << 1)) as f32,
+                        flags as f32,
                     ],
                     m.atlas,
                 ));
             }
         }
-
-        let params = RaytraceParams::new(
-            size[0],
-            size[1],
-            samples.max(1),
-            triangles.len() as u32,
-            self.projection.zoom,
-            self.projection.weight[0],
-            self.projection.weight[1],
-            size[0],
-            [-0.45, 0.65, 0.75, 2.4],
-            [0.35, 0.48, 0.75, 1.0],
-            [0.65, 0.72, 0.82, 1.0],
-        );
-        Ok((Plan::new(params, triangles), atlas))
+        let params = RaytraceParams {
+            width: size[0],
+            height: size[1],
+            samples: samples.max(1),
+            tri_count: triangles.len() as u32,
+            zoom: self.projection.zoom,
+            weight_z: self.projection.weight[0],
+            weight_w: self.projection.weight[1],
+            row_stride: size[0],
+            light_dir: [-0.45, 0.65, 0.75, 2.4],
+            sky_top: [0.35, 0.48, 0.75, 1.0],
+            sky_horizon: [0.65, 0.72, 0.82, 1.0],
+            sun: [1., 1., 1., 0.],
+            sampling: [0.00465, 1., 0., 2.],
+            ..Default::default()
+        };
+        Ok((Plan::from_batches(params, triangles, batches)?, atlas))
     }
 }

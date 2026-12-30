@@ -451,7 +451,10 @@ impl Cursor<'_> {
         if let Some(f) = &value.layout.spatial_face {
             self.take(size_of_val(f.positions.as_slice()) + size_of_val(f.normals.as_slice()))?;
         }
-        if let Some(p) = &value.layout.spatial_path {
+        for p in [&value.layout.spatial_path, &value.layout.spatial_pressure]
+            .into_iter()
+            .flatten()
+        {
             self.take(size_of_val(p.as_slice()))?;
         }
         if let Some(p) = &value.layout.plot {

@@ -237,6 +237,10 @@ pub struct Layout {
     pub spatial_face: Option<Arc<math::spatial::Face>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub spatial_path: Option<Arc<Vec<f32>>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spatial_pressure: Option<Arc<Vec<f32>>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spatial_gradient: Option<[f32; 2]>,
     #[serde(skip)]
     pub spatial_stroke: Option<Arc<math::spatial::Stroke>>,
     pub x_align: Align,
@@ -384,6 +388,9 @@ define_properties! {
     PlotProgress        => (plot,       false, _,                  plot()),
     PlotCamera          => (plot,       false, _,                  plot()),
     PlotDepth           => (plot,       false, _,                  plot()),
+    PlotWind            => (plot,       false, _,                  plot()),
+    PlotWater           => (plot,       false, _,                  plot()),
+    PlotRayLight        => (plot,       false, _,                  plot()),
     PlotSeries          => (plot,       false, _,                  plot()),
     PlotPoints          => (plot,       false, _,                  plot()),
     PlotPaint           => (plot,       false, _,                  plot()),

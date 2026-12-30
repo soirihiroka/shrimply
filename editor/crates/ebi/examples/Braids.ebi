@@ -1,0 +1,38 @@
+let rail = BezierCurve3D(
+  points = [
+    [-40pt, -118pt, -35pt],
+    [-16pt, -44pt, 134pt],
+    [15pt, 47pt, -127pt],
+    [46pt, 118pt, 25pt],
+  ],
+  count = 198,
+)
+let woven = BraidHair3D(points = rail, radius = 13pt, turns = 4)
+let bundle = HairToMesh3D(
+  curves = woven,
+  width = 6pt,
+  taper = 0,
+  fill = Color("#e79262"),
+)
+let repeats = Array3D(object = bundle, count = 3, offset = [0pt, 0pt, 48pt])
+let adjusted = TransformInstances3D(
+  object = repeats,
+  rotations = [[0deg, 0deg, 0deg], [5deg, 8deg, 3deg], [10deg, 12deg, 6deg]],
+)
+let placement = InstanceInfo3D(object = adjusted)
+let restored = SetInstanceTransforms3D(
+  object = bundle,
+  matrices = placement.matrices,
+)
+<Scene3D
+  w-full
+  h-full
+  camera={Camera3D(
+    azimuth = 12deg,
+    elevation = 10deg,
+    target = [0pt, 0pt, 48pt],
+  )}
+>
+  {restored}
+</Scene3D>
+wait(1s)

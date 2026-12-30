@@ -24,6 +24,24 @@ pub(crate) async fn run(args: &Args, entry: &str, mut sources: FileSources) -> R
         .evaluate(|sources| engine.prepare_json(entry, sources, &args.sets))
         .await
         .map_err(|e| diagnostic(&e, args.json))?;
+    if args.command == "bake" {
+        let output = args.output.as_deref().ok_or("missing bake output")?;
+        let bake = match output.extension().and_then(|s| s.to_str()) {
+            Some(ext) if ext.eq_ignore_ascii_case("json") => ebi_data::bake,
+            Some(ext) if ext.eq_ignore_ascii_case("vdb") => ebi_data::bake_vdb,
+            _ => return Err("bake output must be a .json or .vdb file".into()),
+        };
+        crate::check_output(&prepared, args, output)?;
+        let content = bake(&prepared.result, engine.limits.data)?;
+        crate::atomic_file(output, ".ebi-bake-", "", |file| {
+            file.write_all(&content).map_err(|e| e.to_string())
+        })?;
+        println!(
+            "{}",
+            serde_json::json!({"ok":true,"output":output,"bytes":content.len()})
+        );
+        return Ok(0);
+    }
     let result = inspect(&prepared.result, engine.limits.data);
     if args.json {
         println!("{}", serde_json::json!({"ok": true, "result": result}));

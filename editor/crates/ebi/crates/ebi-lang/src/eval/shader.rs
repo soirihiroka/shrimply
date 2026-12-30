@@ -52,7 +52,6 @@ struct Compiler<'a, 'b, 'c> {
     next_local: usize,
     uses_power: bool,
     mesh: bool,
-    mesh_draw: bool,
     fragment: bool,
     structs: BTreeMap<String, String>,
     strings: Vec<u8>,
@@ -134,7 +133,6 @@ impl Runtime<'_, '_> {
             next_local: 0,
             uses_power: false,
             mesh: matches!(target, ShaderTarget::Mesh(_)),
-            mesh_draw: matches!(target, ShaderTarget::Mesh(Stage::Vertex | Stage::Fragment)),
             fragment: target == ShaderTarget::Mesh(Stage::Fragment),
             structs: BTreeMap::new(),
             strings: Vec::new(),
@@ -723,6 +721,9 @@ impl Compiler<'_, '_, '_> {
                 let (b, rhs) = self.expression(right, scope, locals)?;
                 scope.uniform_flow = prev_uniform;
                 match (op.as_str(), a, b) {
+                    ("%", Number, Number) if self.mesh => {
+                        Ok((Number, format!("ika_mesh_remainder({lhs}, {rhs})")))
+                    }
                     ("+" | "-" | "*" | "/" | "%", Number, Number) => {
                         Ok((Number, format!("({lhs} {op} {rhs})")))
                     }
@@ -967,11 +968,14 @@ impl Compiler<'_, '_, '_> {
                 _ => Err(error("len requires a shader String, Array, or List")),
             };
         }
-        if matches!(builtin.name, "perlin_noise" | "simplex_noise") {
+        if matches!(
+            builtin.name,
+            "perlin_noise" | "simplex_noise" | "voronoi_noise" | "white_noise" | "gabor_noise"
+        ) {
             let name = builtin.name;
-            if !self.mesh_draw {
+            if !self.mesh {
                 return Err(error(&format!(
-                    "GPU {name} requires a mesh vertex or fragment function"
+                    "GPU {name} requires a mesh shader or generator"
                 )));
             }
             let [(List(2), point)] = values.as_slice() else {
@@ -979,7 +983,12 @@ impl Compiler<'_, '_, '_> {
                     "{name} requires a two-dimensional Number vector"
                 )));
             };
-            scope.work = scope.work.saturating_add(48);
+            scope.work = scope.work.saturating_add(match name {
+                "voronoi_noise" => 25 * 24,
+                "gabor_noise" => 25 * 32,
+                "white_noise" => 20,
+                _ => 48,
+            });
             let to_vec = self.ensure_convert(2, false);
             let to_arr = self.ensure_convert(3, true);
             return Ok((List(3), format!("{to_arr}(ika_{name}({to_vec}({point})))")));

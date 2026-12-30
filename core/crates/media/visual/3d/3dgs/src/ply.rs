@@ -98,15 +98,43 @@ pub fn load_gaussian_ply(path: impl AsRef<Path>) -> Result<GaussianCloud, PlyErr
     let path = path.as_ref();
     let file = File::open(path)
         .map_err(|error| PlyError(format!("failed to open {}: {error}", path.display())))?;
-    parse_gaussian_ply(BufReader::new(file))
+    parse_gaussian_ply(BufReader::new(file), usize::MAX)
 }
 
-fn parse_gaussian_ply(mut reader: impl BufRead) -> Result<GaussianCloud, PlyError> {
+/// Decode a watched byte source with a vertex limit checked before allocation.
+pub fn decode_gaussian_ply(bytes: &[u8], max_vertices: usize) -> Result<GaussianCloud, PlyError> {
+    parse_gaussian_ply(bytes, max_vertices)
+}
+
+impl Gaussian {
+    pub fn base_color(&self) -> [f32; 3] {
+        crate::math::point_cloud_rgb(self.spherical_harmonics)
+    }
+}
+
+fn parse_gaussian_ply(
+    mut reader: impl BufRead,
+    max_vertices: usize,
+) -> Result<GaussianCloud, PlyError> {
     let (format, elements) = parse_header(&mut reader)?;
-    let vertex = elements
+    if elements
         .iter()
-        .find(|element| element.name == "vertex")
+        .any(|e| e.count > 0 && e.properties.is_empty())
+    {
+        return Err(PlyError("nonempty PLY element needs properties".into()));
+    }
+    let mut vertices = elements.iter().filter(|e| e.name == "vertex");
+    let vertex = vertices
+        .next()
         .ok_or_else(|| PlyError("PLY contains no vertex element".into()))?;
+    if vertices.next().is_some() {
+        return Err(PlyError("duplicate PLY vertex element".into()));
+    }
+    if vertex.count > max_vertices {
+        return Err(PlyError(format!(
+            "PLY exceeds the limit of {max_vertices} points"
+        )));
+    }
     if vertex
         .properties
         .iter()

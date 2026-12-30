@@ -23,6 +23,10 @@ pub struct Mesh<M> {
     pub normals: Vec<[f32; 3]>,
     pub indices: Vec<u32>,
     pub camera: [[f32; 4]; 3],
+    /// Additional object-to-camera transforms sharing the same geometry and material.
+    pub instances: Vec<[[f32; 4]; 3]>,
+    /// Linear RGB8 for all placements, including the primary camera. Empty means white.
+    pub tints: Vec<u32>,
     pub material: M,
 }
 
@@ -45,7 +49,8 @@ impl<M> Scene<M> {
     }
 
     pub fn push(&mut self, mesh: Mesh<M>) -> Result<(), String> {
-        if mesh.vertices.len() != mesh.normals.len()
+        if (!mesh.tints.is_empty() && mesh.tints.len() != mesh.instances.len() + 1)
+            || mesh.vertices.len() != mesh.normals.len()
             || !mesh.indices.len().is_multiple_of(3)
             || mesh
                 .indices
@@ -60,6 +65,7 @@ impl<M> Scene<M> {
             .chain(&mesh.normals)
             .flatten()
             .chain(mesh.camera.iter().flatten())
+            .chain(mesh.instances.iter().flatten().flatten())
             .any(|v| !v.is_finite())
         {
             return Err("shader mesh exceeds the WebGPU numeric range".into());
@@ -78,6 +84,8 @@ impl<M> Mesh<M> {
             normals: self.normals,
             indices: self.indices,
             camera: self.camera,
+            instances: self.instances,
+            tints: self.tints,
             material: map(self.material),
         }
     }
@@ -97,6 +105,8 @@ impl<M> Mesh<M> {
             },
             indices: &self.indices,
             camera: self.camera,
+            instances: &self.instances,
+            tints: &self.tints,
             opaque,
             vertex: None,
             fragment: None,

@@ -8,6 +8,9 @@ pub mod font;
 pub mod inspect;
 pub mod media;
 mod numpy;
+mod particles;
+mod vdb;
+pub use vdb::bake_vdb;
 pub mod sqlite;
 pub mod texture;
 mod yaml;
@@ -51,7 +54,7 @@ pub struct Limits {
 impl Limits {
     pub(crate) const DEFAULT: Self = Self {
         max_bytes: 64 * 1024 * 1024,
-        max_values: 1_000_000,
+        max_values: 1024 * 1024,
         max_depth: 64,
         max_sql_steps: 1_000_000,
     };
@@ -102,6 +105,8 @@ pub fn decode(path: &str, bytes: &[u8], ty: &Type, limits: Limits) -> Result<Val
     }
     let extension = path.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
     match extension.as_str() {
+        "vdb" => vdb::decode(bytes, ty, limits),
+        format @ ("ply" | "spz") => particles::decode(format, bytes, ty, limits),
         "csv" => csv::decode(bytes, ty, limits),
         "npy" => numpy::decode(bytes, ty, limits),
         "npz" => numpy::archive(bytes, ty, limits),
@@ -429,7 +434,70 @@ pub fn to_shared_json(value: &Value) -> Result<Arc<Json>, String> {
     }
 }
 
+use std::io::{self, Write};
+struct Output(Vec<u8>, usize);
+impl Write for Output {
+    fn write(&mut self, src: &[u8]) -> io::Result<usize> {
+        if src.len() > self.1 - self.0.len() {
+            return Err(io::Error::other("bake exceeds byte limit"));
+        }
+        self.0.extend_from_slice(src);
+        Ok(src.len())
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
 /// Convert language data to ordinary data, preserving the unstructured boundary.
+/// Charge every occurrence of a shared value. Stream into a size-limited
+/// buffer so JSON escaping and rational expansions cannot bypass the cap.
+pub fn bake(value: &Value, mut budget: Limits) -> Result<Vec<u8>, String> {
+    fn visit(v: &Value, out: &mut Output, budget: &mut Limits, depth: usize) -> Result<(), String> {
+        if depth > budget.max_depth {
+            return Err("bake exceeds nesting limit".into());
+        }
+        consume(&mut budget.max_values, 1, "bake exceeds value limit")?;
+        let put = |out: &mut Output, bytes: &[u8]| out.write_all(bytes).map_err(|e| e.to_string());
+        match v{
+            Value::Record(fields)=>{
+                put(out,b"{")?;
+                for (index,(key,item)) in fields.iter().enumerate(){
+                    if index>0{put(out,b",")?}
+                    serde_json::to_writer(&mut *out,key).map_err(|e|e.to_string())?;
+                    put(out,b":")?;
+                    visit(item,out,budget,depth+1)?;
+                }
+                put(out,b"}")
+            }
+            Value::List(_)=>{
+                put(out,b"[")?;
+                for (index,item) in v.list()?.iter().enumerate(){
+                    if index>0{put(out,b",")?}
+                    visit(item,out,budget,depth+1)?;
+                }
+                put(out,b"]")
+            }
+            Value::Some(inner)=>{
+                if matches!(inner.as_ref(),Value::None){return Err("nested Some(None) cannot round-trip through JSON".into())}
+                visit(inner,out,budget,depth+1)
+            }
+            Value::String(text)=>serde_json::to_writer(out,text.as_ref()).map_err(|e|e.to_string()),
+            Value::Number(_)|Value::Fraction(_)|Value::Bool(_)|Value::None|Value::Color(_)=>{
+                if matches!(v,Value::Color(_)){
+                    if depth==budget.max_depth{return Err("bake exceeds nesting limit".into())}
+                    consume(&mut budget.max_values,4,"bake exceeds value limit")?;
+                }
+                serde_json::to_writer(out,&to_json(v)?).map_err(|e|e.to_string())
+            }
+            _=>Err("bake supports typed records, lists, options, numbers, strings, colors and booleans. Wrap explicit 3D objects in BakeGeometry3D.".into())
+        }
+    }
+    let mut out = Output(Vec::new(), budget.max_bytes);
+    visit(value, &mut out, &mut budget, 0)?;
+    Ok(out.0)
+}
+
 pub fn to_json(value: &Value) -> Result<Json, String> {
     Ok(match value {
         Value::Data(value) => value.as_ref().clone(),

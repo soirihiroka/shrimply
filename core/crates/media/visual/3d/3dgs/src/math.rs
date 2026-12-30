@@ -12,3 +12,7 @@ pub(crate) fn point_cloud_opacity_logit() -> f32 {
 pub(crate) fn point_cloud_sh_dc(color: [f32; 3]) -> [f32; 3] {
     color.map(|channel| (channel - 0.5) / SH_C0)
 }
+
+pub(crate) fn point_cloud_rgb(dc: [f32; 3]) -> [f32; 3] {
+    dc.map(|v| (0.5 + SH_C0 * v).clamp(0., 1.))
+}

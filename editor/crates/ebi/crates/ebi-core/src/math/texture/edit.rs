@@ -122,6 +122,52 @@ pub(super) fn evaluate(
     let count = source.pixels().len() / 4;
     let c = &mut charge;
     match op {
+        Op::PbrAtlas => {
+            let normal_srgb = a.bool_or("normal_srgb", false)?;
+            let maps = [
+                source,
+                matching(source, &a, "normal")?,
+                matching(source, &a, "arm")?,
+                matching(source, &a, "height")?,
+            ];
+            let size = orig.map(|n| n * 2);
+            if !orig.iter().all(|n| n.is_power_of_two()) {
+                return Err(
+                    "PBR maps need power-of-two dimensions for independent mip levels".into(),
+                );
+            }
+            emit_texture(size, false, count * maps.len(), 0, c, || {
+                if maps
+                    .iter()
+                    .any(|t| t.linear_pixels().is_some() || !t.is_opaque())
+                {
+                    return Err("PBR maps must be opaque 8-bit textures".into());
+                }
+                // GPU filtering decodes sRGB before interpolation. Keep the albedo
+                // unchanged and encode linear data channels once, before upload.
+                let encode: [u8; 256] = std::array::from_fn(|i| {
+                    let srgb = panko::Color::from([i as f32 / 255.; 4])
+                        .linear_to_srgb::<true>()
+                        .to_array();
+                    panko::Color::<u8>::from_srgba(srgb).to_array()[0]
+                });
+                let row = orig[0] as usize * 4;
+                let mut pixels = Vec::with_capacity(count * 16);
+                for (pair, tiles) in maps.as_chunks::<2>().0.iter().enumerate() {
+                    for y in 0..orig[1] as usize {
+                        for (i, t) in tiles.iter().enumerate() {
+                            let line = &t.pixels()[y * row..(y + 1) * row];
+                            if pair == 0 && (i == 0 || normal_srgb) {
+                                pixels.extend_from_slice(line);
+                            } else {
+                                pixels.extend(line.iter().map(|&v| encode[v as usize]));
+                            }
+                        }
+                    }
+                }
+                Texture::new(size[0], size[1], pixels.into())
+            })
+        }
         Op::Size => {
             bill_work(1, c)?;
             Ok(Value::List(crate::List::typed(

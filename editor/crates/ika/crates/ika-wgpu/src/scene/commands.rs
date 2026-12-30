@@ -381,6 +381,7 @@ pub enum MeshPixels<'a, C = crate::canvas::Operation> {
 }
 
 /// A diffuse surface with optional base-color texture. Colors are linear RGBA.
+#[derive(Default)]
 pub struct MeshSurface {
     pub colors: Vec<u32>,
     pub uvs: Vec<[f32; 2]>,
@@ -388,6 +389,12 @@ pub struct MeshSurface {
     pub wrap: [u32; 2],
     pub alpha_cutoff: Option<f32>,
     pub nearest: bool,
+    pub ray_triplanar: Option<[f32; 2]>,
+    pub ray_grain: Option<[f32; 2]>,
+    pub ray_pbr: bool,
+    pub ray_subsurface: f32,
+    pub ray_ior: f32,
+    pub ray_transmission: f32,
     pub lit: bool,
     pub texture: Option<crate::canvas::Bitmap>,
 }
@@ -396,6 +403,8 @@ pub struct ProgrammableMesh<'a, C = crate::canvas::Operation> {
     pub surface: Option<&'a MeshSurface>,
     pub projection: Projection<'a>,
     pub indices: &'a [u32],
+    pub instances: &'a [[[f32; 4]; 3]],
+    pub tints: &'a [u32],
     pub camera: [[f32; 4]; 3],
     /// Set when the fragment shader (or default shaded fill) always outputs full opacity.
     pub opaque: bool,
@@ -408,6 +417,7 @@ pub struct ProgrammableMesh<'a, C = crate::canvas::Operation> {
 /// A retained orthographic polyline with round joins and caps. Camera rows
 /// map positions relative to the first point to local x, y and normalized depth.
 pub struct Stroke<'a> {
+    pub gradient: [f32; 2],
     pub points: &'a Arc<Vec<[f64; 3]>>,
     pub camera: [[f32; 4]; 3],
     pub width: f32,

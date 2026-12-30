@@ -46,7 +46,7 @@ StrokeVertex stroke_vertex(
     let local = center.xy + radius * offset;
     let xy = float3(local, 1.0);
     let position = float4(dot(paint.radial[0].xyz, xy), dot(paint.radial[1].xyz, xy),
-                           clamp(center.z, 0.0, 1.0), 1.0);
+                           clamp(center.z + dot(paint.depth.xy, radius * offset), 0.0, 1.0), 1.0);
     StrokeVertex result = {position, radial, draw};
     return result;
 }

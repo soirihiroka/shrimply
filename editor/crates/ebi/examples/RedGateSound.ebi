@@ -1,0 +1,227 @@
+# Red Gate | Wind in the opening, lapping water and a bowed minor second over low D.
+fn at(ms: Number, voice: Audio): Audio {
+  return Audio(flow = "sequence", children = [wait(ms * 1ms), voice])
+}
+fn draft(
+  seed: Number,
+  pan: Number,
+  level: Number,
+  low: Number,
+  high: Number,
+): Audio {
+  let gust = Curve(
+    keys = [
+      Keyframe(0s, 0.19),
+      Keyframe(370ms, 0.54),
+      Keyframe(910ms, 0.45),
+      Keyframe(1280ms, 0.86),
+      Keyframe(1990ms, 0.34),
+      Keyframe(2420ms, 0.22),
+      Keyframe(3180ms, 0.67),
+      Keyframe(3630ms, 0.95),
+      Keyframe(3910ms, 0.73),
+      Keyframe(4340ms, 0.82),
+      Keyframe(4830ms, 0.38),
+      Keyframe(5360ms, 0.54),
+      Keyframe(6s, 0.09),
+    ],
+  )
+  return Synth(
+    50,
+    6s,
+    wave = "noise",
+    seed = seed,
+    pan = pan,
+    gain = level,
+    gain_curve = gust,
+    attack = 130ms,
+    release = 590ms,
+    effects = [
+      AudioFilter("highpass", low, 0.71),
+      AudioFilter("lowpass", high, 0.81),
+      AudioFilter("lowpass", high * 1.42, 0.7),
+    ],
+  )
+}
+fn stone_note(note: Number, ms: Number, level: Number, pan: Number): Audio {
+  return Synth(
+    note,
+    ms * 1ms,
+    wave = "pluck",
+    seed = note,
+    width = 0.24,
+    damping = 0.45,
+    cutoff = 1210,
+    attack = 6ms,
+    release = 610ms,
+    gain = level,
+    pan = pan,
+    send = 0.57,
+    effects = [Echo(490ms, 0.52, 0.41)],
+  )
+}
+fn wash(i: Number): Audio {
+  let a = floor(1000 * fract(sin(3.72 * i + 1.24) * 1532.28)) / 1000
+  let b = floor(1000 * fract(sin(i * 9.36 - 7.81) * 674.57)) / 1000
+  let hz = 1400 + 2100 * b
+  return at(
+    84 + 138 * i + a * 91,
+    Synth(
+      62,
+      (190 + 160 * a) * 1ms,
+      wave = "noise",
+      seed = 112 + i,
+      attack = 18ms,
+      decay = 105ms,
+      sustain = 0.08,
+      release = 82ms,
+      pan = -0.73 + 0.98 * b,
+      gain = 0.012 + 0.046 * a * a,
+      effects = [
+        AudioFilter("highpass", 770, 0.66),
+        AudioFilter("lowpass", hz, 0.84),
+        Equalizer("bell", hz * 0.61, 5.2, 3.7),
+      ],
+    ),
+  )
+}
+let canyon = Bus(
+  "canyon",
+  [
+    AudioFilter("highpass", 75, 0.62),
+    Echo(414ms, 0.56, 1),
+    Echo(237ms, 0.28, 0.26),
+    AudioFilter("lowpass", 1730, 0.82),
+    Fader(0.92, 0.32),
+  ],
+)
+let skins = Bus(
+  "skins",
+  [
+    Equalizer("low_shelf", 116, 2.7, 0.71),
+    Compressor(-14, 2.4, 18ms, 148ms, 1.4),
+  ],
+  aux = "canyon",
+  send = 0.51,
+)
+fn pound(ms: Number, pad: Number, velocity: Number, pan: Number): Audio {
+  return at(
+    ms,
+    Drum(
+      pad,
+      1450ms,
+      quality = "studio",
+      velocity = velocity,
+      pan = pan,
+      seed = ms,
+      tension = 0.82,
+      radius = 1.18,
+      overhead = 0.22,
+      damping = 0.37,
+      position = 0.32 + pan * 0.14,
+      hardness = 0.52,
+      ring = 1.58,
+      air_load = 0.4,
+      port_hz = 61,
+      gain = 0.83,
+      send = 0.37,
+      route = [skins, canyon],
+    ),
+  )
+}
+fn weight(ms: Number, volume: Number): Audio {
+  return at(
+    ms,
+    Synth(
+      26,
+      1620ms,
+      harmonics = [1, 0.47, 0.13],
+      pitch = 10,
+      bend = -10.6,
+      glide = 152ms,
+      attack = 8ms,
+      decay = 693ms,
+      sustain = 0.04,
+      release = 430ms,
+      gain = volume,
+      drive = 0.6,
+      send = 0.37,
+    ),
+  )
+}
+fn score(): Audio {
+  return Audio(
+    children = [
+      draft(154, -0.69, 0.84, 54, 413),
+      draft(219, 0.74, 0.73, 74, 271),
+      draft(199, 0.48, 0.045, 1210, 5550),
+      draft(335, -0.42, 0.068, 840, 3540),
+      Audio(children = range(39).map(wash)),
+      Synth(
+        26,
+        5900ms,
+        harmonics = [1, 0.42, 0.28, 0.12, 0.17, 0.09],
+        attack = 1440ms,
+        release = 1850ms,
+        pan = 0.03,
+        gain = 0.115,
+        send = 0.28,
+      ),
+      Synth(
+        38.04,
+        5920ms,
+        harmonics = [1, 0.18, 0.24, 0.08, 0.14],
+        attack = 1910ms,
+        release = 1770ms,
+        gain = 0.081,
+        pan = -0.27,
+        send = 0.4,
+        vibrato = 0.06,
+        rate = 2.7,
+      ),
+      at(
+        540,
+        Synth(
+          45,
+          5200ms,
+          harmonics = [1, 0.26, 0.19, 0.06],
+          attack = 2230ms,
+          release = 1630ms,
+          pan = 0.34,
+          gain = 0.074,
+          send = 0.48,
+        ),
+      ),
+      at(790, stone_note(38, 4100, 0.21, -0.4)),
+      at(1590, stone_note(45, 3680, 0.18, 0.13)),
+      at(
+        1780,
+        Synth(
+          51,
+          3860ms,
+          harmonics = [1, 0.48, 0.19, 0.09],
+          fm = 0.23,
+          ratio = 1.997,
+          attack = 1780ms,
+          release = 1840ms,
+          pan = 0.22,
+          gain = 0.048,
+          send = 0.61,
+          vibrato = 0.091,
+          rate = 3.82,
+        ),
+      ),
+      at(2880, stone_note(50, 2890, 0.12, -0.58)),
+      pound(332, 41, 0.93, -0.13),
+      weight(332, 0.29),
+      pound(1070, 45, 0.44, 0.53),
+      pound(1914, 43, 0.76, -0.41),
+      pound(2190, 41, 0.93, 0.19),
+      weight(2190, 0.22),
+      pound(3416, 47, 0.5, 0.56),
+      pound(3792, 43, 0.64, -0.48),
+      pound(4050, 41, 1, 0.06),
+      weight(4050, 0.27),
+    ],
+  )
+}

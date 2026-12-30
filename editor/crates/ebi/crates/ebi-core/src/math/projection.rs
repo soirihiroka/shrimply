@@ -368,7 +368,7 @@ impl Camera {
         ]))
     }
 
-    fn view(self) -> View {
+    pub(super) fn view(self) -> View {
         View::orbit(
             self.angles,
             self.target,
@@ -432,6 +432,17 @@ pub struct Series {
     #[serde(default)]
     texture: Option<MeshTextureRef>,
     #[serde(default)]
+    ray_triplanar: Option<[f64; 2]>,
+    #[serde(default)]
+    ray_grain: Option<[f64; 2]>,
+    #[serde(default)]
+    ray_pbr: bool,
+    #[serde(default)]
+    ray_subsurface: f64,
+    #[serde(default)]
+    ray_ior: f64,
+    ray_transmission: f64,
+    #[serde(default)]
     repeat_x: bool,
     #[serde(default)]
     repeat_y: bool,
@@ -450,21 +461,42 @@ pub struct Series {
     #[serde(default)]
     generator: Option<Arc<Generator>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    model_instance: Option<Arc<super::model_3d::ModelInstance3D>>,
+    pub(super) model_instance: Option<Arc<super::model_3d::ModelInstance3D>>,
     #[serde(default = "identity_model")]
     model: Model,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    instances: Vec<Model>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    instance_colors: Vec<crate::Color>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    attributes: Option<Arc<Value>>,
 }
 
 impl Series {
     pub fn ty() -> Type {
         Type::record([
+            (
+                "attributes",
+                Type::list(Type::record([
+                    ("name", Type::String),
+                    ("domain", Type::String),
+                    ("values", Type::list(NUM)),
+                ])),
+            ),
             ("kind", SeriesKind::ty()),
+            ("instance_colors", Type::list(Type::Color)),
             ("points", points_type(3, Unit::Length)),
             ("columns", NUM),
             ("triangles", Type::list(Type::vec(NUM, 3))),
             ("normals", points_type(3, Unit::Number)),
             ("uvs", points_type(2, Unit::Number)),
             ("texture", Type::opt(MeshTextureRef::ty())),
+            ("ray_triplanar", Type::opt(Type::vec(LEN, 2))),
+            ("ray_grain", Type::opt(Type::vec(LEN, 2))),
+            ("ray_pbr", Type::Bool),
+            ("ray_subsurface", LEN),
+            ("ray_ior", NUM),
+            ("ray_transmission", NUM),
             ("repeat_x", Type::Bool),
             ("repeat_y", Type::Bool),
             ("lit", Type::Bool),
@@ -480,14 +512,27 @@ impl Series {
             ("pose_3d", Type::opt(Type::Pose3D)),
             ("dual_quat", Type::Bool),
             ("model", Type::vec(Type::vec(NUM, 3), 4)),
+            ("instance_models", instance_matrices_type()),
         ])
     }
 
     fn record_types() -> (Type, [BTreeMap<String, Type>; 3]) {
-        let current = Self::ty();
+        let mut current = Self::ty();
         let Type::Record(mut no_model) = current.clone() else {
             unreachable!("3D series record")
         };
+        no_model.remove("ray_triplanar");
+        no_model.remove("ray_grain");
+        no_model.remove("ray_pbr");
+        no_model.remove("ray_subsurface");
+        no_model.remove("ray_ior");
+        no_model.remove("ray_transmission");
+        current = Type::union_of([current, Type::Record(no_model.clone())]);
+        no_model.remove("instance_colors");
+        current = Type::union_of([current, Type::Record(no_model.clone())]);
+        no_model.remove("attributes");
+        no_model.remove("instance_models");
+        current = Type::union_of([current, Type::Record(no_model.clone())]);
         for field in ["model_3d", "pose_3d", "dual_quat"] {
             no_model.remove(field);
         }
@@ -533,6 +578,22 @@ impl Series {
             .fields()
             .map_err(|_| "expected a 3D plot series".to_owned())?;
         let a = Args::named(fields, "3D series");
+        let instances = mesh_shader::instance_models(fields)?;
+        let mut instance_colors = Vec::new();
+        if let Some(colors) = a.opt_list("instance_colors")?
+            && !colors.is_empty()
+        {
+            if colors.len() != instances.len() + 1 {
+                return Err("expected a tint for each placement".into());
+            }
+            for color in colors {
+                let tint = color.color()?;
+                if tint.srgba()?[3] != 1. {
+                    return Err("instance tints must be opaque".into());
+                }
+                instance_colors.push(tint.clone());
+            }
+        }
         let kind = SeriesKind::parse(a.str("kind")?)
             .map_err(|_| "3D plot series has invalid topology".to_owned())?;
         let points = read_points(a.req("points")?, Unit::Length)?;
@@ -564,6 +625,64 @@ impl Series {
             .transpose()?;
         if !matches!(kind, SeriesKind::Mesh | SeriesKind::Model) && texture.is_some() {
             return Err("3D surface textures require an indexed mesh or Model3D".into());
+        }
+        let relief = |key: &str| -> Result<Option<[f64; 2]>, String> {
+            let pair = a
+                .opt(key)
+                .map(|v| read_vector::<2>(v, Unit::Length))
+                .transpose()?;
+            if let Some([period, height]) = pair
+                && (!(period as f32).is_normal()
+                    || period <= 0.
+                    || !(0. ..=period).contains(&height)
+                    || !(1. / period as f32).is_finite())
+            {
+                return Err(format!(
+                    "{key} requires a positive period and a depth between zero and the period"
+                ));
+            }
+            Ok(pair)
+        };
+        let ray_triplanar = relief("ray_triplanar")?;
+        let ray_grain = relief("ray_grain")?;
+        if ray_triplanar.is_some() && texture.is_none() {
+            return Err("ray_triplanar requires a texture".into());
+        }
+        if texture.is_some() && ray_grain.is_some() && ray_triplanar.is_none() {
+            return Err("ray_grain on textured meshes requires ray_triplanar".into());
+        }
+        let ray_subsurface = a.f64_or("ray_subsurface", 0.)?;
+        let ray_pbr = a.bool_or("ray_pbr", false)?;
+        if ray_pbr
+            && (ray_triplanar.is_none()
+                || !matches!(&texture, Some(MeshTextureRef::Raster(t))
+            if t.width().min(t.height()) >= 2 && t.width().is_power_of_two() && t.height().is_power_of_two() && t.linear_pixels().is_none() && t.is_opaque()))
+        {
+            return Err(
+                "ray_pbr requires ray_triplanar and an opaque 8-bit 2×2 map atlas with power-of-two dimensions"
+                    .into(),
+            );
+        }
+        if !(0. ..=1e5).contains(&ray_subsurface) {
+            return Err(
+                "ray_subsurface must be a nonnegative mean free path up to 100000pt".into(),
+            );
+        }
+        let ray_ior = a.f64_or("ray_ior", 0.)?;
+        if ray_ior != 0. && !(1.001..=4.).contains(&ray_ior) {
+            return Err("ray_ior expects a smooth dielectric index in 1.001..4".into());
+        }
+        let ray_transmission = a.f64_or("ray_transmission", 0.)?;
+        if [ray_ior, ray_transmission, ray_subsurface]
+            .into_iter()
+            .filter(|v| *v > 0.)
+            .count()
+            > 1
+        {
+            return Err("choose one of ray_ior, ray_transmission or ray_subsurface".into());
+        }
+        if !(0. ..=1.).contains(&ray_transmission) {
+            return Err("ray_transmission must be in 0..1".into());
         }
         let generator = a
             .opt_some("generator")?
@@ -634,9 +753,6 @@ impl Series {
         if texture.is_some() && fragment_shader.is_some() {
             return Err("texture cannot be combined with fragment=; sample the texture with .sample(uv=...) inside fragment=".into());
         }
-        if texture.is_some() && generator.is_some() {
-            return Err("texture cannot be combined with GPU mesh generation; sample the texture in fragment=".into());
-        }
         let back = match a.req("alternate_fill")? {
             Value::None => None,
             Value::Some(p) => Some(Paint::from_value(p)?),
@@ -650,6 +766,12 @@ impl Series {
             normals,
             uvs,
             texture,
+            ray_triplanar,
+            ray_grain,
+            ray_pbr,
+            ray_ior,
+            ray_transmission,
+            ray_subsurface,
             repeat_x: a.bool_or("repeat_x", false)?,
             repeat_y: a.bool_or("repeat_y", false)?,
             lit: a.bool_or("lit", false)?,
@@ -662,12 +784,26 @@ impl Series {
             generator,
             model_instance,
             model: mesh_shader::model(fields.get("model"))?,
+            instances,
+            instance_colors,
+            attributes: fields
+                .get("attributes")
+                .filter(|v| v.list().is_ok_and(|a| !a.is_empty()))
+                .cloned()
+                .map(Arc::new),
             back,
         })
     }
 
     pub fn value(&self) -> Result<Value, String> {
         Ok(Value::record([
+            (
+                "attributes",
+                self.attributes
+                    .as_deref()
+                    .cloned()
+                    .unwrap_or_else(|| Value::List(Vec::new().into())),
+            ),
             ("kind", Value::String(self.kind.name().into())),
             ("points", vector_list(&self.points, Unit::Length)?),
             ("columns", Value::scalar(self.columns as u64)),
@@ -678,7 +814,36 @@ impl Series {
                 "texture",
                 Value::opt(self.texture.as_ref().map(MeshTextureRef::value)),
             ),
+            (
+                "ray_triplanar",
+                Value::opt(
+                    self.ray_triplanar
+                        .map(|p| output_vector(p, Unit::Length))
+                        .transpose()?,
+                ),
+            ),
+            (
+                "ray_grain",
+                Value::opt(
+                    self.ray_grain
+                        .map(|p| output_vector(p, Unit::Length))
+                        .transpose()?,
+                ),
+            ),
+            (
+                "ray_subsurface",
+                Value::approx(self.ray_subsurface, Unit::Length)?,
+            ),
+            (
+                "ray_ior",
+                Value::num(super::from_visual_f64(self.ray_ior)?, Unit::Number),
+            ),
+            (
+                "ray_transmission",
+                Value::num(super::from_visual_f64(self.ray_transmission)?, Unit::Number),
+            ),
             ("repeat_x", Value::Bool(self.repeat_x)),
+            ("ray_pbr", Value::Bool(self.ray_pbr)),
             ("repeat_y", Value::Bool(self.repeat_y)),
             (
                 "vertex_shader",
@@ -713,6 +878,20 @@ impl Series {
                 Value::Bool(self.model_instance.as_ref().is_some_and(|m| m.dual_quat)),
             ),
             ("model", mesh_shader::model_value(&self.model)?),
+            (
+                "instance_models",
+                mesh_shader::models_value(&self.instances)?,
+            ),
+            (
+                "instance_colors",
+                Value::List(
+                    self.instance_colors
+                        .iter()
+                        .cloned()
+                        .map(Value::Color)
+                        .collect(),
+                ),
+            ),
             ("lit", Value::Bool(self.lit)),
             ("opaque", Value::Bool(self.opaque)),
             ("width", Value::length(self.width)),
@@ -757,8 +936,16 @@ impl Series {
         [self.repeat_x, self.repeat_y].map(|repeat| if repeat { 2 } else { 0 })
     }
 
+    fn drawn_as_mesh(&self, raytrace: bool) -> bool {
+        self.programmable()
+            || (raytrace && matches!(self.kind, SeriesKind::Mesh | SeriesKind::Surface))
+    }
+
     fn programmable(&self) -> bool {
-        self.vertex_shader.is_some()
+        !self.instance_colors.is_empty()
+            || !self.instances.is_empty()
+            || self.model != mesh_shader::IDENTITY
+            || self.vertex_shader.is_some()
             || self.fragment_shader.is_some()
             || self.generator.is_some()
             || self.texture.is_some()
@@ -826,12 +1013,269 @@ impl Series {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Landscape {
+    pub scale: f32,
+    pub wind: f32,
+    #[serde(default)]
+    pub adaptive: Option<(u32, f32)>,
+    #[serde(default)]
+    pub water: [f32; 4],
+    #[serde(default = "Landscape::default_bed")]
+    pub bed: [f32; 4],
+    #[serde(default = "Landscape::default_strata")]
+    pub strata: [f32; 4],
+    #[serde(default = "Landscape::default_botany")]
+    pub botany: [f32; 4],
+    pub path: [f32; 4],
+    pub slope: [f32; 4],
+    pub scatter: [u32; 4],
+    pub seed: u32,
+    pub blocks: Vec<[[f32; 4]; 3]>,
+    #[serde(default)]
+    pub trees: Vec<[f32; 4]>,
+    #[serde(default)]
+    pub strands: Arc<[StrandSegment]>,
+    #[serde(default)]
+    pub strand_instances: Vec<StrandInstances>,
+    pub decoders: Arc<[[f32; 4]]>,
+}
+
+pub type StrandSegment = [[f32; 4]; 3];
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct StrandInstances {
+    pub segments: Arc<[StrandSegment]>,
+    /// Forward affine rows in landscape coordinates.
+    pub transforms: Arc<[[[f32; 4]; 3]]>,
+    /// Packed linear RGB8 multipliers, or empty for identity.
+    pub tints: Arc<[u32]>,
+}
+
+pub(super) fn instance_matrices_type() -> Type {
+    Type::list(Type::vec(Type::vec(NUM, 3), 4))
+}
+
+impl StrandInstances {
+    pub fn ty(with_colors: bool) -> Type {
+        Type::record(
+            [
+                ("profiles", Type::list(Landscape::strand_type())),
+                ("matrices", instance_matrices_type()),
+            ]
+            .into_iter()
+            .chain(with_colors.then(|| ("colors", Type::list(Type::Color)))),
+        )
+    }
+
+    fn transform(value: &Value, scale: f32) -> Result<[[f32; 4]; 3], String> {
+        let [x, y, z] = mesh_shader::model(Some(value))?.as_mat4().to_affine_rows();
+        // Conjugate by (x,y,z) -> (y,-x,z)/scale. Only translation retains the scale.
+        let rows = [
+            [y[1], -y[0], y[2], y[3] / scale],
+            [-x[1], x[0], -x[2], -x[3] / scale],
+            [z[1], -z[0], z[2], z[3] / scale],
+        ];
+        if !rows.iter().flatten().all(|v| v.is_finite())
+            || !panko::Mat4::from_affine_rows(rows)
+                .inverse()
+                .to_affine_rows()
+                .iter()
+                .flatten()
+                .all(|v| v.is_finite())
+        {
+            return Err("ray_strand_instances requires finite, invertible transforms".into());
+        }
+        Ok(rows)
+    }
+}
+
+fn strand_tint(value: &Value) -> Result<u32, String> {
+    let color = value.color()?.srgba()?;
+    if color[3] != 1. {
+        return Err("ray_strands expects opaque strand colors".into());
+    }
+    Ok(super::color::pack_linear_rgba8(color) & 0x00ff_ffff)
+}
+
+impl Landscape {
+    pub fn strand_type() -> Type {
+        Type::record([
+            ("curves", Type::list(points_type(3, Unit::Length))),
+            ("radii", Type::list(LEN)),
+            ("color", Type::Color),
+        ])
+    }
+
+    pub fn read_strands(
+        profiles: Option<&crate::Values>,
+        scale: f32,
+    ) -> Result<Arc<[StrandSegment]>, String> {
+        let mut remaining = MAX_POINTS;
+        Self::read_profiles(profiles, scale, &mut remaining)
+    }
+
+    pub fn read_strand_geometry(
+        a: Args<'_>,
+        scale: f32,
+    ) -> Result<(Arc<[StrandSegment]>, Vec<StrandInstances>), String> {
+        let mut remaining = MAX_POINTS;
+        let strands = Self::read_profiles(a.opt_list("ray_strands")?, scale, &mut remaining)?;
+        let mut placements = MAX_POINTS;
+        let mut batches = Vec::new();
+        for batch in a.opt_list("ray_strand_instances")?.into_iter().flatten() {
+            let args = Args::new(batch.fields()?);
+            let matrices = args.list("matrices")?;
+            if matrices.is_empty() || matrices.len() > placements {
+                return Err(format!(
+                    "ray_strand_instances requires nonempty batches with at most {MAX_POINTS} placements in total"
+                ));
+            }
+            placements -= matrices.len();
+            let colors = args.opt_list("colors")?.filter(|values| !values.is_empty());
+            if colors.is_some_and(|v| v.len() != matrices.len()) {
+                return Err("expected one color per strand placement".into());
+            }
+            let segments =
+                Self::read_profiles(Some(args.list("profiles")?), scale, &mut remaining)?;
+            let transforms = matrices
+                .iter()
+                .map(|m| StrandInstances::transform(m, scale))
+                .collect::<Result<_, _>>()?;
+            let tints = colors
+                .into_iter()
+                .flatten()
+                .map(strand_tint)
+                .collect::<Result<_, _>>()?;
+            if !segments.is_empty() {
+                batches.push(StrandInstances {
+                    segments,
+                    transforms,
+                    tints,
+                });
+            }
+        }
+        Ok((strands, batches))
+    }
+
+    fn read_profiles(
+        profiles: Option<&crate::Values>,
+        scale: f32,
+        remaining: &mut usize,
+    ) -> Result<Arc<[StrandSegment]>, String> {
+        let mut segments = Vec::new();
+        for profile in profiles.into_iter().flatten() {
+            let args = Args::new(profile.fields()?);
+            let tint = strand_tint(args.req("color")?)? as f32;
+            let mut radii = args.list("radii")?.iter();
+            for row in args.list("curves")? {
+                let n = row.list()?.len();
+                if n == 0 || n > *remaining {
+                    return Err(format!(
+                        "ray_strands requires nonempty curves with at most {MAX_POINTS} controls in total"
+                    ));
+                }
+                *remaining -= n;
+                let mut prev: Option<[f32; 4]> = None;
+                let mut distance = 0.;
+                let mark = segments.len();
+                for point in row.list()? {
+                    let [x, y, z] =
+                        read_vector::<3>(point, Unit::Length)?.map(|v| v as f32 / scale);
+                    let radius = radii.next().ok_or("missing ray_strands radius")?.number()?;
+                    let r = super::to_f64(radius.value)? as f32 / scale;
+                    // Ebi world positions to the east/north/elevation basis of the terrain.
+                    let current = [y, -x, z, r];
+                    if radius.unit != Unit::Length
+                        || r < 0.
+                        || !current.iter().all(|v| v.abs() <= 32768.)
+                    {
+                        return Err("invalid ray_strands point or radius".into());
+                    }
+                    if n == 1 && r > 0. {
+                        segments.push([current, current, [0., 0., 0., tint]]);
+                    } else if let Some(last) = prev {
+                        let length = panko::Vec3::new(
+                            current[0] - last[0],
+                            current[1] - last[1],
+                            z - last[2],
+                        )
+                        .length();
+                        let end = distance + length;
+                        if last[3] > 0. || r > 0. {
+                            segments.push([last, current, [distance, end, 0., tint]]);
+                        }
+                        distance = end;
+                    }
+                    prev = Some(current);
+                }
+                for segment in &mut segments[mark..] {
+                    if distance > 0. {
+                        segment[2][0] /= distance;
+                        segment[2][1] /= distance;
+                    }
+                    segment[2][2] = distance;
+                }
+            }
+            if radii.next().is_some() {
+                return Err("extra ray_strands radii".into());
+            }
+        }
+        Ok(segments.into())
+    }
+
+    pub const fn default_bed() -> [f32; 4] {
+        [0.035, 0.51, 0.65, 0.]
+    }
+
+    pub const fn default_strata() -> [f32; 4] {
+        [0.24, 0.47, 0.6, 0.55]
+    }
+
+    pub const fn default_botany() -> [f32; 4] {
+        [0.026, 0.006, 0.65, 0.55]
+    }
+
+    pub fn read_water(value: &Value) -> Result<[f32; 4], String> {
+        let water = read_vector::<4>(value, Unit::Number)?.map(|x| x as f32);
+        if !water.iter().all(|v| v.is_finite())
+            || !(0.0..=0.2).contains(&water[1])
+            || !(0.0..=100.0).contains(&water[2])
+        {
+            return Err("ray_water expects level, ripple slope 0..0.2, extinction 0..100 and time in seconds".into());
+        }
+        Ok(water)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Scene {
+    #[serde(default)]
+    pub landscape: Option<Box<Landscape>>,
     pub camera: Camera,
     #[serde(default = "Scene::full_depth")]
     pub depth: f64,
     #[serde(default)]
     pub renderer: ika::core_3d::asset::SceneRendererMode,
+    #[serde(default)]
+    pub ray_light: Option<[f32; 4]>,
+    #[serde(default)]
+    pub ray_sun: Option<[f32; 3]>,
+    #[serde(default)]
+    pub ray_sky: Option<[f32; 3]>,
+    #[serde(default)]
+    pub ray_haze: Option<[f32; 4]>,
+    #[serde(default)]
+    pub ray_volume: Vec<[[f32; 4]; 3]>,
+    #[serde(default)]
+    pub ray_scatter: [f32; 4],
+    #[serde(default)]
+    pub ray_sun_radius: Option<f32>,
+    #[serde(default)]
+    pub ray_exposure: f32,
+    #[serde(default)]
+    pub ray_bounces: Option<u32>,
+    #[serde(default)]
+    pub ray_samples: Option<u32>,
     pub series: Arc<Vec<Series>>,
     pub limit: usize,
 }
@@ -839,6 +1283,8 @@ pub struct Scene {
 pub struct ModelSeriesView<'a> {
     pub instance: &'a Arc<super::model_3d::ModelInstance3D>,
     pub model: &'a Model,
+    pub instances: &'a [Model],
+    pub instance_colors: &'a [crate::Color],
     pub texture: Option<&'a MeshTextureRef>,
     pub wrap: [u32; 2],
     pub lit: bool,
@@ -894,6 +1340,20 @@ pub struct ShaderMaterialSpec<'a> {
 }
 
 impl Scene {
+    pub const DEFAULT_RAY_SAMPLES: u32 = 16;
+
+    pub fn read_light(value: &Value) -> Result<[f32; 4], String> {
+        let light = read_vector::<4>(value, Unit::Number)?.map(|x| x as f32);
+        let [x, y, z, intensity] = light;
+        let length = x.hypot(y).hypot(z);
+        if !intensity.is_finite() || intensity < 0. || !length.is_finite() || length <= 1e-6 {
+            return Err(
+                "ray_light requires a finite nonzero direction and nonnegative intensity".into(),
+            );
+        }
+        Ok(light)
+    }
+
     pub const fn full_depth() -> f64 {
         1.
     }
@@ -906,14 +1366,38 @@ impl Scene {
         }
     }
 
-    pub fn read_series(value: &Value, limit: usize) -> Result<Arc<Vec<Series>>, String> {
+    pub fn read_series(
+        value: &Value,
+        limit: usize,
+        renderer: ika::core_3d::asset::SceneRendererMode,
+    ) -> Result<Arc<Vec<Series>>, String> {
         let rows = value.list()?;
         check_elements(rows.len(), limit)?;
-        let mut series = Vec::new();
+        let mut series: Vec<Series> = Vec::new();
         let mut count = 0usize;
         for row in rows {
             let next = Series::read(row)?;
-            let elements = if next.generator.is_some() || next.model_instance.is_some() {
+            if !next.instances.is_empty()
+                && !matches!(next.kind, SeriesKind::Mesh | SeriesKind::Model)
+            {
+                return Err("expected mesh instances".into());
+            }
+            if (next.ray_triplanar.is_some()
+                || next.ray_grain.is_some()
+                || next.ray_ior > 0.
+                || next.ray_transmission > 0.
+                || next.ray_subsurface > 0.)
+                && (renderer != ika::core_3d::asset::SceneRendererMode::RayTracing
+                    || next.kind != SeriesKind::Mesh
+                    || !next.lit)
+            {
+                return Err(
+                    "ray material options require a lit mesh with renderer=ray_tracing".into(),
+                );
+            }
+            let elements = if next
+                .drawn_as_mesh(renderer == ika::core_3d::asset::SceneRendererMode::RayTracing)
+            {
                 1
             } else {
                 next.points.len().max(next.projected_count())
@@ -934,6 +1418,8 @@ impl Scene {
             s.model_instance.as_ref().map(|instance| ModelSeriesView {
                 instance,
                 model: &s.model,
+                instances: &s.instances,
+                instance_colors: &s.instance_colors,
                 texture: s.texture.as_ref(),
                 wrap: s.texture_wrap(),
                 lit: s.lit,
@@ -957,13 +1443,9 @@ impl Scene {
                 s.programmable() && s.model_instance.is_none()
             }
         }) {
-            if raytrace
-                && (series.vertex_shader.is_some()
-                    || series.fragment_shader.is_some()
-                    || series.generator.is_some())
-            {
+            if raytrace && (series.vertex_shader.is_some() || series.fragment_shader.is_some()) {
                 return Err(
-                    "Scene3D renderer=\"ray_tracing\" does not support custom WGSL mesh shaders; use renderer=\"raster\"".into(),
+                    "Scene3D renderer=\"ray_tracing\" requires material fill or texture and final positions in generate_vertex, without vertex or fragment shaders".into(),
                 );
             }
             let camera = view.camera_matrix(series.model, self.depth);
@@ -981,7 +1463,7 @@ impl Scene {
                 generated = tris;
                 &generated
             };
-            if raytrace && triangles.is_empty() {
+            if raytrace && triangles.is_empty() && series.generator.is_none() {
                 continue;
             }
             let (vertices, normals, uvs, indices) = pack_series_geometry(series, triangles);
@@ -995,10 +1477,22 @@ impl Scene {
                 normals,
                 indices,
                 camera,
+                tints: super::color::instance_tints(&series.instance_colors)?,
+                instances: series
+                    .instances
+                    .iter()
+                    .map(|&m| view.camera_matrix(m, self.depth))
+                    .collect(),
                 material: mesh_shader::Material {
                     vertex: series.vertex_shader.clone(),
                     fragment: series.fragment_shader.clone(),
                     fill: series.paint.clone(),
+                    ray_triplanar: series.ray_triplanar.map(|v| v.map(|x| x as f32)),
+                    ray_grain: series.ray_grain.map(|v| v.map(|x| x as f32)),
+                    ray_pbr: series.ray_pbr,
+                    ray_subsurface: series.ray_subsurface as f32,
+                    ray_ior: series.ray_ior as f32,
+                    ray_transmission: series.ray_transmission as f32,
                     lit: series.lit,
                     opaque: series.opaque,
                     generator: series.generator.clone(),
@@ -1015,13 +1509,33 @@ impl Scene {
         let generated = self.series.iter().any(|s| s.generator.is_some());
         let mut distances = self.series.iter().flat_map(|s| {
             let model_corners = s.model_instance.as_ref().map(|m| m.local_bounds_corners());
-            s.points
-                .iter()
-                .copied()
-                .chain(s.generator.is_some().then_some([0.; 3]))
-                .chain(model_corners.into_iter().flatten())
-                .map(move |p| {
-                    let z = s.view_point(p, view, self.depth).z;
+            let mut bounds = None;
+            if !s.instances.is_empty() && !s.points.is_empty() {
+                let mut min = DVec3::splat(f64::INFINITY);
+                let mut max = -min;
+                for &p in s.points.iter() {
+                    let p = DVec3::from_array(p);
+                    min = min.min(p);
+                    max = max.max(p);
+                }
+                bounds = Some(std::array::from_fn::<_, 8, _>(|i| {
+                    std::array::from_fn(|j| if i & (1 << j) == 0 { min[j] } else { max[j] })
+                }));
+            }
+            let points = bounds.map_or_else(|| s.points.clone(), |b| Arc::new(b.to_vec()));
+            std::iter::once(s.model)
+                .chain(s.instances.iter().copied())
+                .flat_map(move |model| {
+                    let points = points.clone();
+                    (0..points.len())
+                        .map(move |i| points[i])
+                        .chain(s.generator.is_some().then_some([0.; 3]))
+                        .chain(model_corners.into_iter().flatten())
+                        .map(move |p| (model, p))
+                })
+                .map(move |(model, p)| {
+                    let [x, y, z] = model.transform_point3(DVec3::from_array(p)).to_array();
+                    let z = view.transform([x, y, z * self.depth]).z;
                     view.closeness(if self.camera.perspective {
                         z.min(view.near())
                     } else {
@@ -1039,6 +1553,16 @@ impl Scene {
                 far -= self.camera.focal_distance;
                 near += self.camera.focal_distance;
             }
+        }
+        // Leave room for wide ink contours that extend beyond their centerline bounds.
+        if self
+            .series
+            .iter()
+            .any(|s| s.kind == SeriesKind::Streamline && s.attributes.is_some())
+        {
+            let pad = (near - far) / 16.;
+            near += pad;
+            far -= pad;
         }
         Some((far, near))
     }
@@ -1072,10 +1596,11 @@ impl Scene {
     }
 
     pub fn children(&self, root: &Element) -> Result<Vector<Element>, String> {
+        let raytrace = self.renderer == ika::core_3d::asset::SceneRendererMode::RayTracing;
         check_elements(
             self.series
                 .iter()
-                .filter(|s| !s.programmable())
+                .filter(|s| !s.drawn_as_mesh(raytrace))
                 .map(Series::projected_count)
                 .sum(),
             self.limit,
@@ -1102,10 +1627,7 @@ impl Scene {
         };
         let mut children = Vector::new();
         for (label, series) in self.series.iter().enumerate() {
-            if series.programmable()
-                || (self.renderer == ika::core_3d::asset::SceneRendererMode::RayTracing
-                    && matches!(series.kind, SeriesKind::Mesh | SeriesKind::Surface))
-            {
+            if series.drawn_as_mesh(raytrace) {
                 continue;
             }
             let points: Vec<_> = series
@@ -1117,9 +1639,75 @@ impl Scene {
                 if points.len() < 2 {
                     continue;
                 }
+                let mut pressure = None;
+                let mut filled = false;
+                if let Some(fields) = series.attributes.as_deref() {
+                    for field in fields.list()? {
+                        let attr = Args::new(field.fields()?);
+                        if attr.str("name")? == "fill_id" && attr.str("domain")? == "stroke" {
+                            filled = true;
+                        }
+                        if attr.str("name")? == "pressure" && attr.str("domain")? == "point" {
+                            let levels = attr.list("values")?;
+                            if levels.len() != points.len() {
+                                return Err("expected pressure at each path point".into());
+                            }
+                            pressure = Some(
+                                levels
+                                    .iter()
+                                    .map(|v| super::to_f64(v.number()?.value))
+                                    .collect::<Result<Vec<_>, String>>()?,
+                            );
+                        }
+                    }
+                }
                 let mut part = 0;
-                let mut finish = |pts: Vec<Vec2>, deps, stroke| {
+                let mut finish = |pts: Vec<Vec2>,
+                                  mut deps: Vec<f32>,
+                                  widths: Vec<f32>,
+                                  whole: bool| {
                     if pts.len() >= 2 {
+                        // Normalized device depth varies linearly across a projected
+                        // plane, including in perspective. Extend it across the ink.
+                        let gradient = if filled {
+                            let point = |i: usize| {
+                                DVec3::new(pts[i].values[0], pts[i].values[1], f64::from(deps[i]))
+                            };
+                            let origin = point(0);
+                            (2..pts.len())
+                                .map(|i| (point(i - 1) - origin).cross(point(i) - origin))
+                                .max_by(|a, b| a.z.abs().total_cmp(&b.z.abs()))
+                                .filter(|v| v.z.abs() > f64::EPSILON)
+                                .map(|n| [(-n.x / n.z) as f32, (-n.y / n.z) as f32])
+                        } else {
+                            None
+                        };
+                        // Cover depth variation over subpixel raster rounding,
+                        // limited to one thousandth of the scene's depth span.
+                        let offset = gradient.map_or(0., |[dx, dy]| {
+                            (1e-6 + (dx.abs() + dy.abs()) / 32.).min(0.001)
+                        });
+                        if offset > 0. {
+                            for d in &mut deps {
+                                *d -= offset
+                            }
+                        }
+                        let stroke = (whole
+                            && pressure.is_none()
+                            && matches!(series.paint, Paint::Solid(_)))
+                        .then(|| {
+                            view.retained_stroke(
+                                &series.points,
+                                self.depth,
+                                points[0],
+                                [
+                                    if near == far { 0. } else { -1. / (near - far) },
+                                    depth(points[0].z) - f64::from(offset),
+                                ],
+                                gradient,
+                            )
+                        })
+                        .flatten();
                         let geom = Arc::new(Geometry::Polyline {
                             points: Arc::new(pts),
                             width: series.width,
@@ -1133,61 +1721,64 @@ impl Scene {
                         );
                         path.layout.spatial_path = Some(Arc::new(deps));
                         path.layout.spatial_stroke = stroke;
+                        path.layout.spatial_gradient = gradient;
+                        if !widths.is_empty() {
+                            path.layout.spatial_pressure = Some(Arc::new(widths));
+                        }
                         path.layout.spatial_depth = Some([0.; 3]);
                         children.push_back(path);
                         part += 1;
                     }
                 };
-                let push_pt = |v: DVec3,
+                let push_pt = |(v, w): (DVec3, f64),
+                               widths: &mut Vec<f32>,
                                dev: &mut Vec<Vec2>,
                                deps: &mut Vec<f32>|
                  -> Result<(), &'static str> {
                     dev.push(point(checked_projection(view.project(v))?));
                     deps.push(depth(v.z) as f32);
+                    if pressure.is_some() {
+                        widths.push(w as f32);
+                    }
                     Ok(())
                 };
                 let (mut device, mut depths) = (
                     Vec::with_capacity(points.len()),
                     Vec::with_capacity(points.len()),
                 );
-                let stroke = matches!(series.paint, Paint::Solid(_))
-                    .then(|| {
-                        view.retained_stroke(
-                            &series.points,
-                            self.depth,
-                            points[0],
-                            [
-                                if near == far { 0. } else { -1. / (near - far) },
-                                depth(points[0].z),
-                            ],
-                        )
-                    })
-                    .flatten();
-                for pair in points.windows(2) {
-                    let ([a, b], [in_a, in_b]) =
-                        ([pair[0], pair[1]], [within(pair[0]), within(pair[1])]);
+                let mut widths = Vec::new();
+                for (i, pair) in points.windows(2).enumerate() {
+                    let [in_a, in_b] = [within(pair[0]), within(pair[1])];
                     if !in_a && !in_b {
                         continue;
                     }
+                    let edge =
+                        [0, 1].map(|j| (pair[j], pressure.as_ref().map_or(1., |w| w[i + j])));
                     let [a, b] = if in_a && in_b {
-                        [a, b]
+                        edge
                     } else {
-                        let mut edge = vec![a, b];
-                        view.clip(&mut edge, false, |p| p.z, DVec3::lerp);
-                        [edge[0], edge[1]]
+                        let mut clipped = edge.to_vec();
+                        view.clip(
+                            &mut clipped,
+                            false,
+                            |p| p.0.z,
+                            |(p, w), (q, v), t| (p.lerp(q, t), w + (v - w) * t),
+                        );
+                        [clipped[0], clipped[1]]
                     };
                     for v in [a, b].into_iter().skip(usize::from(!device.is_empty())) {
-                        push_pt(v, &mut device, &mut depths)?;
+                        push_pt(v, &mut widths, &mut device, &mut depths)?;
                     }
                     if !in_b {
                         finish(
                             std::mem::take(&mut device),
                             std::mem::take(&mut depths),
-                            None,
+                            std::mem::take(&mut widths),
+                            false,
                         );
                     }
                 }
-                finish(device, depths, stroke);
+                finish(device, depths, widths, !self.camera.perspective);
                 continue;
             }
             let projected: Vec<_> = points
@@ -1398,7 +1989,7 @@ fn depth_plane(points: &[[f64; 2]], depths: &[f64]) -> Option<[f32; 3]> {
 pub enum Plot {
     Plane(Box<Plane>),
     Warp(Box<Warp>),
-    Scene(Scene),
+    Scene(Box<Scene>),
 }
 
 impl Plot {
@@ -1435,7 +2026,8 @@ impl Plot {
         use crate::scene::Property::*;
         Some(match property {
             PlotCamera => Camera::ty(),
-            PlotDepth | PlotProgress => NUM,
+            PlotRayLight | PlotWater => Type::vec(NUM, 4),
+            PlotWind | PlotDepth | PlotProgress => NUM,
             PlotSeries => Type::list(Series::input_type()),
             PlotPoints => points_type(2, Unit::Number),
             PlotPaint => Paint::ty(),
@@ -1448,13 +2040,31 @@ impl Plot {
         use crate::scene::Property::*;
         match (root.layout.plot.as_deref(), property) {
             (Some(Self::Scene(s)), PlotCamera) => s.camera.value(),
+            (Some(Self::Scene(s)), PlotRayLight) => output_vector(
+                s.ray_light.ok_or("ray_light is unset")?.map(f64::from),
+                Unit::Number,
+            ),
+            (Some(Self::Scene(s)), PlotWater) => output_vector(
+                s.landscape
+                    .as_ref()
+                    .ok_or("ray_water requires ray_landscape")?
+                    .water
+                    .map(f64::from),
+                Unit::Number,
+            ),
+            (Some(Self::Scene(s)), PlotWind) => Value::approx(
+                s.landscape
+                    .as_ref()
+                    .ok_or("ray_wind requires ray_landscape")?
+                    .wind as f64,
+                Unit::Number,
+            ),
             (Some(Self::Scene(s)), PlotDepth) => Value::approx(s.depth, Unit::Number),
             (Some(Self::Scene(s)), PlotSeries) => Ok(Value::List(
                 s.series
                     .iter()
                     .map(Series::value)
-                    .collect::<Result<Vec<_>, _>>()?
-                    .into(),
+                    .collect::<Result<crate::List, _>>()?,
             )),
             (Some(Self::Warp(w)), PlotProgress) => Value::approx(w.progress, Unit::Number),
             (Some(Self::Warp(w)), PlotPaint) => Ok(w.paint.value()),
@@ -1491,10 +2101,31 @@ impl Plot {
                 };
                 s.camera = Camera::read(&fields)?;
             }
+            (Self::Scene(s), PlotRayLight) => {
+                s.ray_light = Some(Scene::read_light(&value)?);
+            }
+            (Self::Scene(s), PlotWater) => {
+                s.landscape
+                    .as_mut()
+                    .ok_or("ray_water requires ray_landscape")?
+                    .water = Landscape::read_water(&value)?;
+            }
+            (Self::Scene(s), PlotWind) => {
+                let wind = crate::math::to_f64(value.number()?.value)? as f32;
+                if !(-1.0..=1.0).contains(&wind) {
+                    return Err("ray_wind must be between -1 and 1".into());
+                }
+                s.landscape
+                    .as_mut()
+                    .ok_or("ray_wind requires ray_landscape")?
+                    .wind = wind;
+            }
             (Self::Scene(s), PlotDepth) => {
                 s.depth = Scene::depth(crate::math::to_f64(value.number()?.value)?)?
             }
-            (Self::Scene(s), PlotSeries) => s.series = Scene::read_series(&value, s.limit)?,
+            (Self::Scene(s), PlotSeries) => {
+                s.series = Scene::read_series(&value, s.limit, s.renderer)?
+            }
             (Self::Plane(p), PlotPoints) => p.points = Arc::new(read_points(&value, Unit::Number)?),
             (Self::Warp(w), PlotProgress) => {
                 let t = crate::math::to_f64(value.number()?.value)?;
@@ -1535,11 +2166,38 @@ impl Plot {
                         .map_or(0, |d| size_of_val(d.points.as_ref()))
             }
             Self::Scene(s) => {
-                std::mem::size_of_val(s.series.as_slice())
+                size_of_val(s.ray_volume.as_slice())
+                    + s.landscape.as_ref().map_or(0, |t| {
+                        size_of_val(t.as_ref())
+                            + size_of_val(t.blocks.as_slice())
+                            + size_of_val(t.trees.as_slice())
+                            + size_of_val(t.strands.as_ref())
+                            + size_of_val(t.strand_instances.as_slice())
+                            + t.strand_instances
+                                .iter()
+                                .map(|batch| {
+                                    size_of_val(batch.segments.as_ref())
+                                        + size_of_val(batch.transforms.as_ref())
+                                        + size_of_val(batch.tints.as_ref())
+                                })
+                                .sum::<usize>()
+                            + size_of_val(t.decoders.as_ref())
+                    })
+                    + std::mem::size_of_val(s.series.as_slice())
                     + s.series
                         .iter()
                         .map(|x| {
                             std::mem::size_of_val(x.points.as_slice())
+                                + std::mem::size_of_val(x.instances.as_slice())
+                                + std::mem::size_of_val(x.instance_colors.as_slice())
+                                + x.attributes.as_deref().map_or(0, |v| {
+                                    crate::value_budget::measure(
+                                        v,
+                                        crate::dataframe::MAX_PLAN_DEPTH,
+                                    )
+                                    .expect("validated series attributes")
+                                    .0
+                                })
                                 + std::mem::size_of_val(x.triangles.as_slice())
                                 + std::mem::size_of_val(x.normals.as_slice())
                                 + std::mem::size_of_val(x.uvs.as_slice())
@@ -1625,7 +2283,7 @@ pub(crate) fn triangle_list(triangles: &[[usize; 3]]) -> Value {
     )
 }
 
-fn planar_uvs(vertices: &[[f32; 3]]) -> Vec<[f32; 2]> {
+pub fn planar_uvs(vertices: &[[f32; 3]]) -> Vec<[f32; 2]> {
     if vertices.is_empty() {
         return Vec::new();
     }

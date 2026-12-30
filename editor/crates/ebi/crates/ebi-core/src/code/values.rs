@@ -203,6 +203,25 @@ impl Native {
             return Err(format!("{} has no '{name}' argument", self.name()));
         }
         match self {
+            Self::Plot(plot::Op::Spatial(crate::math::spatial::Op::Gather)) => {
+                let (Type::List(item, _), Type::List(_, size)) =
+                    (&actuals["values"], &actuals["indices"])
+                else {
+                    return Err("expected field and index lists".into());
+                };
+                if let Some(value) = actuals.get("fallback")
+                    && !item.accepts(value)
+                {
+                    return Err(format!("expected fallback of type {item}"));
+                }
+                Ok(Type::List(item.clone(), *size))
+            }
+            Self::Plot(plot::Op::Spatial(crate::math::spatial::Op::Enable)) => {
+                Ok(Type::opt(actuals["value"].clone()))
+            }
+            Self::Plot(plot::Op::Spatial(op)) => {
+                crate::math::spatial::bundle::checked_result(op, actuals, result)
+            }
             Self::Curve(op) => crate::curve::native::checked_result(op, actuals, result),
             Self::Texture(op) => op.check(actuals, result),
             _ => Ok(result),

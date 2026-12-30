@@ -482,6 +482,7 @@ impl render::DrawCommand for Command {
                     stroke: render::Stroke {
                         points: &stroke.points,
                         camera: stroke.camera,
+                        gradient: stroke.gradient,
                         width: *width,
                     },
                 },
@@ -536,12 +537,6 @@ impl render::DrawCommand for Command {
             },
             Self::Mesh(prepared, ..) => {
                 let material = &prepared.mesh.material;
-                fn program(p: &math::mesh_shader::Program) -> render::MeshShader<'_> {
-                    render::MeshShader {
-                        source: &p.source,
-                        words: &p.words,
-                    }
-                }
                 render::Command::Mesh {
                     geometry: &prepared.geometry,
                     mesh: render::ProgrammableMesh {
@@ -553,14 +548,7 @@ impl render::DrawCommand for Command {
                             .iter()
                             .map(PreparedMeshTexture::as_texture)
                             .collect(),
-                        generator: material
-                            .generator
-                            .as_deref()
-                            .map(|g| render::MeshGenerator {
-                                counts: [g.vertex_count, g.triangle_count],
-                                vertices: program(&g.vertices),
-                                triangles: program(&g.triangles),
-                            }),
+                        generator: material.generator.as_deref().map(generator),
                         ..prepared.mesh.draw(prepared.projection, prepared.opaque)
                     },
                 }
@@ -611,6 +599,27 @@ fn mesh_fragment_work(viewport: Rect, instructions: usize) -> usize {
         w.div_ceil(2 * group)
             .saturating_mul(h.div_ceil(group))
             .saturating_mul(instructions),
+    )
+}
+
+fn program(p: &math::mesh_shader::Program) -> render::MeshShader<'_> {
+    render::MeshShader {
+        source: &p.source,
+        words: &p.words,
+    }
+}
+
+fn generator(g: &math::mesh_shader::Generator) -> render::MeshGenerator<'_> {
+    render::MeshGenerator {
+        counts: [g.vertex_count, g.triangle_count],
+        vertices: program(&g.vertices),
+        triangles: program(&g.triangles),
+    }
+}
+
+fn generation_work(g: &math::mesh_shader::Generator) -> usize {
+    mesh_compute_work(g.vertex_count as usize, g.vertices.work(0)).saturating_add(
+        mesh_compute_work(g.triangle_count as usize, g.triangles.work(0)),
     )
 }
 
@@ -781,6 +790,8 @@ impl Command {
                         + prepared.geometry.retained_bytes()
                         + size_of_val(mesh.vertices.as_slice())
                         + size_of_val(mesh.normals.as_slice())
+                        + size_of_val(mesh.instances.as_slice())
+                        + size_of_val(mesh.tints.as_slice())
                         + size_of_val(mesh.indices.as_slice())
                         + surface_bytes
                         + [
@@ -1356,8 +1367,10 @@ impl<'a> Drawing<'a> {
             );
         }
         let view = scene.view();
-        let Some((far, near)) = scene.depth_range_for(&view) else {
-            return Ok(());
+        let (far, near) = match scene.depth_range_for(&view) {
+            Some(range) => range,
+            None if scene.landscape.is_some() || !scene.ray_volume.is_empty() => (0., 0.),
+            None => return Ok(()),
         };
         let projection = view.projection(far, near);
         let fallback = [viewport.width(), viewport.height()];
@@ -1383,7 +1396,7 @@ impl<'a> Drawing<'a> {
                 (&model.asset, textures.as_deref().map(Vec::as_slice)),
                 ms.instance.pose.as_deref().map(|p| &p.pose),
                 &view,
-                model_mat,
+                (model_mat, ms.instances),
                 scene.depth,
                 ms.instance.dual_quat,
             )?;
@@ -1393,7 +1406,9 @@ impl<'a> Drawing<'a> {
                     .map(pack_linear_rgba8),
                 _ => None,
             };
+            let instance_tints = math::color::instance_tints(ms.instance_colors)?;
             for mesh in &mut models.meshes[start..] {
+                mesh.tints.clone_from(&instance_tints);
                 mesh.material.lit &= ms.lit;
                 let texture = if let Some(tex_ref) = ms.texture {
                     if let Some(tint) = tint {
@@ -1454,6 +1469,12 @@ impl<'a> Drawing<'a> {
                 wrap: material.wrap,
                 alpha_cutoff: (raytrace && opaque).then_some(0.),
                 nearest: false,
+                ray_triplanar: material.ray_triplanar,
+                ray_grain: material.ray_grain,
+                ray_pbr: material.ray_pbr,
+                ray_subsurface: material.ray_subsurface,
+                ray_ior: material.ray_ior,
+                ray_transmission: material.ray_transmission,
                 lit: material.lit,
                 uvs: std::mem::take(&mut mesh.material.uvs),
                 texture: None,
@@ -1471,6 +1492,7 @@ impl<'a> Drawing<'a> {
             let mut rt_scene = ika::scene_3d::Scene::new(proj)?;
             rt_scene.meshes = models.meshes;
             for mut mesh in scene.shader_meshes(&view, projection)?.meshes {
+                self.bake_generator(&mut mesh)?;
                 let srgba = match &mesh.material.fill {
                     Paint::Solid(c) => c.srgba()?,
                     Paint::LinearGradient { stops, .. } => stops
@@ -1480,17 +1502,23 @@ impl<'a> Drawing<'a> {
                         .unwrap_or([0.8, 0.8, 0.8, 1.0]),
                 };
                 let (surface, texture, _) = prepare_surface(self, &mut mesh, srgba)?;
-                // shader_meshes has already validated the unchanged geometry.
-                rt_scene.meshes.push(mesh.map_material(|_| surface));
+                rt_scene.push(mesh.map_material(|_| surface))?;
                 mesh_textures.push(texture);
             }
-            if !rt_scene.meshes.is_empty() {
+            if !rt_scene.meshes.is_empty()
+                || scene.landscape.is_some()
+                || !scene.ray_volume.is_empty()
+            {
                 let [w, h] = target_size.map(|n| n as usize);
                 self.charge(w.saturating_mul(h).saturating_mul(4))?;
-                let (plan, textures) =
-                    rt_scene.raytrace_plan(target_size, 16, mesh_textures.into_iter(), |tex| {
-                        (std::mem::discriminant(tex), tex.as_texture().revision)
-                    })?;
+                let (plan, textures) = rt_scene.raytrace_plan(
+                    target_size,
+                    scene
+                        .ray_samples
+                        .unwrap_or(math::projection::Scene::DEFAULT_RAY_SAMPLES),
+                    mesh_textures.into_iter(),
+                    |tex| (std::mem::discriminant(tex), tex.as_texture().revision),
+                )?;
                 let mut prim = Self::primitive(
                     self.box_mesh(box_rect, None),
                     &box_context,
@@ -1501,6 +1529,37 @@ impl<'a> Drawing<'a> {
                 );
                 prim.geometry.depth = None;
                 prim.geometry.normal = None;
+                let plan = plan.with_lighting(
+                    scene.ray_light,
+                    scene.ray_sun,
+                    scene.ray_sky,
+                    scene.ray_haze,
+                    scene.ray_bounces,
+                    scene.ray_sun_radius,
+                );
+                let plan = plan.with_exposure(scene.ray_exposure).with_volume(
+                    &scene.ray_volume,
+                    scene.ray_scatter,
+                    view.matrix().inverse().as_mat4().to_affine_rows(),
+                )?;
+                let plan = if let Some(t) = &scene.landscape {
+                    plan
+                        .with_landscape(
+                            [t.scale, t.wind, t.seed as f32, 0.],
+                            [t.path, t.slope, t.water, t.bed, t.strata, t.botany],
+                            t.scatter,
+                            &t.blocks,
+                            &t.trees,
+                            &t.decoders,
+                        )?
+                        .with_strands(&t.strands)?
+                        .with_strand_batches(t.strand_instances.iter().map(|batch| (
+                            batch.segments.as_ref(), batch.transforms.as_ref(), batch.tints.as_ref()
+                        )))?
+                        .with_adaptive_sampling(t.adaptive)?
+                } else {
+                    plan
+                };
                 prim.payload = Payload::Raytrace(Arc::new(plan), textures);
                 self.commands.push(Command::Draw(Box::new(prim)));
             }
@@ -1514,8 +1573,11 @@ impl<'a> Drawing<'a> {
                 Self::primitive(Arc::default(), &context, bounds, brush, 1., None).geometry;
             geometry.normal = Some([0.; 3]);
             for (mesh, texture) in models.meshes.into_iter().zip(mesh_textures) {
-                let work = mesh_compute_work(mesh.vertices.len(), 1)
-                    .saturating_add(mesh_fragment_work(viewport, 1));
+                let work = mesh_compute_work(
+                    mesh.vertices.len().saturating_mul(1 + mesh.instances.len()),
+                    1,
+                )
+                .saturating_add(mesh_fragment_work(viewport, 1));
                 self.charge(work)?;
                 let opaque = mesh.material.alpha_cutoff.is_some();
                 self.commands.push(Command::Mesh(
@@ -1535,6 +1597,9 @@ impl<'a> Drawing<'a> {
             }
         }
         for mut mesh in scene.shader_meshes(&view, projection)?.meshes {
+            if mesh.material.surface_texture.is_some() && mesh.material.generator.is_some() {
+                self.bake_generator(&mut mesh)?;
+            }
             let material = &mesh.material;
             let vertex_work = material.vertex.as_ref().map_or(1, |s| s.work(0));
             let varying_text = material.vertex.as_ref().map_or(0, |s| s.text[1]);
@@ -1546,14 +1611,13 @@ impl<'a> Drawing<'a> {
                 .generator
                 .as_ref()
                 .map_or(mesh.vertices.len(), |g| g.vertex_count as usize);
-            let generation = material.generator.as_ref().map_or(0, |g| {
-                mesh_compute_work(g.vertex_count as usize, g.vertices.work(0)).saturating_add(
-                    mesh_compute_work(g.triangle_count as usize, g.triangles.work(0)),
-                )
-            });
-            let work = mesh_compute_work(vertices, vertex_work)
-                .saturating_add(mesh_fragment_work(viewport, fragment_work))
-                .saturating_add(generation);
+            let generation = material.generator.as_deref().map_or(0, generation_work);
+            let work = mesh_compute_work(
+                vertices.saturating_mul(1 + mesh.instances.len()),
+                vertex_work,
+            )
+            .saturating_add(mesh_fragment_work(viewport, fragment_work))
+            .saturating_add(generation);
             let remaining = self.work;
             self.charge(work).map_err(|error| {
                 format!("{error} (mesh needs {work} units with {remaining} remaining)")
@@ -1570,7 +1634,9 @@ impl<'a> Drawing<'a> {
                 brush
             } else if let Paint::Solid(color) = &material.fill {
                 let srgba = color.srgba()?;
-                if material.surface_texture.is_some() {
+                if material.surface_texture.is_some()
+                    || (material.generator.is_none() && material.vertex.is_none())
+                {
                     let (prepared, texture, solid) = prepare_surface(self, &mut mesh, srgba)?;
                     opaque |= solid;
                     textures.extend(texture);
@@ -1603,6 +1669,29 @@ impl<'a> Drawing<'a> {
             ));
         }
         Ok(())
+    }
+
+    fn bake_generator(
+        &mut self,
+        mesh: &mut ika::scene_3d::Mesh<math::mesh_shader::Material>,
+    ) -> Result<(), String> {
+        let Some(g) = mesh.material.generator.take() else {
+            return Ok(());
+        };
+        self.charge(generation_work(&g))?;
+        #[cfg(target_arch = "wasm32")]
+        return Err("generated textured meshes require a native GPU".into());
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let baked = render::bake_mesh(generator(&g))?;
+            mesh.vertices.clone_from(&baked.positions);
+            mesh.normals.clone_from(&baked.normals);
+            mesh.indices.clone_from(&baked.indices);
+            if mesh.material.surface_texture.is_some() && mesh.material.ray_triplanar.is_none() {
+                mesh.material.uvs = math::projection::planar_uvs(&mesh.vertices);
+            }
+            Ok(())
+        }
     }
 
     fn prepare_mesh_texture(
@@ -1785,6 +1874,12 @@ impl<'a> Drawing<'a> {
                         .collect();
                     let mesh = ika::draw::depth_stroke(
                         &pts,
+                        element.layout.spatial_gradient.unwrap_or_default(),
+                        element
+                            .layout
+                            .spatial_pressure
+                            .as_deref()
+                            .map(Vec::as_slice),
                         width,
                         to_f64(reveal.progress)? as f32,
                         context.tolerance(),
@@ -2567,9 +2662,20 @@ impl<'a> Drawing<'a> {
                         math::projection::Plot::Scene(scene) => Some(scene),
                         _ => None,
                     });
-                    let spatial = scene.is_some();
-                    content.in_depth_group |= spatial;
-                    drawing.group(&content, 1., spatial, |drawing| {
+                    // A traced image already resolves depth and subpixel coverage.
+                    // The opaque depth pass would discard fractional alpha, including
+                    // antialiased silhouettes and fog in front of a clear background.
+                    let (raster, traced) = match scene {
+                        Some(s)
+                            if s.renderer == ika::core_3d::asset::SceneRendererMode::RayTracing =>
+                        {
+                            (None, Some(s))
+                        }
+                        _ => (scene, None),
+                    };
+                    let depth = raster.is_some() || (traced.is_some() && !children.is_empty());
+                    content.in_depth_group |= depth;
+                    drawing.group(&content, 1., depth, |drawing| {
                         if !children.is_empty() {
                             let child_context = content.child(element);
                             for child in children {
@@ -2582,11 +2688,14 @@ impl<'a> Drawing<'a> {
                         {
                             drawing.discs(&content, element, plane, discs, reveal)?;
                         }
-                        if let Some(scene) = scene {
+                        if let Some(scene) = raster {
                             drawing.programmable_meshes(&content, element, scene)?;
                         }
                         Ok(())
                     })?;
+                    if let Some(scene) = traced {
+                        drawing.programmable_meshes(&content, element, scene)?;
+                    }
                     if let Some((chrome, viewport)) = chrome {
                         drawing.scrollbars(&chrome, element, viewport)?;
                     }
@@ -2599,9 +2708,7 @@ impl<'a> Drawing<'a> {
     }
 }
 
-fn pack_linear_rgba8(srgba: [f32; 4]) -> u32 {
-    panko::Color::from(srgba).to_linear().to_rgba_u32()
-}
+use ebi_core::math::color::pack_linear_rgba8;
 
 fn scene_texture_logical_size(
     element: &Element,

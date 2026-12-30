@@ -55,6 +55,9 @@ define_native_ops! {
         Normalize => ("normalize", "Scale a numeric vector to unit length, leaving a zero vector at zero."),
         PerlinNoise => ("perlin_noise", "Return the value and two analytic derivatives of improved 2D Perlin noise."),
         SimplexNoise => ("simplex_noise", "Return the value and two analytic derivatives of 2D simplex noise."),
+        VoronoiNoise => ("voronoi_noise","Return nearest and second nearest feature distances and the nearest cell value."),
+        WhiteNoise => ("white_noise","Hash the integer cell of a 2D position into three independent channels."),
+        GaborNoise => ("gabor_noise","Return a two-dimensional Gabor field, its quadrature component and magnitude."),
         Cross => ("cross", "Calculate the cross product of two three-dimensional vectors."),
         Concat => ("concat", "Concatenate compatible numeric arrays."),
         Transpose => ("transpose", "Swap the axes of a matrix."),
@@ -65,6 +68,17 @@ pub fn list_function(name: &str) -> Option<ListFunction> {
     ListFunction::from_name(name)
 }
 impl ListFunction {
+    fn noise(self) -> Option<fn(panko::Vec2) -> [f32; 3]> {
+        use super::noise;
+        Some(match self {
+            Self::PerlinNoise => noise::perlin,
+            Self::SimplexNoise => noise::simplex,
+            Self::WhiteNoise => noise::white,
+            Self::GaborNoise => noise::gabor,
+            Self::VoronoiNoise => noise::voronoi,
+            _ => return None,
+        })
+    }
     pub fn arity(self) -> usize {
         if matches!(self, Self::Dot | Self::Cross | Self::Concat) {
             2
@@ -73,7 +87,7 @@ impl ListFunction {
         }
     }
     pub fn argument_type(self) -> Type {
-        if matches!(self, Self::PerlinNoise | Self::SimplexNoise) {
+        if self.noise().is_some() {
             return Type::vec(Type::number(), 2);
         }
         let scalar = || Type::union_of([Type::number(), Type::Fraction]);
@@ -99,9 +113,9 @@ impl ListFunction {
         if matches!(self, Self::Transpose | Self::Inverse) {
             return matrix::function_type(self, &actuals[0]);
         }
-        if matches!(self, Self::PerlinNoise | Self::SimplexNoise) {
+        if self.noise().is_some() {
             if !self.argument_type().accepts(&actuals[0]) {
-                return Err("gradient noise requires a two-dimensional Number vector".into());
+                return Err("noise requires a two-dimensional Number vector".into());
             }
             return Ok(Type::vec(Type::number(), 3));
         }
@@ -148,14 +162,10 @@ impl ListFunction {
         if matches!(self, Self::Transpose | Self::Inverse) {
             return matrix::evaluate(self, a);
         }
-        if matches!(self, Self::PerlinNoise | Self::SimplexNoise) {
+        if let Some(sample) = self.noise() {
             let point = super::projection::read_vector(&values[0], Unit::Number)?;
-            let point = panko::DVec2::from_array(point).as_vec2();
-            let sample = match self {
-                Self::PerlinNoise => super::noise::perlin(point),
-                _ => super::noise::simplex(point),
-            };
-            return super::projection::output_vector(sample.map(f64::from), Unit::Number);
+            let value = sample(panko::DVec2::from_array(point).as_vec2());
+            return super::projection::output_vector(value.map(f64::from), Unit::Number);
         }
         if matches!(self, Self::Norm | Self::Normalize) {
             let length = super::functions::evaluate("sqrt", &[list_dot(a, a)?])?;

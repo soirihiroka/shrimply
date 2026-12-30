@@ -12,6 +12,10 @@ The web preview automatically opens finite [presentations](../../../docs/source/
 
 See the [Ebi Quickstart](../../../docs/source/ebi/quickstart.md) and [Editor Setup](../../../docs/source/ebi/editor-setup.md).
 
+## Procedural geometry
+
+The [geometry guide](docs/geometry.md) covers mesh fields, curves, grooming, volume grids, simulation and GPU instancing. Start with [Meadow](examples/Meadow.ebi), [Braids](examples/Braids.ebi) or [Facets](examples/Facets.ebi).
+
 ## Audio
 
 The [audio guide](docs/audio.md) covers synthesis, samples, mixing and adaptive arrangements. Render 48 kHz stereo WAV directly with the CLI. No audio device or GPU is required.

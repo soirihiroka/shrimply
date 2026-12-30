@@ -168,6 +168,17 @@ impl Checker<'_> {
             }
             actuals.push(ty);
         }
+        if matches!(name, "GetBundleItem3D" | "StoreBundleItem3D") {
+            let path = ordered[1].expect("required bundle path");
+            let ExprKind::String(key) = &path.kind else {
+                return self.fail(
+                    "S106",
+                    "typed bundle paths must be string literals",
+                    path.span,
+                );
+            };
+            actuals[1] = Type::StringLiteral(key.clone().into());
+        }
         if builtin.name == "Sql" {
             self.sql_template(ordered[0].expect("required SQL template"))?;
         }

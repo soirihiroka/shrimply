@@ -74,7 +74,17 @@ fn compile() {
         ),
         ("audio_scope", &["analyze_audio", "draw_audio"][..], true),
         ("backdrop_blur", &["vertex", "fragment"][..], true),
-        ("scene_raytrace", &["raytrace_main"][..], true),
+        (
+            "scene_raytrace",
+            &[
+                "raytrace_main",
+                "bed_vertex",
+                "bed_fragment",
+                "bed_adaptive",
+                "bed_resolve",
+            ][..],
+            true,
+        ),
         ("material_glass", material_entries, false),
         ("material_shadow", material_entries, false),
         ("material_waveform", material_entries, false),
@@ -140,6 +150,12 @@ fn compile() {
         builtins.len()
     ));
     shader_adapter::write(&output);
+    compiler.compile_as(
+        &shaders.join("mesh_geometry.slang"),
+        "mesh_noise",
+        Target::Wgsl,
+        &["mesh_noise"],
+    );
     shader_adapter::write_mesh(&output);
     if webgl {
         let pixel = compiler.compile(

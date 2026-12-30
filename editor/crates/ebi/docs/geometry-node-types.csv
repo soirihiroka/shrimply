@@ -1,0 +1,369 @@
+Blender API identifier,Manual path,Status,Ebi API,Scope
+FunctionNodeAlignEulerToVector,utilities/deprecated/align_euler_to_vector.html,partial,AlignRotation3D and RotateVector3D,Quaternion conversion required
+FunctionNodeAlignRotationToVector,utilities/rotation/align_rotation_to_vector.html,partial,AlignRotation3D,Ebi numeric conventions
+FunctionNodeAxesToRotation,utilities/rotation/axes_to_rotation.html,partial,AxesToRotation3D,Ebi numeric conventions
+FunctionNodeAxisAngleToRotation,utilities/rotation/axis_angle_to_rotation.html,partial,AxisAngleRotation3D,Ebi numeric conventions
+FunctionNodeBitMath,utilities/math/bit_math.html,partial,bit_math,"Signed 32-bit logic, shifts and rotations"
+FunctionNodeBooleanMath,utilities/math/boolean_math.html,partial,Ebi expressions,Operators and conditionals
+FunctionNodeCombineColor,color/combine_color.html,partial,Rgb / Hsl / Hsv,"RGBA, HSL and HSV constructors"
+FunctionNodeCombineMatrix,utilities/matrix/combine_matrix.html,partial,List constructors and indexing,Fixed-size numeric lists
+FunctionNodeCombineTransform,utilities/matrix/combine_transform.html,partial,CombineTransform3D,Ebi numeric conventions
+FunctionNodeCompare,utilities/math/compare.html,partial,Ebi expressions,Operators and conditionals
+FunctionNodeEulerToRotation,utilities/rotation/euler_to_rotation.html,partial,EulerRotation3D,Six fixed-axis orders including Blender XYZ
+FunctionNodeFindInString,utilities/text/find_in_string.html,partial,String.find,Forward and reverse literal search with count
+FunctionNodeFloatToInt,utilities/math/float_to_integer.html,partial,floor / round / ceil,Rounding functions
+FunctionNodeFormatString,utilities/text/format_string.html,partial,str,Ebi formatting syntax
+FunctionNodeGetVectorComponent,utilities/vector/get_vector_component.html,partial,List constructors and indexing,Fixed-size numeric lists
+FunctionNodeHashValue,utilities/math/hash_value.html,partial,white_noise,Two-dimensional integer cells
+FunctionNodeInputBool,input/constant/boolean.html,partial,Ebi literals and constructors,Typed values
+FunctionNodeInputColor,input/constant/color.html,partial,Ebi literals and constructors,Typed values
+FunctionNodeInputInt,input/constant/integer.html,partial,Ebi literals and constructors,Typed values
+FunctionNodeInputIntVector,,partial,Fixed-length Ebi lists,Components use integer-valued Number elements
+FunctionNodeInputMenu,input/constant/menu.html,open,,
+FunctionNodeInputRotation,input/constant/rotation.html,partial,EulerRotation3D and XYZW lists,Normalized quaternions
+FunctionNodeInputSpecialCharacters,utilities/text/special_characters.html,partial,Escaped Ebi strings,Literal text characters
+FunctionNodeInputString,input/constant/string.html,partial,Ebi literals and constructors,Typed values
+FunctionNodeInputVector,input/constant/vector.html,partial,Ebi literals and constructors,Typed values
+FunctionNodeIntegerMath,utilities/math/integer_math.html,partial,Ebi expressions,Operators and conditionals
+FunctionNodeInvertMatrix,utilities/matrix/invert_matrix.html,partial,inverse,Row-major matrices
+FunctionNodeInvertRotation,utilities/rotation/invert_rotation.html,partial,InvertRotation3D,Ebi numeric conventions
+FunctionNodeMatchString,utilities/text/match_string.html,partial,String.matches,"Literal starts_with, ends_with and contains"
+FunctionNodeMatrixDeterminant,utilities/matrix/matrix_determinant.html,partial,MatrixDeterminant3D,Ebi numeric conventions
+FunctionNodeMatrixMultiply,utilities/matrix/multiply_matrices.html,partial,Matrix product operator *,Numeric matrices
+FunctionNodeMatrixSVD,utilities/matrix/matrix_svd.html,partial,MatrixSvd3D,Ebi numeric conventions
+FunctionNodeProjectPoint,utilities/matrix/project_point.html,partial,ProjectPoint3D,"Four numeric columns, W division and length units"
+FunctionNodeQuaternionToRotation,utilities/rotation/quaternion_to_rotation.html,partial,EulerRotation3D and XYZW lists,Normalized quaternions
+FunctionNodeRandomValue,utilities/random_value.html,partial,Random,Indexed deterministic sampling
+FunctionNodeReplaceString,utilities/text/replace_string.html,partial,Ebi String methods,String operations
+FunctionNodeReverseString,utilities/text/reverse_string.html,partial,String.reverse,Unicode scalar sequence reversal
+FunctionNodeRotateEuler,utilities/deprecated/rotate_euler.html,partial,AlignRotation3D and RotateVector3D,Quaternion conversion required
+FunctionNodeRotateRotation,utilities/rotation/rotate_rotation.html,partial,ComposeRotation3D,Ebi numeric conventions
+FunctionNodeRotateVector,utilities/rotation/rotate_vector.html,partial,RotateVector3D,Ebi numeric conventions
+FunctionNodeRotationToAxisAngle,,partial,RotationToAxisAngle3D,Unit axis and shortest angle
+FunctionNodeRotationToEuler,utilities/rotation/rotation_to_euler.html,partial,RotationToEuler3D,Six fixed-axis orders and XYZ channel output
+FunctionNodeRotationToQuaternion,utilities/rotation/rotation_to_quaternion.html,partial,EulerRotation3D and XYZW lists,Normalized quaternions
+FunctionNodeSeparateColor,color/separate_color.html,partial,Color.to_rgb / Color.to_hsl / Color.to_hsv,Named components
+FunctionNodeSeparateMatrix,utilities/matrix/separate_matrix.html,partial,List constructors and indexing,Fixed-size numeric lists
+FunctionNodeSeparateTransform,utilities/matrix/separate_transform.html,partial,SeparateTransform3D,Ebi numeric conventions
+FunctionNodeSetStringCase,utilities/text/set_string_case.html,partial,"String.upper, String.lower",Unicode case conversion
+FunctionNodeSliceString,utilities/text/slice_string.html,partial,String.slice,Zero-based Unicode scalar position and length
+FunctionNodeSplitString,utilities/text/split_string.html,partial,Ebi String methods,String operations
+FunctionNodeStringLength,utilities/text/string_length.html,partial,Ebi String methods,String operations
+FunctionNodeStringToValue,utilities/text/string_to_value.html,partial,"int, float, bool, Duration",Explicit conversions and try variants
+FunctionNodeTransformDirection,utilities/matrix/transform_direction.html,partial,TransformDirection3D,Ebi numeric conventions
+FunctionNodeTransformPoint,utilities/matrix/transform_point.html,partial,TransformPoint3D,Ebi numeric conventions
+FunctionNodeTransposeMatrix,utilities/matrix/transpose_matrix.html,partial,transpose,Row-major matrices
+FunctionNodeTrimString,utilities/text/trim_string.html,partial,Ebi String methods,String operations
+FunctionNodeValueToString,utilities/text/value_to_string.html,partial,str,Ebi formatting syntax
+GeometryNodeAccumulateField,utilities/field/accumulate_field.html,partial,AccumulateField3D,Grouped scalar prefix sums
+GeometryNodeAttributeDomainSize,attribute/domain_size.html,partial,MeshTopology3D and len,Triangle mesh domains
+GeometryNodeAttributeStatistic,attribute/attribute_statistic.html,partial,AttributeStatistic3D,Scalar selection and population statistics
+GeometryNodeBake,geometry/operations/bake.html,partial,"ebi bake, BakeGeometry3D, RestoreGeometry3D","Typed JSON snapshots for explicit, solid-color geometry, transforms and fields"
+GeometryNodeBlurAttribute,attribute/blur_attribute.html,partial,BlurAttribute3D,Vertex scalar values
+GeometryNodeBoneInfo,input/scene/bone_info.html,partial,BoneInfo3D,"Names, parent indices, lengths and pose matrices"
+GeometryNodeBoundBox,geometry/operations/bounding_box.html,partial,BoundingBox3D,Point set bounds
+GeometryNodeCameraInfo,input/scene/camera_info.html,partial,Camera3D,Explicit camera input
+GeometryNodeCaptureAttribute,attribute/capture_attribute.html,partial,StoreNamedAttribute3D,Persistent named scalar fields
+GeometryNodeClosureToList,utilities/list/closure_to_list.html,partial,range and List.map,Eager callback over indices
+GeometryNodeClusterByConnected,mesh/read/cluster_by_connected.html,partial,MeshTopology3D,Triangle connectivity and geometry
+GeometryNodeClusterByDistance,utilities/field/cluster_by_distance.html,partial,ClusterByDistance3D,Transitive clusters and centroids
+GeometryNodeCollectionChildren,input/scene/collection_children.html,partial,Collection3D,"Flat named object collection, integer IDs, selection mask"
+GeometryNodeCollectionInfo,input/scene/collection_info.html,partial,Collection3D,"Flat named object collection, integer IDs, selection mask"
+GeometryNodeCombineList,utilities/list/combine_list.html,partial,Ebi lists,Eager list operations
+GeometryNodeConstructCurves,curve/construct_curves.html,partial,List of Length triples,Ordered polyline
+GeometryNodeConvexHull,geometry/operations/convex_hull.html,partial,ConvexHull3D,Point sets at f32 precision
+GeometryNodeCornersOfEdge,mesh/topology/corners_of_edge.html,partial,MeshTopology3D,Triangle connectivity and geometry
+GeometryNodeCornersOfFace,mesh/topology/corners_of_face.html,partial,MeshTopology3D and mesh.triangles,Three consecutive corners per face
+GeometryNodeCornersOfVertex,mesh/topology/corners_of_vertex.html,partial,MeshTopology3D,Triangle connectivity and geometry
+GeometryNodeCubeGridTopology,volume/primitives/cube_grid_topology.html,partial,FieldToGrid3D,Dense active box
+GeometryNodeCurveArc,curve/primitives/arc.html,partial,Arc3D,Evaluated point list
+GeometryNodeCurveEndpointSelection,curve/read/endpoint_selection.html,partial,CurveInfo3D,Polyline arc-length and endpoint data
+GeometryNodeCurveHandleTypeSelection,curve/read/handle_type_selection.html,partial,HandleTypeSelection3D,"Left, right, either or both"
+GeometryNodeCurveLength,curve/read/curve_length.html,partial,CurveInfo3D,Polyline arc-length and endpoint data
+GeometryNodeCurveOfPoint,curve/topology/curve_of_point.html,partial,CurveOfPoint3D and CurveTopology3D,Parent and local control indices for explicit point queries
+GeometryNodeCurvePrimitiveBezierSegment,curve/primitives/bezier_segment.html,partial,Spline3D,Automatic or explicit endpoint handles with radius and tilt
+GeometryNodeCurvePrimitiveCircle,curve/primitives/curve_circle.html,partial,CurveCircle3D,Evaluated point list
+GeometryNodeCurvePrimitiveLine,curve/primitives/curve_line.html,partial,List of Length triples,Ordered polyline
+GeometryNodeCurvePrimitiveQuadrilateral,curve/primitives/quadrilateral.html,partial,List of Length triples,Ordered polyline
+GeometryNodeCurveQuadraticBezier,curve/primitives/quadratic_bezier.html,partial,BezierCurve3D,Single span
+GeometryNodeCurveSetHandles,curve/write/set_handle_type.html,partial,SetSpline3D,"Auto, vector, aligned and free Bezier handles"
+GeometryNodeCurveSpiral,curve/primitives/curve_spiral.html,partial,Spiral3D,Evaluated point list
+GeometryNodeCurveSplineType,curve/write/set_spline_type.html,partial,SetSpline3D,"Switch between poly, Bezier, Catmull-Rom and NURBS using the same controls"
+GeometryNodeCurveStar,curve/primitives/star.html,partial,StarCurve3D,Evaluated point list
+GeometryNodeCurveToMesh,curve/operations/curve_to_mesh.html,partial,CurveToMesh3D,Transported profiles with radii and tilts
+GeometryNodeCurveToPoints,curve/operations/curve_to_points.html,partial,ResampleCurve3D,Evaluated point list
+GeometryNodeCurvesToGreasePencil,curve/operations/curves_to_grease_pencil.html,partial,CurvesToGreasePencil3D,Polyline strokes and named layers
+GeometryNodeDeformCurvesOnSurface,curve/operations/deform_curves_on_surface.html,partial,DeformCurvesOnSurface3D,Barycentric attachment frames on identical topology
+GeometryNodeDeleteGeometry,geometry/operations/delete_geometry.html,partial,DeleteFaces3D,Face mask with vertex compaction
+GeometryNodeDistributePointsInGrid,point/distribute_points_in_grid.html,partial,DistributeInVolume3D,Weighted voxel jitter
+GeometryNodeDistributePointsInVolume,point/distribute_points_in_volume.html,partial,DistributeInVolume3D,Weighted voxel jitter
+GeometryNodeDistributePointsOnFaces,point/distribute_points_on_faces.html,partial,DistributeOnFaces3D,"Count or density per area, selection, interpolated factors and normals, spacing rejection"
+GeometryNodeDualMesh,mesh/operations/dual_mesh.html,partial,DualMesh3D,Closed oriented manifold
+GeometryNodeDuplicateElements,geometry/operations/duplicate_elements.html,partial,Array3D,Uniform instance offsets
+GeometryNodeEdgePathsToCurves,mesh/operations/edge_paths_to_curves.html,partial,EdgePathsToCurves3D,Follow per-vertex successors
+GeometryNodeEdgePathsToSelection,mesh/operations/edge_paths_to_selection.html,partial,ShortestEdgePaths3D,Nonnegative costs and per-vertex next steps
+GeometryNodeEdgesOfCorner,mesh/topology/edges_of_corner.html,partial,MeshTopology3D and mesh.triangles,Three consecutive corners per face
+GeometryNodeEdgesOfVertex,mesh/topology/edges_of_vertex.html,partial,MeshTopology3D,Triangle connectivity and geometry
+GeometryNodeEdgesToFaceGroups,mesh/read/edges_to_face_groups.html,partial,EdgesToFaceGroups3D,Flood across unmasked edges
+GeometryNodeExtrudeMesh,mesh/operations/extrude_mesh.html,partial,Extrude3D,Open oriented triangle sheets
+GeometryNodeFaceOfCorner,mesh/topology/face_of_corner.html,partial,MeshTopology3D and mesh.triangles,Three consecutive corners per face
+GeometryNodeFieldAtIndex,,partial,SampleIndex3D,Eager lists from a specified domain
+GeometryNodeFieldAverage,utilities/field/field_average.html,partial,AttributeStatistic3D,Scalar selection and population statistics
+GeometryNodeFieldMinAndMax,utilities/field/field_min_max.html,partial,AttributeStatistic3D,Scalar selection and population statistics
+GeometryNodeFieldOnDomain,utilities/field/evaluate_on_domain.html,partial,EvaluateOnDomain3D,Scalar incidence averages
+GeometryNodeFieldToGrid,volume/operations/field_to_grid.html,partial,FieldToGrid3D,Dense scalar samples
+GeometryNodeFieldToList,utilities/list/field_to_list.html,partial,Ebi lists,Eager list operations
+GeometryNodeFieldVariance,utilities/field/field_variance.html,partial,AttributeStatistic3D,Scalar selection and population statistics
+GeometryNodeFillCurve,curve/operations/fill_curve.html,partial,"FillCurve3D, FillCurves3D",Planar contours with even-odd holes and triangle output
+GeometryNodeFilletCurve,curve/operations/fillet_curve.html,partial,FilletCurve3D,Evaluated point list
+GeometryNodeFilterList,utilities/list/filter_list.html,partial,Ebi lists,Eager list operations
+GeometryNodeFlipFaces,mesh/operations/flip_faces.html,partial,FlipFaces3D,Per-face mask
+GeometryNodeForeachGeometryElementInput,utilities/for_each_geometry_zone.html,partial,Ebi loops and map,Eager control flow
+GeometryNodeForeachGeometryElementOutput,utilities/for_each_geometry_zone.html,partial,Ebi loops and map,Eager control flow
+GeometryNodeGeometryMaterials,geometry/material/geometry_materials.html,partial,GeometryMaterials3D,Per-object base paint
+GeometryNodeGeometryToInstance,geometry/geometry_to_instance.html,partial,InstanceOnPoints3D,Shared mesh and transforms
+GeometryNodeGetAttributeNames,attribute/get_attribute_names.html,partial,AttributeNames3D,Explicit scalar attributes
+GeometryNodeGetGeometryBundle,geometry/read/get_geometry_bundle.html,partial,Collection3D,"Flat named object collection, integer IDs, selection mask"
+GeometryNodeGetGeometryComponent,geometry/operations/get_geometry_components.html,partial,SeparateComponents3D,"Meshes, points, curves, models and instance batches"
+GeometryNodeGetGridNames,volume/read/get_grid_names.html,partial,GridNames3D,Lists of named scalar grids
+GeometryNodeGetNamedGrid,volume/read/get_named_grid.html,partial,GetNamedGrid3D,Named scalar grid lookup
+GeometryNodeGizmoDial,input/gizmo/dial_gizmo.html,partial,DialGizmo3D,Signed axis rotation from two explicit screen positions
+GeometryNodeGizmoLinear,input/gizmo/linear_gizmo.html,partial,LinearGizmo3D,Signed translation from two explicit screen positions
+GeometryNodeGizmoTransform,input/gizmo/transform_gizmo.html,partial,TransformGizmo3D,"Single-axis scaling, rotation or translation from explicit drag endpoints"
+GeometryNodeGreasePencilColor,grease_pencil/read/grease_pencil_color.html,partial,CurvesToGreasePencil3D stroke records,Per-stroke properties
+GeometryNodeGreasePencilDrawTime,grease_pencil/read/grease_pencil_draw_time.html,partial,CurvesToGreasePencil3D stroke records,Per-stroke properties
+GeometryNodeGreasePencilFillID,grease_pencil/read/grease_pencil_fill_id.html,partial,GreasePencilFills3D,Fill groups per layer using a one-based palette
+GeometryNodeGreasePencilOpacity,grease_pencil/read/grease_pencil_opacity.html,partial,CurvesToGreasePencil3D stroke records,Per-stroke properties
+GeometryNodeGreasePencilStrokeSoftness,grease_pencil/read/grease_pencil_stroke_softness.html,partial,CurvesToGreasePencil3D stroke records,Per-stroke properties
+GeometryNodeGreasePencilStrokeVisibility,grease_pencil/read/grease_pencil_stroke_visibility.html,partial,CurvesToGreasePencil3D stroke records,Per-stroke properties
+GeometryNodeGreasePencilToCurves,grease_pencil/operations/grease_pencil_to_curves.html,partial,GreasePencilToCurves3D,Selected centerlines
+GeometryNodeGridAdvect,volume/sample/advect_grid.html,partial,AdvectGrid3D,Dense fields
+GeometryNodeGridClip,volume/operations/clip_grid.html,partial,ClipGrid3D,Active sample centers in world box
+GeometryNodeGridCurl,volume/sample/grid_curl.html,partial,GridCurl3D,Dense fields
+GeometryNodeGridDeactivateVoxels,volume/operations/deactivate_voxels.html,partial,DeactivateVoxels3D,Dense mask with background replacement
+GeometryNodeGridDilateAndErode,volume/operations/grid_dilate_erode.html,partial,FilterGrid3D,Six-neighbor dense stencil
+GeometryNodeGridDivergence,volume/sample/grid_divergence.html,partial,GridDivergence3D,Dense fields
+GeometryNodeGridGradient,volume/sample/grid_gradient.html,partial,GridGradient3D,Dense fields
+GeometryNodeGridInfo,volume/read/grid_info.html,partial,"volume.origin, volume.spacing, volume.size",Axis-aligned lattice
+GeometryNodeGridLaplacian,volume/sample/grid_laplacian.html,partial,FilterGrid3D,Six-neighbor dense stencil
+GeometryNodeGridMean,volume/operations/grid_mean.html,partial,FilterGrid3D,Six-neighbor dense stencil
+GeometryNodeGridMedian,volume/operations/grid_median.html,partial,FilterGrid3D,Six-neighbor dense stencil
+GeometryNodeGridPrune,volume/operations/prune_grid.html,partial,PruneGrid3D and ExpandGrid3D,Run-length compression with absolute tolerance in x-fastest order
+GeometryNodeGridSolvePoisson,volume/operations/grid_solve_poisson.html,partial,FilterGrid3D,Six-neighbor dense stencil
+GeometryNodeGridToMesh,volume/operations/grid_to_mesh.html,partial,VolumeToMesh3D,Surface nets on dense grids
+GeometryNodeGridToPoints,volume/operations/grid_to_points.html,partial,GridToPoints3D,Threshold selection
+GeometryNodeGridTopologyBoolean,volume/operations/grid_topology_boolean.html,partial,GridTopologyBoolean3D,Equal lattices and dense masks
+GeometryNodeGridVoxelize,volume/operations/voxelize_grid.html,partial,VoxelizeGrid3D,Activate entire dense array
+GeometryNodeGroup,group.html,partial,Ebi functions,Typed reusable functions
+GeometryNodeImageInfo,input/scene/image_info.html,partial,ImageInfo3D,Pixel dimensions and aspect ratio
+GeometryNodeImageTexture,texture/image.html,partial,Texture,Texture inputs
+GeometryNodeImportCSV,input/import/csv.html,partial,read<List<Row>>,Project-relative typed rows
+GeometryNodeImportOBJ,input/import/obj.html,partial,Model3D and ModelMeshes3D,"Explicit primitive meshes, STL shares coincident coordinates"
+GeometryNodeImportPLY,input/import/ply.html,partial,read<PointCloud3D>,"Bounded points or Gaussian kernels with base color, no faces or view-dependent color"
+GeometryNodeImportSPZ,input/import/spz.html,partial,read<PointCloud3D>,"Gzip 1–3 and Zstandard 4, base color only and no extensions"
+GeometryNodeImportSTL,input/import/stl.html,partial,Model3D and ModelMeshes3D,"Explicit primitive meshes, STL shares coincident coordinates"
+GeometryNodeImportText,input/import/txt.html,partial,read<String>,Project-relative text
+GeometryNodeImportVDB,input/import/vdb.html,partial,"read<FieldToGrid3D>, read<VolumeGrids3D>, ebi bake",Finite scalar grids with uniform positive axis-aligned transforms
+GeometryNodeIndexOfNearest,geometry/sample/index_of_nearest.html,partial,SampleNearest3D,Spatial index over point sets
+GeometryNodeIndexSwitch,utilities/index_switch.html,partial,List.get,Indexed lookup returning an option
+GeometryNodeInputActiveCamera,input/scene/active_camera.html,partial,Camera3D,Explicit camera input
+GeometryNodeInputCollection,input/constant/collection.html,partial,Collection3D,"Flat named object collection, integer IDs, selection mask"
+GeometryNodeInputCurveHandlePositions,curve/read/curve_handle_positions.html,partial,Spline3D,"Per-control handles, radii, tilt and samples in one spline record"
+GeometryNodeInputCurveTilt,curve/read/curve_tilt.html,partial,Spline3D,"Per-control handles, radii, tilt and samples in one spline record"
+GeometryNodeInputEdgeSmooth,mesh/read/is_edge_smooth.html,partial,MeshShading3D,Explicit triangle meshes and planar group queries
+GeometryNodeInputFont,input/constant/font.html,partial,Font and shape_text,Font selection in shaped text
+GeometryNodeInputID,geometry/read/id.html,partial,Collection3D.selection / .ids,Object domain
+GeometryNodeInputImage,texture/image.html,partial,Texture,Texture inputs
+GeometryNodeInputIndex,,partial,range or List.enumerate,Zero-based element indices
+GeometryNodeInputInstanceBounds,instances/instance_bounds.html,partial,InstanceBounds3D,World boxes from local extents
+GeometryNodeInputInstanceReference,instances/instance_reference.html,partial,InstanceReference3D,Single shared prototype
+GeometryNodeInputInstanceRotation,instances/instance_rotation.html,partial,InstanceInfo3D,Per-placement affine matrices and XYZ decomposition
+GeometryNodeInputInstanceScale,instances/instance_scale.html,partial,InstanceInfo3D,Per-placement affine matrices and XYZ decomposition
+GeometryNodeInputMaterial,input/constant/material.html,partial,Color and Paint,Solid fill and gradient paint
+GeometryNodeInputMaterialIndex,,partial,MaterialIndex3D,Face-domain indices on triangle meshes
+GeometryNodeInputMeshEdgeAngle,mesh/read/edge_angle.html,partial,MeshTopology3D,Triangle connectivity and geometry
+GeometryNodeInputMeshEdgeNeighbors,mesh/read/edge_neighbors.html,partial,MeshTopology3D,Triangle connectivity and geometry
+GeometryNodeInputMeshEdgeVertices,mesh/read/edge_vertices.html,partial,MeshTopology3D,Triangle connectivity and geometry
+GeometryNodeInputMeshFaceArea,mesh/read/face_area.html,partial,MeshTopology3D,Triangle connectivity and geometry
+GeometryNodeInputMeshFaceIsPlanar,mesh/read/face_is_planar.html,partial,MeshShading3D,Explicit triangle meshes and planar group queries
+GeometryNodeInputMeshFaceNeighbors,mesh/read/face_neighbors.html,partial,MeshTopology3D,Triangle connectivity and geometry
+GeometryNodeInputMeshIsland,mesh/read/mesh_island.html,partial,MeshTopology3D,Triangle connectivity and geometry
+GeometryNodeInputMeshVertexNeighbors,mesh/read/vertex_neighbors.html,partial,MeshTopology3D,Triangle connectivity and geometry
+GeometryNodeInputNamedAttribute,geometry/read/named_attribute.html,partial,NamedAttribute3D,Scalar field reads and domain adaptation
+GeometryNodeInputNamedLayerSelection,grease_pencil/read/named_layer_selection.html,partial,NamedLayerSelection3D,Layer equality mask
+GeometryNodeInputNormal,geometry/read/normal.html,partial,MeshTopology3D,Triangle connectivity and geometry
+GeometryNodeInputObject,input/constant/object.html,partial,Scene3D series records,Procedural object value
+GeometryNodeInputPosition,geometry/read/position.html,partial,mesh.points,Explicit vertex coordinates
+GeometryNodeInputRadius,geometry/read/radius.html,partial,Spline3D,"Per-control handles, radii, tilt and samples in one spline record"
+GeometryNodeInputSceneTime,input/scene/scene_time.html,partial,Ebi timeline,Exact duration
+GeometryNodeInputShadeSmooth,mesh/read/is_face_smooth.html,partial,MeshShading3D,Explicit triangle meshes and planar group queries
+GeometryNodeInputShortestEdgePaths,mesh/read/shortest_edge_paths.html,partial,ShortestEdgePaths3D,Nonnegative costs and per-vertex next steps
+GeometryNodeInputSplineCyclic,curve/read/is_spline_cyclic.html,partial,CurveInfo3D,Polyline arc-length and endpoint data
+GeometryNodeInputSplineResolution,curve/read/spline_resolution.html,partial,Spline3D,"Per-control handles, radii, tilt and samples in one spline record"
+GeometryNodeInputTangent,curve/read/curve_tangent.html,partial,CurveInfo3D,Polyline arc-length and endpoint data
+GeometryNodeInputVoxelIndex,,partial,VoxelIndex3D,XYZ coordinates from flat dense-grid sample indices
+GeometryNodeInstanceOnPoints,instances/instance_on_points.html,partial,InstanceOnPoints3D and StrandInstances3D,"Shared mesh or strand prototype, oriented point placements, affine rows on GPU and opaque tints"
+GeometryNodeInstanceTransform,instances/instance_transform.html,partial,InstanceInfo3D,Per-placement affine matrices and XYZ decomposition
+GeometryNodeInstancesToPoints,instances/instances_to_points.html,partial,InstanceInfo3D,Per-placement affine matrices and XYZ decomposition
+GeometryNodeInterpolateCurves,curve/operations/interpolate_curves.html,partial,"InterpolateCurves3D, InterpolateCurvesInfo3D and Spline3D","Grouped falloff, up alignment, arc-length resampling, closest weights, scalar fields and Catmull-Rom evaluation"
+GeometryNodeIsViewport,input/scene/is_viewport.html,open,,
+GeometryNodeJoinGeometry,geometry/join_geometry.html,partial,JoinGeometry3D,"Two object lists, preserving prototype batches"
+GeometryNodeListGetItem,utilities/list/get_list_item.html,partial,Ebi lists,Eager list operations
+GeometryNodeListLength,utilities/list/list_length.html,partial,Ebi lists,Eager list operations
+GeometryNodeMaterialSelection,geometry/material/material_selection.html,partial,MaterialSelection3D,Paint equality mask
+GeometryNodeMenuSwitch,utilities/menu_switch.html,partial,List.get,Indexed lookup returning an option
+GeometryNodeMergeByDistance,geometry/operations/merge_by_distance.html,partial,MergeByDistance3D,Mesh welding by connected distance
+GeometryNodeMergeLayers,grease_pencil/operations/merge_layers.html,partial,SetGreasePencil3D and GreasePencilPaths3D,"Selected edits, world Z offset and layered path rendering"
+GeometryNodeMergePoints,geometry/operations/merge_points.html,partial,ClusterByDistance3D,Transitive clusters and centroids
+GeometryNodeMeshBevel,mesh/operations/mesh_bevel.html,partial,MeshBevel3D,"Closed convex solids, segmented edges or vertex chamfers"
+GeometryNodeMeshBoolean,mesh/operations/mesh_boolean.html,partial,MeshBoolean3D,Closed oriented solids at f32 precision
+GeometryNodeMeshCircle,mesh/primitives/mesh_circle.html,partial,MeshCircle3D,Edge loop and optional triangle fan
+GeometryNodeMeshCone,mesh/primitives/cone.html,partial,Cone,Triangle mesh output
+GeometryNodeMeshCube,mesh/primitives/cube.html,partial,Cube / Prism,Triangle mesh output
+GeometryNodeMeshCylinder,mesh/primitives/cylinder.html,partial,Cylinder,Triangle mesh output
+GeometryNodeMeshFaceSetBoundaries,mesh/read/face_group_boundaries.html,partial,FaceGroupBoundaries3D,Triangle group transitions
+GeometryNodeMeshGrid,mesh/primitives/grid.html,partial,Grid3D,Triangle mesh output
+GeometryNodeMeshIcoSphere,mesh/primitives/icosphere.html,partial,Icosphere3D,Geodesic sphere
+GeometryNodeMeshLine,mesh/primitives/mesh_line.html,partial,MeshLine3D,Uniformly spaced edges between endpoints
+GeometryNodeMeshToCurve,mesh/operations/mesh_to_curve.html,partial,"MeshToCurves3D, EdgeNetworkToCurves3D",Polylines from triangles or loose edges
+GeometryNodeMeshToDensityGrid,mesh/operations/mesh_to_density_grid.html,partial,MeshToVolume3D,Closed solids with exterior falloff
+GeometryNodeMeshToPoints,mesh/operations/mesh_to_points.html,partial,mesh.points,Explicit vertex coordinates
+GeometryNodeMeshToSDFGrid,mesh/operations/mesh_to_sdf_grid.html,partial,MeshToSdfGrid3D,Closed oriented solid
+GeometryNodeMeshToVolume,mesh/operations/mesh_to_volume.html,partial,MeshToVolume3D,Closed solids with exterior falloff
+GeometryNodeMeshUVSphere,mesh/primitives/uv_sphere.html,partial,Sphere,Triangle mesh output
+GeometryNodeNURBSOrder,curve/read/nurbs_order.html,partial,Spline3D,Read order from an editable spline
+GeometryNodeNURBSWeight,curve/read/nurbs_weight.html,partial,Spline3D,Read rational weights per control
+GeometryNodeObjectInfo,input/scene/object_info.html,partial,InstanceInfo3D and InstanceBounds3D,Explicit prototype and placement information
+GeometryNodeOffsetCornerInFace,mesh/topology/offset_corner_in_face.html,partial,MeshTopology3D and mesh.triangles,Three consecutive corners per face
+GeometryNodeOffsetPointInCurve,curve/topology/offset_point_in_curve.html,partial,OffsetPointInCurve3D and CurveTopology3D,Signed offsets with cyclic wrapping and validity on explicit curves
+GeometryNodePoints,point/points.html,partial,"PointCloud3D, SetPointRadius3D, SetPointCloudType3D, SamplePointCloud3D",Spherical or Gaussian opacity kernels and instancing matrices
+GeometryNodePointsOfCurve,curve/topology/points_of_curve.html,partial,PointsOfCurve3D and CurveTopology3D,Stable weighted ranks and counts for explicit curve queries
+GeometryNodePointsSetType,point/set_point_cloud_type.html,partial,"PointCloud3D, SetPointRadius3D, SetPointCloudType3D, SamplePointCloud3D",Spherical or Gaussian opacity kernels and instancing matrices
+GeometryNodePointsToCurves,point/points_to_curves.html,partial,PointsToCurves3D and PointsToCurvesInfo3D,"Stable weight order per group, original indices for explicit field transfer"
+GeometryNodePointsToSDFGrid,point/points_to_sdf_grid.html,partial,PointsToSdfGrid3D,Uniform radius
+GeometryNodePointsToVertices,point/points_to_vertices.html,partial,PointsToVertices3D,Selected vertices in a face-free network
+GeometryNodePointsToVolume,point/points_to_volume.html,partial,PointsToVolume3D,Compact radial density
+GeometryNodeProximity,geometry/sample/geometry_proximity.html,partial,GeometryProximity3D,Surface hits with source indices
+GeometryNodeRasterizePoints,point/rasterize_points.html,partial,PointsToVolume3D,Compact radial density
+GeometryNodeRaycast,geometry/sample/raycast.html,partial,Raycast3D,Closest mesh hit per successful ray
+GeometryNodeRealizeInstances,instances/realize_instances.html,partial,RealizeInstances3D,One indexed mesh with shared material
+GeometryNodeRemoveAttribute,attribute/remove_named_attribute.html,partial,RemoveNamedAttribute3D,Mesh fields
+GeometryNodeRenameAttribute,attribute/rename_attribute.html,partial,RenameAttribute3D,Mesh fields
+GeometryNodeRepeatInput,utilities/repeat_zone.html,partial,Ebi loops and map,Eager control flow
+GeometryNodeRepeatOutput,utilities/repeat_zone.html,partial,Ebi loops and map,Eager control flow
+GeometryNodeReplaceMaterial,geometry/material/replace_material.html,partial,ReplaceMaterial3D,Base paint with optional selection and matching
+GeometryNodeResampleCurve,curve/operations/resample_curve.html,partial,ResampleCurve3D,Evaluated point list
+GeometryNodeReverseCurve,curve/operations/reverse_curve.html,partial,ReverseCurve3D,Evaluated point list
+GeometryNodeRotateInstances,instances/rotate_instances.html,partial,TransformInstances3D,Local or world operations with masks and explicit Euler order
+GeometryNodeSDFGridBoolean,volume/operations/sdf_grid_boolean.html,partial,SdfGridBoolean3D,Identical lattices
+GeometryNodeSDFGridFillet,volume/operations/sdf_grid_fillet.html,partial,FilterGrid3D,Negative principal curvature step without SDF reinitialization
+GeometryNodeSDFGridLaplacian,volume/operations/sdf_grid_laplacian.html,partial,FilterGrid3D,Six-neighbor dense stencil
+GeometryNodeSDFGridMean,volume/operations/sdf_grid_mean.html,partial,FilterGrid3D,Six-neighbor dense stencil
+GeometryNodeSDFGridMeanCurvature,volume/operations/sdf_grid_mean_curvature.html,partial,FilterGrid3D,Dense finite-difference mean curvature flow
+GeometryNodeSDFGridMedian,volume/operations/sdf_grid_median.html,partial,FilterGrid3D,Six-neighbor dense stencil
+GeometryNodeSDFGridOffset,volume/operations/sdf_grid_offset.html,partial,FilterGrid3D,Six-neighbor dense stencil
+GeometryNodeSampleCurve,curve/sample/sample_curve.html,partial,SampleCurve3D,Evaluated point list
+GeometryNodeSampleGrid,volume/sample/sample_grid.html,partial,SampleGrid3D,Trilinear interpolation
+GeometryNodeSampleGridIndex,,partial,SampleGridIndex3D,Scalar values and activation flags
+GeometryNodeSampleIndex,,partial,SampleIndex3D,Typed list gather with clamping or a fallback
+GeometryNodeSampleNearest,geometry/sample/sample_nearest.html,partial,SampleNearest3D,Spatial index over point sets
+GeometryNodeSampleNearestSurface,mesh/sample/sample_nearest_surface.html,partial,GeometryProximity3D,Surface hits with source indices
+GeometryNodeSampleSoundFrequencies,utilities/sound/sample_sound_frequencies.html,partial,SampleSoundFrequencies3D,FFT amplitude sums for batched times on a finite Ebi mix
+GeometryNodeSampleUVSurface,mesh/sample/sample_uv_surface.html,partial,SampleUvSurface3D,First indexed matching triangle per query
+GeometryNodeScaleElements,mesh/operations/scale_elements.html,partial,ScaleFaces3D,Independent triangle centers
+GeometryNodeScaleInstances,instances/scale_instances.html,partial,TransformInstances3D,Local or world operations with masks and explicit Euler order
+GeometryNodeSelfObject,input/scene/self_object.html,open,,
+GeometryNodeSeparateComponents,geometry/operations/separate_components.html,partial,SeparateComponents3D,"Meshes, points, curves, models and instance batches"
+GeometryNodeSeparateGeometry,geometry/operations/separate_geometry.html,partial,DeleteFaces3D,Face mask with vertex compaction
+GeometryNodeSetCurveHandlePositions,curve/write/set_handle_positions.html,partial,SetSpline3D,Edit absolute Bezier handles per selected control
+GeometryNodeSetCurveNormal,curve/write/set_curve_normal.html,partial,SetCurveNormal3D,Parallel transport with loop twist correction or custom projected normals
+GeometryNodeSetCurveRadius,curve/write/set_curve_radius.html,partial,SetSpline3D,"Masked edits of Bezier, Catmull-Rom, NURBS and poly splines"
+GeometryNodeSetCurveTilt,curve/write/set_curve_tilt.html,partial,SetSpline3D,"Masked edits of Bezier, Catmull-Rom, NURBS and poly splines"
+GeometryNodeSetGeometryBundle,geometry/write/set_geometry_bundle.html,partial,Collection3D,"Flat named object collection, integer IDs, selection mask"
+GeometryNodeSetGeometryName,geometry/write/set_geometry_name.html,partial,SetCollection3D,Per-collection name and per-object flags and IDs
+GeometryNodeSetGreasePencilColor,grease_pencil/write/set_grease_pencil_color.html,partial,SetGreasePencil3D and GreasePencilPaths3D,"Selected edits, world Z offset and layered path rendering"
+GeometryNodeSetGreasePencilDepth,grease_pencil/write/set_grease_pencil_depth.html,partial,SetGreasePencil3D and GreasePencilPaths3D,"Selected edits, world Z offset and layered path rendering"
+GeometryNodeSetGreasePencilSoftness,grease_pencil/write/set_grease_pencil_softness.html,partial,SetGreasePencil3D and GreasePencilPaths3D,"Selected edits, world Z offset and layered path rendering"
+GeometryNodeSetGridBackground,volume/write/set_grid_background.html,partial,SetGridBackground3D,Exterior and inactive values
+GeometryNodeSetGridTransform,volume/write/set_grid_transform.html,partial,SetGridTransform3D,Uniform scale and translation
+GeometryNodeSetID,geometry/write/set_id.html,partial,SetCollection3D,Per-collection name and per-object flags and IDs
+GeometryNodeSetInstanceTransform,instances/set_instance_transform.html,partial,SetInstanceTransforms3D,Batch matrix replacement
+GeometryNodeSetMaterial,geometry/material/set_material.html,partial,"Mesh3D(fill,texture)",One surface per mesh
+GeometryNodeSetMaterialIndex,,partial,"SetMaterialIndex3D, SplitToInstances3D",Assign slots and split by palette before drawing
+GeometryNodeSetMeshNormal,mesh/write/set_mesh_normal.html,partial,SetMeshNormals3D,"Flat, area-weighted or authored normals"
+GeometryNodeSetNURBSOrder,curve/write/set_nurbs_order.html,partial,SetSpline3D,Set order 2 through 127 and regenerate knots or supply custom knots
+GeometryNodeSetNURBSWeight,curve/write/set_nurbs_weight.html,partial,SetSpline3D,Masked weight edits drive position radius and tilt
+GeometryNodeSetPointRadius,point/set_point_radius.html,partial,"PointCloud3D, SetPointRadius3D, SetPointCloudType3D, SamplePointCloud3D",Spherical or Gaussian opacity kernels and instancing matrices
+GeometryNodeSetPosition,geometry/write/set_position.html,partial,SetPosition3D,Selected vertex positions and offsets
+GeometryNodeSetShadeSmooth,mesh/write/set_shade_smooth.html,partial,SetMeshNormals3D,"Flat, area-weighted or authored normals"
+GeometryNodeSetSplineCyclic,curve/write/set_spline_cyclic.html,partial,SetSpline3D,Open or close the whole spline
+GeometryNodeSetSplineResolution,curve/write/set_spline_resolution.html,partial,SetSpline3D,Resolution per evaluated span
+GeometryNodeSimulationInput,simulation/simulation_zone.html,partial,"SimulatePoints3D, PhysicsWorld3D",Explicit particle state updates or rigid-body simulation
+GeometryNodeSimulationOutput,simulation/simulation_zone.html,partial,"SimulatePoints3D, PhysicsWorld3D",Explicit particle state updates or rigid-body simulation
+GeometryNodeSortElements,geometry/operations/sort_elements.html,partial,SortFaces3D,Stable face sort with selection
+GeometryNodeSortList,utilities/list/sort_list.html,partial,Ebi lists,Eager list operations
+GeometryNodeSplineLength,curve/read/spline_length.html,partial,CurveInfo3D,Polyline arc-length and endpoint data
+GeometryNodeSplineParameter,curve/read/spline_parameter.html,partial,CurveInfo3D,Polyline arc-length and endpoint data
+GeometryNodeSplitEdges,mesh/operations/split_edges.html,partial,SplitFaces3D,Detach selected triangles
+GeometryNodeSplitToInstances,geometry/operations/split_to_instances.html,partial,SplitToInstances3D,One placeable indexed mesh per face group
+GeometryNodeStoreNamedAttribute,attribute/store_named_attribute.html,partial,StoreNamedAttribute3D,Persistent named scalar fields
+GeometryNodeStoreNamedGrid,volume/write/store_named_grid.html,partial,StoreNamedGrid3D,Insert or replace scalar grid
+GeometryNodeStringJoin,utilities/text/join_strings.html,partial,Ebi String methods,String operations
+GeometryNodeStringToCurves,utilities/text/string_to_curves.html,partial,shape_text and StringToCurves3D,Flattened glyph outlines with configurable tolerance
+GeometryNodeSubdivideCurve,curve/operations/subdivide_curve.html,partial,SubdivideCurve3D,Evaluated point list
+GeometryNodeSubdivideMesh,mesh/operations/subdivide_mesh.html,partial,Subdivide3D,Midpoint subdivision
+GeometryNodeSubdivisionSurface,mesh/operations/subdivision_surface.html,partial,SubdivisionSurface3D,Loop scheme on triangles
+GeometryNodeSwitch,utilities/switch.html,partial,Ebi expressions,Operators and conditionals
+GeometryNodeTagFilter,utilities/text/tag_filter.html,partial,String.tag_filter,Comma-separated exact names with ignored edge whitespace
+GeometryNodeTool3DCursor,input/scene/3d_cursor.html,open,,
+GeometryNodeToolActiveElement,geometry/read/active_element.html,open,,
+GeometryNodeToolFaceSet,mesh/read/face_set.html,partial,MeshShading3D,Explicit triangle meshes and planar group queries
+GeometryNodeToolMousePosition,input/scene/mouse_position.html,partial,PointerRay3D,Host-supplied region pixels to screen coordinates and ray
+GeometryNodeToolSelection,geometry/read/selection.html,partial,Collection3D.selection / .ids,Object domain
+GeometryNodeToolSetFaceSet,mesh/write/set_face_set.html,partial,SetFaceSet3D,Selected triangles
+GeometryNodeToolSetSelection,geometry/write/set_selection.html,partial,SetCollection3D,Per-collection name and per-object flags and IDs
+GeometryNodeTransferAttributes,attribute/transfer_attributes.html,partial,GeometryProximity3D + SampleAttribute3D,Barycentric scalar transfer
+GeometryNodeTransform,geometry/operations/transform_geometry.html,partial,Transform3D,Scale then XYZ rotation then translation
+GeometryNodeTranslateInstances,instances/translate_instances.html,partial,TransformInstances3D,Local or world operations with masks and explicit Euler order
+GeometryNodeTriangulate,mesh/operations/triangulate.html,partial,FillCurve3D,Planar polygons tessellated into triangles
+GeometryNodeTrimCurve,curve/operations/trim_curve.html,partial,TrimCurve3D,Evaluated point list
+GeometryNodeUVPackIslands,mesh/uv/pack_uv_islands.html,partial,PackUvIslands3D,Padded square atlas by mesh island
+GeometryNodeUVTangent,mesh/uv/uv_tangent.html,partial,UvTangent3D,Per-face U and V directions
+GeometryNodeUVUnwrap,mesh/uv/uv_unwrap.html,partial,BoxProjectUV3D,Per-face box projection
+GeometryNodeVertexOfCorner,mesh/topology/vertex_of_corner.html,partial,MeshTopology3D and mesh.triangles,Three consecutive corners per face
+GeometryNodeViewer,output/viewer.html,open,,
+GeometryNodeViewportTransform,input/scene/viewport_transform.html,partial,ViewportTransform3D,View and centered projection matrices from an explicit Camera3D
+GeometryNodeVolumeCube,volume/primitives/volume_cube.html,partial,FieldToGrid3D,Dense scalar samples
+GeometryNodeVolumeToMesh,volume/operations/volume_to_mesh.html,partial,VolumeToMesh3D,Surface nets on dense grids
+GeometryNodeWarning,output/warning.html,partial,assert,Stops evaluation on failure
+GeometryNodeXPBDSolver,simulation/xpbd_solver.html,partial,SimulatePoints3D,"XPBD distance links with pins, external forces and a floor"
+NodeFrame,,open,,
+NodeGroupInput,,open,,
+NodeGroupOutput,,open,,
+NodeReroute,,open,,
+ShaderNodeBlackbody,color/blackbody.html,partial,Blackbody3D,Normalized visible spectrum approximation
+ShaderNodeClamp,utilities/math/clamp.html,partial,clamp,Numeric bounds
+ShaderNodeCombineXYZ,utilities/vector/combine_xyz.html,partial,List constructors and indexing,Fixed-size numeric lists
+ShaderNodeFloatCurve,utilities/math/float_curve.html,partial,FloatCurve3D,Piecewise linear interpolation
+ShaderNodeGamma,color/gamma.html,partial,Gamma3D,sRGB powers
+ShaderNodeMapRange,utilities/math/map_range.html,partial,MapRange3D,Scalar fields with smoothstep modes
+ShaderNodeMath,utilities/math/math.html,partial,Ebi expressions,Operators and conditionals
+ShaderNodeMix,utilities/math/mix.html,partial,lerp,Interpolable Ebi values
+ShaderNodeMixRGB,color/mix_rgb.html,partial,Color.mix,"Color spaces, hue paths and gamut policy"
+ShaderNodeRGBCurve,color/rgb_curves.html,partial,RgbCurves3D,Per-channel linear interpolation
+ShaderNodeRadialTiling,utilities/vector/radial_tiling.html,partial,RadialTiling3D,Sector folding about Z with optional mirror
+ShaderNodeSeparateXYZ,utilities/vector/separate_xyz.html,partial,List constructors and indexing,Fixed-size numeric lists
+ShaderNodeTexBrick,texture/brick.html,partial,TextureField3D,"Eager world-space samples, fractal projected noise"
+ShaderNodeTexChecker,texture/checker.html,partial,TextureField3D,"Eager world-space samples, fractal projected noise"
+ShaderNodeTexGabor,texture/gabor.html,partial,gabor_noise,Two-dimensional fixed-axis quadrature kernel on CPU and GPU
+ShaderNodeTexGradient,texture/gradient.html,partial,TextureField3D,"Eager world-space samples, fractal projected noise"
+ShaderNodeTexMagic,texture/magic.html,partial,TextureField3D,"Eager world-space samples, fractal projected noise"
+ShaderNodeTexNoise,texture/noise.html,partial,perlin_noise / simplex_noise,Procedural noise sampling
+ShaderNodeTexVoronoi,texture/voronoi.html,partial,voronoi_noise,"Two-dimensional F1, F2 and feature color on CPU and GPU"
+ShaderNodeTexWave,texture/wave.html,partial,TextureField3D,"Eager world-space samples, fractal projected noise"
+ShaderNodeTexWhiteNoise,texture/white_noise.html,partial,white_noise,Two-dimensional hashed cell colors on CPU and GPU
+ShaderNodeValToRGB,color/color_ramp.html,partial,ColorRamp3D,Positioned color stops and constant or interpolated sampling
+ShaderNodeValue,input/constant/value.html,partial,Ebi literals and constructors,Typed values
+ShaderNodeVectorCurve,utilities/vector/vector_curves.html,partial,VectorCurves3D,Per-channel linear interpolation
+ShaderNodeVectorMath,utilities/vector/vector_math.html,partial,"dot, cross, norm, normalize",Vector functions
+ShaderNodeVectorRotate,utilities/vector/vector_rotate.html,partial,RotateVector3D,Ebi numeric conventions

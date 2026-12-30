@@ -49,18 +49,25 @@ pub fn write(output: &Path) {
 }
 
 pub fn write_mesh(output: &Path) {
+    let mut noise = read_module(output, "mesh_noise");
+    noise.entry_points.clear();
+    let noise_hooks = [
+        "ika_perlin_noise",
+        "ika_simplex_noise",
+        "ika_white_noise",
+        "ika_voronoi_noise",
+        "ika_gabor_noise",
+        "ika_mesh_remainder",
+    ];
+    preserve_functions(&mut noise, noise_hooks);
+    std::fs::write(output.join("generator_noise.wgsl"), stable_source(&noise))
+        .expect("write generated noise library");
     let mut module = read_module(output, "mesh_geometry");
+    preserve_functions(&mut module, noise_hooks);
     let hooks = ["ika_mesh_vertex", "ika_mesh_fragment"];
     preserve_functions(
         &mut module,
-        [
-            hooks[0],
-            hooks[1],
-            "ika_mesh_sample",
-            "ika_mesh_footprint",
-            "ika_perlin_noise",
-            "ika_simplex_noise",
-        ],
+        [hooks[0], hooks[1], "ika_mesh_sample", "ika_mesh_footprint"],
     );
     let output_type = find_function(&module, "ika_mesh_vertex")
         .result

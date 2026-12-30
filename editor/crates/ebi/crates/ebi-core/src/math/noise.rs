@@ -33,9 +33,17 @@ pub fn perlin(point: Vec2) -> [f32; 3] {
     value
 }
 
+fn hash_cell(x: u32, y: u32, channel: u32) -> u32 {
+    // Channel stride from noise_bits.slang.
+    mix_bits(
+        x.wrapping_mul(GOLDEN_RATIO_32)
+            ^ y.wrapping_mul(MURMUR3_FIRST_MULTIPLIER)
+            ^ channel.wrapping_mul(0xc2b2_ae35),
+    )
+}
+
 fn direction(x: u32, y: u32) -> Vec2 {
-    let bits = x.wrapping_mul(GOLDEN_RATIO_32) ^ y.wrapping_mul(MURMUR3_FIRST_MULTIPLIER);
-    let index = mix_bits(bits) >> 29;
+    let index = hash_cell(x, y, 0) >> 29;
     let sign = |mask| if index & mask == 0 { -1. } else { 1. };
     match index {
         0..=3 => Vec2::new(sign(1), sign(2)) * std::f32::consts::FRAC_1_SQRT_2,
@@ -72,4 +80,49 @@ pub fn simplex(point: Vec2) -> [f32; 3] {
         slope += cubed * (influence * gradient - 8. * projection * delta);
     }
     [GAIN * value, GAIN * slope.x, GAIN * slope.y]
+}
+
+pub fn white(p: Vec2) -> [f32; 3] {
+    let cell = p.floor();
+    [0, 1, 2]
+        .map(|k| (hash_cell(cell.x as i32 as u32, cell.y as i32 as u32, k) >> 8) as f32 / 16777216.)
+}
+
+// Examine the two surrounding rings. A cell outside them cannot supply F1 or F2.
+fn impulses(p: Vec2) -> impl Iterator<Item = (Vec2, f32)> {
+    let base = p.floor();
+    (-2..=2).flat_map(move |y| {
+        (-2..=2).map(move |x| {
+            let cell = base + Vec2::new(x as f32, y as f32);
+            let [u, v, h] = white(cell);
+            (cell - p + Vec2::new(u, v), h)
+        })
+    })
+}
+
+pub fn voronoi(p: Vec2) -> [f32; 3] {
+    let mut f = [f32::INFINITY; 3];
+    for (delta, h) in impulses(p) {
+        let d = delta.length_squared();
+        if d < f[0] {
+            f = [d, f[0], h];
+        } else {
+            f[1] = f[1].min(d);
+        }
+    }
+    [f[0].sqrt(), f[1].sqrt(), f[2]]
+}
+
+pub fn gabor(p: Vec2) -> [f32; 3] {
+    let mut sum = Vec2::ZERO;
+    for (delta, h) in impulses(p) {
+        let r = delta.length_squared();
+        if r >= 4. {
+            continue;
+        }
+        let phase = std::f32::consts::TAU * (delta.x * 2. + h);
+        let (s, c) = phase.sin_cos();
+        sum += Vec2::new(c, s) * (-std::f32::consts::PI * r).exp();
+    }
+    [sum.x, sum.y, sum.length()]
 }

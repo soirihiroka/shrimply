@@ -784,6 +784,7 @@ pub fn types() -> &'static std::collections::BTreeMap<&'static str, TypeDeclarat
             ("ShaderContext", Plain(crate::textures::context_type()), "The current texel's normalized coordinates u, v, and uv, the texture resolution in pixels, the width-to-height aspect ratio, and the Ebi viewport DPI."),
             ("ShapedText", Plain(ebi_core::math::outline::shaped_text_type()), "Shaped text layout metrics together with per-glyph and sub-character vector outlines."),
             ("ShapedGlyph", Plain(ebi_core::math::outline::glyph_type()), "One shaped glyph with its source cluster text, position, advance, SVG path, and sub-character parts."),
+            ("VolumeGrids3D", Plain(ebi_core::math::spatial::Op::StoreGrid.signature().1), "A collection of named scalar volume grids."),
             ("ShapedPart", Plain(ebi_core::math::outline::part_type()), "One sub-character vector part of a shaped glyph with centered SVG path data and bounds."),
         ] {
             out.insert(name, TypeDeclaration::new(definition, documentation));
