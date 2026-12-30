@@ -18,6 +18,8 @@ pub mod scene;
 mod shaders {
     include!(concat!(env!("OUT_DIR"), "/shaders.rs"));
 }
+#[cfg(all(feature = "scene", ika_optix))]
+mod optix;
 #[cfg(all(feature = "scene", not(target_arch = "wasm32")))]
 pub mod raytrace;
 #[cfg(feature = "scene")]

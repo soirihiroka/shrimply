@@ -3,12 +3,66 @@ use super::*;
 
 type Polyline = (Vec<DVec3>, Vec<f64>, Vec<DVec3>);
 
+pub(super) fn position(a: Args<'_>, key: &str, default: DVec3) -> Result<DVec3, String> {
+    a.opt(key).map_or(Ok(default), |v| {
+        read_vector(v, Unit::Length).map(DVec3::from_array)
+    })
+}
+
+// Primitive sockets clamp signed counts before sizing their output geometry.
+pub(super) fn count(
+    a: Args<'_>,
+    key: &str,
+    default: usize,
+    minimum: usize,
+) -> Result<usize, String> {
+    Ok(a.opt(key)
+        .map(elements::signed)
+        .transpose()?
+        .map_or(default, |n| (n.max(0) as usize).max(minimum)))
+}
+
+pub(super) fn control_counts(curves: &crate::Values) -> Result<Vec<usize>, String> {
+    curves
+        .iter()
+        .map(|row| row.list().map(|v| v.len()))
+        .collect()
+}
+
+// Retain the exact Ebi values for every control untouched by deformation.
+pub(super) fn changed_controls(
+    row: &Value,
+    before: &[DVec3],
+    after: &[DVec3],
+) -> Result<Value, String> {
+    let Value::List(mut result) = row.clone() else {
+        return Err("expected curve controls".into());
+    };
+    for (i, p) in after.iter().enumerate() {
+        if *p != before[i] {
+            result.values[i] = numbers(p.to_array(), Unit::Length)?;
+        }
+    }
+    Ok(Value::List(result))
+}
+
+pub(super) fn controls(row: &Value) -> Result<Vec<DVec3>, String> {
+    let points = row.list()?;
+    if points.len() > MAX_POINTS {
+        return Err("curve exceeds point limit".into());
+    }
+    points
+        .iter()
+        .map(|v| read_vector(v, Unit::Length).map(DVec3::from_array))
+        .collect()
+}
+
 fn points(a: Args<'_>) -> Result<Vec<DVec3>, String> {
-    let points = read_points::<3>(a.req("points")?, Unit::Length)?;
+    let points = controls(a.req("points")?)?;
     if points.len() < 2 {
         return Err("a curve requires at least two points".into());
     }
-    Ok(points.into_iter().map(DVec3::from_array).collect())
+    Ok(points)
 }
 
 pub(super) fn polyline(a: Args<'_>) -> Result<Polyline, String> {
@@ -32,6 +86,19 @@ pub(super) fn arc_lengths(points: &[DVec3]) -> Vec<f64> {
         lengths.push(lengths.last().unwrap() + pair[1].distance(pair[0]));
     }
     lengths
+}
+
+/// One distance per control. A closing edge contributes only to total length.
+pub(super) fn measure(points: &[DVec3], cyclic: bool) -> (Vec<f64>, f64) {
+    let Some((first, last)) = points.first().zip(points.last()) else {
+        return (Vec::new(), 0.);
+    };
+    let arc = arc_lengths(points);
+    let mut length = arc[points.len() - 1];
+    if cyclic {
+        length += last.distance(*first);
+    }
+    (arc, length)
 }
 
 fn tangent(dirs: &[DVec3], i: usize, cyclic: bool) -> DVec3 {
@@ -62,38 +129,165 @@ pub(super) fn frames(
     {
         return Err("provide either a starting normal or one normal per point, repeating the first on closed curves".into());
     }
-    let mut prev = dirs[0];
-    let mut u = a
+    let initial = a
         .get("initial")
         .map(|v| read_vector(v, Unit::Number).map(DVec3::from_array))
-        .transpose()?
-        .unwrap_or_else(|| prev.any_orthonormal_vector());
-    let mut frames = Vec::with_capacity(lengths.len());
-    for i in 0..lengths.len() {
-        let t = tangent(dirs, i, cyclic);
+        .transpose()?;
+    transport_frames(dirs, lengths, cyclic, initial, custom.as_deref())
+}
+
+pub(super) fn transport_frames(
+    dirs: &[DVec3],
+    lengths: &[f64],
+    cyclic: bool,
+    initial: Option<DVec3>,
+    custom: Option<&[[f64; 3]]>,
+) -> Result<Vec<(DVec3, DVec3)>, String> {
+    let tangents = (0..lengths.len()).map(|i| tangent(dirs, i, cyclic));
+    transport(
+        tangents,
+        dirs[0],
+        initial,
+        custom,
+        cyclic.then_some(lengths),
+        true,
+    )
+}
+
+pub(super) fn horizontal(t: DVec3) -> DVec3 {
+    // At near-vertical roots the horizontal projection is too small to
+    // determine roll. GN switches to +X at this single-precision threshold.
+    if ((t.x.abs() + t.y.abs()) as f32) < 1e-4 {
+        DVec3::X
+    } else {
+        t.cross(DVec3::Z).normalize()
+    }
+}
+
+/// Tangents at the controls of a polyline, without a repeated cyclic seam.
+pub(super) fn point_tangents(points: &[DVec3], cyclic: bool) -> Vec<DVec3> {
+    if points.len() < 2 {
+        return vec![DVec3::Z; points.len()];
+    }
+    let mut dirs = Vec::with_capacity(points.len());
+    dirs.extend(points.windows(2).map(|p| (p[1] - p[0]).normalize_or_zero()));
+    if cyclic {
+        dirs.push((points[0] - points[points.len() - 1]).normalize_or_zero());
+    }
+    let mut previous = dirs
+        .iter()
+        .copied()
+        .find(|v| *v != DVec3::ZERO)
+        .unwrap_or(DVec3::Z);
+    let mut tangents = Vec::with_capacity(points.len() + usize::from(cyclic));
+    // At a run of coincident controls the interior inherits the last
+    // finite open direction. Resolve the cyclic seam separately so it
+    // cannot replace the outgoing direction of coincident roots.
+    let bisect = |incoming: DVec3, outgoing: DVec3, fallback| {
+        let mean = (incoming + outgoing) * 0.5;
+        // Near a reversal, normalizing the vanishing bisector amplifies
+        // roundoff. GN follows the outgoing edge below this threshold.
+        let length = mean.length();
+        if (length as f32) >= 1e-7 {
+            mean / length
+        } else if outgoing != DVec3::ZERO {
+            outgoing
+        } else {
+            fallback
+        }
+    };
+    tangents.push(previous);
+    for i in 1..points.len() {
+        previous = bisect(
+            dirs[i - 1],
+            dirs.get(i).copied().unwrap_or_default(),
+            previous,
+        );
+        tangents.push(previous);
+    }
+    if cyclic {
+        tangents[0] = bisect(dirs[dirs.len() - 1], dirs[0], previous);
+    }
+    tangents
+}
+
+/// Blender's evaluated curve frames spread the closure twist by point
+/// index. Existing Ebi sweep profiles use distance along the curve.
+pub(super) fn point_frames(points: &[DVec3], cyclic: bool) -> Result<Vec<(DVec3, DVec3)>, String> {
+    if points.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut tangents = point_tangents(points, cyclic);
+    if cyclic {
+        tangents.push(tangents[0]);
+    }
+    let first = tangents[0];
+    transport(
+        tangents.into_iter(),
+        first,
+        Some(horizontal(first)),
+        None,
+        cyclic.then_some(&[]),
+        false,
+    )
+}
+
+fn transport(
+    tangents: impl ExactSizeIterator<Item = DVec3>,
+    mut prev: DVec3,
+    initial: Option<DVec3>,
+    custom: Option<&[[f64; 3]]>,
+    closure: Option<&[f64]>,
+    project: bool,
+) -> Result<Vec<(DVec3, DVec3)>, String> {
+    let mut u = initial.unwrap_or_else(|| prev.any_orthonormal_vector());
+    let mut frames = Vec::with_capacity(tangents.len());
+    for (i, t) in tangents.enumerate() {
         if t == DVec3::ZERO {
             return Err("curve reverses at a vertex".into());
         }
-        if let Some(normals) = &custom {
+        if let Some(normals) = custom {
             u = DVec3::from_array(normals[i])
-        } else if i > 0 || a.get("initial").is_none() {
-            u = DQuat::from_rotation_arc(prev, t) * u
+        } else if i > 0 || initial.is_none() {
+            // Near a reversal 1 + dot loses precision before the rotation
+            // axis does. Keep that axis until the reversal is exact.
+            let dot = prev.dot(t);
+            if dot < -1. + f64::EPSILON.sqrt() {
+                let axis = prev.cross(t);
+                let sine = axis.length();
+                if sine > 4. * f64::EPSILON {
+                    u = DQuat::from_axis_angle(axis / sine, sine.atan2(dot)) * u;
+                }
+            } else {
+                u = DQuat::from_rotation_arc(prev, t) * u;
+            }
         }
-        u = (u - t * u.dot(t))
+        // Sweeps need an orthogonal basis. Evaluated fields transport the
+        // initial normal as supplied, including the near-vertical fallback.
+        if project {
+            u -= t * u.dot(t);
+        }
+        u = u
             .try_normalize()
             .ok_or("normal cannot be parallel to curve")?;
         frames.push((t, u));
         prev = t;
     }
-    if cyclic && custom.is_none() {
-        // Spread accumulated rotation over the loop instead of twisting one seam.
+    if let Some(lengths) = closure
+        && custom.is_none()
+    {
         let (t, start) = frames[0];
-        let total = lengths[dirs.len()];
+        let last = frames.len() - 1;
         let twist = t.dot(u.cross(start)).atan2(u.dot(start));
-        for ((t, v), s) in frames.iter_mut().zip(lengths) {
-            *v = DQuat::from_axis_angle(*t, twist * s / total) * *v;
+        for (i, (t, v)) in frames.iter_mut().enumerate() {
+            let fraction = if lengths.is_empty() {
+                i as f64 / last as f64
+            } else {
+                lengths[i] / lengths[last]
+            };
+            *v = DQuat::from_axis_angle(*t, twist * fraction) * *v;
         }
-        frames[dirs.len()] = frames[0];
+        frames[last] = frames[0];
     }
     Ok(frames)
 }
@@ -148,13 +342,14 @@ fn spline(
         .map(|i| nurbs::weight(input.map(|values| &values[i])))
         .collect::<Result<Vec<_>, _>>()?;
     let mut result = Vec::with_capacity(count);
-    basis.evaluate(
-        count,
-        None,
-        &weights,
-        |i| points[i].to_array(),
-        |p| result.push(p),
-    );
+    basis.evaluate(count, None, &weights, |start, coefficients| {
+        let p = coefficients
+            .iter()
+            .enumerate()
+            .map(|(j, &w)| points[(start + j) % n] * w)
+            .sum::<DVec3>();
+        result.push(p.to_array());
+    });
     vector_list(&result, Unit::Length)
 }
 
@@ -167,60 +362,17 @@ pub(super) fn evaluate(
     if matches!(op, Op::Bezier | Op::Nurbs) {
         return spline(a, op == Op::Bezier, reserve);
     }
-    if matches!(op, Op::Circle | Op::Arc | Op::Spiral | Op::Star) {
-        let radius = a.positive_f64("radius", 0.)?;
-        let segments = a.usize_in(
-            "segments",
-            if op == Op::Arc { 1 } else { 3 },
-            (MAX_POINTS - 1) / 2,
-            if op == Op::Star { 5 } else { 32 },
-        )?;
-        let count = if op == Op::Star {
-            segments * 2
-        } else {
-            segments
-        };
-        reserve(point_cost(count + 1))?;
-        let (start, end) = match op {
-            Op::Arc => (a.f64("start")?.to_radians(), a.f64("end")?.to_radians()),
-            Op::Spiral => (0., a.f64("turns")? * TAU),
-            _ => (0., TAU),
-        };
-        if start == end {
-            return Err("zero curve angle".into());
-        }
-        let inner = a.positive_f64("inner_radius", radius)?;
-        let outer = a.nonnegative_f64_unit("end_radius", Unit::Length, radius)?;
-        let height = a.f64_unit_or("height", Unit::Length, 0.)?;
-        for i in 0..=count {
-            let t = i as f64 / count as f64;
-            let r = if op == Op::Star && i % 2 == 1 {
-                inner
-            } else {
-                radius + (outer - radius) * t
-            };
-            let (s, c) = (start + (end - start) * t).sin_cos();
-            data.push([c * r, s * r, height * t]);
-        }
-        if matches!(op, Op::Circle | Op::Star) {
-            data[count] = data[0];
-        }
-        return vector_list(&data, Unit::Length);
-    }
     let (p, lengths, dirs) = polyline(a)?;
     let n = p.len();
     let total = lengths[n - 1];
     let sample = |t: f64| sample_at(&p, &lengths, &dirs, total * t);
     let divisions = match op {
         Op::Resample => a.usize_in("count", 2, MAX_POINTS, 0)?,
-        Op::Fillet => a.usize_in("segments", 1, MAX_RESOLUTION, 4)? + 1,
         Op::DivideCurve => a.usize_in("cuts", 1, MAX_POINTS - 1, 1)? + 1,
         _ => 1,
     };
     let count = match op {
         Op::Resample => divisions,
-        Op::Fillet if p[0] == p[n - 1] => divisions * (n - 1) + 1,
-        Op::Fillet => divisions * (n - 2) + 2,
         Op::DivideCurve => divisions * (n - 1) + 1,
         Op::SampleCurve => a.list("factors")?.len(),
         _ => n,
@@ -291,49 +443,6 @@ pub(super) fn evaluate(
                 }));
             }
             data.push(p[n - 1].to_array());
-        }
-        Op::Fillet => {
-            let radius = a.positive_f64("radius", 0.)?;
-            let closed = p[0] == p[n - 1];
-            if !closed {
-                data.push(p[0].to_array());
-            }
-            for i in usize::from(!closed)..n - 1 {
-                let prev = if i == 0 { n - 2 } else { i - 1 };
-                let (a, b) = (dirs[prev], dirs[i]);
-                let cos = a.dot(b).clamp(-1., 1.);
-                let Some(axis) = a.cross(b).try_normalize() else {
-                    if cos < 0. {
-                        return Err("cannot round a reversal".into());
-                    }
-                    data.push(p[i].to_array());
-                    continue;
-                };
-                let angle = cos.acos();
-                let tangent = (0.5 * angle).tan();
-                if tangent == 0. {
-                    data.push(p[i].to_array());
-                    continue;
-                }
-                let d = (radius * tangent).min(
-                    0.5 * (lengths[prev + 1] - lengths[prev]).min(lengths[i + 1] - lengths[i]),
-                );
-                let u = -axis.cross(a) * (d / tangent);
-                let center = p[i] - a * d - u;
-                for k in 0..divisions {
-                    let (s, c) = (angle * k as f64 / (divisions - 1) as f64).sin_cos();
-                    data.push((center + u * c + axis.cross(u) * s).to_array());
-                }
-            }
-            data.push(if closed { data[0] } else { p[n - 1].to_array() });
-            data.dedup_by(|a, b| {
-                DVec3::from_array(*a).distance_squared(DVec3::from_array(*b))
-                    <= f64::EPSILON * total * total
-            });
-            if closed {
-                let last = data.len() - 1;
-                data[last] = data[0];
-            }
         }
         _ => unreachable!(),
     }

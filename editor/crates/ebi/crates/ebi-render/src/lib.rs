@@ -278,6 +278,7 @@ struct RecordKey {
 pub struct Renderer {
     // Keep both meshes for alternating fills and outlines.
     box_meshes: [Option<draw::BoxMesh>; 2],
+    landscape_index: ika::gpu::raytrace::LandscapeIndex,
     states: Cache<StateKey, FrameState>,
     recordings: Cache<RecordKey, Recording>,
     model_textures: Cache<u64, Vec<ika::gpu::canvas::Bitmap>>,
@@ -317,6 +318,7 @@ impl Renderer {
             ("model_textures", self.model_textures.usage().into()),
             ("scene_textures", self.scene_textures.usage().into()),
             ("geometry", self.geometry_cache.usage().into()),
+            ("landscape_index", self.landscape_index.usage().into()),
             ("shared_textures", (textures.bytes, textures.entries).into()),
         ]);
         usage
@@ -346,6 +348,11 @@ impl Renderer {
         Self {
             states: Cache::new(limits.state_bytes, limits.entries),
             box_meshes: [None, None],
+            landscape_index: ika::gpu::raytrace::LandscapeIndex::new(if limits.entries == 0 {
+                0
+            } else {
+                limits.recording_bytes
+            }),
             recordings: Cache::new(limits.recording_bytes, limits.entries),
             model_textures: Cache::new(limits.recording_bytes, limits.entries),
             scene_textures: Cache::new(limits.recording_bytes, limits.entries),
@@ -476,6 +483,7 @@ impl Renderer {
     /// their bounded, content-keyed cache while discarding scene-dependent data.
     pub fn clear_scene_cache(&mut self) {
         self.box_meshes = [None, None];
+        self.landscape_index.clear();
         self.recordings.clear();
         self.scene_textures.clear();
         self.model_textures.clear();

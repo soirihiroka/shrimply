@@ -7,44 +7,9 @@ use super::*;
 
 pub(super) fn signature(op: Op) -> (Vec<(&'static str, Type, bool)>, Type) {
     let scalars = || Type::list(NUM);
-    let pairs = || points_type(2, Unit::Number);
     let positions = || points_type(3, Unit::Length);
-    let vectors = || points_type(3, Unit::Number);
     let colors = || Type::list(Type::Color);
-    let range = || Type::vec(NUM, 2);
     match op {
-        Op::MapRange => (
-            vec![
-                ("values", scalars(), true),
-                ("source", range(), true),
-                ("target", range(), true),
-                ("clamp", Type::Bool, false),
-                ("interpolation", Type::String, false),
-            ],
-            scalars(),
-        ),
-        Op::ScalarCurve => (
-            vec![("values", scalars(), true), ("curve", pairs(), true)],
-            scalars(),
-        ),
-        Op::VectorCurve => (
-            vec![
-                ("vectors", vectors(), true),
-                ("x", pairs(), false),
-                ("y", pairs(), false),
-                ("z", pairs(), false),
-            ],
-            vectors(),
-        ),
-        Op::ColorCurve => (
-            vec![
-                ("colors", colors(), true),
-                ("red", pairs(), false),
-                ("green", pairs(), false),
-                ("blue", pairs(), false),
-            ],
-            colors(),
-        ),
         Op::Gamma => (
             vec![("colors", colors(), true), ("gamma", NUM, true)],
             colors(),
@@ -115,20 +80,21 @@ fn blackbody(k: f64) -> [f32; 4] {
         .to_array()
 }
 
-fn transfer(curve: &[[f64; 2]], x: f64) -> f64 {
+pub(super) fn transfer(curve: &[[f64; 2]], x: f64, extrapolate: bool) -> f64 {
     let i = curve.partition_point(|v| v[0] <= x);
-    if i == 0 {
+    if curve.len() == 1 || i == 0 && !extrapolate {
         return curve[0][1];
     }
-    if i == curve.len() {
+    if i == curve.len() && !extrapolate {
         return curve[i - 1][1];
     }
+    let i = i.clamp(1, curve.len() - 1);
     let [a, b] = curve[i - 1];
     let [c, d] = curve[i];
     b + (d - b) * (x - a) / (c - a)
 }
 
-fn check_curve(curve: &[[f64; 2]]) -> Result<(), String> {
+pub(super) fn check_curve(curve: &[[f64; 2]]) -> Result<(), String> {
     if curve.is_empty() || curve.windows(2).any(|w| w[0][0] >= w[1][0]) {
         return Err("expected nonempty curve with increasing input positions".into());
     }
@@ -152,8 +118,7 @@ pub(super) fn evaluate(
     }
     let input = match op {
         Op::Pattern | Op::RadialTile => "points",
-        Op::Gamma | Op::ColorCurve => "colors",
-        Op::VectorCurve => "vectors",
+        Op::Gamma => "colors",
         _ => "values",
     };
     let items = a.list(input)?;
@@ -163,37 +128,14 @@ pub(super) fn evaluate(
     if matches!(op, Op::Pattern | Op::RadialTile) {
         return pattern(op, a, reserve);
     }
-    let curve = |k| -> Result<_, String> {
-        let Some(v) = a.get(k) else { return Ok(None) };
-        let data = read_points(v, Unit::Number)?;
-        check_curve(&data)?;
-        Ok(Some(data))
-    };
-    if matches!(op, Op::Gamma | Op::ColorCurve | Op::VectorCurve) {
-        let keys = if op == Op::VectorCurve {
-            ["x", "y", "z"]
-        } else {
-            ["red", "green", "blue"]
-        };
-        let curves = keys.map(curve).into_iter().collect::<Result<Vec<_>, _>>()?;
+    if op == Op::Gamma {
         let gamma = a.nonnegative_f64_unit("gamma", Unit::Number, 1.)?;
-        let apply = |i: usize, x: f64| {
-            if op == Op::Gamma {
-                x.powf(gamma)
-            } else {
-                curves[i].as_ref().map_or(x, |c| transfer(c, x))
-            }
-        };
         let result = items
             .iter()
             .map(|v| {
-                if op == Op::VectorCurve {
-                    let p = read_vector::<3>(v, Unit::Number)?;
-                    return numbers([0, 1, 2].map(|i| apply(i, p[i])), Unit::Number);
-                }
                 let mut rgba = v.color()?.srgba()?;
-                for (i, c) in rgba[..3].iter_mut().enumerate() {
-                    *c = apply(i, f64::from(*c)).clamp(0., 1.) as f32;
+                for c in &mut rgba[..3] {
+                    *c = f64::from(*c).powf(gamma).clamp(0., 1.) as f32;
                 }
                 Ok(Value::Color(from_rgba(rgba)?))
             })
@@ -201,83 +143,52 @@ pub(super) fn evaluate(
         return Ok(Value::List(result));
     }
     let values = attributes::scalars(a.req("values")?)?;
-    if op == Op::ScalarCurve {
-        let data = curve("curve")?.ok_or("expected transfer curve")?;
-        return numbers(values.into_iter().map(|x| transfer(&data, x)), Unit::Number);
-    }
-    if op == Op::Ramp {
-        let colors = a.list("colors")?;
-        reserve(NativeCost {
-            work: colors.len() * 16,
-            bytes: Ramp::allocation_bytes(colors.len())?,
-            output_bytes: 0,
-        })?;
-        let ramp = Ramp::new(
-            colors
-                .iter()
-                .map(|c| c.color()?.srgba())
-                .collect::<Result<_, String>>()?,
-            MixOptions {
-                space: a.str_or("space", "oklab")?.parse()?,
-                ..Default::default()
-            },
-        )?;
-        let last = (colors.len() - 1).max(1) as f64;
-        let constant = a.bool_or("constant", false)?;
-        let mapping = a
-            .opt_list("positions")?
-            .map(|pos| -> Result<_, String> {
-                if pos.len() != colors.len() {
-                    return Err("one position per color required".into());
-                }
-                let curve = pos
-                    .iter()
-                    .enumerate()
-                    .map(|(i, v)| Ok([to_f64(v.number()?.value)?, i as f64 / last]))
-                    .collect::<Result<Vec<_>, String>>()?;
-                check_curve(&curve)?;
-                Ok(curve)
-            })
-            .transpose()?;
-        let output = values
-            .into_iter()
-            .map(|x| {
-                let t = mapping.as_ref().map_or(x, |c| transfer(c, x));
-                let p = if constant {
-                    (t * last).floor() / last
-                } else {
-                    t
-                };
-                Ok(Value::Color(from_rgba(ramp.sample(p)?)?))
-            })
-            .collect::<Result<_, String>>()?;
-        return Ok(Value::List(output));
-    }
-    let [lo, hi] = read_vector(a.req("source")?, Unit::Number)?;
-    let [start, end] = read_vector(a.req("target")?, Unit::Number)?;
-    if lo == hi {
-        return Err("input range must be nonzero".into());
-    }
-    let clamp = a.bool_or("clamp", true)?;
-    let interpolation = a.str_or("interpolation", "linear")?;
-    if !matches!(interpolation, "linear" | "smoothstep" | "smootherstep") {
-        return Err("unknown interpolation".into());
-    }
-    numbers(
-        values.into_iter().map(|v| {
-            let mut t = (v - lo) / (hi - lo);
-            if clamp || interpolation != "linear" {
-                t = t.clamp(0., 1.);
+    let colors = a.list("colors")?;
+    reserve(NativeCost {
+        work: colors.len() * 16,
+        bytes: Ramp::allocation_bytes(colors.len())?,
+        output_bytes: 0,
+    })?;
+    let ramp = Ramp::new(
+        colors
+            .iter()
+            .map(|c| c.color()?.srgba())
+            .collect::<Result<_, String>>()?,
+        MixOptions {
+            space: a.str_or("space", "oklab")?.parse()?,
+            ..Default::default()
+        },
+    )?;
+    let last = (colors.len() - 1).max(1) as f64;
+    let constant = a.bool_or("constant", false)?;
+    let mapping = a
+        .opt_list("positions")?
+        .map(|pos| -> Result<_, String> {
+            if pos.len() != colors.len() {
+                return Err("one position per color required".into());
             }
-            let y = match interpolation {
-                "smoothstep" => t * t * (3. - 2. * t),
-                "smootherstep" => t * t * t * (t * (t * 6. - 15.) + 10.),
-                _ => t,
+            let curve = pos
+                .iter()
+                .enumerate()
+                .map(|(i, v)| Ok([to_f64(v.number()?.value)?, i as f64 / last]))
+                .collect::<Result<Vec<_>, String>>()?;
+            check_curve(&curve)?;
+            Ok(curve)
+        })
+        .transpose()?;
+    let output = values
+        .into_iter()
+        .map(|x| {
+            let t = mapping.as_ref().map_or(x, |c| transfer(c, x, false));
+            let p = if constant {
+                (t * last).floor() / last
+            } else {
+                t
             };
-            start + (end - start) * y
-        }),
-        Unit::Number,
-    )
+            Ok(Value::Color(from_rgba(ramp.sample(p)?)?))
+        })
+        .collect::<Result<_, String>>()?;
+    Ok(Value::List(output))
 }
 
 fn pattern(

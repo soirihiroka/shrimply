@@ -29,6 +29,7 @@ pub mod camera;
 pub mod color_matrix;
 pub mod gradient;
 pub mod graph;
+pub mod landscape;
 pub(crate) mod matrix;
 pub mod noise;
 pub(crate) mod quaternion;

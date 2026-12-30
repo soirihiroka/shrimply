@@ -21,6 +21,10 @@ pub(super) fn signature(op: Op) -> (Vec<(&'static str, Type, bool)>, Type) {
         fields.remove(key);
     }
     fields.insert("fill".into(), Type::Color);
+    fields.insert(
+        "attributes".into(),
+        Type::list(attributes::column_type(true)),
+    );
     let cache = Type::record([("objects", Type::list(Type::Record(fields)))]);
     if op == Op::Bake {
         (vec![("objects", objects, true)], cache)
@@ -48,6 +52,19 @@ pub(super) fn evaluate(
     let mut out = Vec::with_capacity(objects.len());
     for object in objects {
         let mut fields = object.fields()?.clone();
+        if let Some(Value::List(cols)) = fields.get("attributes") {
+            reserve(point_cost(cols.len()))?;
+            let tagged = cols.try_map_values(attributes::column_type(baking), |_, col| {
+                let mut entry = col.fields()?.clone();
+                let values = entry.get("values").ok_or("missing attribute values")?;
+                let Some(updated) = attributes::cached_field(values, baking)? else {
+                    return Ok(col.clone());
+                };
+                entry.insert("values".into(), updated);
+                Ok(Value::Record(entry))
+            })?;
+            fields.insert("attributes".into(), Value::List(tagged));
+        }
         if baking {
             for key in RESOURCE_FIELDS {
                 if !matches!(fields.remove(key), Some(Value::None)) {

@@ -32,7 +32,7 @@ pub(super) fn signature(op: Op) -> (Vec<(&'static str, Type, bool)>, Type) {
             params.push(("points", pts, true));
             return (params, Type::list(NUM));
         }
-        Op::CloudRadius => params.push(("selection", Type::list(Type::Bool), false)),
+        Op::CloudRadius => params.push(("selection", selection_type(), false)),
         Op::Cloud | Op::CloudType => {
             params.extend([
                 ("kind", kind, op == Op::CloudType),
@@ -50,6 +50,27 @@ pub(super) fn signature(op: Op) -> (Vec<(&'static str, Type, bool)>, Type) {
     (params, cloud)
 }
 
+pub(super) fn extend_schema(
+    geometry: &Type,
+    out: &mut std::collections::BTreeMap<String, Type>,
+) -> Result<(), String> {
+    // A physical cloud also owns scale axes and per-particle matrices.
+    if let Type::Record(geo) = geometry
+        && geo.contains_key("kind")
+    {
+        let Type::Record(cloud) = signature(Op::Cloud).1 else {
+            unreachable!()
+        };
+        for (k, ty) in cloud {
+            if !geo.get(&k).is_some_and(|actual| ty.accepts(actual)) {
+                return Err(format!("expected geometry.{k} for a point cloud"));
+            }
+            out.insert(k, ty);
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn evaluate(
     op: Op,
     a: Args<'_>,
@@ -61,8 +82,8 @@ pub(super) fn evaluate(
         Args::new(a.fields("cloud")?)
     };
     let n = source.list("points")?.len();
-    if !(1..=MAX_POINTS).contains(&n) {
-        return Err(format!("expected 1 to {MAX_POINTS} particles"));
+    if n > MAX_POINTS {
+        return Err(format!("expected at most {MAX_POINTS} particles"));
     }
     let kind = a.str_or("kind", source.str_or("kind", "points")?)?;
     let gaussian = match kind {
@@ -82,10 +103,16 @@ pub(super) fn evaluate(
         let samples = read_points::<3>(a.req("points")?, Unit::Length)?;
         reserve(point_cost(2 * n + samples.len()))?;
         let matrices = column("matrices")?.ok_or("missing cloud matrices")?;
+        let radii = column("radii")?.ok_or("missing cloud radii")?;
         let mut kernels = Vec::with_capacity(n);
         // A spherical kernel has compact support. Discard Gaussian tails outside 4 sigma.
         let cutoff = if gaussian { 4. } else { 1. };
         for (i, v) in matrices.iter().enumerate() {
+            // A collapsed particle keeps its index and attributes but has
+            // no spatial support. Its zero-scale matrix has no inverse.
+            if radii[i].number()?.value == 0.into() {
+                continue;
+            }
             let m = super::super::mesh_shader::model(Some(v))?;
             let c = m.w_axis.truncate();
             // Project the unit ball onto each world axis.
@@ -126,6 +153,11 @@ pub(super) fn evaluate(
             }
             output.push(value);
         }
+        reserve(NativeCost {
+            work: work * 32,
+            bytes: 0,
+            output_bytes: 0,
+        })?;
         return numbers(output, Unit::Number);
     }
     reserve(point_cost(10 * n))?;
@@ -145,7 +177,7 @@ pub(super) fn evaluate(
         return Err("specify radius or radii".into());
     }
     let selected = topology::mask(a, n)?;
-    let radius = a.positive_f64("radius", 1.)?;
+    let radius = a.f64_unit_or("radius", Unit::Length, 1.)?;
     let scales = column("scales")?;
     let rotations = column("rotations")?;
     let mut sizes = Vec::with_capacity(n);
@@ -160,12 +192,13 @@ pub(super) fn evaluate(
             radius
         } else {
             radii.map_or(Ok(radius), |xs| super::super::to_f64(xs[i].number()?.value))?
-        };
+        }
+        .max(0.);
         let s = scales.map_or(Ok([1.; 3]), |xs| read_vector(&xs[i], Unit::Number))?;
         let rot = rotations.map_or(Ok([0.; 3]), |xs| read_vector(&xs[i], Unit::Angle))?;
         let alpha = opacity.map_or(Ok(1.), |xs| super::super::to_f64(xs[i].number()?.value))?;
-        if r <= 0. || s.iter().any(|&x| x <= 0.) || !(0. ..=1.).contains(&alpha) {
-            return Err("expected positive particle radii and axes, opacity in [0,1]".into());
+        if s.iter().any(|&x| x <= 0.) || !(0. ..=1.).contains(&alpha) {
+            return Err("expected positive particle axes, opacity in [0,1]".into());
         }
         let (scale, q) = if gaussian {
             (DVec3::from_array(s) * r, instances::rotation(rot))

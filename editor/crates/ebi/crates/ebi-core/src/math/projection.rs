@@ -477,11 +477,7 @@ impl Series {
         Type::record([
             (
                 "attributes",
-                Type::list(Type::record([
-                    ("name", Type::String),
-                    ("domain", Type::String),
-                    ("values", Type::list(NUM)),
-                ])),
+                Type::list(super::spatial::attributes::column_type(false)),
             ),
             ("kind", SeriesKind::ty()),
             ("instance_colors", Type::list(Type::Color)),
@@ -1018,6 +1014,20 @@ pub struct Landscape {
     pub wind: f32,
     #[serde(default)]
     pub adaptive: Option<(u32, f32)>,
+    /// Fraction of the original image retained. None bypasses the denoiser.
+    #[serde(default)]
+    pub optix: Option<f32>,
+    #[serde(default)]
+    pub optix_upscale: bool,
+    #[serde(default)]
+    pub history: Option<u32>,
+    /// Persistent placement identities in flattened strand batch order.
+    #[serde(default)]
+    pub strand_ids: Option<Arc<[i64]>>,
+    #[serde(default)]
+    pub strand_source: Option<Arc<Value>>,
+    #[serde(default)]
+    pub strand_budget: usize,
     #[serde(default)]
     pub water: [f32; 4],
     #[serde(default = "Landscape::default_bed")]
@@ -1040,7 +1050,7 @@ pub struct Landscape {
     pub decoders: Arc<[[f32; 4]]>,
 }
 
-pub type StrandSegment = [[f32; 4]; 3];
+pub use panko::math::landscape::StrandSegment;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct StrandInstances {
@@ -1056,6 +1066,10 @@ pub(super) fn instance_matrices_type() -> Type {
 }
 
 impl StrandInstances {
+    pub fn list_type() -> Type {
+        Type::list(Type::union_of([Self::ty(true), Self::ty(false)]))
+    }
+
     pub fn ty(with_colors: bool) -> Type {
         Type::record(
             [
@@ -1097,13 +1111,75 @@ fn strand_tint(value: &Value) -> Result<u32, String> {
     Ok(super::color::pack_linear_rgba8(color) & 0x00ff_ffff)
 }
 
+pub fn field_vector<const N: usize>(args: Args<'_>, name: &str) -> Result<[f32; N], String> {
+    let v = read_vector::<N>(args.req(name)?, Unit::Number)?.map(|x| x as f32);
+    if v.iter().any(|n| !(-32768.0..=32768.0).contains(n)) {
+        return Err(format!("invalid ray_landscape {name}"));
+    }
+    Ok(v)
+}
+
 impl Landscape {
+    pub fn surface(a: Args<'_>, key: &str, default: [f32; 4]) -> Result<[f32; 4], String> {
+        let Some(value) = a.get(key) else {
+            return Ok(default);
+        };
+        let v = read_vector::<4>(value, Unit::Number)?;
+        let params = v.map(|n| n as f32);
+        let botany = key == "ray_botany";
+        let valid = if botany {
+            params[..2].iter().all(|n| n.is_finite() && *n > 0.)
+        } else {
+            (0.00001..=1.).contains(&v[0]) && (0.25..=0.75).contains(&v[1])
+        };
+        if !valid || !v[2..].iter().all(|n| (0.0..=1.0).contains(n)) {
+            if botany {
+                return Err("ray_botany expects positive finite bark and leaf scales, then bark and leaf strengths 0..1".into());
+            }
+            let controls = if key == "ray_bed" {
+                "roughness and soil mix"
+            } else {
+                "relief and anisotropy"
+            };
+            return Err(format!(
+                "{key} expects scale 0.00001..1, persistence 0.25..0.75, {controls} 0..1"
+            ));
+        }
+        Ok(params)
+    }
+
+    pub fn read_terrain(
+        t: Args<'_>,
+        controls: Args<'_>,
+    ) -> Result<(f32, panko::math::landscape::Bed), String> {
+        let scale = t.f64("scale")? as f32;
+        if !(0.1..=1000.).contains(&scale) {
+            return Err("landscape scale must be 0.1..1000pt".into());
+        }
+        Ok((
+            scale,
+            panko::math::landscape::Bed {
+                path: field_vector(t, "path")?,
+                slope: field_vector(t, "slope")?,
+                relief: Self::surface(controls, "ray_bed", Self::default_bed())?,
+            },
+        ))
+    }
+
+    pub(super) fn profile_type(attached: bool) -> Type {
+        Type::record(
+            [
+                ("curves", Type::list(points_type(3, Unit::Length))),
+                ("radii", Type::list(LEN)),
+                ("color", Type::Color),
+            ]
+            .into_iter()
+            .chain(attached.then(|| ("wind_offsets", Type::list(LEN)))),
+        )
+    }
+
     pub fn strand_type() -> Type {
-        Type::record([
-            ("curves", Type::list(points_type(3, Unit::Length))),
-            ("radii", Type::list(LEN)),
-            ("color", Type::Color),
-        ])
+        Type::union_of([Self::profile_type(false), Self::profile_type(true)])
     }
 
     pub fn read_strands(
@@ -1114,15 +1190,61 @@ impl Landscape {
         Self::read_profiles(profiles, scale, &mut remaining)
     }
 
+    pub fn read_ids(value: &Value) -> Result<Arc<[i64]>, String> {
+        let values = value.list()?;
+        if values.len() > MAX_POINTS {
+            return Err("too many strand IDs".into());
+        }
+        let mut seen = std::collections::HashSet::with_capacity(values.len());
+        let mut ids = Vec::with_capacity(values.len());
+        for value in values {
+            let id = super::slice::integer(value.number()?)
+                .and_then(|v| i64::try_from(v).ok())
+                .ok_or("ray_strand_ids requires signed 64-bit integers")?;
+            if !seen.insert(id) {
+                return Err("ray_strand_ids requires unique placement IDs".into());
+            }
+            ids.push(id);
+        }
+        Ok(ids.into())
+    }
+
+    pub fn validate_ids(batches: &[StrandInstances], ids: Option<&[i64]>) -> Result<(), String> {
+        if let Some(ids) = ids
+            && ids.len() != batches.iter().map(|b| b.transforms.len()).sum::<usize>()
+        {
+            return Err("ray_strand_ids requires one ID per strand placement".into());
+        }
+        Ok(())
+    }
+
+    pub fn read_fixed_strands(
+        a: Args<'_>,
+        scale: f32,
+    ) -> Result<(Arc<[StrandSegment]>, usize), String> {
+        let mut remaining = MAX_POINTS;
+        let strands = Self::read_profiles(a.opt_list("ray_strands")?, scale, &mut remaining)?;
+        Ok((strands, remaining))
+    }
+
     pub fn read_strand_geometry(
         a: Args<'_>,
         scale: f32,
     ) -> Result<(Arc<[StrandSegment]>, Vec<StrandInstances>), String> {
-        let mut remaining = MAX_POINTS;
-        let strands = Self::read_profiles(a.opt_list("ray_strands")?, scale, &mut remaining)?;
+        let (strands, remaining) = Self::read_fixed_strands(a, scale)?;
+        let mut batches = Self::read_batches(a.opt("ray_strand_instances"), scale, remaining)?;
+        batches.retain(|batch| !batch.segments.is_empty());
+        Ok((strands, batches))
+    }
+
+    pub fn read_batches(
+        source: Option<&Value>,
+        scale: f32,
+        mut remaining: usize,
+    ) -> Result<Vec<StrandInstances>, String> {
         let mut placements = MAX_POINTS;
         let mut batches = Vec::new();
-        for batch in a.opt_list("ray_strand_instances")?.into_iter().flatten() {
+        for batch in source.map(Value::list).transpose()?.into_iter().flatten() {
             let args = Args::new(batch.fields()?);
             let matrices = args.list("matrices")?;
             if matrices.is_empty() || matrices.len() > placements {
@@ -1146,15 +1268,13 @@ impl Landscape {
                 .flatten()
                 .map(strand_tint)
                 .collect::<Result<_, _>>()?;
-            if !segments.is_empty() {
-                batches.push(StrandInstances {
-                    segments,
-                    transforms,
-                    tints,
-                });
-            }
+            batches.push(StrandInstances {
+                segments,
+                transforms,
+                tints,
+            });
         }
-        Ok((strands, batches))
+        Ok(batches)
     }
 
     fn read_profiles(
@@ -1167,7 +1287,22 @@ impl Landscape {
             let args = Args::new(profile.fields()?);
             let tint = strand_tint(args.req("color")?)? as f32;
             let mut radii = args.list("radii")?.iter();
-            for row in args.list("curves")? {
+            let curves = args.list("curves")?;
+            let offsets = args.opt_list("wind_offsets")?;
+            if offsets.is_some_and(|v| v.len() != curves.len()) {
+                return Err("expected one wind offset per strand".into());
+            }
+            for (i, row) in curves.iter().enumerate() {
+                let base = if let Some(offsets) = offsets {
+                    let d = offsets[i].number()?;
+                    let length = super::to_f64(d.value)? as f32 / scale;
+                    if d.unit != Unit::Length || length < 0. || !length.is_finite() {
+                        return Err("invalid strand wind offset".into());
+                    }
+                    length
+                } else {
+                    0.
+                };
                 let n = row.list()?.len();
                 if n == 0 || n > *remaining {
                     return Err(format!(
@@ -1192,7 +1327,7 @@ impl Landscape {
                         return Err("invalid ray_strands point or radius".into());
                     }
                     if n == 1 && r > 0. {
-                        segments.push([current, current, [0., 0., 0., tint]]);
+                        segments.push(StrandSegment(current, current, [0., 0., 0., tint], base));
                     } else if let Some(last) = prev {
                         let length = panko::Vec3::new(
                             current[0] - last[0],
@@ -1202,18 +1337,23 @@ impl Landscape {
                         .length();
                         let end = distance + length;
                         if last[3] > 0. || r > 0. {
-                            segments.push([last, current, [distance, end, 0., tint]]);
+                            segments.push(StrandSegment(
+                                last,
+                                current,
+                                [distance, end, 0., tint],
+                                base,
+                            ));
                         }
                         distance = end;
                     }
                     prev = Some(current);
                 }
-                for segment in &mut segments[mark..] {
+                for StrandSegment(_, _, arc, _) in &mut segments[mark..] {
                     if distance > 0. {
-                        segment[2][0] /= distance;
-                        segment[2][1] /= distance;
+                        arc[0] /= distance;
+                        arc[1] /= distance;
                     }
-                    segment[2][2] = distance;
+                    arc[2] = distance;
                 }
             }
             if radii.next().is_some() {
@@ -1266,6 +1406,8 @@ pub struct Scene {
     pub ray_haze: Option<[f32; 4]>,
     #[serde(default)]
     pub ray_volume: Vec<[[f32; 4]; 3]>,
+    #[serde(default)]
+    pub ray_grid: Option<super::spatial::RayGrid>,
     #[serde(default)]
     pub ray_scatter: [f32; 4],
     #[serde(default)]
@@ -1340,6 +1482,10 @@ pub struct ShaderMaterialSpec<'a> {
 }
 
 impl Scene {
+    pub fn has_volume(&self) -> bool {
+        self.ray_grid.is_some() || !self.ray_volume.is_empty()
+    }
+
     pub const DEFAULT_RAY_SAMPLES: u32 = 16;
 
     pub fn read_light(value: &Value) -> Result<[f32; 4], String> {
@@ -2006,6 +2152,13 @@ impl Plot {
     }
 
     pub fn update(root: &mut Element, mut plot: Self) -> Result<(), String> {
+        // The two retained columns can change size together. Check the
+        // complete frame after the reactive bindings have both been applied.
+        if let Self::Scene(scene) = &plot
+            && let Some(t) = &scene.landscape
+        {
+            Landscape::validate_ids(&t.strand_instances, t.strand_ids.as_deref())?;
+        }
         if root.layout.plot.as_deref() == Some(&plot) && !plot.needs_projection(root) {
             return Ok(());
         }
@@ -2027,7 +2180,10 @@ impl Plot {
         Some(match property {
             PlotCamera => Camera::ty(),
             PlotRayLight | PlotWater => Type::vec(NUM, 4),
-            PlotWind | PlotDepth | PlotProgress => NUM,
+            PlotHistory | PlotWind | PlotDepth | PlotProgress => NUM,
+            PlotDensityGrid => super::spatial::density_type(),
+            PlotStrandInstances => StrandInstances::list_type(),
+            PlotStrandIds => Type::list(NUM),
             PlotSeries => Type::list(Series::input_type()),
             PlotPoints => points_type(2, Unit::Number),
             PlotPaint => Paint::ty(),
@@ -2044,6 +2200,11 @@ impl Plot {
                 s.ray_light.ok_or("ray_light is unset")?.map(f64::from),
                 Unit::Number,
             ),
+            (Some(Self::Scene(s)), PlotDensityGrid) => s
+                .ray_grid
+                .as_ref()
+                .map(|g| g.source.as_ref().clone())
+                .ok_or_else(|| "ray_grid is unset".into()),
             (Some(Self::Scene(s)), PlotWater) => output_vector(
                 s.landscape
                     .as_ref()
@@ -2052,6 +2213,29 @@ impl Plot {
                     .map(f64::from),
                 Unit::Number,
             ),
+            (Some(Self::Scene(s)), PlotHistory) => Ok(Value::scalar(u64::from(
+                s.landscape
+                    .as_ref()
+                    .and_then(|t| t.history)
+                    .ok_or("ray_history is unset")?,
+            ))),
+            (Some(Self::Scene(s)), PlotStrandInstances) => s
+                .landscape
+                .as_ref()
+                .and_then(|t| t.strand_source.as_deref())
+                .cloned()
+                .ok_or_else(|| "ray_strand_instances is unset".into()),
+            (Some(Self::Scene(s)), PlotStrandIds) => Ok(Value::List(crate::List::typed(
+                NUM,
+                s.landscape
+                    .as_ref()
+                    .and_then(|t| t.strand_ids.as_deref())
+                    .ok_or("ray_strand_ids is unset")?
+                    .iter()
+                    .copied()
+                    .map(Value::scalar)
+                    .collect(),
+            ))),
             (Some(Self::Scene(s)), PlotWind) => Value::approx(
                 s.landscape
                     .as_ref()
@@ -2104,11 +2288,44 @@ impl Plot {
             (Self::Scene(s), PlotRayLight) => {
                 s.ray_light = Some(Scene::read_light(&value)?);
             }
+            (Self::Scene(s), PlotDensityGrid) => {
+                let grid = s.ray_grid.as_mut().ok_or("ray_grid is unset")?;
+                if grid.source.as_ref() != &value {
+                    *grid = super::spatial::density_grid(&value)?;
+                }
+            }
             (Self::Scene(s), PlotWater) => {
                 s.landscape
                     .as_mut()
                     .ok_or("ray_water requires ray_landscape")?
                     .water = Landscape::read_water(&value)?;
+            }
+            (Self::Scene(s), PlotHistory) => {
+                let frame = value.number()?.usize()?;
+                if frame >= 1 << 24 {
+                    return Err("ray_history requires a 24-bit frame index".into());
+                }
+                *s.landscape
+                    .as_mut()
+                    .and_then(|t| t.history.as_mut())
+                    .ok_or("ray_history is unset")? = frame as u32;
+            }
+            (Self::Scene(s), PlotStrandInstances) => {
+                let t = s
+                    .landscape
+                    .as_mut()
+                    .ok_or("ray_strand_instances requires ray_landscape")?;
+                if t.strand_source.as_deref() != Some(&value) {
+                    t.strand_instances =
+                        Landscape::read_batches(Some(&value), t.scale, t.strand_budget)?;
+                    t.strand_source = Some(Arc::new(value));
+                }
+            }
+            (Self::Scene(s), PlotStrandIds) => {
+                s.landscape
+                    .as_mut()
+                    .ok_or("ray_strand_ids requires ray_landscape")?
+                    .strand_ids = Some(Landscape::read_ids(&value)?);
             }
             (Self::Scene(s), PlotWind) => {
                 let wind = crate::math::to_f64(value.number()?.value)? as f32;
@@ -2166,12 +2383,24 @@ impl Plot {
                         .map_or(0, |d| size_of_val(d.points.as_ref()))
             }
             Self::Scene(s) => {
+                let retained = |v: &Value| {
+                    crate::value_budget::measure(v, crate::dataframe::MAX_PLAN_DEPTH)
+                        .expect("validated plot data")
+                        .0
+                };
                 size_of_val(s.ray_volume.as_slice())
+                    + s.ray_grid.as_ref().map_or(0, |g| {
+                        size_of_val(g.grid.as_ref())
+                            + size_of_val(g.grid.samples.as_ref())
+                            + retained(&g.source)
+                    })
                     + s.landscape.as_ref().map_or(0, |t| {
                         size_of_val(t.as_ref())
                             + size_of_val(t.blocks.as_slice())
                             + size_of_val(t.trees.as_slice())
                             + size_of_val(t.strands.as_ref())
+                            + t.strand_ids.as_deref().map_or(0, size_of_val)
+                            + t.strand_source.as_deref().map_or(0, retained)
                             + size_of_val(t.strand_instances.as_slice())
                             + t.strand_instances
                                 .iter()

@@ -20,11 +20,223 @@ pub(super) fn random_stream(a: Args<'_>) -> Result<impl FnMut() -> f64, String> 
     })
 }
 
+pub(super) fn landscape(
+    a: Args<'_>,
+    mut reserve: impl FnMut(NativeCost) -> Result<(), String>,
+) -> Result<Value, String> {
+    let (scale, bed) = super::super::projection::Landscape::read_terrain(a, a)?;
+    let (sites, world) = match (a.opt_list("sites")?, a.opt_list("points")?) {
+        (Some(s), None) => (s, false),
+        (None, Some(p)) => (p, true),
+        _ => return Err("choose either terrain sites or world points".into()),
+    };
+    let offsets = guides::column(a, "offsets", sites.len())?;
+    if sites.len() > MAX_POINTS {
+        return Err(format!("expected at most {MAX_POINTS} landscape sites"));
+    }
+    let radius = a.positive_f64("normal_radius", f64::from(scale * bed.relief[0]))? as f32 / scale;
+    if !radius.is_normal() || radius > 32768. {
+        return Err("invalid landscape normal radius".into());
+    }
+    // One center and four secant samples, each with at most three
+    // refinement steps and six octaves of recursive displacement.
+    let mut cost = point_cost(sites.len() * 2);
+    cost.work = sites.len() * 5 * 3 * 6;
+    cost.bytes = sites.len() * 2 * size_of::<[f64; 3]>();
+    reserve(cost)?;
+    let mut points = Vec::with_capacity(sites.len());
+    let mut normals = Vec::with_capacity(sites.len());
+    let unit = f64::from(scale);
+    for (i, site) in sites.iter().enumerate() {
+        // Ebi world coordinates run south, east, up. Project vertically
+        // after lateral offsets, then apply the offset's height above the bed.
+        let [ds, de, up] = offsets.map_or(Ok([0.; 3]), |o| read_vector(&o[i], Unit::Length))?;
+        let [south, east] = if world {
+            let [s, e, _] = read_vector(site, Unit::Length)?;
+            [s + ds, e + de]
+        } else {
+            let [x, y] = read_vector(site, Unit::Number)?;
+            [-y * unit + ds, x * unit + de]
+        };
+        // Only the shader-matched terrain evaluator needs single precision.
+        let (x, y) = ((east / unit) as f32, (-south / unit) as f32);
+        if ![x, y].iter().all(|v| v.abs() <= 32768.) {
+            return Err("invalid landscape site".into());
+        }
+        let z = bed.height(x, y, 0.);
+        let n = bed.normal(x, y, radius);
+        if !n.is_finite() || !z.is_finite() {
+            return Err("landscape sample exceeds numeric precision".into());
+        }
+        points.push([south, east, f64::from(z) * unit + up]);
+        normals.push([-n.y, n.x, n.z].map(f64::from));
+    }
+    Ok(Value::record([
+        ("points", vector_list(&points, Unit::Length)?),
+        ("normals", vector_list(&normals, Unit::Number)?),
+    ]))
+}
+
+// Preserve the original weighted count/density stream for direct mesh calls.
+pub(super) fn uses_density_fields(has: impl Fn(&str) -> bool) -> bool {
+    [
+        "geometry",
+        "network",
+        "mode",
+        "density_max",
+        "density_domain",
+        "selection_domain",
+    ]
+    .into_iter()
+    .any(has)
+}
+
+fn density_fields(
+    a: Args<'_>,
+    mut reserve: impl FnMut(NativeCost) -> Result<(), String>,
+) -> Result<Value, String> {
+    if a.get("count").is_some() || a.get("weights").is_some() {
+        return Err(
+            "count and weights require direct mesh sampling without a distribution mode".into(),
+        );
+    }
+    let has_spacing = ["min_distance", "density_max", "density_factors"]
+        .into_iter()
+        .any(|key| a.get(key).is_some());
+    let mode = a.str_or("mode", if has_spacing { "poisson" } else { "random" })?;
+    let poisson =
+        match mode {
+            "poisson" if a.get("density").is_none() => {
+                let max = a.f64_in("density_max", 0., f32::MAX.into(), 10.)? as f32;
+                let distance = a.nonnegative_f64_unit("min_distance", Unit::Length, 0.)? as f32;
+                if !(distance * distance).is_finite() {
+                    return Err("minimum distance exceeds sampling precision".into());
+                }
+                Some((max, distance))
+            }
+            "random" if !has_spacing => None,
+            _ => return Err(
+                "random uses density, poisson uses density_max, density_factors and min_distance"
+                    .into(),
+            ),
+        };
+    let seed = a
+        .opt("seed")
+        .map(elements::signed)
+        .transpose()?
+        .unwrap_or(0);
+    let smooth = a.bool_or("smooth", true)?;
+    let order = instances::order(a)?;
+    let density_domain = a.str_or("density_domain", "corner")?;
+    let selection_domain = a.str_or("selection_domain", "corner")?;
+    let edges = density_domain == "edge" || selection_domain == "edge";
+    let (mesh, graph, _) = topology::mesh_graph(a, edges, &mut reserve)?;
+    let graph = std::cell::LazyCell::new(|| graph);
+    let corners = mesh.faces.len() * 3;
+    let mut column = |name: &str, domain: &str, default: Value| -> Result<Value, String> {
+        let count = attributes::size(&mesh, &graph, domain)?;
+        let Some(value @ Value::List(_)) = a.opt(name) else {
+            return Ok(a.opt(name).cloned().unwrap_or(default));
+        };
+        if domain != "corner" {
+            reserve(NativeCost {
+                work: count + corners * 3,
+                bytes: (count + corners) * size_of::<[f64; 4]>()
+                    + corners * size_of::<(usize, Value)>(),
+                output_bytes: 0,
+            })?;
+        }
+        attributes::adapt(&mesh, &graph, value, domain, "corner")
+    };
+    let rate = if poisson.is_some() {
+        column("density_factors", density_domain, Value::scalar(1))?
+    } else {
+        column("density", density_domain, Value::scalar(10))?
+    };
+    let mask = column("selection", selection_domain, Value::Bool(true))?;
+    fn at(field: &Value, i: usize) -> &Value {
+        match field {
+            Value::List(values) => &values[i],
+            value => value,
+        }
+    }
+    reserve(NativeCost {
+        work: corners * 3,
+        bytes: corners * size_of::<f32>(),
+        output_bytes: 0,
+    })?;
+    let mut density = vec![[0.; 3]; mesh.faces.len()];
+    for (i, dst) in density.iter_mut().flatten().enumerate() {
+        if at(&mask, i).boolean()? {
+            let rate = guides::scalar(at(&rate, i))? as f32;
+            if !rate.is_finite() {
+                return Err("density exceeds sampling precision".into());
+            }
+            *dst = rate.max(0.);
+        }
+    }
+    let sites = face_sites::generate(&mesh, seed, &density, poisson, &mut reserve)?;
+    let n = sites.len();
+    let mut cost = point_cost(7 * n);
+    cost.work += n * 24;
+    cost.bytes = n * size_of::<DVec3>();
+    if smooth && n > 0 {
+        cost.work += corners * 12;
+        cost.bytes +=
+            mesh.points.len() * size_of::<(DVec3, bool)>() + mesh.faces.len() * size_of::<DVec3>();
+    }
+    reserve(cost)?;
+    let (normals, rotations) = scatter_frames::frames(&mesh, &sites, smooth, order)?;
+    let mut out = OrdMap::new();
+    out.insert("normals".into(), normals);
+    out.insert("rotations".into(), rotations);
+    out.insert(
+        "points".into(),
+        sockets::vectors(sites.iter().map(|s| s.position), Unit::Length)?,
+    );
+    out.insert(
+        "barycentric".into(),
+        sockets::vectors(sites.iter().map(|s| s.weights), Unit::Number)?,
+    );
+    out.insert(
+        "ids".into(),
+        Value::List(crate::List::typed(
+            NUM,
+            sites.iter().map(|s| Value::scalar(s.id as i64)).collect(),
+        )),
+    );
+    out.insert(
+        "faces".into(),
+        topology::indices(sites.iter().map(|s| s.face)),
+    );
+    out.insert(
+        "radii".into(),
+        Value::List(crate::List::typed(
+            LEN,
+            vec![Value::length(network::default_radius()); n],
+        )),
+    );
+    surface::transfer(
+        Op::Distribute,
+        a,
+        &mesh,
+        &graph,
+        sites.iter().map(|s| Some((s.face, s.weights))),
+        &mut out,
+        &mut reserve,
+    )?;
+    Ok(Value::Record(out))
+}
+
 pub(super) fn distribute(
     a: Args<'_>,
     mut reserve: impl FnMut(NativeCost) -> Result<(), String>,
 ) -> Result<Value, String> {
+    if uses_density_fields(|key| a.get(key).is_some()) {
+        return density_fields(a, reserve);
+    }
     let mesh = geometry::Mesh::read(a.req("mesh")?)?;
+    let order = instances::order(a)?;
     let requested = a.opt_usize_in("count", 1, MAX_POINTS)?;
     if requested.is_some() == a.get("density").is_some() {
         return Err("choose count or density per square point".into());
@@ -160,8 +372,7 @@ pub(super) fn distribute(
             interpolate(a, b, c).try_normalize()
         }
         .unwrap_or_else(|| (q - p).cross(r - p).normalize());
-        let (x, y, z) = DQuat::from_rotation_arc(DVec3::Z, normal).to_euler(EulerRot::XYZ);
-        rotations.push([x, y, z].map(f64::to_degrees));
+        rotations.push(scatter_frames::rotation(normal, order));
         normals.push(normal.to_array());
         bary.push(weights);
         ids.push(Value::scalar(id as u64));

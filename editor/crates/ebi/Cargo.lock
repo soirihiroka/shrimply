@@ -2875,6 +2875,7 @@ name = "ika-wgpu"
 version = "0.1.0"
 dependencies = [
  "bytemuck",
+ "cc",
  "futures-channel",
  "ika-2d",
  "ika-compositing",

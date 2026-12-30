@@ -9,7 +9,7 @@ use ebi_core::{
     code::values::Native,
     math::{
         self,
-        projection::{self, Camera, Landscape, Plot, Scene, Series, StrandInstances},
+        projection::{self, Camera, Landscape, Plot, Scene, Series, StrandInstances, field_vector},
     },
 };
 use imbl::OrdMap;
@@ -33,19 +33,16 @@ pub(crate) fn builtins() -> impl Iterator<Item = Builtin> {
                 opt("renderer", renderer_ty),
                 opt("ray_wind", Type::number()),
                 opt("ray_strands", Type::list(Landscape::strand_type())),
-                opt(
-                    "ray_strand_instances",
-                    Type::list(Type::union_of([
-                        StrandInstances::ty(true),
-                        StrandInstances::ty(false),
-                    ])),
-                ),
+                opt("ray_strand_instances", StrandInstances::list_type()),
                 opt("ray_trees", Type::list(Type::vec(Type::number(), 4))),
                 opt("ray_water", Type::vec(Type::number(), 4)),
                 opt("ray_bed", Type::vec(Type::number(), 4)),
                 opt("ray_strata", Type::vec(Type::number(), 4)),
                 opt("ray_botany", Type::vec(Type::number(), 4)),
                 opt("ray_samples", Type::number()),
+                opt("ray_optix", Type::number()),
+                opt("ray_optix_upscale", Type::Bool),
+                opt("ray_history", Type::number()),
                 opt(
                     "ray_adaptive",
                     Type::record([
@@ -94,6 +91,8 @@ pub(crate) fn builtins() -> impl Iterator<Item = Builtin> {
                 opt("ray_light", Type::vec(Type::number(), 4)),
             ];
             parameters.extend(element_parameters());
+            parameters.push(opt("ray_strand_ids", Type::list(Type::number())));
+            parameters.push(opt("ray_grid", math::spatial::density_type()));
             Builtin::pure(
                 name,
                 "Compose 3D objects through a shared live camera and depth buffer.",
@@ -124,15 +123,6 @@ pub(crate) fn builtins() -> impl Iterator<Item = Builtin> {
                     builtin
                 }),
         )
-}
-
-fn field_vector<const N: usize>(args: Args<'_>, name: &str) -> Result<[f32; N], String> {
-    let v =
-        projection::read_vector::<N>(args.req(name)?, ebi_core::Unit::Number)?.map(|x| x as f32);
-    if v.iter().any(|n| !(-32768.0..=32768.0).contains(n)) {
-        return Err(format!("invalid ray_landscape {name}"));
-    }
-    Ok(v)
 }
 
 fn scene(_name: &str, args: &OrdMap<String, Value>, context: Context<'_>) -> Result<Value, String> {
@@ -167,41 +157,11 @@ fn scene(_name: &str, args: &OrdMap<String, Value>, context: Context<'_>) -> Res
             return Err("ray_landscape requires a perspective camera and no mesh inputs".into());
         }
         let t = Args::new(value.fields()?);
-        let scale = t.f64("scale")? as f32;
+        let (scale, terrain) = Landscape::read_terrain(t, a)?;
         let wind = a.f64_or("ray_wind", 0.)? as f32;
         let seed = t.usize_in("seed", 0, 16_777_215, 0)? as u32;
-        let path = field_vector(t, "path")?;
-        let slope = field_vector(t, "slope")?;
-        let surface = |key: &str, default| -> Result<[f32; 4], String> {
-            let Some(value) = a.get(key) else {
-                return Ok(default);
-            };
-            let v = projection::read_vector::<4>(value, ebi_core::Unit::Number)?;
-            let params = v.map(|n| n as f32);
-            let botany = key == "ray_botany";
-            let valid = if botany {
-                params[..2].iter().all(|n| n.is_finite() && *n > 0.)
-            } else {
-                (0.00001..=1.).contains(&v[0]) && (0.25..=0.75).contains(&v[1])
-            };
-            if !valid || !v[2..].iter().all(|n| (0.0..=1.0).contains(n)) {
-                if botany {
-                    return Err("ray_botany expects positive finite bark and leaf scales, then bark and leaf strengths 0..1".into());
-                }
-                let controls = if key == "ray_bed" {
-                    "roughness and soil mix"
-                } else {
-                    "relief and anisotropy"
-                };
-                return Err(format!(
-                    "{key} expects scale 0.00001..1, persistence 0.25..0.75, {controls} 0..1"
-                ));
-            }
-            Ok(params)
-        };
         let counts = field_vector::<4>(t, "scatter")?;
-        if !(0.1..=1000.).contains(&scale)
-            || !(-1.0..=1.0).contains(&wind)
+        if !(-1.0..=1.0).contains(&wind)
             || counts
                 .iter()
                 .zip([12000., 32000., 1600., 800.])
@@ -257,24 +217,54 @@ fn scene(_name: &str, args: &OrdMap<String, Value>, context: Context<'_>) -> Res
         } else {
             None
         };
-        let (strands, strand_instances) = Landscape::read_strand_geometry(a, scale)?;
+        let optix_upscale = a.bool_or("ray_optix_upscale", false)?;
+        let optix = if a.opt("ray_optix").is_some() {
+            Some(a.f64_in("ray_optix", 0., 1., 0.)? as f32)
+        } else if optix_upscale {
+            return Err("ray_optix_upscale requires ray_optix".into());
+        } else {
+            None
+        };
+        let history = a
+            .opt_usize_in("ray_history", 0, 16_777_215)?
+            .map(|n| n as u32);
+        if history.is_some() && optix.is_none() {
+            return Err("ray_history requires ray_optix".into());
+        }
+        let (strands, strand_budget) = Landscape::read_fixed_strands(a, scale)?;
+        let strand_source = a
+            .opt("ray_strand_instances")
+            .cloned()
+            .map(std::sync::Arc::new);
+        let strand_instances =
+            Landscape::read_batches(strand_source.as_deref(), scale, strand_budget)?;
+        let strand_ids = a
+            .opt("ray_strand_ids")
+            .map(Landscape::read_ids)
+            .transpose()?;
         Some(Box::new(Landscape {
             adaptive,
+            optix,
+            optix_upscale,
+            history,
             trees,
             strands,
             strand_instances,
+            strand_budget,
+            strand_source,
+            strand_ids,
             scale,
             wind,
-            bed: surface("ray_bed", Landscape::default_bed())?,
-            strata: surface("ray_strata", Landscape::default_strata())?,
-            botany: surface("ray_botany", Landscape::default_botany())?,
+            bed: terrain.relief,
+            strata: Landscape::surface(a, "ray_strata", Landscape::default_strata())?,
+            botany: Landscape::surface(a, "ray_botany", Landscape::default_botany())?,
             water: a
                 .get("ray_water")
                 .map(Landscape::read_water)
                 .transpose()?
                 .unwrap_or_default(),
-            path,
-            slope,
+            path: terrain.path,
+            slope: terrain.slope,
             seed,
             scatter: counts.map(|v| v as u32),
             blocks,
@@ -284,12 +274,18 @@ fn scene(_name: &str, args: &OrdMap<String, Value>, context: Context<'_>) -> Res
         None
     };
     if landscape.is_none() {
+        if a.bool_or("ray_optix_upscale", false)? {
+            return Err("ray_optix_upscale requires ray_landscape".into());
+        }
         for key in [
             "ray_wind",
             "ray_adaptive",
+            "ray_optix",
+            "ray_history",
             "ray_water",
             "ray_trees",
             "ray_strands",
+            "ray_strand_ids",
             "ray_strand_instances",
             "ray_bed",
             "ray_strata",
@@ -331,14 +327,22 @@ fn scene(_name: &str, args: &OrdMap<String, Value>, context: Context<'_>) -> Res
             ]);
         }
     }
+    let ray_grid = a
+        .opt("ray_grid")
+        .map(math::spatial::density_grid)
+        .transpose()?;
+    if ray_grid.is_some() && ray_haze.is_some() {
+        return Err("ray_grid replaces ray_haze".into());
+    }
+    let has_volume = ray_grid.is_some() || !ray_volume.is_empty();
     let ray_scatter = if let Some(v) = a.get("ray_scatter") {
         let s = projection::read_vector::<4>(v, ebi_core::Unit::Number)?.map(|x| x as f32);
-        if ray_volume.is_empty()
+        if !has_volume
             || !s[..3].iter().all(|x| (0. ..=1.).contains(x))
             || !(-0.98..=0.98).contains(&s[3])
         {
             return Err(
-                "ray_scatter needs ray_volume, RGB albedo in 0..1 and anisotropy in -0.98..0.98"
+                "ray_scatter needs ray_volume or ray_grid, RGB albedo in 0..1 and anisotropy in -0.98..0.98"
                     .into(),
             );
         }
@@ -356,7 +360,7 @@ fn scene(_name: &str, args: &OrdMap<String, Value>, context: Context<'_>) -> Res
     }
     if (ray_samples.is_some()
         || landscape.is_some()
-        || !ray_volume.is_empty()
+        || has_volume
         || ray_sun_radius.is_some()
         || a.get("ray_exposure").is_some()
         || ray_light.is_some()
@@ -380,6 +384,7 @@ fn scene(_name: &str, args: &OrdMap<String, Value>, context: Context<'_>) -> Res
         ray_exposure,
         ray_sun_radius,
         ray_volume,
+        ray_grid,
         ray_scatter,
         depth: Scene::depth(a.f64_or("depth", Scene::full_depth())?)?,
         renderer,
@@ -400,7 +405,11 @@ pub(crate) fn retained_property(name: &str, field: &str) -> Option<Property> {
         ("Attach", "offset") => Some(Property::AttachmentOffset),
         ("Scene3D" | "Plot3D", "camera") => Some(Property::PlotCamera),
         ("Scene3D" | "Plot3D", "ray_light") => Some(Property::PlotRayLight),
+        ("Scene3D" | "Plot3D", "ray_grid") => Some(Property::PlotDensityGrid),
         ("Scene3D" | "Plot3D", "ray_water") => Some(Property::PlotWater),
+        ("Scene3D" | "Plot3D", "ray_history") => Some(Property::PlotHistory),
+        ("Scene3D" | "Plot3D", "ray_strand_instances") => Some(Property::PlotStrandInstances),
+        ("Scene3D" | "Plot3D", "ray_strand_ids") => Some(Property::PlotStrandIds),
         ("Scene3D" | "Plot3D", "ray_wind") => Some(Property::PlotWind),
         ("Scene3D" | "Plot3D", "depth") => Some(Property::PlotDepth),
         ("Scene3D" | "Plot3D", "series" | "children") => Some(Property::PlotSeries),

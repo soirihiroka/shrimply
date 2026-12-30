@@ -1,5 +1,6 @@
 //! Ordered native dispatch, shared asset caches, and bounded host work.
 use super::*;
+use ebi_core::math::spatial::{Op, field_context};
 use resources::ResourceKind;
 
 impl Runtime<'_, '_> {
@@ -61,6 +62,11 @@ impl Runtime<'_, '_> {
         if builtin.state_effect && !self.root_active {
             return self.fail("S115", "imported modules cannot mutate external state or register visual assertions while being imported; call a helper from the root script instead", span);
         }
+        if let Some(op) = Op::from_name(name)
+            && (args.contains_key("geometry") || op.voxel_fields())
+        {
+            self.resolve_geometry_fields(op, &mut args, span)?;
+        }
         self.inject_native_resources(builtin, &mut args, span)?;
         // Retain the same resolved resources (including the default font)
         // before sampling adds temporary coordinates to the argument map.
@@ -81,6 +87,137 @@ impl Runtime<'_, '_> {
             self.record_element_source(&value, span)?;
         }
         Ok((value, static_args))
+    }
+
+    fn resolve_geometry_fields(
+        &mut self,
+        op: Op,
+        args: &mut Values,
+        span: Span,
+    ) -> Result<(), Diagnostic> {
+        let mut bytes = self.limits.data.max_bytes;
+        let mut items = self.limits.data.max_values;
+        let mut shared = value_budget::Budget::default();
+        // Stage changes so sibling fields always read the original component.
+        let mut updates = Values::new();
+        let ordered = args
+            .get_key_value("selection")
+            .into_iter()
+            .chain(args.iter().filter(|(name, _)| name.as_str() != "selection"));
+        for (socket, value) in ordered {
+            if !op.accepts_field(socket) {
+                continue;
+            }
+            let mut resolve = |callback: &Value,
+                               record: bool,
+                               label: &str|
+             -> Result<Value, Diagnostic> {
+                let Value::Function { key, ty } = callback else {
+                    unreachable!()
+                };
+                let (request, result, columns) = field_context::signature(
+                    ty,
+                    args.contains_key("volume").then_some((op, socket.as_str())),
+                )
+                .map_err(self.err("S106", span))?;
+                let input = op
+                    .field_inputs(
+                        socket,
+                        args::Args::new(args),
+                        columns.as_ref().unwrap_or(request),
+                        |cost| {
+                            if cost.bytes.max(cost.output_bytes) > bytes {
+                                return Err("geometry field exceeds the host byte budget".into());
+                            }
+                            self.charge_native_work(cost.work as u64, span)
+                                .map_err(|e| e.message)
+                        },
+                    )
+                    .map_err(|e| self.error("S305", format!("{}.{label}: {e}", op.name()), span))?;
+                let output = if columns.is_some() {
+                    let (n, cost) = field_context::row_cost(result, record, &input)
+                        .map_err(self.err("S305", span))?;
+                    if cost.bytes.max(cost.output_bytes) > bytes || cost.work > items {
+                        return self.fail(
+                            "S303",
+                            "geometry field output exceeds the value budget",
+                            span,
+                        );
+                    }
+                    self.charge_native_work(cost.work as u64, span)?;
+                    let selection = if op.masks_field(socket) {
+                        updates.get("selection").or_else(|| args.get("selection"))
+                    } else {
+                        None
+                    };
+                    let rows = field_context::RowResults::new(result, record, n, &input, selection)
+                        .map_err(self.err("S305", span))?;
+                    let invalid = self.error("S303", "", span);
+                    let (mut available, mut count) = (bytes, items);
+                    let mut allocations = value_budget::Budget::default();
+                    rows.map(
+                        self.limits.max_iterations,
+                        |i| {
+                            let row = field_context::row_input(&input, request, i)
+                                .map_err(self.err("S305", span))?;
+                            let item = self.invoke_sample(key, &[row], span, label, i).map_err(
+                                |mut e| {
+                                    e.message =
+                                        format!("{}.{label} at row {i}: {}", op.name(), e.message);
+                                    e
+                                },
+                            )?;
+                            value_budget::charge_with_budget(
+                                &item,
+                                &mut available,
+                                &mut count,
+                                self.limits.data.max_depth,
+                                &mut allocations,
+                            )
+                            .map_err(self.err("S303", span))?;
+                            Ok(item)
+                        },
+                        |message| Diagnostic {
+                            message,
+                            ..invalid.clone()
+                        },
+                    )?
+                } else {
+                    self.invoke_sample(key, &[input], span, label, 0)?
+                };
+                value_budget::charge_with_budget(
+                    &output,
+                    &mut bytes,
+                    &mut items,
+                    self.limits.data.max_depth,
+                    &mut shared,
+                )
+                .map_err(self.err("S303", span))?;
+                Ok(output)
+            };
+            let record = socket.ends_with("fields");
+            let result = match value {
+                Value::Function { .. } => resolve(value, record, socket)?,
+                Value::Record(fields)
+                    if record && fields.values().any(|v| matches!(v, Value::Function { .. })) =>
+                {
+                    let mut resolved = fields.clone();
+                    for (name, field) in fields {
+                        if matches!(field, Value::Function { .. }) {
+                            resolved.insert(
+                                name.clone(),
+                                resolve(field, false, &format!("{socket}.{name}"))?,
+                            );
+                        }
+                    }
+                    Value::Record(resolved)
+                }
+                _ => continue,
+            };
+            updates.insert(socket.clone(), result);
+        }
+        args.extend(updates);
+        Ok(())
     }
 
     fn inject_native_resources(

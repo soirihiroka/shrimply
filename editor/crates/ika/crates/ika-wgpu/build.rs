@@ -2,8 +2,41 @@
 mod shader_adapter;
 
 fn main() {
+    println!("cargo:rustc-check-cfg=cfg(ika_optix)");
     #[cfg(feature = "scene")]
-    compile();
+    {
+        optix();
+        compile();
+    }
+}
+
+#[cfg(feature = "scene")]
+fn optix() {
+    use std::{env, path::PathBuf};
+    if env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("linux")
+        || env::var_os("HOST") != env::var_os("TARGET")
+    {
+        return;
+    }
+    println!("cargo:rerun-if-env-changed=CUDA_HOME");
+    let cuda = PathBuf::from(env::var_os("CUDA_HOME").unwrap_or_else(|| "/usr/local/cuda".into()))
+        .join("include");
+    let sdk = PathBuf::from("../../../../../external/optix-dev/include");
+    if !cuda.join("cuda.h").is_file() || !sdk.join("optix.h").is_file() {
+        return;
+    }
+    println!("cargo:rerun-if-changed=src/optix.cpp");
+    println!("cargo:rerun-if-changed={}", cuda.join("cuda.h").display());
+    println!("cargo:rerun-if-changed={}", sdk.display());
+    cc::Build::new()
+        .cpp(true)
+        .std("c++17")
+        .include(cuda)
+        .include(sdk)
+        .file("src/optix.cpp")
+        .compile("ika_optix");
+    println!("cargo:rustc-link-lib=dl");
+    println!("cargo:rustc-cfg=ika_optix");
 }
 
 #[cfg(feature = "scene")]
@@ -80,7 +113,9 @@ fn compile() {
                 "raytrace_main",
                 "bed_vertex",
                 "bed_fragment",
-                "bed_adaptive",
+                "bed_moving",
+                "bed_parallel",
+                "bed_history",
                 "bed_resolve",
             ][..],
             true,

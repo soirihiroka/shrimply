@@ -1369,7 +1369,7 @@ impl<'a> Drawing<'a> {
         let view = scene.view();
         let (far, near) = match scene.depth_range_for(&view) {
             Some(range) => range,
-            None if scene.landscape.is_some() || !scene.ray_volume.is_empty() => (0., 0.),
+            None if scene.landscape.is_some() || scene.has_volume() => (0., 0.),
             None => return Ok(()),
         };
         let projection = view.projection(far, near);
@@ -1505,10 +1505,7 @@ impl<'a> Drawing<'a> {
                 rt_scene.push(mesh.map_material(|_| surface))?;
                 mesh_textures.push(texture);
             }
-            if !rt_scene.meshes.is_empty()
-                || scene.landscape.is_some()
-                || !scene.ray_volume.is_empty()
-            {
+            if !rt_scene.meshes.is_empty() || scene.landscape.is_some() || scene.has_volume() {
                 let [w, h] = target_size.map(|n| n as usize);
                 self.charge(w.saturating_mul(h).saturating_mul(4))?;
                 let (plan, textures) = rt_scene.raytrace_plan(
@@ -1542,21 +1539,41 @@ impl<'a> Drawing<'a> {
                     scene.ray_scatter,
                     view.matrix().inverse().as_mat4().to_affine_rows(),
                 )?;
-                let plan = if let Some(t) = &scene.landscape {
+                let plan = if let Some(grid) = &scene.ray_grid {
+                    plan.with_density_grid(grid.grid.clone())?
+                } else {
                     plan
-                        .with_landscape(
+                };
+                let plan = if let Some(t) = &scene.landscape {
+                    let plan = plan
+                        .with_indexed_landscape(
                             [t.scale, t.wind, t.seed as f32, 0.],
                             [t.path, t.slope, t.water, t.bed, t.strata, t.botany],
                             t.scatter,
-                            &t.blocks,
-                            &t.trees,
+                            (&t.blocks, &t.trees),
                             &t.decoders,
+                            &mut self.renderer.landscape_index,
                         )?
                         .with_strands(&t.strands)?
-                        .with_strand_batches(t.strand_instances.iter().map(|batch| (
-                            batch.segments.as_ref(), batch.transforms.as_ref(), batch.tints.as_ref()
-                        )))?
-                        .with_adaptive_sampling(t.adaptive)?
+                        .with_tracked_strand_batches(
+                            t.strand_instances.iter().map(|batch| {
+                                (
+                                    batch.segments.as_ref(),
+                                    batch.transforms.as_ref(),
+                                    batch.tints.as_ref(),
+                                )
+                            }),
+                            t.strand_ids.clone(),
+                        )?
+                        .with_adaptive_sampling(t.adaptive)?;
+                    let plan = match t.optix {
+                        Some(blend) => plan.with_optix(blend, t.optix_upscale)?,
+                        None => plan,
+                    };
+                    match t.history {
+                        Some(frame) => plan.with_history(frame)?,
+                        None => plan,
+                    }
                 } else {
                     plan
                 };

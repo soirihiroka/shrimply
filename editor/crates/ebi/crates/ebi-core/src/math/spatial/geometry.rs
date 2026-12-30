@@ -1,7 +1,7 @@
 //! Explicit indexed geometry for topology, placement and curve operations.
 use super::*;
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(super) struct Mesh {
     pub points: Vec<[f64; 3]>,
     pub faces: Vec<[usize; 3]>,
@@ -14,6 +14,22 @@ pub(super) fn transform_normal(inverse_transpose: DMat4, v: [f64; 3]) -> [f64; 3
         .normalize_or_zero()
         .to_array()
 }
+
+pub(super) const MATERIAL_FIELDS: [&str; 13] = [
+    "fill",
+    "lit",
+    "texture",
+    "repeat_x",
+    "repeat_y",
+    "opaque",
+    "ray_triplanar",
+    "ray_grain",
+    "ray_pbr",
+    "ray_ior",
+    "ray_transmission",
+    "ray_subsurface",
+    "fragment_shader",
+];
 
 impl Mesh {
     pub fn read(value: &Value) -> Result<Self, String> {
@@ -119,26 +135,14 @@ impl Mesh {
         };
         if let Some(src) = source {
             let src = Args::new(src.fields()?);
-            for key in [
-                "fill",
-                "lit",
-                "texture",
-                "repeat_x",
-                "repeat_y",
-                "opaque",
-                "ray_triplanar",
-                "ray_grain",
-                "ray_pbr",
-                "ray_ior",
-                "ray_transmission",
-                "ray_subsurface",
-            ] {
+            for key in MATERIAL_FIELDS {
                 if let Some(v) = src.opt(key) {
-                    output.entry(key.into()).or_insert_with(|| v.clone());
+                    if key == "fragment_shader" {
+                        output.insert("fragment".into(), v.clone());
+                    } else {
+                        output.entry(key.into()).or_insert_with(|| v.clone());
+                    }
                 }
-            }
-            if let Some(shader) = src.opt("fragment_shader") {
-                output.insert("fragment".into(), shader.clone());
             }
         }
         if !self.uvs.is_empty() {
@@ -296,14 +300,48 @@ pub(super) fn evaluate(
             return mesh.finish(&style);
         }
         Op::Realize => {
-            let mut attrs = std::collections::BTreeMap::<String, (String, Vec<Value>)>::new();
+            use std::collections::BTreeMap;
+            // Resolve domains across every prototype first. Later batches can
+            // promote earlier attributes or introduce an entirely new column.
+            const DOMAINS: [&str; 4] = ["face", "edge", "point", "corner"];
+            let mut attrs = BTreeMap::new();
             let mut normals = Vec::new();
             let items = match a.req("instances")? {
                 item @ Value::Record(_) => vec![item],
                 list => list.list()?.iter().collect(),
             };
+            let mut batches = Vec::with_capacity(items.len());
             for item in items {
                 let root = Args::new(item.fields()?);
+                let mut columns = BTreeMap::new();
+                if let Some(fields) = root.opt_list("attributes")? {
+                    reserve(point_cost(fields.len()))?;
+                    for attr in fields {
+                        let attr = Args::new(attr.fields()?);
+                        let name = attr.str("name")?;
+                        let domain = attr.str("domain")?;
+                        let field = attr.req("values")?;
+                        if name.is_empty() || columns.insert(name, (domain, field)).is_some() {
+                            return Err("expected unique nonempty mesh attribute names".into());
+                        }
+                        let rank = DOMAINS
+                            .iter()
+                            .position(|&d| d == domain)
+                            .ok_or("invalid attribute domain")?;
+                        let kind = attributes::Kind::read(field)?;
+                        let (highest, expected, _) =
+                            attrs.entry(name).or_insert((rank, kind, Vec::new()));
+                        if *expected != kind {
+                            return Err(format!(
+                                "incompatible types for realized attribute '{name}'"
+                            ));
+                        }
+                        *highest = (*highest).max(rank);
+                    }
+                }
+                batches.push((root, columns));
+            }
+            for (root, columns) in batches {
                 let part = Mesh::read_local(root, DMat4::IDENTITY)?;
                 let base = mesh.points.len();
                 if base > 0 && part.uvs.is_empty() != mesh.uvs.is_empty() {
@@ -331,36 +369,22 @@ pub(super) fn evaluate(
                 {
                     return Err("realized geometry exceeds the mesh limit".into());
                 }
-                let columns = root.opt_list("attributes")?;
-                let mismatch = "realized meshes must agree on named attributes and their domains";
-                if base > 0 && columns.map_or(0, |v| v.len()) != attrs.len() {
-                    return Err(mismatch.into());
-                }
-                let edges = std::cell::LazyCell::new(|| topology::Topology::new(&part).edges.len());
-                for attr in columns.into_iter().flatten() {
-                    let attr = Args::new(attr.fields()?);
-                    let name = attr.str("name")?;
-                    let domain = attr.str("domain")?;
-                    let values = attr.list("values")?;
-                    let len = match domain {
-                        "point" => part.points.len(),
-                        "corner" => part.faces.len() * 3,
-                        "face" => part.faces.len(),
-                        "edge" => *edges,
-                        _ => return Err("invalid attribute domain".into()),
-                    };
-                    if values.len() != len {
-                        return Err("incorrect attribute length".into());
-                    }
-                    reserve(point_cost(count * len))?;
-                    let (kind, dst) = attrs
-                        .entry(name.into())
-                        .or_insert_with(|| (domain.to_string(), Vec::new()));
-                    if kind != domain || base > 0 && dst.is_empty() {
-                        return Err(mismatch.into());
-                    }
-                    for _ in 0..count {
-                        dst.extend(values.iter().cloned())
+                reserve(point_cost(
+                    count * (part.points.len() + part.faces.len() + part.uvs.len() + values.len()),
+                ))?;
+                let topology = std::cell::LazyCell::new(|| topology::Topology::new(&part));
+                for (&name, (rank, kind, dst)) in &mut attrs {
+                    let target = DOMAINS[*rank];
+                    let len = attributes::size(&part, &topology, target)? * count;
+                    reserve(point_cost(len))?;
+                    if let Some(&(domain, field)) = columns.get(name) {
+                        let adapted = attributes::adapt(&part, &topology, field, domain, target)?;
+                        let src = adapted.list()?;
+                        for _ in 0..count {
+                            dst.extend(src.iter().cloned());
+                        }
+                    } else {
+                        dst.resize(dst.len() + len, kind.zero());
                     }
                 }
                 for matrix in std::iter::once(model).chain(instances) {
@@ -379,20 +403,17 @@ pub(super) fn evaluate(
                         .extend(part.faces.iter().map(|face| face.map(|i| i + start)));
                 }
             }
-            reserve(point_cost(
-                mesh.points.len() + mesh.faces.len() + mesh.uvs.len() + normals.len(),
-            ))?;
             let mut args = a.map.clone();
             if !attrs.is_empty() {
                 args.insert(
                     "attributes".into(),
-                    Value::List(
+                    attributes::columns(
                         attrs
                             .into_iter()
-                            .map(|(name, (domain, values))| {
+                            .map(|(name, (rank, _, values))| {
                                 Value::record([
                                     ("name", Value::String(name.into())),
-                                    ("domain", Value::String(domain.into())),
+                                    ("domain", Value::String(DOMAINS[rank].into())),
                                     ("values", Value::List(values.into())),
                                 ])
                             })

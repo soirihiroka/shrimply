@@ -4,9 +4,12 @@
 
 use crate::shaders::scene_raytrace as shader;
 use ika_compositing::wgpu_util::{self, Stage};
-use panko::{Aabb3, Mat4, Vec3};
+use panko::{Aabb3, Mat4, Vec3, math::landscape::DensityGrid};
 use shader::{RtField, RtFieldNode, RtInstance};
+use std::hash::{DefaultHasher, Hash, Hasher};
+use std::sync::Arc;
 mod landscape;
+pub use landscape::LandscapeIndex;
 
 pub use crate::shaders::scene_raytrace::{RaytraceParams, RtBvhNode, RtTriangle};
 
@@ -23,6 +26,10 @@ pub struct Plan {
     fields: Vec<RtField>,
     field_nodes: Vec<RtFieldNode>,
     strand_instances: Vec<RtInstance>,
+    strand_ids: Option<Arc<[i64]>>,
+    plant_layout: DefaultHasher,
+    density: Option<Arc<DensityGrid>>,
+    optix: Option<(f32, bool)>,
     revision: u64,
 }
 
@@ -61,6 +68,9 @@ impl Plan {
         // The pilot count is derived from the validated sample budget.
         // Raw uniforms must never underflow the production ray count.
         params.adaptive = [0.; 4];
+        params.temporal = [0.; 4];
+        params.grid_origin = [0.; 4];
+        params.grid_size = [0.; 4];
         params.tri_count = start
             .try_into()
             .map_err(|_| "too many ray-tracing triangles")?;
@@ -73,6 +83,10 @@ impl Plan {
             fields: Vec::new(),
             field_nodes: Vec::new(),
             strand_instances: Vec::new(),
+            strand_ids: None,
+            plant_layout: DefaultHasher::new(),
+            density: None,
+            optix: None,
             revision: NEXT.fetch_add(1, Ordering::Relaxed),
         })
     }
@@ -108,6 +122,32 @@ impl Plan {
         self
     }
 
+    /// HDR denoising before tone mapping. Blend is the fraction of original radiance retained.
+    pub fn with_optix(mut self, blend: f32, upscale: bool) -> Result<Self, String> {
+        if self.params.land[0] <= 0. || !(0.0..=1.0).contains(&blend) {
+            return Err("OptiX requires a landscape and a blend in 0..=1".into());
+        }
+        if !cfg!(ika_optix) {
+            return Err("OptiX requires a native Linux build with CUDA and OptiX headers".into());
+        }
+        if upscale
+            && (!self.params.width.is_multiple_of(2) || !self.params.height.is_multiple_of(2))
+        {
+            return Err("OptiX 2x reconstruction requires even output dimensions".into());
+        }
+        self.optix = Some((blend, upscale));
+        Ok(self)
+    }
+
+    /// Accumulate consecutive HDR frames. Passing zero starts a new shot.
+    pub fn with_history(mut self, frame: u32) -> Result<Self, String> {
+        if self.optix.is_none() || frame >= 1 << 24 || self.params.weight_z.abs() <= 1.0e-6 {
+            return Err("history requires perspective, OptiX and a 24-bit frame index".into());
+        }
+        self.params.temporal[0] = (frame + 1) as f32;
+        Ok(self)
+    }
+
     pub fn with_exposure(mut self, stops: f32) -> Self {
         self.params.sampling[1] = stops.clamp(-24., 24.).exp2();
         self
@@ -131,8 +171,62 @@ impl Plan {
         Ok(self)
     }
 
+    /// X-fastest extinction samples per world unit. The exterior is vacuum.
+    pub fn with_density_grid(mut self, grid: Arc<DensityGrid>) -> Result<Self, String> {
+        let inverse = grid.validated_inverse()?;
+        if grid.samples.iter().all(|&v| v == 0.) {
+            self.density = None;
+            self.params.grid_size = [0.; 4];
+            self.params.grid_origin = [0.; 4];
+            return Ok(self);
+        }
+        let DensityGrid {
+            origin,
+            spacing,
+            size,
+            ..
+        } = *grid;
+        self.params.grid_origin = [origin[0], origin[1], origin[2], spacing.recip()];
+        self.params.grid_size = [
+            size[0] as f32,
+            size[1] as f32,
+            size[2] as f32,
+            f32::from(grid.basis.is_some()),
+        ];
+        self.params.grid_inverse = inverse;
+        self.density = Some(grid);
+        Ok(self)
+    }
+
+    fn density_view(&self, device: &wgpu::Device, queue: &wgpu::Queue) -> wgpu::TextureView {
+        let [width, height, depth_or_array_layers, _] =
+            self.params.grid_size.map(|d| (d as u32).max(1));
+        let texture = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("Ika extinction"),
+            dimension: wgpu::TextureDimension::D3,
+            texture_binding_view_dimension: None,
+            size: wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers,
+            },
+            format: wgpu::TextureFormat::R32Float,
+            mip_level_count: 1,
+            sample_count: 1,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        if let Some(density) = &self.density {
+            crate::scene::write_image_pixels(
+                queue,
+                &texture,
+                bytemuck::cast_slice(&density.samples),
+            );
+        }
+        texture.create_view(&Default::default())
+    }
+
     pub(crate) fn output_revision<C>(&self, textures: &[crate::scene::MeshTexture<'_, C>]) -> u64 {
-        use std::hash::{DefaultHasher, Hash, Hasher};
         if textures.is_empty() {
             return self.revision;
         }
@@ -152,6 +246,7 @@ impl Plan {
             + size_of_val(self.fields.as_slice())
             + size_of_val(self.field_nodes.as_slice())
             + size_of_val(self.strand_instances.as_slice())
+            + self.strand_ids.as_deref().map_or(0, size_of_val)
             + self
                 .batches
                 .iter()
@@ -189,6 +284,74 @@ fn combined_bounds<T>(items: &[T], bounds: fn(&T) -> Aabb3) -> Aabb3 {
     result
 }
 
+// Estimate child traversal cost with eight centroid bins on the long
+// axis. For a fixed parent the common area denominator cancels.
+fn area_split<T>(
+    items: &mut [T],
+    bounds: fn(&T) -> Aabb3,
+    center: impl Fn(Aabb3) -> f32,
+) -> Option<usize> {
+    const BINS: usize = 8;
+    if items.len() < BINS {
+        return None;
+    }
+    let (mut lo, mut hi) = (f32::INFINITY, f32::NEG_INFINITY);
+    for item in items.iter() {
+        let c = center(bounds(item));
+        lo = lo.min(c);
+        hi = hi.max(c);
+    }
+    if hi <= lo {
+        return None;
+    }
+    let scale = BINS as f32 / (hi - lo);
+    let bin = |b| (((center(b) - lo) * scale) as usize).min(BINS - 1);
+    let mut bins = [(0usize, Aabb3::EMPTY); BINS];
+    for item in items.iter() {
+        let b = bounds(item);
+        let (count, extent) = &mut bins[bin(b)];
+        *count += 1;
+        extent.merge(b);
+    }
+    let cost = |b: Aabb3, n: usize| {
+        let d = b.max - b.min;
+        (d.x * d.y + d.y * d.z + d.z * d.x) * n as f32
+    };
+    let mut suffix = [Aabb3::EMPTY; BINS];
+    let mut right = Aabb3::EMPTY;
+    for i in (1..BINS).rev() {
+        right.merge(bins[i].1);
+        suffix[i] = right;
+    }
+    let mut left = Aabb3::EMPTY;
+    let mut n = 0;
+    let mut best = f32::INFINITY;
+    let mut split = None;
+    // Bound recursion even when most centers fall in a single bin.
+    let minimum = items.len().div_ceil(BINS);
+    for (i, &(count, b)) in bins[..BINS - 1].iter().enumerate() {
+        left.merge(b);
+        n += count;
+        if n < minimum || items.len() - n < minimum {
+            continue;
+        }
+        let score = cost(left, n) + cost(suffix[i + 1], items.len() - n);
+        if score < best {
+            best = score;
+            split = Some(i);
+        }
+    }
+    let plane = split?;
+    let mut mid = 0;
+    for i in 0..items.len() {
+        if bin(bounds(&items[i])) <= plane {
+            items.swap(mid, i);
+            mid += 1;
+        }
+    }
+    Some(mid)
+}
+
 // Threaded trees use the same absolute skip indices at both levels. Triangle indices
 // stay local to their mesh, just like primitive_index in a hardware ray query.
 fn build_tree<T, N: Default + From<RtBvhNode>>(
@@ -212,12 +375,18 @@ fn build_tree<T, N: Default + From<RtBvhNode>>(
         } else {
             2
         };
-        let center = |v: &T| {
-            let b = bounds(v);
-            b.min.to_array()[axis] + b.max.to_array()[axis]
+        let center = |b: Aabb3| b.min.to_array()[axis] + b.max.to_array()[axis];
+        let mid = if leaf_size == 1
+            && let Some(mid) = area_split(items, bounds, center)
+        {
+            mid
+        } else {
+            let mid = items.len() / 2;
+            items.select_nth_unstable_by(mid, |a, b| {
+                center(bounds(a)).total_cmp(&center(bounds(b)))
+            });
+            mid
         };
-        let mid = items.len() / 2;
-        items.select_nth_unstable_by(mid, |a, b| center(a).total_cmp(&center(b)));
         let (left, right) = items.split_at_mut(mid);
         build_tree(left, offset, leaf_size, nodes, bounds);
         build_tree(right, offset + mid as u32, leaf_size, nodes, bounds);
@@ -316,9 +485,22 @@ fn storage_buffer<T: crate::gpu::UploadBytes>(
     Ok(buffer)
 }
 
+struct LandscapeHistory {
+    plant_layout: u64,
+    frame: f32,
+    strand_ids: Option<Arc<[i64]>>,
+    field_count: usize,
+    fields: wgpu::Buffer,
+    instances: wgpu::Buffer,
+    camera: wgpu::Buffer,
+    light: wgpu::TextureView,
+}
+
 struct LandscapePipelines {
+    previous: std::cell::Cell<Option<LandscapeHistory>>,
+    temporal: std::cell::OnceCell<Stage<wgpu::RenderPipeline>>,
     module: wgpu::ShaderModule,
-    trace: [std::cell::OnceCell<Result<Stage<wgpu::RenderPipeline>, String>>; 2],
+    trace: [std::cell::OnceCell<Result<Stage<wgpu::RenderPipeline>, String>>; 3],
     resolve: Stage<wgpu::RenderPipeline>,
 }
 
@@ -329,6 +511,8 @@ impl LandscapePipelines {
     fn new(device: &wgpu::Device, output: wgpu::TextureFormat) -> Self {
         let module = wgpu_util::wgsl_module(device, "Ika analytic landscape", shader::WGSL);
         Self {
+            previous: Default::default(),
+            temporal: Default::default(),
             trace: Default::default(),
             resolve: Stage::fullscreen(
                 device,
@@ -345,15 +529,16 @@ impl LandscapePipelines {
     fn trace(
         &self,
         device: &wgpu::Device,
-        adaptive: bool,
+        entry: &'static str,
     ) -> Result<&Stage<wgpu::RenderPipeline>, String> {
-        self.trace[adaptive as usize]
+        let index = match entry {
+            shader::BED_FRAGMENT_ENTRY => 0,
+            shader::BED_PARALLEL_ENTRY => 1,
+            shader::BED_MOVING_ENTRY => 2,
+            _ => unreachable!(),
+        };
+        self.trace[index]
             .get_or_init(|| {
-                let entry = if adaptive {
-                    shader::BED_ADAPTIVE_ENTRY
-                } else {
-                    shader::BED_FRAGMENT_ENTRY
-                };
                 let targets =
                     [(); LAYERS].map(|_| Some(wgpu_util::color_target(LAYER_FORMAT, None)));
                 let errors = device.push_error_scope(wgpu::ErrorFilter::Validation);
@@ -385,83 +570,197 @@ impl LandscapePipelines {
         (device, queue): (&wgpu::Device, &wgpu::Queue),
         encoder: &mut wgpu::CommandEncoder,
         plan: &Plan,
-        params: &wgpu::Buffer,
+        (params, [width, height]): (&wgpu::Buffer, [u32; 2]),
         target: &wgpu::TextureView,
     ) -> Result<(), String> {
         let profile = std::env::var_os("IKA_PROFILE_RAYS").is_some();
+        if plan.optix.is_some() {
+            let info = device.adapter_info();
+            if info.backend != wgpu::Backend::Vulkan || info.vendor != 0x10de {
+                return Err("OptiX requires an NVIDIA Vulkan device".into());
+            }
+        }
         let adaptive = plan.params.adaptive[0] > 0.;
-        let trace = self.trace(device, adaptive)?;
+        let samples = plan.params.samples.max(1);
+        // A raw Ika plan can bypass Ebi's validated sample range.
+        if samples > 256 {
+            return Err("analytic landscape supports up to 256 samples per pixel".into());
+        }
+        const INITIAL_SAMPLES: u32 = 4096;
+        const MAX_SAMPLES: u32 = 32_768;
+        const PATH_WIDTH: u32 = 256;
+        let software = device.adapter_info().device_type == wgpu::DeviceType::Cpu;
+        let capacity = if software {
+            INITIAL_SAMPLES
+        } else {
+            MAX_SAMPLES
+        };
+        let sum_bytes = u64::from(capacity) * size_of::<shader::SampleSums>() as u64;
+        let limits = device.limits();
+        // Three scene buffers plus the tile header and per-path output.
+        let supports = |bindings, bytes| {
+            limits.max_storage_buffers_per_shader_stage >= bindings
+                && limits.max_storage_buffers_in_fragment_stage >= bindings
+                && bytes
+                    <= limits
+                        .max_storage_buffer_binding_size
+                        .min(limits.max_buffer_size)
+        };
+        let supports_paths = supports(5, sum_bytes);
+        // Keep fixed sampling available when writable fragment storage is
+        // unavailable. An explicit adaptive budget must never silently change.
+        let batched = if adaptive {
+            if !supports_paths {
+                return Err("adaptive landscape exceeds device fragment storage limits".into());
+            }
+            Some(self.trace(device, shader::BED_PARALLEL_ENTRY)?)
+        } else if samples >= 8 && supports_paths {
+            self.trace(device, shader::BED_PARALLEL_ENTRY).ok()
+        } else {
+            None
+        };
+        let parallel = batched.is_some();
+        let temporal = plan.params.temporal[0] > 0.;
+        let moving = temporal && samples == 1;
+        // Keep one pipeline for the whole shot, including frame zero, to
+        // avoid compiling a second copy of the complete terrain tracer.
+        let stride = size_of::<shader::PlantMotion>() as u64;
+        let motion_bytes = u64::from(width) * u64::from(height) * stride;
+        if moving && !supports(6, motion_bytes) {
+            return Err("plant motion exceeds device fragment storage limits".into());
+        }
+        let trace = match batched {
+            Some(stage) => stage,
+            None if moving => self.trace(device, shader::BED_MOVING_ENTRY)?,
+            None => self.trace(device, shader::BED_FRAGMENT_ENTRY)?,
+        };
+        if profile {
+            eprintln!("Ika landscape parallel paths: {parallel}");
+        }
         let upload_start = std::time::Instant::now();
         let fields = storage_buffer(device, "Ika analytic inputs", &plan.fields)?;
         let nodes = storage_buffer(device, "Ika analytic BVH", &plan.field_nodes)?;
-        let instances = storage_buffer(device, "Ika strand placements", &plan.strand_instances)?;
+        let plant_layout = plan.plant_layout.finish();
+        let history = self.previous.take().filter(|h| {
+            h.plant_layout == plant_layout
+                && h.frame + 1. == plan.params.temporal[0]
+                && h.field_count == plan.fields.len()
+                && h.strand_ids.is_some() == plan.strand_ids.is_some()
+                && (moving || h.strand_ids == plan.strand_ids)
+                && h.light.texture().width() == plan.params.width
+                && h.light.texture().height() == plan.params.height
+        });
+        // span.x is unused by analytic traversal. Put the previous slot there
+        // only when IDs change, leaving static batches allocation-free.
+        let mut placements = std::borrow::Cow::Borrowed(plan.strand_instances.as_slice());
+        if moving
+            && let Some(current) = &plan.strand_ids
+            && let Some(previous) = history.as_ref().and_then(|h| h.strand_ids.as_ref())
+            && current != previous
+        {
+            let slots = previous
+                .iter()
+                .enumerate()
+                .map(|(i, &id)| (id, i as u32))
+                .collect::<std::collections::HashMap<_, _>>();
+            for (placement, id) in placements.to_mut().iter_mut().zip(current.iter()) {
+                placement.span[0] = slots.get(id).copied().unwrap_or(u32::MAX);
+            }
+        }
+        let instances = storage_buffer(device, "Ika strand placements", &placements)?;
+        let motion = moving.then(|| {
+            wgpu_util::buffer(
+                device,
+                "Ika plant displacement",
+                motion_bytes,
+                wgpu::BufferUsages::STORAGE,
+            )
+        });
         let upload = upload_start.elapsed();
         let mut desc = crate::texture_descriptor_2d(
             "Ika landscape layers",
-            [plan.params.width, plan.params.height],
+            [width, height],
             1,
             1,
             LAYER_FORMAT,
             wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
         );
         desc.size.depth_or_array_layers = LAYERS as u32;
+        if plan.optix.is_some() {
+            desc.usage |= wgpu::TextureUsages::COPY_SRC | wgpu::TextureUsages::COPY_DST;
+        }
         let texture = device.create_texture(&desc);
-        let views = std::array::from_fn::<_, LAYERS, _>(|layer| {
-            texture.create_view(&wgpu::TextureViewDescriptor {
-                dimension: Some(wgpu::TextureViewDimension::D2),
-                base_array_layer: layer as u32,
-                array_layer_count: Some(1),
-                ..Default::default()
+        let layers = |texture: &wgpu::Texture| {
+            std::array::from_fn::<_, LAYERS, _>(|layer| {
+                texture.create_view(&wgpu::TextureViewDescriptor {
+                    dimension: Some(wgpu::TextureViewDimension::D2),
+                    base_array_layer: layer as u32,
+                    array_layer_count: Some(1),
+                    ..Default::default()
+                })
             })
-        });
-        let mut attachments = views.each_ref().map(|view| {
-            Some(wgpu_util::color_attachment(
-                view,
-                None,
-                wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
-                wgpu::StoreOp::Store,
-            ))
-        });
-        const MAX_SAMPLES: u32 = 32_768;
-        let samples = plan.params.samples.max(1);
-        let scratch = if adaptive {
-            // Six u32s hold the tile header and two allocation counters.
-            let capacity = u64::from(MAX_SAMPLES / samples);
-            let sum_bytes = capacity * size_of::<shader::SampleSums>() as u64;
-            let limits = device.limits();
-            if sum_bytes
-                > limits
-                    .max_storage_buffer_binding_size
-                    .min(limits.max_buffer_size)
-            {
-                return Err("adaptive landscape tile exceeds device storage limits".into());
+        };
+        let views = layers(&texture);
+        let attachments_for = |op| {
+            move |view| {
+                Some(wgpu_util::color_attachment(
+                    view,
+                    None,
+                    wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                    op,
+                ))
             }
-            let work = wgpu_util::buffer(
+        };
+        let mut attachments = views.each_ref().map(attachments_for(wgpu::StoreOp::Store));
+        let scratch = if parallel {
+            let header = wgpu_util::buffer(
                 device,
-                "Ika landscape work list",
-                (6 + capacity) * 4,
+                "Ika landscape tile",
+                5 * 4,
                 wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
             );
             let sums = wgpu_util::buffer(
                 device,
-                "Ika landscape sample sums",
+                "Ika landscape paths",
                 sum_bytes,
                 wgpu::BufferUsages::STORAGE,
             );
-            Some((work, sums))
+            // The path pass only writes storage. Discard its color targets
+            // without touching earlier tiles in the full-size guide texture.
+            desc.size.width = PATH_WIDTH;
+            desc.size.height = capacity.div_ceil(PATH_WIDTH);
+            let targets = layers(&device.create_texture(&desc));
+            Some((header, sums, targets))
         } else {
             None
         };
+        let discard = scratch.as_ref().map(|(_, _, views)| {
+            views
+                .each_ref()
+                .map(attachments_for(wgpu::StoreOp::Discard))
+        });
+        let density = plan.density_view(device, queue);
         let mut bindings = vec![
             wgpu_util::bg_buf(shader::PARAMS_BINDING, params),
+            wgpu_util::bg_tex(shader::DENSITY_GRID_BINDING, &density),
             wgpu_util::bg_buf(shader::FIELDS_BINDING, &fields),
             wgpu_util::bg_buf(shader::FIELD_NODES_BINDING, &nodes),
             wgpu_util::bg_buf(shader::INSTANCES_BINDING, &instances),
         ];
-        if let Some((work, sums)) = &scratch {
+        if let Some((header, sums, _)) = &scratch {
             bindings.extend([
-                wgpu_util::bg_buf(shader::SAMPLE_QUEUE_BINDING, work),
+                wgpu_util::bg_buf(shader::SAMPLE_TILE_BINDING, header),
                 wgpu_util::bg_buf(shader::SAMPLE_SUMS_BINDING, sums),
+            ]);
+        }
+        if let Some(motion) = &motion {
+            let (old_fields, old_instances) = history
+                .as_ref()
+                .map_or((&fields, &instances), |h| (&h.fields, &h.instances));
+            bindings.extend([
+                wgpu_util::bg_buf(shader::PRIOR_FIELDS_BINDING, old_fields),
+                wgpu_util::bg_buf(shader::PRIOR_INSTANCES_BINDING, old_instances),
+                wgpu_util::bg_buf(shader::PLANT_MOTION_BINDING, motion),
             ]);
         }
         let inputs = wgpu_util::bind_group(device, "Ika landscape input", &trace.layout, &bindings);
@@ -470,16 +769,14 @@ impl LandscapePipelines {
         // Aim for one refresh interval and limit growth across scene changes.
         use std::time::{Duration, Instant};
         const TARGET: Duration = Duration::from_millis(16);
-        let width = plan.params.width;
-        let height = plan.params.height;
+
         // A software adapter may compile the pipeline on its first poll.
         // It does not share the desktop GPU's execution queue.
-        let software = device.adapter_info().device_type == wgpu::DeviceType::Cpu;
         let timeout = (!software).then_some(Duration::from_secs(2));
         let mut tile_count = 0u64;
         let mut slowest = Duration::ZERO;
         let mut total = Duration::ZERO;
-        let mut budget = 4096u32;
+        let mut budget = INITIAL_SAMPLES;
         let mut y = 0;
         while y < height {
             let rows = (budget / samples / 16).clamp(1, 16).min(height - y);
@@ -487,29 +784,34 @@ impl LandscapePipelines {
             while x < width {
                 let columns = (budget / samples / rows).max(1).min(width - x);
                 let mut tile = device.create_command_encoder(&Default::default());
-                // A pass boundary makes writes visible to the next stage.
-                // Adaptive stages classify pixels, trace compacted work and
-                // restore screen order for the existing diffuse resolve.
-                let stages = if let Some((work, _)) = &scratch {
+                let area = columns * rows;
+                let paths = area * (samples - plan.params.adaptive[2] as u32);
+                let pitch = PATH_WIDTH.min(paths);
+                let stages = if let Some((header, _, _)) = &scratch {
                     queue.write_buffer(
-                        work,
+                        header,
                         0,
-                        bytemuck::cast_slice(&[x, y, columns, columns * rows, 0, 0]),
+                        bytemuck::cast_slice(&[x, y, columns, area, pitch]),
                     );
-                    1..=3
+                    (if adaptive { 1 } else { 2 })..=3
                 } else {
                     0..=0
                 };
                 for stage in stages {
-                    let mut pass = wgpu_util::render_pass(
-                        &mut tile,
-                        "Ika landscape trace",
-                        &attachments,
-                        None,
-                    );
+                    let (targets, rect) = if stage == 2 {
+                        (
+                            discard.as_ref().expect("parallel targets"),
+                            [0, 0, pitch, paths.div_ceil(pitch)],
+                        )
+                    } else {
+                        (&attachments, [x, y, columns, rows])
+                    };
+                    let mut pass =
+                        wgpu_util::render_pass(&mut tile, "Ika landscape trace", targets, None);
                     pass.set_pipeline(&trace.pipeline);
                     pass.set_bind_group(0, &inputs, &[]);
-                    pass.set_scissor_rect(x, y, columns, rows);
+                    let [left, top, w, h] = rect;
+                    pass.set_scissor_rect(left, top, w, h);
                     pass.draw(0..3, stage..stage + 1);
                 }
                 let started = Instant::now();
@@ -546,7 +848,94 @@ impl LandscapePipelines {
                 "Ika landscape submit and wait: {tile_count} tiles, {total:?} total, {slowest:?} slowest"
             );
         }
-        let array = texture.create_view(&Default::default());
+        let array_view = wgpu::TextureViewDescriptor {
+            dimension: Some(wgpu::TextureViewDimension::D2Array),
+            ..Default::default()
+        };
+        // Keep the two trace-resolution guides when OptiX replaces beauty.
+        // Their spare alpha channels carry hit distance and moving coverage.
+        let guides = temporal.then(|| {
+            texture.create_view(&wgpu::TextureViewDescriptor {
+                base_array_layer: 1,
+                ..array_view.clone()
+            })
+        });
+        #[cfg(ika_optix)]
+        let texture = if let Some((blend, upscale)) = plan.optix {
+            let started = Instant::now();
+            let beauty = landscape::denoise_landscape(device, queue, texture, blend, upscale)?;
+            if profile {
+                eprintln!(
+                    "Ika OptiX HDR via Vulkan external memory: {:?}, {width}x{height} input, original blend {blend}",
+                    started.elapsed()
+                );
+            }
+            beauty
+        } else {
+            texture
+        };
+        let layers = texture.create_view(&array_view);
+        let array = if let Some(guides) = guides {
+            let [width, height] = [texture.width(), texture.height()];
+            let stage = self.temporal.get_or_init(|| {
+                wgpu_util::Stage::fullscreen(
+                    device,
+                    &self.module,
+                    shader::BED_VERTEX_ENTRY,
+                    shader::BED_HISTORY_ENTRY,
+                    LAYER_FORMAT,
+                    0,
+                )
+            });
+            // Multi-sample lighting uses averaged guides with no unique plant hit.
+            let motion = motion.unwrap_or_else(|| {
+                wgpu_util::buffer(
+                    device,
+                    "Ika unused displacement",
+                    stride,
+                    wgpu::BufferUsages::STORAGE,
+                )
+            });
+            let (camera, light) = history
+                .as_ref()
+                .map_or((params, &layers), |h| (&h.camera, &h.light));
+            let output = device.create_texture(&crate::texture_descriptor_2d(
+                "Ika temporal HDR",
+                [width, height],
+                1,
+                1,
+                LAYER_FORMAT,
+                wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::RENDER_ATTACHMENT,
+            ));
+            stage.draw(
+                device,
+                encoder,
+                0,
+                &[
+                    wgpu_util::bg_buf(shader::PARAMS_BINDING, params),
+                    wgpu_util::bg_tex(shader::BED_LAYERS_BINDING, &layers),
+                    wgpu_util::bg_tex(shader::BED_GUIDES_BINDING, &guides),
+                    wgpu_util::bg_buf(shader::PRIOR_CAMERA_BINDING, camera),
+                    wgpu_util::bg_tex(shader::PRIOR_LIGHT_BINDING, light),
+                    wgpu_util::bg_buf(shader::PLANT_MOTION_BINDING, &motion),
+                ],
+                &output.create_view(&Default::default()),
+            );
+            let result = output.create_view(&array_view);
+            self.previous.set(Some(LandscapeHistory {
+                plant_layout,
+                frame: plan.params.temporal[0],
+                strand_ids: plan.strand_ids.clone(),
+                field_count: plan.fields.len(),
+                fields,
+                instances,
+                camera: params.clone(),
+                light: result.clone(),
+            }));
+            result
+        } else {
+            layers
+        };
         self.resolve.draw(
             device,
             encoder,
@@ -562,6 +951,12 @@ impl LandscapePipelines {
 }
 
 impl RaytracePipelines {
+    pub(crate) fn discard_history(&self) {
+        if let Some(pipelines) = self.landscape.get() {
+            pipelines.previous.set(None);
+        }
+    }
+
     pub(crate) fn encode(
         &self,
         (device, queue): (&wgpu::Device, &wgpu::Queue),
@@ -572,6 +967,14 @@ impl RaytracePipelines {
         target: &wgpu::TextureView,
     ) -> Result<(), String> {
         let mut params = plan.params;
+        params.adaptive[3] = f32::from(plan.optix.is_some());
+        // Scale the focal plane and ray footprint together to preserve framing.
+        if matches!(plan.optix, Some((_, true))) {
+            params.adaptive[3] = 2.;
+            params.width /= 2;
+            params.height /= 2;
+            params.zoom *= 0.5;
+        }
         let (width, height) = (params.width, params.height);
         let limits = device.limits();
         let row_bytes = (width * 4).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
@@ -579,6 +982,16 @@ impl RaytracePipelines {
         let max_bytes = limits
             .max_storage_buffer_binding_size
             .min(limits.max_buffer_size);
+        if plan.density.is_some() {
+            if limits.max_texture_dimension_3d
+                < params.grid_size[..3].iter().copied().fold(0., f32::max) as u32
+            {
+                return Err("density grid exceeds device 3D texture limit".into());
+            }
+            if std::env::var_os("IKA_PROFILE_RAYS").is_some() {
+                eprintln!("Ika GPU density grid {:?}", &params.grid_size[..3]);
+            }
+        }
         let params_buf = wgpu_util::buffer_init_bytes(
             device,
             "Ika RT params",
@@ -595,7 +1008,7 @@ impl RaytracePipelines {
             }
             if std::env::var_os("IKA_PROFILE_RAYS").is_some() {
                 eprintln!(
-                    "Ika wgpu fragment BVH, {width}x{height}, {} samples, 0 triangles, {} placements, {} volumes",
+                    "Ika wgpu fragment BVH, {width}x{height}, {} samples, 0 triangles, {} placements, {} volume kernels",
                     params.samples,
                     plan.strand_instances.len(),
                     params.sampling[2]
@@ -610,7 +1023,13 @@ impl RaytracePipelines {
             return self
                 .landscape
                 .get_or_init(|| LandscapePipelines::new(device, target.texture().format()))
-                .draw((device, queue), encoder, plan, &params_buf, target);
+                .draw(
+                    (device, queue),
+                    encoder,
+                    plan,
+                    (&params_buf, [width, height]),
+                    target,
+                );
         }
         let out_bytes = u64::from(row_bytes) * u64::from(height);
         if out_bytes.max(size_of_val(plan.triangles.as_slice()) as u64) > max_bytes {
@@ -636,7 +1055,7 @@ impl RaytracePipelines {
                 "compute BVH"
             };
             eprintln!(
-                "Ika wgpu {traversal}, {width}x{height}, {} samples, {} triangles, {instance_count} placements, {} volumes",
+                "Ika wgpu {traversal}, {width}x{height}, {} samples, {} triangles, {instance_count} placements, {} volume kernels",
                 params.samples,
                 plan.triangles.len(),
                 params.sampling[2]
@@ -790,8 +1209,10 @@ impl RaytracePipelines {
                 [wgpu::AddressMode::ClampToEdge; 2],
             )
         });
+        let density = plan.density_view(device, queue);
         let bindings = [
             wgpu_util::bg_buf(shader::PARAMS_BINDING, &params_buf),
+            wgpu_util::bg_tex(shader::DENSITY_GRID_BINDING, &density),
             wgpu_util::bg_buf(shader::OUTPUT_PIXELS_BINDING, &out_buf),
             wgpu_util::bg_buf(shader::TRIANGLES_BINDING, &tri_buf),
             wgpu_util::bg_buf(shader::INSTANCES_BINDING, &instance_buf),

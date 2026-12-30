@@ -1,6 +1,7 @@
 // Analytic Z-up surfaces. Distances are expressed in the landscape's own unit.
 // A ray sees a continuous field, including at silhouette and shadow intersections.
 float3 landscape_axes(float3 v) { return float3(v.y,-v.x,v.z); }
+float3 world_axes(float3 v) { return float3(-v.y,v.x,v.z); }
 
 float bed_relief(float2 p) {
     float2 a=float2(dot(p,float2(4.38,-2.85)),dot(p,float2(2.37,1.39)));
@@ -242,7 +243,9 @@ bool quadratic_roots(float a,float b,float c,out float2 roots) {
 // center and radius. Minimize squared distance minus radius squared in
 // segment parameter u. An interior minimum gives a quadratic in ray time.
 // Work relative to the projected start to preserve thin distant filaments.
+static const float seed_kind=5.;
 static const float strand_kind=6.;
+static const float culm_kind=7.;
 bool strand_hit(RtField f,float3 ro,float3 rd,float tMin,inout FieldHit hit) {
     float3 axis=f.radius.xyz;
     float r=f.radius.w, dr=f.shape.x-r;
@@ -354,6 +357,10 @@ float3 grass_normal(RtField f,float u,float y) {
     return normalize(cross(f.radius.xyz+2.*u*f.shape.xyz,wing));
 }
 
+float grass_width(RtField f,float u) {
+    return f.radius.w*(1.-u)*(0.74+0.64*u);
+}
+
 bool grass_hit(RtField f,float3 ro,float3 rd,inout FieldHit hit) {
     float3 side=grass_side(f);
     float3 rel=f.center.xyz-ro;
@@ -373,7 +380,7 @@ bool grass_hit(RtField f,float3 ro,float3 rd,inout FieldHit hit) {
             float t=dot(cross(center,across),plane)/det;
             if (t<=0.00012 || t>=hit.t) continue;
             float y=signY*dot(t*rd-center,across);
-            float width=f.radius.w*(1.-u)*(0.74+0.64*u);
+            float width=grass_width(f,u);
             if (y<0. || y>width) continue;
             hit.u=u;
             hit.t=t;
@@ -645,8 +652,36 @@ bool wood_hit(RtField f,float3 ro,float3 rd,float width,float cone,bool shadow,i
     return false;
 }
 
+// Straight seed heads have elliptical profiles. Transform into sphere
+// space so the end remains visible even when viewed along the stalk.
+float3 seed_space(RtField f,float3 v) {
+    float3 axis=f.radius.xyz;
+    float inv=rsqrt(dot(axis,axis));
+    axis*=inv;
+    return v+axis*((2.*f.radius.w*inv-1.)*dot(v,axis));
+}
+bool seed_hit(RtField f,float3 ro,float3 rd,inout FieldHit hit) {
+    float3 rel=ro-f.center.xyz-0.5*f.radius.xyz;
+    float base=-dot(rel,rd);
+    float3 q=seed_space(f,rel+rd*base);
+    float3 d=seed_space(f,rd);
+    float2 roots;
+    if (!quadratic_roots(dot(d,d),2.*dot(d,q),dot(q,q)-f.radius.w*f.radius.w,roots)) return false;
+    float t=base+min(roots.x,roots.y);
+    if (t<=0.00012) t=base+max(roots.x,roots.y);
+    if (t<=0.00012 || t>=hit.t) return false;
+    hit.u=saturate(0.5+dot(rel+t*rd,f.radius.xyz)/dot(f.radius.xyz,f.radius.xyz));
+    hit.t=t;
+    return true;
+}
+
+float stem_radius(RtField f,float u) {
+    // Small branches still carry leaves close to their ends.
+    return f.radius.w*(1.-(f.center.w==culm_kind ? 0.32 : 0.64)*u);
+}
+
 // Minimize squared distance to a parabolic stem in the ray's normal plane.
-// Two initial intervals cover curved twigs and seed heads.
+// Two initial intervals cover curved twigs and stalks.
 bool curve_hit(RtField f,float3 ro,float3 rd,inout FieldHit hit) {
     float3 a=f.center.xyz-ro;
     float3 b=f.radius.xyz,c=f.shape.xyz;
@@ -665,7 +700,7 @@ bool curve_hit(RtField f,float3 ro,float3 rd,inout FieldHit hit) {
         float error=dot(residual,residual);
         if (error<best) {best=error; u=k;}
     }
-    float radius=f.radius.w*(f.center.w==5.0 ? sqrt(max(0.0,4.0*u*(1.0-u))) : 1.0-0.86*u);
+    float radius=stem_radius(f,u);
     if (best>=radius*radius) return false;
     float t=dot(a+u*(b+u*c),rd)-sqrt(radius*radius-best);
     if (t<=0.00012 || t>=hit.t) return false;
@@ -925,6 +960,7 @@ bool landscape_trace(float3 ro,float3 rd,float limit,uint2 exclude,bool shadow,f
         else if (f.center.w==2.) found=grass_hit(f,ro,rd,hit);
         else if (woody_stem(f)) found=wood_hit(f,ro,rd,width,cone,shadow,hit);
         else if (f.center.w==strand_kind) found=strand_hit(f,ro,rd,0.000004,hit);
+        else if (f.center.w==seed_kind) found=seed_hit(f,ro,rd,hit);
         else if (f.center.w>=2.0) found=curve_hit(f,ro,rd,hit);
         else found=block_hit(f,ro,rd,width,cone,shadow,hit);
         if (found) {
@@ -976,6 +1012,10 @@ float3 field_normal(float3 p,FieldHit hit,float pixel) {
         return safe_normalize(grad/h,float3(0.,0.,1.));
     }
     if (thin_blade(f)) return thin_normal(f,hit.u,blade_offset(f,p-f.center.xyz,hit.u));
+    if (f.center.w==seed_kind) {
+        float3 d=p-f.center.xyz-0.5*f.radius.xyz;
+        return safe_normalize(seed_space(f,seed_space(f,d)),float3(0.,0.,1.));
+    }
     if (f.center.w>=2.0) {
         float3 axis=normalize(f.radius.xyz+2.0*hit.u*f.shape.xyz);
         float3 d=p-f.center.xyz-hit.u*(f.radius.xyz+hit.u*f.shape.xyz);
@@ -1199,6 +1239,7 @@ struct BounceGuide {
     float3 color;
     float3 normal;
     float depth;
+    float motion; // signed coverage: wind positive, water negative
 };
 
 // A peeled camera ray starts partway along the original ray. Its
@@ -1234,6 +1275,7 @@ float3 landscape_light(LandscapeRay ray,float3 ro,float3 rd,float3 sun,float pix
         if (shadow) {
             if (!found) {
                 float3 lit=hit.transmission*params.sun.rgb*params.light_dir.w*diffuse*direct;
+                if (has_volume()) lit*=visibility_fog(world_axes(lightOrigin)*params.land.x,world_axes(sun),1.e5);
                 if (bounce==0u) guide.indirect=lit;
                 radiance+=weight*lit;
             }
@@ -1295,11 +1337,10 @@ float3 landscape_light(LandscapeRay ray,float3 ro,float3 rd,float3 sun,float pix
             }
         } else {
             float age=fields[hit.index].shape.w;
-            trans=0.32;
-            if (kind==2.) {
+            if (kind==2. || kind==culm_kind) {
                 float dry=saturate(0.79*age+0.48*hit.u);
                 albedo=lerp(float3(0.069,0.091,0.028),float3(0.342,0.206,0.073),dry);
-                trans=0.83;
+                trans=kind==culm_kind ? 0.23 : 0.67;
             } else if (kind==3.0) {
                 albedo=float3(0.107,0.060,0.031);
                 trans=0.;
@@ -1320,7 +1361,10 @@ float3 landscape_light(LandscapeRay ray,float3 ro,float3 rd,float3 sun,float pix
                 ao=0.62+0.38*lerp(strand.shape.y,strand.shape.z,hit.u);
                 trans=0.;
                 ar.y=0.57;
-            } else albedo=float3(0.49,0.321,0.126);
+            } else {
+                albedo=lerp(float3(0.146,0.094,0.038),float3(0.354,0.234,0.102),age);
+                trans=0.16;
+            }
             if (kind!=strand_kind) ao=0.46+0.54*hit.u;
             plant_material(fields[hit.index],surface,hit.u,widthLocal,albedo,n,trans);
             if (placed) {
@@ -1353,6 +1397,7 @@ float3 landscape_light(LandscapeRay ray,float3 ro,float3 rd,float3 sun,float pix
             guide.normal=geom;
             guide.depth=hit.t;
             guide.color=albedo;
+            guide.motion=kind>=2. ? 1. : 0.;
         }
         // Cosine sampling cancels the Lambertian cosine / pi and the PDF.
         throughput*=saturate(ao*ar.x*albedo);
@@ -1388,7 +1433,9 @@ float3 landscape_light(LandscapeRay ray,float3 ro,float3 rd,float3 sun,float pix
 // Integrate irregular, wind-aligned wave packets over logarithmic wave
 // numbers. Gravity and surface tension disperse the ripples. Random phases
 // are constant over the entire shot and independent of the camera samples.
-float3 pool_normal(float2 p,float footprint) {
+float3 pool_normal(float2 p,float3 view,float pixel) {
+    float incidence=max(0.12,-view.z);
+    float footprint=pixel/incidence;
     float depth=max(0.,params.water.x-land_height(p,footprint));
     float time=params.water.w;
     float2 wind=float2(0.87,0.493);
@@ -1398,22 +1445,35 @@ float3 pool_normal(float2 p,float footprint) {
     uint rng=uint(params.land.z)+53719u;
     [loop] for(uint i=0u;i<32u;i++) {
         float k=5.2*exp2((float(i)+rand01(rng))*0.196);
-        if (k*footprint>3.3) break;
+        if (k*pixel>3.3) break;
         float angle=0.515+(rand01(rng)+rand01(rng)-1.)*2.47;
         float2 dir=float2(cos(angle),sin(angle));
         float omega=sqrt((9.81+0.000073*k*k)*k);
         float phase=dot(p,dir)*k+6.283185*rand01(rng)-omega*time;
         float envelope=dot(drift,dir.yx*float2(1.,-1.))*sqrt(k)*0.36;
         float packet=0.64+0.36*sin(envelope+rand01(rng)*6.283185+1.23*swell);
-        float band=(1.-smoothstep(0.6,3.3,k*footprint))*rsqrt(1.+0.000069*k*k);
+        // Project the ray cone onto the water. A grazing ray stretches
+        // its footprint along the view, leaving transverse waves resolved.
+        float stretch=dot(dir,view.xy)/incidence;
+        float frequency=k*pixel*sqrt(1.+stretch*stretch);
+        float band=(1.-smoothstep(0.6,3.3,frequency))*rsqrt(1.+0.000069*k*k);
         grad+=dir*(band*packet*cos(phase+0.68*swell));
     }
     float amplitude=0.45*params.water.y*smoothstep(0.,0.07,depth)*(1.+0.37*swell);
     return normalize(float3(-amplitude*grad,1.));
 }
 
+struct PlantContact {
+    float3 position;
+    float u;
+    uint index;
+    uint placement;
+};
+
 [noinline]
-float3 landscape_radiance(float3 origin,float3 dir,float3 light,float choice,float offset,float4 diffuse_uv,out BounceGuide guide) {
+float3 landscape_radiance(float3 origin,float3 dir,float3 light,float choice,float offset,float4 diffuse_uv,out BounceGuide guide,out PlantContact contact) {
+    contact=(PlantContact)0;
+    contact.index=bed_index;
     float unit=params.land.x;
     float3 ro=landscape_axes(to_world(origin,1.0))/unit;
     float3 rd=normalize(landscape_axes(to_world(dir,0.0)));
@@ -1426,6 +1486,7 @@ float3 landscape_radiance(float3 origin,float3 dir,float3 light,float choice,flo
     float3 fog=params.haze.rgb;
     float tau=0.;
     bool volumeShadow=false;
+    float scatterWeight=1.;
     float3 radiance=0., visibility=1.;
     guide=(BounceGuide)0;
     // Use one trace and shading call site for camera, peeled leaves, and
@@ -1445,14 +1506,20 @@ float3 landscape_radiance(float3 origin,float3 dir,float3 light,float choice,flo
         BounceGuide g;
         float3 shaded=landscape_light(segment,inPool ? start : ro,ray,sun,pixel,path,diffuse_uv,volumeShadow,hit,g);
         if (volumeShadow) {
-            fog+=shaded*params.scatter.rgb*params.sun.rgb*params.light_dir.w*scatter_phase(rd,sun);
+            fog+=shaded*params.scatter.rgb*params.sun.rgb*params.light_dir.w*scatter_phase(rd,sun)*scatterWeight;
             break;
         }
         bool found=g.depth>0.;
         if (layer==0) fogLimit=hit.t*unit;
         if (water && !found) {
             start=ro+pool*rd;
-            float3 n=pool_normal(start.xy,pixel*pool/max(0.12,-rd.z));
+            float3 n=pool_normal(start.xy,rd,pixel*pool);
+            if (params.temporal.x>0. && layer==0) {
+                guide.depth=pool;
+                guide.motion=-1.;
+                guide.normal=n;
+                guide.color=float3(0.13,0.21,0.22);
+            }
             reflected=reflect(rd,n);
             reflected.z=abs(reflected.z);
             ray=refract(rd,n,1./1.333);
@@ -1475,7 +1542,15 @@ float3 landscape_radiance(float3 origin,float3 dir,float3 light,float choice,flo
             underwater=false;
             continue;
         }
-        if (layer==0) guide=g;
+        if (layer==0) {
+            guide=g;
+            if (g.motion>0.) {
+                contact.position=ro+hit.t*rd;
+                contact.u=hit.u;
+                contact.index=hit.index;
+                contact.placement=hit.placement;
+            }
+        }
         // Camera transmission stops after three blades. Only the front
         // layer contributes a guide for the diffuse resolve.
         if (found && !inPool && layer<3 && hit.index!=bed_index) {
@@ -1499,11 +1574,18 @@ float3 landscape_radiance(float3 origin,float3 dir,float3 light,float choice,flo
         }
         radiance+=visibility*shaded;
         tau=params.haze.w*fogLimit;
-        if (params.sampling.z<=0.) break;
+        if (!has_volume()) break;
         float location;
-        tau=optical_depth(origin,dir,fogLimit,pixel,offset,choice,location);
+        float3 eye=world_axes(ro)*unit;
+        float3 view=world_axes(rd);
+        tau=optical_depth(eye,view,fogLimit,pixel,offset,choice,location);
         fog=params.sky_top.rgb*params.scatter.rgb*0.68;
         if (tau<=0. || params.light_dir.w<=0.) break;
+        // Density-weighted sampling needs attenuation to the sample
+        // and from there to the light. Normalize for the final fog mix.
+        float visibilityToLight=visibility_fog(eye,view,location)
+            *visibility_fog(eye+location*view,world_axes(sun),1.e5);
+        scatterWeight=visibilityToLight*(tau<1.e-4 ? 1. : tau/(1.-exp(-tau)));
         volumeShadow=true;
         start=ro+rd*(location/unit);
         ray=sun;

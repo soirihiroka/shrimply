@@ -44,6 +44,296 @@ fn stone(
     shape = [yaw, shear, slope, 0.83 + 0.64 * seed(x + z)],
   }
 }
+# Sparse reeds along the inside of the bend. Sites are east/north in metres.
+let channel = [-2.65, 1.51, 0.387, -3.12]
+let bank_slope = [0.007, 2.1, 0.079, 0.04]
+let bed_shape = [0.039, 0.493, sand_relief, 0.035]
+# The inner lip stays short. Taller rushes cluster where the channel bends.
+let shore = Spline3D(
+  kind = "catmull_rom", resolution = 9,
+  controls = [
+    world(-2.81, 6.91, 0), world(-2.51, 7.12, 0), world(-2.28, 7.53, 0),
+    world(-1.94, 8.21, 0), world(-2.39, 8.43, 0), world(-2.93, 8.44, 0),
+    world(-3.39, 8.32, 0), world(-3.72, 8.27, 0),
+  ],
+  point_fields = {
+    growth = [
+      [0.94, 0.78, 0.64], [1.06, 1, 0.9], [1, 1.12, 1.06], [0.8, 0.96, 0.73],
+      [0.7, 0.8, 0.46], [0.99, 1, 0.72], [1.02, 0.87, 0.91], [1, 1.11, 1.07],
+    ],
+    tint = [
+      Color("#ceb084"), Color("#ffecc8"), Color("#ffe6b1"), Color("#efecbd"),
+      Color("#efcc9d"), Color("#c6d3b4"), Color("#d9dbae"), Color("#ffefc5"),
+    ],
+    rooted = [true, true, true, true, false, true, true, true],
+  },
+)
+let sites = SampleCurves3D(
+  geometry = { curves = [shore.points], point_fields = shore.sample_fields },
+  factors = [0, 0.048, 0.115, 0.208, 0.249, 0.283, 0.32, 0.358, 0.418, 0.473, 0.55,
+    0.625, 0.69, 0.74, 0.77, 0.816, 0.882, 0.934, 0.968, 1],
+)
+# The near bank has one extra site. Join positions and inherited fields together.
+let bank = JoinGeometry3D(
+  geometry = sites,
+  other = {
+    points = [world(-2.86, 5.29, 0)],
+    fields = { rooted = [true], growth = [[0.94, 0.91, 0.79]], tint = [Color("#fdebb6")] },
+  },
+)
+# Each fertile site carries a mature plant and up to two younger shoots.
+fn fertile(site: { attribute: { rooted: Bool } }): Bool {
+  return site.attribute.rooted
+}
+fn siblings(site: { attribute: { count: Number } }): Number {
+  return site.attribute.count
+}
+let colony = CaptureAttribute3D(
+  geometry = bank, ids = Index3D(geometry = bank),
+  fields = {
+    count = [2, 3, 1, 2, 1, 2, 1, 2, 3, 2, 1, 1, 1, 2, 3, 1, 2, 3, 1, 1, 3],
+    kind = Menu3D(value = ["tuft", "rush", "tuft", "rush", "tuft", "rush", "tuft", "tuft", "rush", "tuft", "tuft", "tuft", "tuft", "tuft", "rush", "tuft", "tuft", "rush", "tuft", "tuft", "rush"]),
+  },
+)
+let patch = DuplicateElements3D(
+  geometry = colony, selection = fertile, amount = siblings,
+)
+let shoots = Index3D(geometry = patch)
+let scatter_distance = RandomInt3D(ids = patch.ids, min = 10, max = 15, seed = 719)
+fn scatter(i: Number): P {
+  let root = unwrap(patch.indices[i], 0)
+  let rank = unwrap(patch.duplicate_indices[i], 0)
+  let phi = (seed(root + 26) + rank * 0.41) * TAU
+  let reach = rank * unwrap(scatter_distance[i], 10) * 1pt
+  return [
+    (0.5 - seed(root + 21)) * 16pt + reach * floor(1000 * cos(phi)) / 1000,
+    (seed(root) - 0.5) * 18pt + reach * floor(1000 * sin(phi)) / 1000, 0pt,
+  ]
+}
+# Crowded shoots share the light available to their parent clump.
+let scattered = SetPosition3D(geometry = patch, offsets = shoots.map(scatter))
+let roots = Position3D(geometry = scattered)
+let spacing = SampleNearest3D(geometry = scattered)
+let gap = spacing.distances.map(fn (d: Length): Number {
+  return min(1, floor(d / 0.1pt) / 140)
+})
+let light = FieldStatistics3D(geometry = scattered, values = gap, groups = patch.indices)
+# Nearby roots share moisture pockets. A directed field marks the wind-scoured bank.
+let pockets = VoronoiTexture3D(
+  points = roots, scale = 0.019, feature = "smooth_f1",
+  smoothness = 0.58, detail = 1.2, roughness = 0.375, normalize = true,
+)
+let scour = GaborTexture3D(
+  points = roots, scale = 0.008, direction = [1, -0.4, 0.08],
+  anisotropy = 0.82, frequency = 1.38,
+)
+let variation = RandomVector3D(ids = patch.ids, seed = 913)
+# Wind exposure and distance from a moisture pocket both dry the soil.
+let damp = Math3D(operation = "multiply_add", a = pockets.distances, b = -1.34, c = 1.13)
+let moisture = Math3D(operation = "multiply_add", a = scour.values, b = -0.65, c = damp, clamp = true)
+# The bank shelters new shoots close to a root cluster. Vary only pigment
+# so a change in soil color cannot move a blade or change its wind response.
+let root_zone = GeometryProximity3D(geometry = bank, points = roots)
+let shelter = MapRange3D(
+  values = root_zone.distances.map(fn (d: Length): Number { return floor(d / 0.1pt) / 100 }),
+  source = [0.25, 1.7], target = [0.105, -0.115], interpolation = "smootherstep",
+)
+let leaf_water = Math3D(operation = "add", a = moisture, b = shelter, clamp = true)
+# Sun-bleached straw at the dry edge grades into live willow green.
+# Keep the field scene-linear up to the final packed instance tint.
+let sap = FloatCurve3D(
+  values = leaf_water, interpolation = "auto_clamped",
+  curve = [[0, 0], [0.22, 0.04], [0.34, 0.31], [0.45, 0.83], [0.59, 0.97], [1, 1]],
+)
+let pigment = LinearColorRamp3D(
+  values = sap, positions = [0, 0.26, 0.56, 0.8, 1], interpolation = "b_spline",
+  colors = [Color("#d89252"), Color("#ffde97"), Color("#ecd68a"),
+    Color("#a0b85e"), Color("#82c29d")],
+)
+let weathering = MapRange3D(
+  values = scour.values, source = [0.27, 0.69], target = [0.94, 0.43],
+  interpolation = "smootherstep",
+)
+let reed_tint = MixColor3D(
+  a = NamedAttribute3D(geometry = scattered, name = "tint"), b = pigment.rgba, factor = weathering,
+)
+let weathered = StoreNamedAttribute3D(geometry = scattered, name = "tint", values = reed_tint.colors)
+# Blend local and group light with moisture before shaping the two growth stages.
+let conditions = CombineXYZ3D(x = gap, y = light.mean, z = moisture)
+let vigor = VectorMath3D(operation = "dot_product", a = conditions, b = [0.36, 0.23, 0.41])
+let parent = Compare3D(data_type = "int", operation = "equal", a = patch.duplicate_indices, b = 0)
+let adult = VectorMath3D(
+  operation = "multiply", a = patch.fields.growth,
+  b = CombineXYZ3D(x = 1, y = 1, z = Math3D(operation = "multiply_add", a = vigor, b = 0.09, c = 0.94)),
+)
+let offsets = VectorMath3D(
+  operation = "multiply_add", a = variation, b = [0.48, 0.47, 0.53], c = [0.62, 0.61, 0.34],
+)
+let juvenile = VectorMath3D(
+  operation = "multiply", a = offsets,
+  b = CombineXYZ3D(x = 1, y = 1, z = Math3D(operation = "multiply_add", a = vigor, b = 0.47, c = 0.71)),
+)
+let sizes = Switch3D(condition = parent, if_true = adult, if_false = juvenile, layout = "fields")
+# The first shoot has its parent's species. Later shoots use the young profile.
+let mature = MenuSwitch3D(menu = patch.fields.kind, items = { tuft = 0, rush = 1 })
+let species = IndexSwitch3D(
+  index = patch.duplicate_indices, items = [mature.value], layout = "fields", default = 2,
+)
+let edge = SampleLandscape3D(
+  geometry = weathered,
+  scale = unit, path = channel, slope = bank_slope,
+  ray_bed = bed_shape, normal_radius = 8pt,
+)
+let tuft_stems = ClumpHairCurves3D(
+  curves = HairCurves3D(
+    roots = [[0pt, 0pt, -3pt]], count = 27, segments = 6, length = 38pt,
+    clump_radius = 5pt, spread = 0.33, bend = 1.16, curl = 0.15,
+    droop = 1.74, variation = 0.55, seed = 373,
+  ), guide_distance = 2.2pt,
+  factor = 0.52, shape = 0.32, tip_spread = 1.5pt, preserve_length = true,
+)
+let tuft_fibres = FrizzHairCurves3D(
+  curves = tuft_stems, seed = 508, distance = 0.34pt, shape = 0.36,
+  preserve_length = true,
+)
+let tuft = SetHairCurveProfile3D(
+  curves = SmoothHairCurves3D(
+    curves = tuft_fibres.curves, amount = 0.45, iterations = 2, weight = 0.28,
+    lock_tips = true, preserve_length = true,
+  ),
+  radius = range(27).map(fn (i: Number): Length { return (0.21 + 0.22 * seed(i + 9)) * 1pt }),
+  shape = 0.29, factor_min = 0.14, color = Color("#95804a"),
+)
+let rush_stems = ClumpHairCurves3D(
+  curves = HairCurves3D(
+    roots = [[0pt, 0pt, -3pt]], count = 21, segments = 6, length = 43pt,
+    clump_radius = 4pt, spread = 0.34, bend = 0.72, curl = 0.1,
+    droop = 1.18, variation = 0.38, seed = 197,
+  ), guide_distance = 2.6pt,
+  factor = 0.69, shape = 0.32, tip_spread = 1.8pt, preserve_length = true,
+)
+let reed_data = SplineLength3D(geometry = { curves = rush_stems })
+let rush = SetHairCurveProfile3D(
+  curves = RotateHairCurves3D(
+    curves = RedistributeCurvePoints3D(
+      curves = rush_stems, feature_awareness = true, factor = 0.5,
+    ),
+    axis = [0, 0, 1], random_offset = 9deg, seed = 417,
+  ),
+  radius = reed_data.lengths.map(fn (h: Length): Length { return 0.14pt + 0.0052 * h }),
+  shape = 0.28, factor_min = 0.16, color = Color("#8c8349"),
+)
+let stalk = Spline3D(
+  kind = "nurbs", order = 3, knot_mode = "endpoint", resolution = 3,
+  controls = [[0pt,0pt,-3pt], [0pt,0pt,18pt], [1pt,2pt,38pt],
+    [1pt,6pt,46pt], [1pt,8pt,51pt], [1pt,11pt,56pt]],
+  radii = [0.38pt, 0.34pt, 0.31pt, 0.24pt, 0.35pt, 0.045pt],
+)
+# Radius is a native control attribute, shared by sampling and rendering.
+let seed_stem = StoreNamedAttribute3D(
+  geometry = { curves = [stalk.points] }, name = "radius", values = stalk.sample_radii,
+)
+let spike = SetHairCurveProfile3D(
+  curves = seed_stem.curves, radii = Radius3D(geometry = seed_stem), shape = 0,
+  color = Color("#dcb671"),
+)
+# Alternating sprays grow from the curved stem. The last kernels taper.
+let heads = SampleCurves3D(
+  geometry = seed_stem, factors = [0.79, 0.823, 0.854, 0.887, 0.916, 0.94, 0.964, 0.985],
+)
+let kernels = DuplicateElements3D(
+  elements = heads.points, amount = [2, 4, 5, 4, 5, 4, 3, 2],
+  fields = {
+    spread = [1.14, 1.32, 1.41, 1.18, 1.05, 0.87, 0.65, 0.31],
+    attachment = heads.factors,
+  },
+)
+# A 21-step helix places successive grains eight steps apart, just under
+# the golden angle. Its tightening tip keeps the upper grains together.
+let rachis = Spiral3D(
+  resolution = 21, rotations = 11, start_radius = 1.14pt,
+  end_radius = 0.74pt, height = 0pt, reverse = true,
+)
+let grain_rows = Index3D(geometry = kernels)
+let directions = SampleIndex3D(
+  geometry = { points = rachis }, values = rachis,
+  indices = grain_rows.map(fn (i: Number): Number { return 8 * i }),
+)
+fn grain(i: Number): List<P> {
+  let p = unwrap(kernels.elements[i], [0pt, 0pt, 0pt])
+  let direction = unwrap(directions[i], [0pt, 0pt, 0pt])
+  let size = unwrap(kernels.fields.spread[i], 1)
+  let u = floor(direction[0] / 0.001pt) * size * 0.001pt
+  let v = floor(direction[1] / 0.001pt) * size * 0.001pt
+  let h = (1.62 + floor(149 * seed(i + 83)) / 100) * 1pt
+  let x = floor(p[0] / 0.001pt) * 0.001pt
+  let y = floor(p[1] / 0.001pt) * 0.001pt
+  let z = floor(p[2] / 0.001pt) * 0.001pt
+  return BezierSegment3D(
+    mode = "offset", resolution = 3, start = p,
+    start_handle = [0.6 * u, 0.6 * v + 0.11 * h, 0.18 * h],
+    end_handle = [-0.14 * u, -0.14 * v - 0.17 * h, -0.49 * h],
+    end = [x + u, y + v + h * 0.48, z + h],
+  ).points
+}
+let hull = [0.098pt, 0.336pt, 0.207pt, 0.021pt]
+let grains = { curves = grain_rows.map(grain) }
+let controls = CurveOfPoint3D(geometry = grains)
+let plume = SetHairCurveProfile3D(
+  curves = grains.curves,
+  wind_guide = stalk.points, wind_factors = kernels.fields.attachment,
+  radii = range(len(controls.curves)).map(fn (i: Number): Length {
+    let grain_id = unwrap(controls.curves[i], 0)
+    let control_id = unwrap(controls.offsets[i], 0)
+    return unwrap(hull[control_id], 0pt) * (0.8 + 0.32 * seed(grain_id + 61))
+  }),
+  shape = 0, color = Color("#e9c583"),
+)
+let young_stems = HairCurves3D(
+  roots = [[0pt, 0pt, 0pt]], count = 14, segments = 5, length = 33pt,
+  clump_radius = 2.5pt, spread = 0.43, bend = 1.3, curl = 0.24,
+  droop = 1.85, variation = 0.49, seed = 667,
+)
+# Bury the whole young tuft as a single prototype, keeping its local shape.
+let rooted_young = Transform3D(
+  geometry = { curves = young_stems }, translation = [0pt, 0pt, -5pt],
+)
+let young = SetHairCurveProfile3D(
+  curves = DisplaceHairCurves3D(
+    curves = rooted_young.curves, displace_vector = [1.7pt, -0.8pt, -0.5pt], shape = 0.58,
+  ),
+  radius = range(14).map(fn (i: Number): Length { return (0.22 + 0.24 * seed(i)) * 1pt }),
+  shape = 0.37, factor_min = 0.13, color = Color("#90964e"),
+)
+# A traveling gust reaches each clump at a different time. Stems in
+# crowded pockets move less. Compute the response once per planted root.
+let phase = GetVectorComponent3D(vectors = roots, index = 1, unit = unit)
+let delay = Math3D(operation = "multiply_add", a = phase, b = -1.82, c = -5.23)
+let openness = MapRange3D(
+  values = gap, source = [0.22, 0.94], target = [0.12, 1], interpolation = "smootherstep",
+)
+let gain = Math3D(operation = "multiply", a = openness, b = GetVectorComponent3D(vectors = sizes, index = 2))
+# Stick each stem to the bank before batching. Euler scatter turns in
+# the plane of the bank. The gust later rotates all species in world space.
+let scatter_angles = shoots.map(fn (i: Number): List<Angle, 3> {
+  let j = unwrap(patch.indices[i], 0) + 22 * unwrap(patch.duplicate_indices[i], 0)
+  return [(seed(j + 23) - 0.5) * 16deg, (seed(j + 42) - 0.5) * 15deg, seed(j + 45) * 360deg]
+})
+let bank_frame = AlignRotations3D(axis = "Z", vectors = edge.normals)
+let rest = ComposeRotations3D(
+  first = EulerRotations3D(angles = scatter_angles, rotation_order = "ZYX"), second = bank_frame,
+)
+let root_transforms = CombineTransforms3D(translations = edge.points, rotations = rest, scales = sizes)
+fn anchor(site: { position: P }): P { return site.position }
+let planted = CaptureAttribute3D(
+  geometry = edge, fields = { gain = gain, delay = delay, roots = anchor },
+)
+let planting = PickStrandInstancesInfo3D(
+  geometry = planted,
+  prototypes = [[tuft], [rush, spike, plume], [young]], indices = species,
+  matrices = InstanceMatrices3D(matrices = root_transforms), colors = NamedAttribute3D(geometry = planted, name = "tint"),
+)
+
 # West abutment, gently undercut towards the opening.
 let gate = [
   stone(-5.97, 11.32, 1.04, 1.87, 1.73, 1.72, 0.05, 0.02, -0.18),
@@ -129,6 +419,79 @@ let soil = neural.soil(read<neural.Decoder>("sunpass/soil.json"))
 let patina = neural.patina(read<neural.Decoder>("sunpass/rock.json"))
 mut time = 0
 sig wind = 0.57 * sin(time * TAU * 1.21) + 0.145 * sin(time * TAU * 3.62)
+# Use a common wind direction around each fixed root. The per-root columns follow prototype batching.
+sig wave = Math3D(operation = "add", a = planting.fields.delay, b = time * TAU * 1.21)
+sig surge = Math3D(operation = "multiply_add", a = Math3D(operation = "sine", a = wave), b = 0.44, c = wind)
+# Read each root and the current gust from the same instance.
+sig swept = CaptureAttribute3D(geometry = planting, fields = { surge = surge })
+fn bend(stem: { attribute: { gain: Number, surge: Number } }): List<Angle, 3> {
+  let lean = stem.attribute.surge * stem.attribute.gain
+  return [lean * 1.85deg, lean * -1.25deg, 0deg]
+}
+fn pivot(stem: { attribute: { roots: P } }): P { return stem.attribute.roots }
+sig sedges = RotateInstances3D(
+  geometry = swept, local = false, pivots = pivot, rotations = bend,
+)
+# A tapered sheet of silt lifts around the arch. The guide controls the
+# envelope. Scatter once in 3D so the same pockets travel with the wind.
+let lee = {
+  curves = [[world(-4.08, 11.72, 0.41), world(-2.61, 13.42, 0.88),
+    world(-1.79, 13.55, 1.13), world(-0.52, 14.93, 0.91), world(1.77, 16.16, 1.52)]],
+  point_fields = { load = [0.11, 1.18, 0.46, 0.89, 0.07] },
+}
+let ribbon = ResampleCurves3D(geometry = lee, count = 24)
+# Lay the long axis across the mouth of the arch and lift the far edge.
+# Shorter vertical cells resolve the thin layer of windblown dust.
+let drift_basis = [[0.8125, -0.5625, -0.09375], [0.5625, 0.8125, 0.015625], [0.125, -0.0625, 0.75]]
+let drift_origin = world(-3, 19.94, -0.11)
+let drift_size = [13, 15, 7]
+let pitch_silt = 66pt
+fn silt_load(guide: { attribute: { load: Number } }): Number {
+  return guide.attribute.load
+}
+let envelope = RasterizePoints3D(
+  geometry = ribbon, values = silt_load, kernel = "cubic",
+  origin = drift_origin, size = drift_size, spacing = pitch_silt, basis = drift_basis,
+)
+let airborne = { points = DistributeInVolume3D(
+  volume = envelope, density = 0.000018, seed = 347,
+) }
+# The sheltered core moves more slowly than the thin outer wisps.
+let sheltering = SampleGrid3D(volume = envelope, geometry = airborne)
+let gust_speed = MapRange3D(
+  values = sheltering, source = [0, 0.82], target = [5.2, 1.8], interpolation = "smoothstep",
+)
+let drift = RasterizePoints3D(
+  geometry = airborne, kernel = "cubic",
+  velocities = CombineXYZ3D(x = -0.9, y = gust_speed, z = 0.38, unit = 1pt),
+  origin = envelope.origin, size = envelope.size, spacing = envelope.spacing,
+  basis = GridInfo3D(volume = envelope).basis,
+)
+# The denser core hugs the sand. Round the deposition to 16 fractional
+# bits before multiplying by the height falloff in exact scalar arithmetic.
+fn sediment(c: { position: P, value: Number }): Number {
+  let height = max(0, c.position[2] / unit)
+  let mass = quantize(c.value, 1 / 65536)
+  return mass * (1.24 - 0.09 * height)
+}
+let silt_layers = FieldToGrid3D(
+  volume = drift.volume, fields = { mass = sediment, impulse = drift.velocities },
+)
+# Add one rolling eddy across the channel. Per-voxel impulse comes from the
+# airborne particles, so sheltered pockets respond more slowly.
+fn eddy(c: { position: P, value: P, active: Bool }): P {
+  let eddy_phase = (0.92 * c.position[1] + 1.37 * c.position[2]) / unit
+  let spin = c.active ? cos(eddy_phase) : 0
+  let east = quantize(c.value[0], 1pt / 65536)
+  let up = quantize(c.value[2], 1pt / 65536)
+  return [east - 1.7pt * spin, c.value[1], up + 3.4pt * spin]
+}
+let wake = FieldToGrid3D(volume = silt_layers.impulse, values = eddy)
+let silt_source = VoxelizeGrid3D(volume = silt_layers.mass)
+sig silt = AdvectGrid3D(
+  volume = silt_source, velocity = [-3pt, 13pt, 1pt], velocities = wake,
+  duration = time * 6s, scheme = "bfecc", limiter = "clamp",
+)
 let dust = [
   {
     center = world(-1.8, 13.7, 1.24),
@@ -178,6 +541,7 @@ sig camera = Camera3D(
   ray_sky={[0.68, 0.77, 0.96]}
   ray_scatter={[1, 0.752, 0.58, 0.604]}
   ray_volume={dust}
+  ray_grid={{ density = silt, extinction = 0.00024 }}
   ray_wind={wind}
   # Stem locations on the two banks and beyond the arch.
   ray_trees={[
@@ -191,14 +555,16 @@ sig camera = Camera3D(
     [1.64, 16.92, 2.36, 1.28],
     [2.91, 17.5, 1.66, 1.08],
   ]}
-  ray_bed={[0.039, 0.493, sand_relief, 0.035]}
+  ray_bed={bed_shape}
+  ray_strand_instances={sedges.batches}
+  ray_strand_ids={sedges.ids}
   ray_strata={[0.41, 0.505, rock_relief, 0.63]}
   ray_botany={[0.026, 0.006, bark_strength, leaf_strength]}
   ray_water={[0.075, 0.034, 5.6, 6 * time]}
   ray_landscape={{
     scale = unit,
-    path = [-2.65, 1.51, 0.387, -3.12],
-    slope = [0.007, 2.1, 0.079, 0.04],
+    path = channel,
+    slope = bank_slope,
 
     seed = 873,
     blocks = gate,

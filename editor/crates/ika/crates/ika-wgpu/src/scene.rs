@@ -801,6 +801,8 @@ impl GpuRenderer {
         self.scratch.release_retired();
         self.shader_targets.clear();
         // A failed encoder may contain unsubmitted scene textures or ray traces.
+        #[cfg(not(target_arch = "wasm32"))]
+        self.raytrace.discard_history();
         self.images.clear();
         self.sampled_tiles.clear();
         self.retained_layers.clear();
@@ -3577,7 +3579,7 @@ fn image_block_size(format: wgpu::TextureFormat) -> u32 {
         .expect("uncompressed image texture format")
 }
 
-fn write_image_pixels(queue: &wgpu::Queue, image: &wgpu::Texture, pixels: &[u8]) {
+pub(crate) fn write_image_pixels(queue: &wgpu::Queue, image: &wgpu::Texture, pixels: &[u8]) {
     queue.write_texture(
         image.as_image_copy(),
         pixels,

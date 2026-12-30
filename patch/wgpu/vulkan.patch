@@ -603,10 +603,10 @@ index 24c0c4a..c272ede 100644
          (Dt::STORAGE_IMAGE, counts.storage_image),
          (Dt::UNIFORM_BUFFER, counts.uniform_buffer),
 diff --git a/wgpu-hal/src/vulkan/device.rs b/wgpu-hal/src/vulkan/device.rs
-index 0db84ec..222e253 100644
+index 0db84ec7c..1bf9494b5 100644
 --- a/wgpu-hal/src/vulkan/device.rs
 +++ b/wgpu-hal/src/vulkan/device.rs
-@@ -331,9 +331,361 @@ impl super::Device {
+@@ -331,9 +331,548 @@ impl super::Device {
              copy_size: desc.copy_extent(),
              identity,
              present_transition: super::PresentTransition::PresentSrc,
@@ -614,6 +614,193 @@ index 0db84ec..222e253 100644
          }
      }
  
++    /// Allocate an exclusive, device-local transfer buffer and export a dedicated
++    /// OPAQUE_FD. The last two values are the allocation size and device UUID.
++    ///
++    /// The contents are undefined. Complete [Self::clear_external_transfer] before
++    /// importing into wgpu with the same size, COPY_SRC | COPY_DST and no mapping.
++    /// Keep external access synchronized with [Self::transfer_external]. Dispose
++    /// of an unimported buffer with [crate::Device::destroy_buffer] after all use.
++    #[cfg(target_os = "linux")]
++    pub fn export_transfer_buffer(
++        &self,
++        size: u64,
++    ) -> Result<(super::Buffer, std::os::fd::OwnedFd, u64, [u8; 16]), alloc::string::String> {
++        use alloc::string::ToString;
++        use std::os::fd::{FromRawFd, OwnedFd};
++
++        let api = self
++            .shared
++            .extension_fns
++            .external_memory_fd
++            .as_ref()
++            .ok_or("VK_KHR_external_memory_fd is unavailable")?;
++        let instance = self.shared_instance().raw_instance();
++        let physical = self.raw_physical_device();
++        let device = self.raw_device();
++        let version = self
++            .shared_instance()
++            .instance_api_version()
++            .min(unsafe { instance.get_physical_device_properties(physical) }.api_version);
++        if version < vk::API_VERSION_1_1 {
++            return Err("External transfer requires Vulkan 1.1".into());
++        }
++        let mut id = vk::PhysicalDeviceIDProperties::default();
++        let mut memory_limits = vk::PhysicalDeviceMaintenance3Properties::default();
++        let mut buffer_limits = vk::PhysicalDeviceMaintenance4Properties::default();
++        let mut props = vk::PhysicalDeviceProperties2::default()
++            .push_next(&mut id)
++            .push_next(&mut memory_limits);
++        if version >= vk::API_VERSION_1_3 {
++            props = props.push_next(&mut buffer_limits);
++        }
++        unsafe { instance.get_physical_device_properties2(physical, &mut props) };
++        if size == 0
++            || size % 4 != 0
++            || size > memory_limits.max_memory_allocation_size
++            || (version >= vk::API_VERSION_1_3 && size > buffer_limits.max_buffer_size)
++        {
++            return Err("Invalid external transfer buffer size".into());
++        }
++        let handle = vk::ExternalMemoryHandleTypeFlags::OPAQUE_FD;
++        let usage = vk::BufferUsageFlags::TRANSFER_SRC | vk::BufferUsageFlags::TRANSFER_DST;
++        let query = vk::PhysicalDeviceExternalBufferInfo::default()
++            .handle_type(handle)
++            .usage(usage);
++        let mut support = vk::ExternalBufferProperties::default();
++        unsafe {
++            instance.get_physical_device_external_buffer_properties(physical, &query, &mut support)
++        };
++        if !support
++            .external_memory_properties
++            .external_memory_features
++            .contains(vk::ExternalMemoryFeatureFlags::EXPORTABLE)
++        {
++            return Err("Vulkan transfer buffers cannot be exported as OPAQUE_FD".into());
++        }
++
++        let mut external = vk::ExternalMemoryBufferCreateInfo::default().handle_types(handle);
++        let info = vk::BufferCreateInfo::default()
++            .size(size)
++            .usage(usage)
++            .push_next(&mut external);
++        let raw = unsafe { device.create_buffer(&info, None) }.map_err(|e| e.to_string())?;
++        let mut cleanup = scopeguard::guard(vk::DeviceMemory::null(), |memory| unsafe {
++            device.destroy_buffer(raw, None);
++            device.free_memory(memory, None);
++        });
++        let req = unsafe { device.get_buffer_memory_requirements(raw) };
++        self.error_if_would_oom_on_resource_allocation(
++            gpu_allocator::MemoryLocation::GpuOnly,
++            &req,
++        )
++        .map_err(|e| e.to_string())?;
++        let memory = unsafe { instance.get_physical_device_memory_properties(physical) };
++        let index = (0..memory.memory_type_count)
++            .find(|&i| {
++                let ty = memory.memory_types[i as usize];
++                req.memory_type_bits & self.valid_ash_memory_types & (1 << i) != 0
++                    && ty
++                        .property_flags
++                        .contains(vk::MemoryPropertyFlags::DEVICE_LOCAL)
++                    && req.size <= memory.memory_heaps[ty.heap_index as usize].size
++            })
++            .ok_or("No device-local memory for external transfer")?;
++        let mut dedicated = vk::MemoryDedicatedAllocateInfo::default().buffer(raw);
++        let mut export = vk::ExportMemoryAllocateInfo::default().handle_types(handle);
++        let allocation = vk::MemoryAllocateInfo::default()
++            .allocation_size(req.size)
++            .memory_type_index(index)
++            .push_next(&mut dedicated)
++            .push_next(&mut export);
++        *cleanup =
++            unsafe { device.allocate_memory(&allocation, None) }.map_err(|e| e.to_string())?;
++        unsafe { device.bind_buffer_memory(raw, *cleanup, 0) }.map_err(|e| e.to_string())?;
++        let info = vk::MemoryGetFdInfoKHR::default()
++            .memory(*cleanup)
++            .handle_type(handle);
++        let fd =
++            unsafe { OwnedFd::from_raw_fd(api.get_memory_fd(&info).map_err(|e| e.to_string())?) };
++        let memory = scopeguard::ScopeGuard::into_inner(cleanup);
++        self.counters.buffer_memory.add(req.size as isize);
++        let buffer = unsafe { super::Buffer::from_raw_managed(raw, memory, 0, req.size) };
++        Ok((buffer, fd, req.size, id.device_uuid))
++    }
++
++    /// Initialize a new external transfer buffer before wrapping it in wgpu.
++    ///
++    /// # Safety
++    /// Both objects must belong to this device. The encoder must be recording
++    /// outside a pass. The buffer must be a fresh [Self::export_transfer_buffer]
++    /// result and remain alive and exclusively available through completion.
++    #[cfg(target_os = "linux")]
++    pub unsafe fn clear_external_transfer(
++        &self,
++        cmd: &mut super::CommandEncoder,
++        buffer: &super::Buffer,
++    ) {
++        unsafe {
++            self.raw_device()
++                .cmd_fill_buffer(cmd.raw_handle(), buffer.raw, 0, vk::WHOLE_SIZE, 0)
++        };
++        let barrier = vk::BufferMemoryBarrier::default()
++            .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
++            .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
++            .src_access_mask(vk::AccessFlags::TRANSFER_WRITE)
++            .dst_access_mask(vk::AccessFlags::TRANSFER_READ | vk::AccessFlags::TRANSFER_WRITE);
++        unsafe { self.transfer_barrier(cmd, buffer, barrier) };
++    }
++
++    /// Record transfer ownership acquisition from or release to an external API.
++    ///
++    /// # Safety
++    /// Both objects must belong to this device. Use a separate recording command
++    /// encoder outside a pass. Keep the exported buffer alive until completion.
++    /// Wait for external work before acquisition and for release before external
++    /// access. The barrier alone does not synchronize queues across APIs.
++    #[cfg(target_os = "linux")]
++    pub unsafe fn transfer_external(
++        &self,
++        cmd: &mut super::CommandEncoder,
++        buffer: &super::Buffer,
++        acquire: bool,
++    ) {
++        let access = vk::AccessFlags::TRANSFER_READ | vk::AccessFlags::TRANSFER_WRITE;
++        let barrier = vk::BufferMemoryBarrier::default();
++        let barrier = if acquire {
++            barrier
++                .src_queue_family_index(vk::QUEUE_FAMILY_EXTERNAL)
++                .dst_queue_family_index(self.queue_family_index())
++                .dst_access_mask(access)
++        } else {
++            barrier
++                .src_queue_family_index(self.queue_family_index())
++                .dst_queue_family_index(vk::QUEUE_FAMILY_EXTERNAL)
++                .src_access_mask(access)
++        };
++        unsafe { self.transfer_barrier(cmd, buffer, barrier) };
++    }
++
++    #[cfg(target_os = "linux")]
++    unsafe fn transfer_barrier(
++        &self,
++        cmd: &mut super::CommandEncoder,
++        buffer: &super::Buffer,
++        barrier: vk::BufferMemoryBarrier<'_>,
++    ) {
++        unsafe {
++            self.raw_device().cmd_pipeline_barrier(
++                cmd.raw_handle(),
++                vk::PipelineStageFlags::ALL_COMMANDS,
++                vk::PipelineStageFlags::ALL_COMMANDS,
++                vk::DependencyFlags::empty(),
++                &[],
++                &[barrier.buffer(buffer.raw).size(vk::WHOLE_SIZE)],
++                &[],
++            );
++        }
++    }
++
 +    /// Reports whether `VK_KHR_sampler_ycbcr_conversion` is enabled on this device.
 +    pub fn supports_sampler_ycbcr_conversion(&self) -> bool {
 +        self.shared.private_caps.sampler_ycbcr_conversion
@@ -968,7 +1155,7 @@ index 0db84ec..222e253 100644
      fn find_memory_type_index(
          &self,
          type_bits_req: u32,
-@@ -1384,19 +1736,36 @@ impl crate::Device for super::Device {
+@@ -1384,19 +1923,36 @@ impl crate::Device for super::Device {
          }
  
          let subresource_range = conv::map_subresource_range(&desc.range, texture.format);
@@ -1008,7 +1195,7 @@ index 0db84ec..222e253 100644
              image_view_info =
                  vk::ImageViewUsageCreateInfo::default().usage(conv::map_texture_usage(desc.usage));
              vk_info = vk_info.push_next(&mut image_view_info);
-@@ -1481,14 +1850,27 @@ impl crate::Device for super::Device {
+@@ -1481,14 +2037,27 @@ impl crate::Device for super::Device {
  
          self.counters.samplers.add(1);
  
@@ -1042,7 +1229,7 @@ index 0db84ec..222e253 100644
  
          self.counters.samplers.sub(1);
      }
-@@ -1531,178 +1913,7 @@ impl crate::Device for super::Device {
+@@ -1531,178 +2100,7 @@ impl crate::Device for super::Device {
          &self,
          desc: &crate::BindGroupLayoutDescriptor,
      ) -> Result<super::BindGroupLayout, crate::DeviceError> {
@@ -1222,7 +1409,7 @@ index 0db84ec..222e253 100644
      }
      unsafe fn destroy_bind_group_layout(&self, bg_layout: super::BindGroupLayout) {
          self.desc_allocator
-@@ -1786,6 +1997,8 @@ impl crate::Device for super::Device {
+@@ -1786,6 +2184,8 @@ impl crate::Device for super::Device {
                          binding: binding_info.binding,
                          binding_array_size: binding_info.binding_array_size.map(NonZeroU32::get),
                          external_texture: binding_info.external_texture,
@@ -1231,7 +1418,7 @@ index 0db84ec..222e253 100644
                      },
                  );
              }
-@@ -1902,7 +2115,6 @@ impl crate::Device for super::Device {
+@@ -1902,7 +2302,6 @@ impl crate::Device for super::Device {
                  .expect("internal error: no layout entry found with binding slot");
              (layout, entry)
          });
@@ -1239,7 +1426,7 @@ index 0db84ec..222e253 100644
          for (layout, entry) in layout_and_entry_iter {
              let dst_set = set.raw();
  
-@@ -1958,6 +2170,17 @@ impl crate::Device for super::Device {
+@@ -1958,6 +2357,17 @@ impl crate::Device for super::Device {
                  infos
              }
  
@@ -1257,7 +1444,7 @@ index 0db84ec..222e253 100644
              match layout.ty {
                  wgt::BindingType::Sampler(_) => {
                      let start = entry.resource_index;
-@@ -1974,18 +2197,22 @@ impl crate::Device for super::Device {
+@@ -1974,18 +2384,22 @@ impl crate::Device for super::Device {
                              .descriptor_type(conv::map_binding_type(layout.ty))
                              .image_info(local_image_infos),
                      );
@@ -1282,7 +1469,7 @@ index 0db84ec..222e253 100644
                      );
                  }
                  wgt::BindingType::Buffer { .. } => {
-@@ -2031,7 +2258,6 @@ impl crate::Device for super::Device {
+@@ -2031,7 +2445,6 @@ impl crate::Device for super::Device {
                              .descriptor_count(entry.count)
                              .push_next(local_acceleration_structure_infos),
                      );

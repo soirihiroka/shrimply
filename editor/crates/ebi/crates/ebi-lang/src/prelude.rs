@@ -813,7 +813,12 @@ pub fn types() -> &'static std::collections::BTreeMap<&'static str, TypeDeclarat
         }
         for builtin in builtins().iter().filter(|builtin| {
             builtin.result == Type::Element
-                || builtin.name.starts_with(char::is_uppercase) && matches!(builtin.result, Type::Record(_))
+                || builtin.name.starts_with(char::is_uppercase)
+                    && match &builtin.result {
+                        Type::Record(_) => true,
+                        Type::Union(types) => !types.is_empty() && types.iter().all(|ty| matches!(ty, Type::Record(_))),
+                        _ => false,
+                    }
         }) {
             out.insert(builtin.name, TypeDeclaration::new(Plain(builtin.result.clone()), builtin.documentation));
         }

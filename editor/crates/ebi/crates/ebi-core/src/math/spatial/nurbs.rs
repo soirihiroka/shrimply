@@ -133,13 +133,12 @@ impl Basis {
 
     // With a resolution, sample each nonempty knot interval separately.
     // With just a count, space samples evenly across the parameter domain.
-    pub(super) fn evaluate<const N: usize>(
+    pub(super) fn evaluate(
         &self,
         count: usize,
         resolution: Option<usize>,
         weights: &[f64],
-        control: impl Fn(usize) -> [f64; N],
-        mut emit: impl FnMut([f64; N]),
+        mut emit: impl FnMut(usize, &[f64]),
     ) {
         let d = self.order - 1;
         let mut basis = vec![0.; self.order];
@@ -188,22 +187,16 @@ impl Basis {
             }
             let start = span - d;
             let mut denom = 0.;
-            let mut sample = [0.; N];
-            for (j, b) in basis.iter().enumerate() {
-                let i = (start + j) % self.controls;
-                let factor = b * weights[i];
-                denom += factor;
-                for (out, x) in sample.iter_mut().zip(control(i)) {
-                    *out += x * factor;
-                }
+            for (j, b) in basis.iter_mut().enumerate() {
+                *b *= weights[(start + j) % self.controls];
+                denom += *b;
             }
-            // A span supported entirely by zero weights emits zero fields.
             if denom > 0. {
-                for x in &mut sample {
-                    *x /= denom;
+                for b in &mut basis {
+                    *b /= denom;
                 }
             }
-            emit(sample);
+            emit(start, &basis);
         }
     }
 }

@@ -234,51 +234,13 @@ pub(super) fn evaluate(
             ]));
         }
         Op::Homogeneous => {
-            let cols = a.list("matrix")?;
-            if cols.len() != 4 {
-                return Err("projection requires four columns".into());
-            }
-            let col = |i: usize| read_vector(&cols[i], Unit::Number).map(panko::DVec4::from_array);
-            let v = DMat4::from_cols(col(0)?, col(1)?, col(2)?, col(3)?)
-                * vec("point", Unit::Length)?.extend(1.);
+            let v = matrices::read(a.req("matrix")?)? * vec("point", Unit::Length)?.extend(1.);
             if !v.is_finite() || v.w == 0. {
                 return Err("point projects to infinity".into());
             }
             return output(v.truncate() / v.w);
         }
-        Op::BitMath => {
-            let int = |key: &str| -> Result<i32, String> {
-                super::super::slice::integer(a.number(key)?)
-                    .and_then(|v| i32::try_from(v).ok())
-                    .ok_or_else(|| "expected signed 32-bit integer".into())
-            };
-            let x = int("a")?;
-            let op = a.str("operation")?;
-            if a.get("b").is_some() != matches!(op, "and" | "or" | "xor")
-                || a.get("shift").is_some() != matches!(op, "rotate" | "shift")
-            {
-                return Err(
-                    "expected b for and/or/xor, shift for rotate/shift, or neither for not".into(),
-                );
-            }
-            let result = match op {
-                "and" => x & int("b")?,
-                "or" => x | int("b")?,
-                "xor" => x ^ int("b")?,
-                "not" => !x,
-                "rotate" => x.rotate_left(int("shift")? as u32),
-                "shift" => {
-                    let shift = int("shift")?;
-                    if shift < 0 {
-                        x.checked_shr(shift.unsigned_abs()).unwrap_or(x >> 31)
-                    } else {
-                        x.checked_shl(shift as u32).unwrap_or(0)
-                    }
-                }
-                _ => return Err("unknown bit operation".into()),
-            };
-            return Ok(Value::scalar(i64::from(result)));
-        }
+        Op::BitMath => return logic::scalar_bit(a),
         Op::Project | Op::Unproject => {
             let camera = Camera::read(a.req("camera")?.fields()?)?;
             let view = camera.view();

@@ -7,14 +7,15 @@ pub(super) const MIN_MEMO_OPERATIONS: u64 = 64;
 const MAX_MEMO_LITERAL_BYTES: usize = 4096;
 const MAX_MEMO_KEY_BYTES: usize = 8 * 1024;
 pub(super) const MAX_MEMO_INPUT_NODES: usize = 128;
-pub(super) fn contains_animation(value: &Value) -> bool {
+pub(super) fn requires_invocation(value: &Value) -> bool {
     match value {
-        Value::Animation(_) => true,
-        Value::List(list) => list.element_type.contains_animation(),
-        Value::Record(fields) => fields.values().any(contains_animation),
-        Value::Some(value) => contains_animation(value),
-        Value::Variant { fields, .. } => fields.iter().any(contains_animation),
-        Value::Array { element_type, .. } => element_type.contains_animation(),
+        Value::Animation(_) | Value::Function { .. } => true,
+        Value::Record(fields) => fields.values().any(requires_invocation),
+        Value::Some(value) => requires_invocation(value),
+        Value::Variant { fields, .. } => fields.iter().any(requires_invocation),
+        Value::List(List { element_type, .. }) | Value::Array { element_type, .. } => {
+            element_type.contains_animation() || element_type.contains_function()
+        }
         _ => false,
     }
 }

@@ -1,11 +1,140 @@
 //! Analytic scene inputs. Only the control points and their threaded bounding
 //! hierarchy are uploaded. All surface hits are evaluated in the fragment pass.
-use super::{Aabb3, Mat4, Plan, Vec3, build_tree, placement, shader::RtField};
+use super::{
+    Aabb3, Mat4, Plan, Vec3, build_tree, placement,
+    shader::{RtField, RtFieldNode},
+};
+use panko::math::landscape::StrandSegment;
 use std::f32::consts::TAU;
+use std::hash::{DefaultHasher, Hash, Hasher};
 
 const STRAND: f32 = 6.;
+const CULM: f32 = 7.;
 
-type StrandBatch<'a> = (&'a [[[f32; 4]; 3]], &'a [[[f32; 4]; 3]], &'a [u32]);
+type LandscapeShapes<'a> = (&'a [[[f32; 4]; 3]], &'a [[f32; 4]]);
+type StrandBatch<'a> = (&'a [StrandSegment], &'a [[[f32; 4]; 3]], &'a [u32]);
+
+// Keep the factors before multiplication, not the difference between two
+// sampled poses. Interpolating rounded poses would drift at leaf attachments.
+enum Bend {
+    Blade {
+        spread: f32,
+        u: f32,
+    },
+    Twig {
+        height: f32,
+        gain: f32,
+        drop: f32,
+        start: u32,
+        count: u32,
+    },
+}
+
+#[derive(Default)]
+struct Wind {
+    bends: Vec<(u32, Bend)>,
+    leaves: Vec<f32>,
+}
+
+fn blade_x(spread: f32, height: f32, tint: f32, wind: f32) -> f32 {
+    spread + height * (wind * 0.12 + (tint - 0.5) * 0.38)
+}
+
+fn twig_curve(height: f32, gain: f32, drop: f32, wind: f32) -> Vec3 {
+    Vec3::X * (wind * height * gain) - Vec3::Z * height * drop
+}
+
+const HEAD: f32 = 0.962;
+const SHRUB_LEAVES: usize = 6;
+
+impl Wind {
+    fn bytes(&self) -> usize {
+        self.bends.capacity() * size_of::<(u32, Bend)>() + self.leaves.capacity() * size_of::<f32>()
+    }
+
+    fn apply(&self, fields: &mut [RtField], wind: f32) {
+        for &(id, ref bend) in &self.bends {
+            let i = id as usize;
+            let field = &mut fields[i];
+            let [x, _, _, kind] = field.center;
+            let [a, _, height, _] = field.radius;
+            let attached = |d: f32, t: f32| x + t * (a + t * d);
+            match *bend {
+                Bend::Blade { spread, u } => {
+                    let curve = blade_x(spread, height, field.shape[3], wind);
+                    if kind == CULM {
+                        let arc = curve * (0.34 + 0.25 * u);
+                        field.shape[0] = arc;
+                        let head = &mut fields[i + 1];
+                        head.center[0] = attached(arc, HEAD);
+                        head.radius[0] = (a + 2. * HEAD * arc) * (0.11 + 0.08 * u);
+                    } else {
+                        field.shape[0] = curve;
+                        if kind == 3. {
+                            for j in 0..SHRUB_LEAVES {
+                                fields[i + 1 + j].center[0] =
+                                    attached(curve, 0.29 + 0.13 * j as f32);
+                            }
+                        }
+                    }
+                }
+                Bend::Twig {
+                    height,
+                    gain,
+                    drop,
+                    start,
+                    count,
+                } => {
+                    let curl = twig_curve(height, gain, drop, wind);
+                    field.shape[..3].copy_from_slice(&curl.to_array());
+                    let positions = &self.leaves[start as usize..(start + count) as usize];
+                    for (leaf, &t) in fields[i + 1..].iter_mut().zip(positions) {
+                        leaf.center[0] = attached(curl.x, t);
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// One reusable wind-independent forest. An internal entry stores its
+/// absolute skip link. A negative entry encodes the original field index.
+#[derive(Default)]
+pub struct LandscapeIndex {
+    key: u64,
+    links: Box<[i32]>,
+    // The hashed layout fixes the order of rock, blade and tree anchors.
+    // Only the curve coefficients change with wind.
+    heights: Box<[f32]>,
+    rest: Box<[RtField]>,
+    fixed: Box<[RtFieldNode]>,
+    wind: Wind,
+    limit: usize,
+}
+
+impl LandscapeIndex {
+    pub fn new(max_bytes: usize) -> Self {
+        Self {
+            limit: max_bytes,
+            ..Self::default()
+        }
+    }
+
+    pub fn usage(&self) -> (usize, usize) {
+        (
+            size_of_val(&*self.links)
+                + size_of_val(&*self.heights)
+                + size_of_val(&*self.rest)
+                + size_of_val(&*self.fixed)
+                + self.wind.bytes(),
+            usize::from(!self.links.is_empty()),
+        )
+    }
+
+    pub fn clear(&mut self) {
+        *self = Self::new(self.limit);
+    }
+}
 
 fn field_bounds(f: &RtField) -> Aabb3 {
     let p = Vec3::new(f.center[0], f.center[1], f.center[2]);
@@ -87,13 +216,32 @@ impl Plan {
     }
 
     pub fn with_landscape(
-        mut self,
-        mut options: [f32; 4],
-        [path, slope, water, bed, strata, botany]: [[f32; 4]; 6],
+        self,
+        options: [f32; 4],
+        controls: [[f32; 4]; 6],
         counts: [u32; 4],
         blocks: &[[[f32; 4]; 3]],
         trees: &[[f32; 4]],
         decoders: &[[f32; 4]],
+    ) -> Result<Self, String> {
+        self.with_indexed_landscape(
+            options,
+            controls,
+            counts,
+            (blocks, trees),
+            decoders,
+            &mut LandscapeIndex::default(),
+        )
+    }
+
+    pub fn with_indexed_landscape(
+        mut self,
+        mut options: [f32; 4],
+        [path, slope, water, bed, strata, botany]: [[f32; 4]; 6],
+        counts: [u32; 4],
+        (blocks, trees): LandscapeShapes<'_>,
+        decoders: &[[f32; 4]],
+        index: &mut LandscapeIndex,
     ) -> Result<Self, String> {
         if !self.triangles.is_empty()
             || [bed, strata]
@@ -113,10 +261,135 @@ impl Plan {
         {
             return Err("invalid analytic landscape input".into());
         }
-        self.fields.clear();
+        let seed = options[2] as u32;
+        let wind = options[1];
+        let terrain = panko::math::landscape::Bed {
+            path,
+            slope,
+            relief: bed,
+        };
+        let mut hash = DefaultHasher::new();
+        seed.hash(&mut hash);
+        counts.hash(&mut hash);
+        for controls in [&[path, slope, bed][..], blocks.as_flattened(), trees] {
+            bytemuck::cast_slice::<_, u8>(controls).hash(&mut hash);
+        }
+        let key = hash.finish();
+        // The wind and affine transforms animate. Changes to the source
+        // layout invalidate the correspondence between consecutive frames.
+        options[0].to_bits().hash(&mut hash);
+        self.plant_layout = hash;
         self.field_nodes.clear();
         self.strand_instances.clear();
-        let mut state = (options[2] as u32).wrapping_add(1);
+        self.strand_ids = None;
+        // Build in still air so seeking directly to a windy frame and
+        // playing through it visit overlapping fields in the same order.
+        let reuse = index.key == key && !index.links.is_empty();
+        if !reuse {
+            index.clear();
+            let mut heights = Vec::new();
+            let mut motion = Wind::default();
+            let ends = self.grow_fields(
+                terrain.path,
+                counts,
+                seed,
+                (0., (index.limit != 0).then_some(&mut motion)),
+                (blocks, trees),
+                |x, y, embed| {
+                    let z = terrain.height(x, y, embed);
+                    if wind != 0. || index.limit != 0 {
+                        heights.push(z);
+                    }
+                    z
+                },
+            );
+            self.index_fields(0, [blocks.len()].into_iter().chain(ends));
+            if wind != 0. || self.field_nodes.len() * size_of::<i32>() <= index.limit {
+                index.heights = heights.into_boxed_slice();
+                index.links = self
+                    .field_nodes
+                    .iter()
+                    .map(|n| {
+                        if n.bmax[3] == 0. {
+                            n.bmin[3] as i32
+                        } else {
+                            -(n.bmax[3] as i32)
+                        }
+                    })
+                    .collect();
+            }
+            // The first three trees (blocks, gravel, grit) never move.
+            // Every nonempty tree with n singleton leaves has 2n-1 nodes.
+            let fixed = [blocks.len(), counts[0] as usize, counts[1] as usize]
+                .map(|n| (2 * n).saturating_sub(1))
+                .into_iter()
+                .sum::<usize>();
+            let bytes =
+                size_of_val(self.fields.as_slice()) + size_of_val(&*index.links) + motion.bytes();
+            if bytes <= index.limit && !index.links.is_empty() {
+                index.heights = Box::default();
+                index.rest = self.fields.clone().into_boxed_slice();
+                index.wind = motion;
+                if size_of_val(&self.field_nodes[..fixed]) <= index.limit - bytes {
+                    index.fixed = self.field_nodes[..fixed].into();
+                }
+            }
+            index.key = key;
+        }
+        if reuse || wind != 0. {
+            if !index.rest.is_empty() {
+                if reuse {
+                    self.fields.clear();
+                    self.fields.extend_from_slice(&index.rest);
+                }
+                index.wind.apply(&mut self.fields, wind);
+            } else {
+                let mut heights = index.heights.iter();
+                self.grow_fields(
+                    terrain.path,
+                    counts,
+                    seed,
+                    (wind, None),
+                    (blocks, trees),
+                    |x, y, embed| {
+                        heights
+                            .next()
+                            .copied()
+                            .unwrap_or_else(|| terrain.height(x, y, embed))
+                    },
+                );
+            }
+            self.refit_fields(&index.links, &index.fixed)?;
+        }
+        if index.usage().0 > index.limit {
+            index.heights = Box::default();
+            if index.usage().0 > index.limit {
+                index.clear();
+            }
+        }
+        options[3] = self.field_nodes.len() as f32;
+        self.params.decoders.copy_from_slice(decoders);
+        self.params.land = options;
+        self.params.path = path;
+        self.params.slope = slope;
+        self.params.water = water;
+        self.params.bed = bed;
+        self.params.strata = strata;
+        self.params.botany = botany;
+        Ok(self)
+    }
+
+    fn grow_fields(
+        &mut self,
+        path: [f32; 4],
+        counts: [u32; 4],
+        seed: u32,
+        (wind, mut motion): (f32, Option<&mut Wind>),
+        (blocks, trees): LandscapeShapes<'_>,
+        mut anchor: impl FnMut(f32, f32, f32) -> f32,
+    ) -> [usize; 4] {
+        self.fields.clear();
+        let mut state = seed.wrapping_add(1);
         let mut rand = || {
             state = state.wrapping_mul(1664525).wrapping_add(1013904223);
             (state >> 8) as f32 / 16777216.
@@ -125,80 +398,6 @@ impl Plan {
             self.fields.push(RtField::new(center, radius, shape));
         }
         let [base, amp, freq, phase] = path;
-        let [rise, start, grade, ridge] = slope;
-        let [feature, persistence, roughness, _] = bed;
-        let amplitude = 0.21 * feature * roughness;
-        let max_relief = amplitude / (1. - persistence);
-        // Plants rooted below the whole displacement envelope need no fine solve.
-        let ground = |x: f32, y: f32, embed: f32| {
-            let bank = |u: f32| 0.5 * (u + (u * u + 0.16).sqrt());
-            let shoulder = (x - base - amp * (freq * y + phase).sin()).abs() - 0.75;
-            let b = 2.07 * x + y;
-            let c = 2.21 * y - 0.48 * x;
-            let t = ((y - 5.) / 6.).clamp(0., 1.);
-            let warp = t * t * (3. - 2. * t);
-            let coarse = rise * y
-                + grade * bank(x - start)
-                + ridge * ((y - 8.) / 6.).clamp(0., 1.)
-                + 0.138 * (bank(shoulder) - bank(shoulder - 2.))
-                + 0.048 * (x * 2. + y * 0.77 + warp * 0.86 * (0.93 * y - 1.43 * x).sin()).sin()
-                + 0.029 * (y * 2.6 - x * 0.9 + warp * 1.13 * (1.61 * x + 0.87 * y).sin()).sin()
-                + 0.012 * (4.38 * x - 2.85 * y + 0.85 * b.sin()).sin()
-                + 0.016 * (2.37 * x + 1.39 * y + 0.85 * c.sin()).sin()
-                + 0.004 * (11.03 * x + 7.42 * y + 1.64 * (1.81 * b).sin()).sin()
-                + 0.003 * (12.66 * y - 4.03 * x + 1.64 * (1.81 * c).sin()).sin();
-            if max_relief <= embed {
-                return coarse - embed;
-            }
-            // Approximate contact with the shader's implicit bed. Bound the
-            // cost per anchor to three fixed-point steps and six octaves.
-            let mut z = coarse;
-            let mut previous = (z, 0.);
-            for _ in 0..3 {
-                let mut q = Vec3::new(x, y, z) / feature;
-                let mut weight = amplitude;
-                let mut relief = 0.;
-                for _ in 0..6 {
-                    if weight <= 0.000005 {
-                        break;
-                    }
-                    let a = q.dot(Vec3::new(2.821, -4.341, 1.491));
-                    let b = q.dot(Vec3::new(1.382, 2.264, 5.588));
-                    let c = q.dot(Vec3::new(-5.125, 0.019, 1.709));
-                    let d = q.dot(Vec3::new(-1.996, -3.975, 1.638));
-                    let [e, f, g, h] = [0.31 * c, 0.34 * d, 0.29 * a, 0.33 * b];
-                    let bend = |x: f32, y: f32| (x + 1.43 * (0.73 * y).sin()).sin();
-                    let [i, j, k, l] = [bend(e, h), bend(f, e), bend(g, f), bend(h, g)];
-                    let wave = |x: f32, y: f32, u: f32, w: f32| {
-                        (x + 2.405 * u + 1.31 * (0.63 * y + 1.73 * w).sin()).sin()
-                    };
-                    let v = Vec3::new(wave(b, c, j, l), wave(c, d, k, i), wave(d, a, l, j));
-                    let h = (wave(a, b, i, k) + v.x + v.y + v.z) * 0.25;
-                    relief += weight * h * (0.72 + 0.28 * h);
-                    q = Vec3::new(
-                        q.dot(Vec3::new(0.36, -0.48, 0.8)),
-                        q.dot(Vec3::new(0.8, 0.6, 0.)),
-                        q.dot(Vec3::new(-0.48, 0.64, 0.6)),
-                    ) * 2.13
-                        + Vec3::new(1.17, 2.43, 0.67)
-                        + 0.122 * v;
-                    weight *= persistence;
-                }
-                let step = coarse + relief - z;
-                if step.abs() <= 0.00002 {
-                    break;
-                }
-                // Interpolate a bracketed crossing instead of oscillating on steep beds.
-                let next = if step * previous.1 < 0. {
-                    z + (previous.0 - z) * (step / (step - previous.1))
-                } else {
-                    z + step
-                };
-                previous = (z, step);
-                z = next;
-            }
-            z - embed
-        };
         // Use the same quadratic
         // for attachment and traversal so wind never separates a leaf.
         let radial = |angle: f32| {
@@ -233,7 +432,7 @@ impl Plan {
                     };
                     let h = r * (0.124 + rand() * 0.51);
                     let field = RtField::new(
-                        [x, y, ground(x, y, 0.), 1.],
+                        [x, y, anchor(x, y, 0.), 1.],
                         [
                             r * (1.0 + 0.36 * rand()),
                             r * (0.48 + 0.55 * rand()),
@@ -269,17 +468,47 @@ impl Plan {
                     let u = rand();
                     let height = size * (0.36 + 0.79 * rand());
                     let reach = height * (0.13 + (0.42 + 0.57 * tint) * u);
-                    let bend = height * (options[1] * 0.12 + (tint - 0.5) * 0.38);
+                    let spread = lateral * reach;
+                    if let Some(cache) = &mut motion {
+                        cache.bends.push((
+                            self.fields.len() as u32,
+                            Bend::Blade {
+                                spread: spread.x,
+                                u,
+                            },
+                        ));
+                    }
                     let mut origin = root + lateral * (u * size * 0.17);
-                    origin.z = ground(origin.x, origin.y, 0.011);
+                    origin.z = anchor(origin.x, origin.y, 0.011);
                     let axis = Vec3::Z * height + lateral * (reach * 0.18);
-                    let curve = lateral * reach + Vec3::X * bend
-                        - Vec3::Z * (height * u * if shrub { 0.48 } else { 0.89 });
+                    let curve = Vec3::new(
+                        blade_x(spread.x, height, tint, wind),
+                        spread.y,
+                        -height * u * if shrub { 0.48 } else { 0.89 },
+                    );
                     let width = if shrub {
                         0.0021
                     } else {
                         0.00081 + 0.00145 * rand()
                     };
+                    if !shrub && j % 9 == 0 {
+                        // A seed head grows on a cylindrical culm. A flat leaf
+                        // tapers to zero and vanishes when viewed edge-on.
+                        let width = 0.0011 + 0.48 * width;
+                        let arc = curve * (0.34 + 0.25 * u);
+                        self.curve(origin, axis, arc, width, CULM, tint);
+                        let t = HEAD;
+                        let tangent = axis + 2. * t * arc;
+                        self.curve(
+                            on_curve(origin, axis, arc, t),
+                            tangent * (0.11 + 0.08 * u),
+                            Vec3::ZERO,
+                            width * (1.33 + 0.57 * tint),
+                            5.,
+                            tint,
+                        );
+                        continue;
+                    }
                     self.curve(
                         origin,
                         axis,
@@ -289,7 +518,7 @@ impl Plan {
                         tint,
                     );
                     if shrub {
-                        for i in 0..6 {
+                        for i in 0..SHRUB_LEAVES {
                             let t = 0.29 + 0.13 * i as f32;
                             let dir = angle + i as f32 * 2.4;
                             let end = (radial(dir) + Vec3::Z * (0.36 + rand()))
@@ -303,22 +532,13 @@ impl Plan {
                                 tint,
                             );
                         }
-                    } else if j % 9 == 0 {
-                        self.curve(
-                            origin + axis + curve,
-                            (axis + 2. * curve) * 0.14,
-                            Vec3::ZERO,
-                            0.0026,
-                            5.,
-                            tint,
-                        );
                     }
                 }
             }
             scatter_ends[kind] = self.fields.len();
         }
         for &[x, y, h, r] in trees {
-            let root = Vec3::new(x, y, ground(x, y, h * 0.018));
+            let root = Vec3::new(x, y, anchor(x, y, h * 0.018));
             let up = Vec3::Z * h;
             let phase = TAU * rand();
             let lean = radial(phase) * r * (0.07 + 0.19 * rand());
@@ -349,12 +569,28 @@ impl Plan {
                         let lateral = radial(azimuth);
                         let spread = lateral * r * (0.09 + 0.18 * rand());
                         let twig = spread + up * (0.044 + 0.16 * rand());
-                        let curl = Vec3::X * (options[1] * h * (0.005 + 0.01 * rand()))
-                            - up * (0.065 * rand());
-                        self.curve(socket, twig, curl, h * 0.00165, 3., 0.);
+                        let gain = 0.005 + 0.01 * rand();
+                        let drop = 0.065 * rand();
+                        let curl = twig_curve(h, gain, drop, wind);
                         let leaves = 12 + (rand() * 10.) as u32;
+                        if let Some(cache) = &mut motion {
+                            cache.bends.push((
+                                self.fields.len() as u32,
+                                Bend::Twig {
+                                    height: h,
+                                    gain,
+                                    drop,
+                                    start: cache.leaves.len() as u32,
+                                    count: leaves,
+                                },
+                            ));
+                        }
+                        self.curve(socket, twig, curl, h * 0.00165, 3., 0.);
                         for l in 0..leaves {
                             let f = 0.17 + 0.83 * (l as f32 + rand()) / leaves as f32;
+                            if let Some(cache) = &mut motion {
+                                cache.leaves.push(f);
+                            }
                             let direction = radial(azimuth + 2.4 * l as f32 + rand());
                             // Smaller new leaves on the tips of each shoot.
                             // Keep the inclination independent of the blade width.
@@ -376,22 +612,53 @@ impl Plan {
                 }
             }
         }
-        self.index_fields(0, [blocks.len()].into_iter().chain(scatter_ends));
-        options[3] = self.field_nodes.len() as f32;
-        self.params.decoders.copy_from_slice(decoders);
-        self.params.land = options;
-        self.params.path = path;
-        self.params.slope = slope;
-        self.params.water = water;
-        self.params.bed = bed;
-        self.params.strata = strata;
-        self.params.botany = botany;
-        Ok(self)
+        scatter_ends
+    }
+
+    fn refit_fields(&mut self, links: &[i32], fixed: &[RtFieldNode]) -> Result<(), String> {
+        // Preorder stores the right child immediately after the left subtree.
+        // Visit children first, rebuilding all bounds from the new geometry.
+        self.field_nodes.clear();
+        self.field_nodes.reserve(links.len());
+        self.field_nodes.extend_from_slice(fixed);
+        self.field_nodes.resize(links.len(), RtFieldNode::default());
+        let nodes = &mut self.field_nodes;
+        let mut leaves = fixed.iter().filter(|n| n.bmax[3] > 0.).count();
+        let xyz = |v: [f32; 4]| Vec3::new(v[0], v[1], v[2]);
+        for i in (fixed.len()..links.len()).rev() {
+            let link = links[i];
+            let (bounds, next, id) = if link < 0 {
+                let leaf = (-link) as usize - 1;
+                leaves += 1;
+                let field = self
+                    .fields
+                    .get(leaf)
+                    .ok_or("invalid landscape field index")?;
+                (field_bounds(field), i + 1, leaf + 1)
+            } else {
+                let left = &nodes[i + 1];
+                let right = &nodes[left.bmin[3] as usize];
+                let bounds = Aabb3 {
+                    min: xyz(left.bmin).min(xyz(right.bmin)),
+                    max: xyz(left.bmax).max(xyz(right.bmax)),
+                };
+                (bounds, link as usize, 0)
+            };
+            nodes[i] = RtFieldNode::new(
+                bounds.min.extend(next as f32).to_array(),
+                bounds.max.extend(id as f32).to_array(),
+            );
+        }
+        if leaves != self.fields.len() {
+            return Err("landscape field count changed during wind refit".into());
+        }
+        Ok(())
     }
 
     // Each interval forms a separate tree. Its last skip index is the
     // next root, so appending profiles never reorders the landscape.
     fn index_fields(&mut self, start: usize, ends: impl Iterator<Item = usize>) {
+        let first_node = self.field_nodes.len();
         let mut order = self.fields[start..]
             .iter()
             .enumerate()
@@ -412,30 +679,19 @@ impl Plan {
             );
             first = end;
         }
-        // Apply each permutation cycle in place. A second field array
-        // would duplicate the whole forest every time the wind changes.
-        let fields = &mut self.fields[start..];
-        for first in 0..order.len() {
-            if order[first].0 == first {
-                continue;
-            }
-            let saved = fields[first];
-            let mut i = first;
-            loop {
-                let source = std::mem::replace(&mut order[i].0, i);
-                if source == first {
-                    fields[i] = saved;
-                    break;
-                }
-                fields[i] = fields[source];
-                i = source;
+        // Remap the leaf references in place. Keep fields in generation
+        // order so the same links work on every frame, including refits.
+        for node in &mut self.field_nodes[first_node..] {
+            if node.bmax[3] > 0. {
+                let slot = node.bmax[3] as usize - 1 - start;
+                node.bmax[3] = (start + order[slot].0 + 1) as f32;
             }
         }
     }
 
     /// Append analytic sweeps. Each row holds two [position, radius] ends,
     /// then their normalized arc positions, the full strand length and linear RGB8.
-    pub fn with_strands(mut self, segments: &[[[f32; 4]; 3]]) -> Result<Self, String> {
+    pub fn with_strands(mut self, segments: &[StrandSegment]) -> Result<Self, String> {
         if segments.is_empty() {
             return Ok(self);
         }
@@ -451,13 +707,14 @@ impl Plan {
                 "strand fields require an analytic landscape within the node budget".into(),
             );
         }
+        segments.len().hash(&mut self.plant_layout);
         let start = self.fields.len();
         self.fields.reserve(segments.len());
-        for &[mut a, mut b, [u, v, length, tint]] in segments {
+        for &StrandSegment(mut a, mut b, [u, v, length, tint], base) in segments {
             if !a
                 .into_iter()
                 .chain(b)
-                .chain([u, v, length, tint])
+                .chain([u, v, length, tint, base])
                 .all(f32::is_finite)
                 || a[3] < 0.
                 || b[3] < 0.
@@ -465,14 +722,20 @@ impl Plan {
                 || u > v
                 || v > 1.
                 || length < 0.
+                || base < 0.
                 || !(0.0..=16_777_215.).contains(&tint)
             {
                 return Err("invalid analytic strand".into());
             }
-            // Arc-length wind keeps shared controls coincident and roots fixed.
+            // Fully collapsed segments are omitted. Track strand boundaries
+            // even when the total number of visible segments stays constant.
+            (u == 0., v == 1.).hash(&mut self.plant_layout);
+            // Both endpoints inherit the same parent movement. The child's
+            // own arc coordinates remain local for shading and history.
+            let inherited = 0.12 * wind * base;
             let sway = 0.12 * wind * length;
-            a[0] += sway * u * u;
-            b[0] += sway * v * v;
+            a[0] += inherited + sway * u * u;
+            b[0] += inherited + sway * v * v;
             self.fields.push(RtField::new(
                 [a[0], a[1], a[2], STRAND],
                 [b[0] - a[0], b[1] - a[1], b[2] - a[2], a[3]],
@@ -488,7 +751,7 @@ impl Plan {
     /// Both share the analytic node buffer. No segment is repeated per transform.
     pub fn with_strand_instances(
         self,
-        segments: &[[[f32; 4]; 3]],
+        segments: &[StrandSegment],
         transforms: &[[[f32; 4]; 3]],
         tints: &[u32],
     ) -> Result<Self, String> {
@@ -498,16 +761,49 @@ impl Plan {
     /// Share one placement tree across all prototypes. Each batch supplies
     /// tapered segments, forward affine rows and optional linear RGB8 tints.
     pub fn with_strand_batches<'a>(
-        mut self,
+        self,
         batches: impl IntoIterator<Item = StrandBatch<'a>>,
     ) -> Result<Self, String> {
+        self.with_tracked_strand_batches(batches, None)
+    }
+
+    /// IDs are unique across the flattened input. Keep prototype order
+    /// stable, even when individual placements move between batches.
+    pub fn with_tracked_strand_batches<'a>(
+        mut self,
+        batches: impl IntoIterator<Item = StrandBatch<'a>>,
+        ids: Option<std::sync::Arc<[i64]>>,
+    ) -> Result<Self, String> {
+        if self.strand_ids.is_some() || (ids.is_some() && !self.strand_instances.is_empty()) {
+            return Err("supply tracked strand batches together".into());
+        }
         let first = self.field_nodes.len();
         let mut rows = Vec::new();
-        for (segments, transforms, tints) in batches {
-            if segments.is_empty() || transforms.is_empty()
-                || (!tints.is_empty() && tints.len() != transforms.len())
-            {
+        let mut input_count = 0;
+        let mut visible_ids = None;
+        for (batch, (segments, transforms, tints)) in batches.into_iter().enumerate() {
+            if transforms.is_empty() || (!tints.is_empty() && tints.len() != transforms.len()) {
                 return Err("expected strand geometry and matching placements".into());
+            }
+            let start = input_count;
+            input_count += transforms.len();
+            if segments.is_empty() {
+                if let Some(ids) = &ids
+                    && visible_ids.is_none()
+                {
+                    visible_ids = Some(ids.get(..start).ok_or("missing strand IDs")?.to_vec());
+                }
+                continue;
+            }
+            batch.hash(&mut self.plant_layout);
+            if let Some(ids) = &ids
+                && let Some(visible) = &mut visible_ids
+            {
+                visible.extend_from_slice(ids.get(start..input_count).ok_or("missing strand IDs")?);
+            }
+            // Averaged guides have no unique hit to remap between prototypes.
+            if ids.is_none() || self.params.samples > 1 {
+                transforms.len().hash(&mut self.plant_layout);
             }
             let root = self.field_nodes.len();
             self = self.with_strands(segments)?;
@@ -522,16 +818,35 @@ impl Plan {
                 max: Vec3::new(node.bmax[0], node.bmax[1], node.bmax[2]),
             };
             rows.reserve(transforms.len());
+            self.strand_instances.reserve(transforms.len());
             for (i, &matrix) in transforms.iter().enumerate() {
                 let model = Mat4::from_affine_rows(matrix);
                 let tint = tints.get(i).copied().unwrap_or(0xffffff);
-                let instance = placement(model, [0, root as u32, tint, end as u32])?;
+                let instance = placement(
+                    model,
+                    [
+                        self.strand_instances.len() as u32,
+                        root as u32,
+                        tint,
+                        end as u32,
+                    ],
+                )?;
                 let world = bounds.transformed(model);
                 if !world.min.is_finite() || !world.max.is_finite() {
                     return Err("invalid strand instance bounds".into());
                 }
-                rows.push((instance, world));
+                rows.push((self.strand_instances.len(), world));
+                self.strand_instances.push(instance);
             }
+        }
+        if let Some(ids) = ids {
+            if ids.len() != input_count {
+                return Err("expected one ID per strand placement".into());
+            }
+            if ids.iter().collect::<std::collections::HashSet<_>>().len() != input_count {
+                return Err("strand placement IDs must be unique".into());
+            }
+            self.strand_ids = Some(visible_ids.map_or(ids, Into::into));
         }
         if rows.is_empty() {
             return Ok(self);
@@ -540,19 +855,139 @@ impl Plan {
         // within the first tree a root miss also terminates that traversal.
         let start = self.field_nodes.len();
         self.field_nodes[first].bmin[3] = -(start as f32);
-        build_tree(
-            &mut rows,
-            self.strand_instances.len() as u32,
-            1,
-            &mut self.field_nodes,
-            |r| r.1,
-        );
-        // Negative leaf references index the shared affine instance buffer.
+        build_tree(&mut rows, 0, 1, &mut self.field_nodes, |r| r.1);
+        // Keep instance IDs in input order for motion vectors. A BVH split
+        // can change when the wind bends a prototype across a bin boundary.
         for node in &mut self.field_nodes[start..] {
-            node.bmax[3] = -node.bmax[3];
+            if node.bmax[3] > 0. {
+                let slot = node.bmax[3] as usize - 1;
+                node.bmax[3] = -((rows[slot].0 + 1) as f32);
+            }
         }
-        self.strand_instances.extend(rows.into_iter().map(|r| r.0));
         self.params.land[3] = self.field_nodes.len() as f32;
         Ok(self)
     }
+}
+
+/// The three consecutive RGBA16F layers stay on the same device across
+/// Vulkan and CUDA. Raw barriers use separate encoders per wgpu's HAL API.
+#[cfg(ika_optix)]
+pub(super) fn denoise_landscape(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    texture: wgpu::Texture,
+    blend: f32,
+    upscale: bool,
+) -> Result<wgpu::Texture, String> {
+    use wgpu::hal::{Device as _, api::Vulkan};
+    let extent = texture.size();
+    let dimensions = [extent.width, extent.height];
+    let layout = crate::optix::layout(dimensions, upscale)?;
+    let size = layout.size;
+    if size > device.limits().max_buffer_size {
+        return Err("OptiX guide planes exceed device buffer limits".into());
+    }
+    let wait = |index: Option<wgpu::SubmissionIndex>| {
+        device
+            .poll(wgpu::PollType::Wait {
+                submission_index: Some(index.ok_or("OptiX command submission failed")?),
+                timeout: None,
+            })
+            .map_err(|e| format!("OptiX transfer failed: {e}"))
+    };
+    // SAFETY: all copies and HAL commands use this device and queue. Initialize
+    // all bytes, including pitch padding, before exposing the allocation to wgpu.
+    let (buffer, fd, allocation, uuid) = unsafe {
+        let mut clear = device.create_command_encoder(&Default::default());
+        let hal = device.as_hal::<Vulkan>().ok_or("OptiX requires Vulkan")?;
+        let (raw, fd, allocation, uuid) = hal.export_transfer_buffer(size)?;
+        let init = clear.as_hal_mut::<Vulkan, _, _>(|cmd| {
+            hal.clear_external_transfer(cmd.ok_or("missing Vulkan clear encoder")?, &raw);
+            Ok::<_, String>(())
+        });
+        let init = init.and_then(|_| wait(queue.submit([clear.finish()])));
+        if let Err(error) = init {
+            // The normal import accounts for this raw buffer on success.
+            hal.add_raw_buffer(&raw);
+            hal.destroy_buffer(raw);
+            return Err(error);
+        }
+        drop(hal);
+        let buffer = device.create_buffer_from_hal::<Vulkan>(
+            raw,
+            &wgpu::BufferDescriptor {
+                label: Some("Ika OptiX HDR and guides"),
+                size,
+                usage: wgpu::BufferUsages::COPY_SRC | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            },
+        );
+        (buffer, fd, allocation, uuid)
+    };
+    let barrier = |acquire| -> Result<_, String> {
+        let mut encoder = device.create_command_encoder(&Default::default());
+        // SAFETY: caller retains buffer until both submissions finish. CUDA
+        // accesses it exclusively between release completion and reacquire.
+        unsafe {
+            let hal = device.as_hal::<Vulkan>().ok_or("missing Vulkan device")?;
+            let raw = buffer.as_hal::<Vulkan>().ok_or("missing Vulkan buffer")?;
+            encoder.as_hal_mut::<Vulkan, _, _>(|cmd| {
+                hal.transfer_external(
+                    cmd.ok_or("missing Vulkan ownership encoder")?,
+                    &raw,
+                    acquire,
+                );
+                Ok::<_, String>(())
+            })?;
+        }
+        Ok(encoder.finish())
+    };
+    let shared = wgpu::TexelCopyBufferInfo {
+        buffer: &buffer,
+        layout: wgpu::TexelCopyBufferLayout {
+            offset: 0,
+            bytes_per_row: Some(layout.input_pitch),
+            rows_per_image: Some(extent.height),
+        },
+    };
+    let mut export = device.create_command_encoder(&Default::default());
+    export.copy_texture_to_buffer(texture.as_image_copy(), shared, extent);
+    let release = barrier(false)?;
+    let acquire = barrier(true)?;
+    wait(queue.submit([export.finish(), release]))?;
+    // SAFETY: the preceding wait completed the release of this exact allocation.
+    if let Err(error) = unsafe { crate::optix::denoise(&layout, fd, allocation, uuid, blend) } {
+        wait(queue.submit([acquire]))?;
+        return Err(error);
+    }
+    let mut import = device.create_command_encoder(&Default::default());
+    let output = if upscale {
+        device.create_texture(&crate::texture_descriptor_2d(
+            "Ika OptiX 2x HDR",
+            [extent.width * 2, extent.height * 2],
+            1,
+            1,
+            super::LAYER_FORMAT,
+            wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::TEXTURE_BINDING,
+        ))
+    } else {
+        texture
+    };
+    import.copy_buffer_to_texture(
+        wgpu::TexelCopyBufferInfo {
+            buffer: &buffer,
+            layout: wgpu::TexelCopyBufferLayout {
+                offset: layout.offset,
+                bytes_per_row: Some(layout.output_pitch),
+                rows_per_image: None,
+            },
+        },
+        output.as_image_copy(),
+        wgpu::Extent3d {
+            depth_or_array_layers: 1,
+            ..output.size()
+        },
+    );
+    wait(queue.submit([acquire, import.finish()]))?;
+    Ok(output)
 }

@@ -643,8 +643,15 @@ impl Runtime<'_, '_> {
                     let supplied = call.builtin.parameters.iter().enumerate().filter_map(|(i, p)| call.argument(i).map(|v| (p.name, v)));
                     if let Some(operation) = ebi_core::code::values::Native::from_name(name) {
                         let mut arguments = BTreeMap::new();
-                        for (arg_name, value) in supplied {
-                            if let Some(stage) = crate::textures::ShaderTarget::mesh_parameter(name, arg_name) {
+                        let mut fields = Vec::new();
+                        for (arg_name, value) in supplied.clone() {
+                            if let ebi_core::code::values::Native::Plot(math::projection::native::Op::Spatial(op)) = operation
+                                && op.accepts_field(arg_name)
+                                && self.checked().and_then(|c| c.result_types.get(&span_key(value.span)))
+                                    .is_some_and(Type::contains_function)
+                            {
+                                fields.push((op, arg_name, value));
+                            } else if let Some(stage) = crate::textures::ShaderTarget::mesh_parameter(name, arg_name) {
                                 let fields = self.lower_shader_arguments(crate::textures::ShaderTarget::Mesh(stage), value, env, locals, depth)?;
                                 let node = self.graph_node(Node::NativeConfig { operation: ebi_core::code::values::Native::MeshShader(stage), arguments: fields }, span)?;
                                 arguments.insert(arg_name.into(), node);
@@ -655,6 +662,74 @@ impl Runtime<'_, '_> {
                             } else {
                                 arguments.insert(arg_name.to_owned(), sub(self, value)?);
                             }
+                        }
+                        // A mask can depend on the domain of a sibling socket, never its values.
+                        fields.sort_by_key(|(_, socket, _)| *socket != "selection");
+                        for (consumer, socket, field) in fields {
+                            let span = field.span;
+                            let ty = self.checked_result_type(span, "missing checked geometry field")?;
+                            let domain = consumer.domain_socket(socket, supplied.clone().map(|(name, _)| name));
+                            let inputs: BTreeMap<_, _> = arguments.iter()
+                                .filter(|(key, _)| consumer.field_dependency(socket, key))
+                                .map(|(k, v)| (k.clone(), *v)).collect();
+                            let selection = arguments.get("selection").copied().filter(|_| consumer.masks_field(socket));
+                            enum Callback<'a> { Expression(&'a Expr), Bound(&'a str) }
+                            let lower = |rt: &mut Self, ty: &Type, callback: Callback<'_>, record: bool| -> Result<NodeId, Diagnostic> {
+                                let (request, result, columns) = math::spatial::field_context::signature(ty,inputs.contains_key("volume").then_some((consumer,socket))).map_err(rt.err("S140", span))?;
+                                let projected = rt.graph_node(Node::GeometryField {
+                                    consumer, socket: domain.into(),
+                                    request: Arc::new(columns.as_ref().unwrap_or(request).clone()),
+                                    arguments: inputs.clone(),
+                                }, span)?;
+                                let input = if columns.is_some() {
+                                    rt.graph_node(Node::FieldRow { request: Arc::new(request.clone()) }, span)?
+                                } else { projected };
+                                let body = match callback {
+                                    Callback::Expression(expr) => rt.lower_geometry_field(expr, input, env, locals, depth + 1)?,
+                                    Callback::Bound(key) => rt.lower_function(key, vec![(None, input)], span, depth + 1)?,
+                                };
+                                if columns.is_none() { return Ok(body); }
+                                rt.graph_node(Node::MapField {
+                                    columns: projected, input, body, selection,
+                                    result: Arc::new(result.clone()), record,
+                                    limits: ebi_core::reactive::FieldLimits {
+                                        iterations: rt.limits.max_iterations,
+                                        values: rt.limits.data.max_values,
+                                        depth: rt.limits.data.max_depth,
+                                        work: rt.limits.max_native_work,
+                                    },
+                                }, span)
+                            };
+                            let result = if let Type::Record(items) = &ty {
+                                let mut fields = BTreeMap::new();
+                                if let ExprKind::Record(entries) = &field.kind {
+                                    for (name, expr) in entries {
+                                        let item = &items[name];
+                                        let value = if item.contains_function() {
+                                            lower(self, item, Callback::Expression(expr), false)?
+                                        } else { sub(self, expr)? };
+                                        fields.insert(name.clone(), value);
+                                    }
+                                } else {
+                                    if references_any(field, locals) || self.signal_in(field, env) || self.has_live_observation(field) {
+                                        return self.fail("S140", "pass live field bindings directly inside the field record", span);
+                                    }
+                                    let Value::Record(entries) = self.expression(field, env)? else {
+                                        return self.fail("S140", "expected a field record", span);
+                                    };
+                                    for (name, entry) in &entries {
+                                        let value = match entry {
+                                            Value::Function { key, ty } => lower(self, ty, Callback::Bound(key), false)?,
+                                            _ => self.graph_node(Node::Constant(entry.clone()), span)?,
+                                        };
+                                        fields.insert(name.clone(), value);
+                                    }
+                                }
+                                self.graph_node(Node::Record { fields }, span)?
+                            } else {
+                                lower(self, &ty, Callback::Expression(field), socket.ends_with("fields"))?
+                            };
+                            arguments.insert(socket.to_owned(), result);
                         }
                         return self.graph_node(Node::NativeConfig { operation, arguments }, span);
                     }
@@ -705,6 +780,55 @@ impl Runtime<'_, '_> {
             _ => self.fail("S140", "this signal operation cannot be retained for native playback; use scalar math, numeric Lists, colors, and straight-line pure helpers, or snapshot it with let", span),
         }
     }
+    fn lower_geometry_field(
+        &mut self,
+        field: &Expr,
+        context: NodeId,
+        env: &Env,
+        locals: &BTreeMap<String, NodeId>,
+        depth: usize,
+    ) -> Result<NodeId, Diagnostic> {
+        // Lower named partial arguments as live dependencies. Evaluating the
+        // closure here would freeze the wind or other animated inputs at t=0.
+        let mut base = field;
+        let mut bound = Vec::new();
+        while let ExprKind::Call { callee, args, .. } = &base.kind
+            && self
+                .checked()
+                .is_some_and(|c| c.partial_calls.contains(&span_key(base.span)))
+        {
+            for (label, input) in self.call_arguments(&self.module, base, args) {
+                bound.push((
+                    label.clone(),
+                    self.lower_expression(input, env, locals, depth + 1)?,
+                ));
+            }
+            base = callee;
+        }
+        if references_any(base, locals)
+            || self.signal_in(base, env)
+            || self.has_live_observation(base)
+        {
+            return self.fail(
+                "S140",
+                "use a fixed field helper and bind changing arguments by name",
+                base.span,
+            );
+        }
+        let Value::Function { key, .. } = self.expression(base, env)? else {
+            return self.fail("S140", "expected a field function", base.span);
+        };
+        let parameter = self
+            .function_group(&key)
+            .and_then(|g| {
+                g.unbound_parameters()
+                    .find(|p| !bound.iter().any(|(name, _)| name.as_ref() == Some(&p.name)))
+            })
+            .ok_or_else(|| self.error("S140", "missing field context parameter", field.span))?;
+        bound.push((Some(parameter.name.clone()), context));
+        self.lower_function(&key, bound, field.span, depth)
+    }
+
     fn lower_shader_arguments(
         &mut self,
         target: crate::textures::ShaderTarget,

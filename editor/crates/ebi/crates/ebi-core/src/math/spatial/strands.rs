@@ -284,70 +284,173 @@ fn append_uvs(uvs: &mut Vec<[f64; 2]>, segments: usize, taper: f64) {
 
 // Blender's profile shape sets the midpoint factor to 1 - |shape|.
 // Negative values reverse the profile. Zero selects a constant width.
-fn profile(a: Args<'_>, total: usize) -> Result<Value, String> {
-    let radius = a.nonnegative_f64_unit("radius", Unit::Length, 0.01)?;
-    let base = a.opt_list("radii")?;
-    if base.is_some_and(|v| v.len() != total) {
-        return Err("expected one radius per hair control".into());
-    }
-    let replace = a.bool_or("replace_radius", base.is_none())?;
-    if !replace && base.is_none() {
-        return Err("replace_radius=false requires radii".into());
-    }
-    let shape = a.f64_in("shape", -1., 1., 0.5)?;
-    let low = a.f64_in("factor_min", 0., 10000., 0.)?;
-    let high = a.f64_in("factor_max", 0., 10000., 1.)?;
+pub(super) fn shape_fn(shape: f64) -> impl Fn(f32) -> f64 + Copy {
+    shape_curve(shape, 2.)
+}
+
+pub(super) fn shape_curve(shape: f64, base: f64) -> impl Fn(f32) -> f64 + Copy {
     let midpoint = shape.abs().min(0.999999);
-    let exponent = -(1. - midpoint.min(1. - midpoint)).log2();
-    let mut radii = Vec::with_capacity(total);
-    for curve in a.list("curves")? {
-        let points = read_points::<3>(curve, Unit::Length)?
-            .into_iter()
-            .map(DVec3::from_array)
-            .collect::<Vec<_>>();
-        if points.is_empty() {
-            return Err("a strand needs at least one point".into());
+    let exponent = -(1. - 2. * (1. - 1. / base) * midpoint.min(1. - midpoint)).log(base);
+    move |t| {
+        let u = f64::from(if shape < 0. { 1. - t } else { t });
+        if midpoint <= 1e-5 {
+            1.
+        } else if midpoint == 0.5 {
+            u
+        } else if midpoint > 0.5 {
+            1. - (1. - u).powf(exponent)
+        } else {
+            u.powf(exponent)
         }
-        let lengths = curves::arc_lengths(&points);
-        let length = lengths[points.len() - 1];
-        for (i, d) in lengths.into_iter().enumerate() {
-            let t = if length > 0. {
-                d / length
-            } else {
-                i as f64 / (points.len() - 1).max(1) as f64
-            };
+    }
+}
+
+// A field may vary independently on the spline or control domain. Decode
+// each entry once, especially the exponent for a shared profile shape.
+pub(super) fn profile_field<T: Copy>(
+    a: Args<'_>,
+    (curves, total): (usize, usize),
+    name: &str,
+    default: T,
+    read: impl Fn(&Value) -> Result<T, String>,
+) -> Result<impl Fn(usize, usize) -> T, String> {
+    let (constant, values) = match a.opt(name) {
+        Some(Value::List(list)) => {
+            let rows = &list.values;
+            if rows.len() != curves && rows.len() != total {
+                return Err(format!("expected one {name} per curve or control"));
+            }
+            (
+                default,
+                rows.iter().map(read).collect::<Result<Vec<_>, _>>()?,
+            )
+        }
+        Some(v) => (read(v)?, Vec::new()),
+        None => (default, Vec::new()),
+    };
+    Ok(move |curve, point| match values.len() {
+        0 => constant,
+        n if n == curves => values[curve],
+        _ => values[point],
+    })
+}
+
+pub(super) fn field_type(ty: Type) -> Type {
+    Type::union_of([ty.clone(), Type::list(ty)])
+}
+
+pub(super) fn field<T: Copy>(
+    a: Args<'_>,
+    name: &str,
+    counts: &[usize],
+    default: T,
+    read: impl Fn(&Value) -> Result<T, String>,
+) -> Result<Vec<T>, String> {
+    let total = counts.iter().sum();
+    let sample = profile_field(a, (counts.len(), total), name, default, read)?;
+    let mut result = Vec::with_capacity(total);
+    for (curve, &count) in counts.iter().enumerate() {
+        for _ in 0..count {
+            result.push(sample(curve, result.len()));
+        }
+    }
+    Ok(result)
+}
+
+fn profile(a: Args<'_>, total: usize) -> Result<Value, String> {
+    let curves = a.list("curves")?;
+    let counts = (curves.len(), total);
+    let number = |name: &'static str, min, max| {
+        move |v: &Value| {
+            let n = v.number()?;
+            let x = super::super::to_f64(n.value)?;
+            if n.unit != Unit::Number || !(min..=max).contains(&x) {
+                return Err(format!("invalid hair profile {name}"));
+            }
+            Ok(x)
+        }
+    };
+    let length = |name| {
+        profile_field(
+            a,
+            counts,
+            name,
+            crate::Fraction::new(1u64, 100u64),
+            move |v| {
+                let n = v.number()?;
+                if n.unit != Unit::Length || !super::super::finite(&n.value) || n.value < 0.into() {
+                    return Err(format!("expected finite, nonnegative lengths for {name}"));
+                }
+                Ok(n.value)
+            },
+        )
+    };
+    let radius = length("radius")?;
+    let base = a.opt("radii").map(|_| length("radii")).transpose()?;
+    let replace = profile_field(a, counts, "replace_radius", base.is_none(), |v| {
+        let replace = v.boolean()?;
+        if !replace && base.is_none() {
+            return Err("replace_radius=false requires radii".into());
+        }
+        Ok(replace)
+    })?;
+    let selection = profile_field(a, counts, "selection", true, Value::boolean)?;
+    let shape = number("shape", -1., 1.);
+    let influence = profile_field(a, counts, "shape", shape_fn(0.5), |v| {
+        shape(v).map(shape_fn)
+    })?;
+    let factor = |name, default| profile_field(a, counts, name, default, number(name, 0., 10000.));
+    let low = factor("factor_min", 0.)?;
+    let high = factor("factor_max", 1.)?;
+    let mut radii = Vec::with_capacity(total);
+    for (curve_index, curve) in curves.iter().enumerate() {
+        let (lengths, length) = curves::measure(&curves::controls(curve)?, false);
+        for t in curve_info::factors(&lengths, length) {
             // Match the profile node's single-precision spline factor,
             // including the reversal at the root of a negative taper.
             let remaining = 1.0_f32 - t as f32;
-            let u = f64::from(if shape < 0. {
-                1. - remaining
-            } else {
-                remaining
-            });
-            let factor = if midpoint <= 1e-5 {
-                1.
-            } else if midpoint == 0.5 {
-                u
-            } else if midpoint > 0.5 {
-                1. - (1. - u).powf(exponent)
-            } else {
-                u.powf(exponent)
+            let k = radii.len();
+            let selected = selection(curve_index, k);
+            let r = match &base {
+                Some(values) if !selected || !replace(curve_index, k) => values(curve_index, k),
+                _ => radius(curve_index, k),
             };
-            let r = match base {
-                Some(v) if !replace => super::super::to_f64(v[radii.len()].number()?.value)?,
-                _ => radius,
-            };
-            if r < 0. {
-                return Err("hair radii must be nonnegative".into());
+            if selected {
+                let factor = influence(curve_index, k)(remaining);
+                let min = low(curve_index, k);
+                let scale = min + (high(curve_index, k) - min) * factor;
+                radii.push(Value::length(super::super::from_visual_f64(
+                    super::super::to_f64(r)? * scale,
+                )?));
+            } else {
+                radii.push(Value::length(r));
             }
-            radii.push(r * (low + (high - low) * factor));
         }
     }
-    Ok(Value::record([
+    let mut result = vec![
         ("curves", a.req("curves")?.clone()),
-        ("radii", numbers(radii, Unit::Length)?),
+        ("radii", Value::List(crate::List::typed(LEN, radii))),
         ("color", Value::Color(a.color_or("color", "#b18a54")?)),
-    ]))
+    ];
+    if let Some(guide) = a.get("wind_guide") {
+        let (arc, length) = curves::measure(&curves::controls(guide)?, false);
+        if length <= 0. || !length.is_finite() {
+            return Err("wind_guide must have positive length".into());
+        }
+        let factors =
+            guides::column(a, "wind_factors", curves.len())?.ok_or("missing wind_factors")?;
+        let mut offsets = Vec::with_capacity(curves.len());
+        for factor in factors {
+            let t = number("wind_factors", 0., 1.)(factor)?;
+            let (left, right, w) = guides::at_distance(&arc, t * length);
+            // The renderer bends the guide's controls, then intersects the
+            // straight segment between them. Interpolate their displacements.
+            let bend = |i: usize| arc[i] * arc[i] / length;
+            offsets.push((1. - w) * bend(left) + w * bend(right));
+        }
+        result.push(("wind_offsets", numbers(offsets, Unit::Length)?));
+    }
+    Ok(Value::record(result))
 }
 
 pub(super) fn evaluate(
@@ -389,15 +492,21 @@ pub(super) fn evaluate(
             .map(Value::List);
     }
     let curves = a.list("curves")?;
-    let total = curves.iter().try_fold(0usize, |n, c| {
-        Ok::<_, String>(n.saturating_add(c.list()?.len()))
-    })?;
+    let total = topology::curve_point_count(curves)?;
     let ribbon = op == Op::Ribbon;
     if total == 0 && op != Op::HairProfile || total > MAX_POINTS / (1 + usize::from(ribbon)) {
         return Err("invalid hair point count".into());
     }
     reserve(point_cost(total * if ribbon { 6 } else { 2 }))?;
     if op == Op::HairProfile {
+        if let Some(guide) = a.opt_list("wind_guide")? {
+            if guide.len() > MAX_POINTS {
+                return Err("too many wind guide controls".into());
+            }
+            let mut cost = point_cost(guide.len() + curves.len());
+            cost.work += curves.len() * guide.len().max(1).ilog2() as usize;
+            reserve(cost)?;
+        }
         return profile(a, total);
     }
     let width = a.positive_f64("width", 1.)?;

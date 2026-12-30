@@ -1,5 +1,6 @@
 //! Surface construction and conversion using the shared triangle topology.
 use super::{geometry::Mesh, topology::Topology, *};
+use std::collections::BTreeMap;
 
 pub(super) fn fill_cost(count: usize) -> NativeCost {
     let mut cost = point_cost(count * 4);
@@ -113,21 +114,23 @@ pub(super) fn fill(contours: &[Vec<[f64; 3]>]) -> Result<Mesh, String> {
     Ok(mesh)
 }
 
-pub(super) fn curves(
-    points: &[[f64; 3]],
+fn trace_edges(
+    count: usize,
     links: &[[usize; 2]],
     a: Args<'_>,
-) -> Result<Value, String> {
+    mut emit: impl FnMut(&[usize], bool) -> Result<(), String>,
+) -> Result<(), String> {
     let mut edges = topology::mask(a, links.len())?;
-    let mut adj = vec![Vec::new(); points.len()];
+    let mut adj = vec![Vec::new(); count];
     for (e, &[u, v]) in links.iter().enumerate() {
         if edges[e] {
             adj[u].push((v, e));
             adj[v].push((u, e));
         }
     }
-    let mut result = Vec::new();
-    // Start at branch points and endpoints. The remaining edges form cycles.
+    // Walk junctions and endpoints first in vertex order. Only the remaining
+    // degree-two components are cyclic, even if a path revisits its junction.
+    let mut line = Vec::new();
     for cycle in [false, true] {
         for (start, row) in adj.iter().enumerate() {
             if cycle != (row.len() == 2) {
@@ -137,10 +140,14 @@ pub(super) fn curves(
                 if !edges[e] {
                     continue;
                 }
-                let mut line = vec![points[start]];
+                line.clear();
+                line.push(start);
                 loop {
                     edges[e] = false;
-                    line.push(points[v]);
+                    if cycle && v == start {
+                        break;
+                    }
+                    line.push(v);
                     if adj[v].len() != 2 {
                         break;
                     }
@@ -149,14 +156,219 @@ pub(super) fn curves(
                     };
                     (v, e) = next;
                 }
-                if line.len() > MAX_POINTS {
-                    return Err("edge path exceeds curve point limit".into());
-                }
-                result.push(vector_list(&line, Unit::Length)?);
+                emit(&line, cycle)?;
             }
         }
     }
+    Ok(())
+}
+
+pub(super) fn curves(
+    points: &[[f64; 3]],
+    links: &[[usize; 2]],
+    a: Args<'_>,
+) -> Result<Value, String> {
+    let mut result = Vec::new();
+    trace_edges(points.len(), links, a, |line, cyclic| {
+        // The older list-only API encodes closure by repeating its first point.
+        if line.len() + usize::from(cyclic) > MAX_POINTS {
+            return Err("edge path exceeds curve point limit".into());
+        }
+        let row = line
+            .iter()
+            .copied()
+            .chain(cyclic.then_some(line[0]))
+            .map(|i| numbers(points[i], Unit::Length))
+            .collect::<Result<crate::List, _>>()?;
+        result.push(Value::List(row));
+        Ok(())
+    })?;
     Ok(Value::List(result.into()))
+}
+
+// Face loops retain face rows on splines and corner rows on controls.
+// Edge chains adapt the entire input to vertices before splitting junctions.
+fn curve_columns(faces: bool) -> impl Iterator<Item = (&'static str, &'static str, &'static str)> {
+    named::domains("network")
+        .iter()
+        .chain(named::domains("mesh"))
+        .map(move |&(key, domain)| {
+            let target = if faces && matches!(domain, "face" | "corner") {
+                domain
+            } else {
+                "point"
+            };
+            (key, domain, target)
+        })
+}
+
+pub(super) fn checked_result(args: &BTreeMap<String, Type>, result: Type) -> Result<Type, String> {
+    let Type::Record(mut out) = mesh_query::checked_result(Op::EdgeCurvesInfo, args, result)?
+    else {
+        unreachable!()
+    };
+    let merged;
+    let captured = args.contains_key("geometry");
+    let input = if captured {
+        merged = elements::inherited_types(Op::CaptureAttribute, args)?;
+        &merged
+    } else {
+        args
+    };
+    let faces = match args.get("mode") {
+        Some(Type::StringLiteral(mode)) => mode.as_ref() == "faces",
+        Some(_)
+            if ["fields", "face_fields", "ids"]
+                .iter()
+                .any(|&k| input.contains_key(k)) =>
+        {
+            return Err("use a literal mode when converting face fields or IDs to curves".into());
+        }
+        _ => false,
+    };
+    if captured && (input.contains_key("mesh") || input.contains_key("point_ids")) {
+        out.insert("point_ids".into(), Type::list(NUM));
+    }
+    if faces && input.contains_key("ids") {
+        out.insert("ids".into(), Type::list(NUM));
+    }
+    let mut points = None;
+    for (key, domain, target) in curve_columns(faces) {
+        let Some(ty) = input.get(key) else { continue };
+        let columns = elements::field_record(key, ty)?;
+        if target == "face" {
+            out.insert("fields".into(), Type::Record(columns));
+            continue;
+        }
+        let fields = points.get_or_insert_with(BTreeMap::new);
+        for (name, ty) in columns {
+            let ty = if domain == target {
+                ty
+            } else {
+                Type::list(geometry_domain::item_type(&ty)?)
+            };
+            if fields.insert(name.clone(), ty).is_some() {
+                return Err(format!("duplicate curve point field {name}"));
+            }
+        }
+    }
+    if let Some(fields) = points {
+        out.insert("point_fields".into(), Type::Record(fields));
+    }
+    Ok(Type::Record(out))
+}
+
+fn curve_info(
+    a: Args<'_>,
+    reserve: &mut impl FnMut(NativeCost) -> Result<(), String>,
+) -> Result<Value, String> {
+    let faces = match a.str_or("mode", "edges")? {
+        "edges" => false,
+        "faces" => true,
+        _ => return Err("expected edges or faces mode".into()),
+    };
+    let (mesh, graph, _) = topology::mesh_graph(a, !faces, reserve)?;
+    let captured = a.get("geometry").is_some();
+    let merged;
+    let input = if captured {
+        merged = elements::inherited_values(a)?;
+        Args::new(&merged)
+    } else {
+        a
+    };
+    let n = mesh.points.len();
+    let f = mesh.faces.len();
+    let e = graph.edges.len();
+    let max_controls = if faces { 3 * f } else { 2 * e };
+    let mut cost = point_cost(n + 2 * max_controls);
+    cost.bytes = max_controls * size_of::<usize>();
+    if faces {
+        cost.bytes += f * size_of::<usize>();
+        if input.get("corner_fields").is_some() {
+            cost.bytes += max_controls * size_of::<usize>();
+        }
+    } else {
+        cost.bytes += n * size_of::<Vec<(usize, usize)>>() + 4 * e * size_of::<(usize, usize)>();
+        cost.work += n + 4 * e;
+    }
+    reserve(cost)?;
+    let positions = network::positions(input, &mesh)?;
+    let face_rows = if faces {
+        network::selected(a, f)?
+    } else {
+        Vec::new()
+    };
+    let mut curves = Vec::new();
+    let mut cyclic = Vec::new();
+    let mut map = Vec::new();
+    let mut emit = |line: &[usize], closed| -> Result<(), String> {
+        if line.len() > MAX_POINTS || (captured && map.len() + line.len() > MAX_POINTS) {
+            return Err("edge path exceeds curve point limit".into());
+        }
+        curves.push(elements::gather(&positions, n, line.iter().copied())?);
+        cyclic.push(closed);
+        map.extend_from_slice(line);
+        Ok(())
+    };
+    if faces {
+        for &i in &face_rows {
+            emit(&mesh.faces[i], true)?;
+        }
+    } else {
+        trace_edges(n, &graph.edges, a, emit)?;
+    }
+    let mut result = vec![
+        (
+            "curves",
+            Value::List(crate::List::typed(points_type(3, Unit::Length), curves)),
+        ),
+        ("cyclic", topology::flags(cyclic)),
+    ];
+    let mut points = None;
+    for (key, domain, target) in curve_columns(faces) {
+        let Some(columns) = input.get(key) else {
+            continue;
+        };
+        if target == "face" {
+            result.push((
+                "fields",
+                elements::gather_fields(columns, f, &face_rows, reserve)?,
+            ));
+            continue;
+        }
+        let corners;
+        let rows = if target == "corner" {
+            corners = face_rows
+                .iter()
+                .flat_map(|&i| 3 * i..3 * i + 3)
+                .collect::<Vec<_>>();
+            &corners
+        } else {
+            &map
+        };
+        let fields = points.get_or_insert_with(ArgMap::new);
+        let columns = columns.fields()?;
+        reserve(point_cost(columns.len()))?;
+        for (name, values) in columns {
+            let field =
+                network::converted_column(&mesh, &&graph, values, domain, target, rows, reserve)?;
+            fields.insert(name.clone(), field);
+        }
+    }
+    if let Some(fields) = points {
+        result.push(("point_fields", Value::Record(fields)));
+    }
+    if faces && let Some(ids) = input.get("ids") {
+        reserve(point_cost(face_rows.len()))?;
+        result.push(("ids", elements::gather(ids, f, face_rows.into_iter())?));
+    }
+    if captured
+        && let Some(ids) = network::point_ids(input, &mesh, &&graph, "point", &map, reserve)?
+    {
+        result.push(("point_ids", ids));
+    }
+    result.push(("point_indices", topology::indices(map)));
+    Ok(Value::record(result))
 }
 
 fn dual(mesh: &Mesh) -> Result<Mesh, String> {
@@ -199,7 +411,7 @@ fn dual(mesh: &Mesh) -> Result<Mesh, String> {
     Ok(output)
 }
 
-pub(super) fn smooth_normals(mesh: &Mesh, style: &mut ArgMap) -> Result<(), String> {
+pub(super) fn area_normals(mesh: &Mesh) -> Vec<[f64; 3]> {
     let mut normals = vec![DVec3::ZERO; mesh.points.len()];
     for face in &mesh.faces {
         let [p, q, r] = face.map(|v| mesh.point(v));
@@ -208,15 +420,16 @@ pub(super) fn smooth_normals(mesh: &Mesh, style: &mut ArgMap) -> Result<(), Stri
             normals[i] += normal;
         }
     }
+    normals
+        .into_iter()
+        .map(|v| v.normalize_or_zero().to_array())
+        .collect()
+}
+
+pub(super) fn smooth_normals(mesh: &Mesh, style: &mut ArgMap) -> Result<(), String> {
     style.insert(
         "normals".into(),
-        vector_list(
-            &normals
-                .iter()
-                .map(|v| v.normalize_or_zero().to_array())
-                .collect::<Vec<_>>(),
-            Unit::Number,
-        )?,
+        vector_list(&area_normals(mesh), Unit::Number)?,
     );
     Ok(())
 }
@@ -226,6 +439,9 @@ pub(super) fn evaluate(
     a: Args<'_>,
     mut reserve: impl FnMut(NativeCost) -> Result<(), String>,
 ) -> Result<Value, String> {
+    if op == Op::EdgeCurvesInfo {
+        return curve_info(a, &mut reserve);
+    }
     if op == Op::GlyphCurves {
         use super::super::outline;
         let shaped = Args::new(a.fields("shaped")?);

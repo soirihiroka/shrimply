@@ -1,0 +1,97 @@
+# Foxtail | The awns follow the sampled tilt of each spike.
+import "./sunpass/Neural" as neural
+mut time = 0
+let spine = Spline3D(
+  kind = "nurbs", order = 3, knot_mode = "endpoint", resolution = 24,
+  controls = [
+    [0pt, -9pt, 21pt], [0pt, -6pt, 31pt], [1pt, 0pt, 37pt],
+    [1pt, 9pt, 41pt], [1pt, 14pt, 41pt],
+  ],
+  radii = [0.26pt, 0.33pt, 0.23pt, 0.16pt, 0.03pt],
+  point_fields = {
+    size = [[0.5, 0.46, 0.7], [1.17, 0.89, 1.12], [1.19, 0.91, 1.04], [0.92, 0.73, 0.84], [0.32, 0.29, 0.63]],
+    tint = [Color("#8e573c"), Color("#e5ad76"), Color("#fff0b6"), Color("#ffe3b6"), Color("#adc67d")],
+    fertile = [false, true, true, true, true],
+  },
+  tilts = [0deg, 3750deg, 6500deg, 8900deg, 9972deg],
+)
+let stem = SetHairCurveProfile3D(
+  curves = [[[0pt, -12pt, -2pt], [0pt, -11pt, 13pt], [0pt, -9pt, 21pt]]],
+  radii = [0.39pt, 0.33pt, 0.26pt], shape = 0, color = Color("#957331"),
+)
+let core = SetHairCurveProfile3D(
+  curves = [spine.points], radii = spine.sample_radii, shape = 0, color = Color("#b07c32"),
+)
+# Keep the bare collar and fine tip free of seeds. The trim also clips the tilt.
+let bearing = TrimSpline3D(spline = spine, start = 0.055, end = 0.98)
+let seed_count = 161
+fn location(i: Number): Number {
+  return (i + 0.36 * fract(sin(i * 17.3) * 391.8)) / seed_count
+}
+# Interpolate pigment in linear light before blurring along the stem.
+let tint = BlurAttribute3D(curves = [bearing.points], values = bearing.sample_fields.tint, iterations = 2)
+let ear = SampleCurves3D(
+  curves = [bearing.points], tilts = bearing.sample_tilts, radii = bearing.sample_radii,
+  point_fields = {size = bearing.sample_fields.size, tint = tint, fertile = bearing.sample_fields.fertile},
+  factors = range(seed_count).map(location),
+)
+let seed = SetHairCurveProfile3D(
+  curves = [[[0pt, 0pt, 0pt], [0.56pt, 0pt, 0.8pt], [0.94pt, 0pt, 1.8pt], [1.16pt, 0pt, 2.64pt]]],
+  radii = [0.06pt, 0.33pt, 0.26pt, 0.02pt], shape = 0, color = Color("#c98841"),
+)
+let silk = SetHairCurveProfile3D(
+  curves = [
+    [[0.56pt, 0pt, 0.8pt], [1.94pt, 0.22pt, 3pt], [2.52pt, 0.53pt, 5.52pt]],
+    [[0.56pt, 0pt, 0.8pt], [1.64pt, -0.16pt, 2.73pt], [2.22pt, -0.25pt, 6.79pt]],
+    [[0pt, 0pt, 0pt], [1.58pt, 0.2pt, 1.67pt], [2.91pt, -0.06pt, 4.32pt]],
+  ],
+  radius = [0.024pt, 0.038pt, 0.017pt], shape = [0.34, 0.52, 0.25],
+  factor_min = [0.03, 0.05, 0.08], color = Color("#f8d884"),
+)
+let awn = SetHairCurveProfile3D(
+  curves = [
+    [[0.57pt, 0pt, 0.84pt], [1.49pt, -0.43pt, 2.63pt], [3.48pt, -1.12pt, 6.47pt]],
+    [[0.43pt, 0pt, 0.65pt], [1.43pt, 0.28pt, 2.28pt], [1.89pt, 0.45pt, 4.85pt]],
+  ],
+  radius = [0.052pt, 0.064pt, 0.016pt, 0.028pt, 0.032pt, 0.014pt],
+  shape = [0.31, 0.42], factor_min = 0.05, color = Color("#efc285"),
+)
+fn variant(i: Number): Number {
+  return floor(2 * fract(sin(i * 53.42) * 116.2))
+}
+let spike = PickStrandInstances3D(
+  prototypes = [[seed, silk], [seed, awn]], indices = range(seed_count).map(variant),
+  selection = ear.point_fields.fertile, points = ear.points, rotations = ear.rotations,
+  scales = ear.point_fields.size, colors = ear.point_fields.tint,
+)
+let canvas = element_bounds(<Box w-full h-full />)
+sig camera = Camera3D(
+  azimuth = (-13 + 22 * time) * 1deg,
+  elevation = -10deg,
+  focal_distance = 160pt,
+  perspective = true,
+  target = [0pt, 4pt, 36pt],
+  zoom = canvas.max[0] / 21pt,
+)
+<Scene3D
+  w-full h-full
+  renderer="ray_tracing"
+  camera={camera}
+  ray_strands={[stem, core]}
+  ray_strand_instances={spike}
+  ray_samples={16}
+  ray_bounces={1}
+  ray_sun_radius={0.62deg}
+  ray_sun={[1, 0.79, 0.52]}
+  ray_light={[-0.74, 0.75, 0.23, 4.6]}
+  ray_sky={[0.52, 0.77, 1]}
+  ray_exposure={-1.59}
+  ray_landscape={{
+    scale = 100pt,
+    path = [0, 0, 0, 0], slope = [0, 0, 0, 0], scatter = [0, 0, 0, 0],
+    seed = 873, blocks = [],
+    soil = neural.soil(read<neural.Decoder>("sunpass/soil.json")),
+    rock = read<neural.Decoder>("sunpass/rock.json"),
+  }}
+/>
+Animation(children = [animate(time, to = 1, duration = 6s, ease = "linear")])

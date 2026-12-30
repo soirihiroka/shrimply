@@ -5,20 +5,34 @@ use ebi_core::{
     args::Args,
     math::{
         from_visual_f64,
-        projection::{output_vector, read_vector},
-        spatial::{Op, grid_size, voxel_count},
+        projection::{output_vector, read_vector, vector_list},
+        spatial::{Op, grid_basis, grid_size, voxel_count},
         to_f64,
     },
 };
-use openvdb::{AnyGrid, Coord, DoubleGrid, Grid, Transform, Vec3d, Vec3i, io};
+use openvdb::{
+    AnyGrid, Coord, DoubleGrid, Grid, Transform, Vec3d, Vec3i, io,
+    math::{AffineMap, MapBase, Mat3, Mat3d, Mat4d, UniformScaleTranslateMap},
+};
 use std::collections::HashSet;
 
 // Preserve inactive borders when an archive returns from another application.
 const EXTENT: &str = "ebi_size";
+// An affine map alone does not determine how Ebi split its columns into
+// spacing and dimensionless basis. Other readers need only the map.
+const SPACING: &str = "ebi_spacing";
+
+fn charge_grid(limits: &mut Limits, n: usize, affine: bool) -> Result<(), String> {
+    consume(
+        &mut limits.max_values,
+        n * 2 + 12 + if affine { 1 + 3 * 4 } else { 0 },
+        "VDB exceeds value limit",
+    )
+}
 
 pub(super) fn decode(bytes: &[u8], ty: &Type, mut limits: Limits) -> Result<Value, String> {
-    let single = *ty == Op::GridField.signature().1;
-    if !single && *ty != Op::StoreGrid.signature().1 {
+    let single = Op::GridField.signature().1.accepts(ty);
+    if !single && !Op::StoreGrid.signature().1.accepts(ty) {
         return Err("read VDB as FieldToGrid3D or VolumeGrids3D".into());
     }
     let archive = io::Stream::read(bytes).map_err(|e| format!("VDB: {e}"))?;
@@ -39,6 +53,9 @@ pub(super) fn decode(bytes: &[u8], ty: &Type, mut limits: Limits) -> Result<Valu
             _ => return Err("expected float, double, int32, bool or mask VDB grid".into()),
         }?;
         if single {
+            if !ty.accepts(&value.ty()) {
+                return Err("VDB grid does not match the requested schema".into());
+            }
             return Ok(value);
         }
         if grid.name().is_empty() || !names.insert(grid.name()) {
@@ -49,7 +66,13 @@ pub(super) fn decode(bytes: &[u8], ty: &Type, mut limits: Limits) -> Result<Valu
             ("grid", value),
         ]));
     }
-    Ok(Value::List(entries.into()))
+    let Type::List(item, len) = ty else {
+        return Err("expected a list of named VDB grids".into());
+    };
+    if !len.allows(entries.len()) || !entries.iter().all(|entry| item.accepts(&entry.ty())) {
+        return Err("VDB grids do not match the requested schema".into());
+    }
+    Ok(Value::List(ebi_core::List::typed(*item.clone(), entries)))
 }
 
 fn sample<T: openvdb::Value>(
@@ -58,25 +81,29 @@ fn sample<T: openvdb::Value>(
     scalar: impl Fn(T) -> f64,
 ) -> Result<Value, String> {
     let t = grid.transform();
-    let spacing = grid
-        .uniform_voxel_size()
-        .filter(|s| s.is_finite() && *s > 0.)
-        .ok_or("expected uniform VDB voxel spacing")?;
-    for axis in 0..3 {
-        let mut unit = [0.; 3];
-        unit[axis] = 1.;
-        let basis = t
-            .map()
-            .apply_jacobian(Vec3d::new(unit[0], unit[1], unit[2]))
-            .0;
-        if !t.is_linear()
-            || basis
-                .into_iter()
-                .zip(unit)
-                .any(|(v, u)| !v.is_finite() || (v / spacing - u).abs() > 1e-9)
-        {
-            return Err("expected axis-aligned VDB grid with positive uniform scale".into());
-        }
+    // Map tags alone do not validate the stored homogeneous matrix.
+    if !t.is_linear()
+        || (matches!(t.map(), MapBase::Affine(_) | MapBase::Unitary(_))
+            && !t.map().affine_matrix().is_affine())
+    {
+        return Err("expected an affine VDB transform".into());
+    }
+    // An OpenVDB matrix acts on row vectors. Its rows are the three
+    // world-space displacement columns used by Ebi.
+    let axes = Mat3d::identity();
+    let steps = Mat3(std::array::from_fn(|i| {
+        t.map().apply_jacobian(axes.row(i)).0
+    }));
+    let scale = steps.0[0][0];
+    let saved = grid.metadata().get(SPACING).and_then(|v| v.as_f64());
+    let uniform = saved.is_none() && scale > 0. && steps.0 == (axes * scale).0;
+    let spacing = if uniform {
+        scale
+    } else {
+        saved.unwrap_or_else(|| steps.row(0).length())
+    };
+    if !spacing.is_finite() || spacing <= 0. {
+        return Err("expected positive finite VDB voxel spacing".into());
     }
     let bounds = grid.eval_active_voxel_bbox();
     let (min, size) = if let Some(size) = grid.metadata().get(EXTENT).and_then(|v| v.as_vec3i()) {
@@ -97,11 +124,13 @@ fn sample<T: openvdb::Value>(
         )
     };
     let n = voxel_count(size)?;
-    consume(
-        &mut limits.max_values,
-        n * 2 + 12,
-        "VDB exceeds value limit",
-    )?;
+    charge_grid(limits, n, !uniform)?;
+    let basis = if uniform {
+        None
+    } else {
+        let cols = steps.0.map(|row| row.map(|v| v / spacing));
+        Some(("basis", vector_list(&cols, Unit::Number)?))
+    };
     let origin = t.index_to_world_coord(Coord(min));
     let mut values = Vec::with_capacity(n);
     let mut active = Vec::with_capacity(n);
@@ -115,17 +144,23 @@ fn sample<T: openvdb::Value>(
         values.push(scalar(value));
         active.push(Value::Bool(on));
     }
-    Ok(Value::record([
-        ("origin", output_vector(origin.0, Unit::Length)?),
-        ("size", output_vector(size.map(|n| n as f64), Unit::Number)?),
-        ("spacing", Value::length(from_visual_f64(spacing)?)),
-        (
-            "background",
-            Value::scalar(from_visual_f64(scalar(*grid.background()))?),
-        ),
-        ("values", output_vector(values, Unit::Number)?),
-        ("active", Value::List(active.into())),
-    ]))
+    let result = Value::record(
+        [
+            ("origin", output_vector(origin.0, Unit::Length)?),
+            ("size", output_vector(size.map(|n| n as f64), Unit::Number)?),
+            ("spacing", Value::length(from_visual_f64(spacing)?)),
+            (
+                "background",
+                Value::scalar(from_visual_f64(scalar(*grid.background()))?),
+            ),
+            ("values", output_vector(values, Unit::Number)?),
+            ("active", Value::List(active.into())),
+        ]
+        .into_iter()
+        .chain(basis),
+    );
+    grid_basis(Args::new(result.fields()?))?;
+    Ok(result)
 }
 
 fn coordinates([nx, ny, nz]: [usize; 3]) -> impl Iterator<Item = Coord> {
@@ -150,11 +185,8 @@ pub fn bake_vdb(value: &Value, mut limits: Limits) -> Result<Vec<u8>, String> {
         ebi_core::validate_value(&Op::GridField.signature().1, grid)?;
         let a = Args::new(grid.fields()?);
         let (size, n) = grid_size(a)?;
-        consume(
-            &mut limits.max_values,
-            n * 2 + 12,
-            "VDB exceeds value limit",
-        )?;
+        let basis = grid_basis(a)?;
+        charge_grid(&mut limits, n, basis.is_some())?;
         // OpenVDB 5/4/3 topology. Budget for leaf blocks and internal tiles
         // before inserting even a very narrow field with a large footprint.
         for (width, slots) in [(8, 512), (128, 4096), (4096, 32768)] {
@@ -174,14 +206,28 @@ pub fn bake_vdb(value: &Value, mut limits: Limits) -> Result<Vec<u8>, String> {
             return Err("expected one value and flag per voxel".into());
         }
         let [x, y, z] = read_vector(a.req("origin")?, Unit::Length)?;
-        let mut transform = Transform::linear(a.positive_f64("spacing", 0.)?);
-        transform.post_translate(Vec3d::new(x, y, z));
+        let origin = Vec3d::new(x, y, z);
+        let spacing = a.positive_f64("spacing", 0.)?;
+        let map = if let Some(columns) = basis {
+            let steps = Mat3(columns) * spacing;
+            if !steps.det().is_finite() {
+                return Err("non-finite VDB transform".into());
+            }
+            AffineMap::try_new(Mat4d::from_mat3_translation(&steps, origin)).map(MapBase::Affine)
+        } else {
+            UniformScaleTranslateMap::try_new(spacing, origin).map(MapBase::UniformScaleTranslate)
+        }
+        .map_err(|e| format!("VDB transform: {e}"))?;
+        let transform = Transform::from_map(map);
         let background = a.f64("background")?;
         let mut out = DoubleGrid::new(background)
             .with_transform(transform)
             .with_name(name);
         let [nx, ny, nz] = size.map(|n| n as i32);
         out.insert_meta(EXTENT, Vec3i::new(nx, ny, nz));
+        if basis.is_some() {
+            out.insert_meta(SPACING, spacing);
+        }
         for ((coord, v), on) in coordinates(size).zip(values).zip(active) {
             let x = to_f64(v.number()?.value)?;
             if on.boolean()? {
