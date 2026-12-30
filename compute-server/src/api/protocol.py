@@ -274,9 +274,10 @@ def validate_request_inputs(
                 for row in value.rows:
                     if row.keys() - cols.keys():
                         raise ValueError(f"Input {defn.key} contains unknown columns")
+                    non_empty = _non_empty_row(row)
                     for ck, col in cols.items():
                         cell = row.get(ck, "")
-                        if len(cell) > col.max_length or (col.required and not cell.strip()):
+                        if len(cell) > col.max_length or (non_empty and col.required and not cell.strip()):
                             raise ValueError(f"Input {defn.key}.{ck} is missing or too long")
             case MediaInput(), MediaValue():
                 if not defn.minimum_items <= len(value.items) <= defn.maximum_items or any(it.kind not in set(defn.accepted) for it in value.items):
@@ -316,6 +317,14 @@ def get_text(inputs: Mapping[str, Any], key: str) -> str: return get_input(input
 def get_select(inputs: Mapping[str, Any], key: str) -> str: return get_input(inputs, key, SelectValue).value
 def get_toggle(inputs: Mapping[str, Any], key: str) -> bool: return get_input(inputs, key, ToggleValue).value
 def get_number(inputs: Mapping[str, Any], key: str) -> Fraction: return get_input(inputs, key, NumberValue).value.fraction()
+
+
+def _non_empty_row(row: Mapping[str, str]) -> bool:
+    return any(cell.strip() for cell in row.values())
+
+
+def get_table(inputs: Mapping[str, Any], key: str) -> list[dict[str, str]]:
+    return [row for row in get_input(inputs, key, TableValue).rows if _non_empty_row(row)]
 
 
 def get_int(inputs: Mapping[str, Any], key: str) -> int:
