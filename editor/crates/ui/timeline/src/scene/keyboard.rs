@@ -81,7 +81,6 @@ impl Scene {
                 );
                 return Ok(None);
             }
-            _ if self.in_roll() => return self.roll_command(action),
             TimelineCommand::ScrollUp | TimelineCommand::ScrollDown => {
                 let viewport = self.track_viewport();
                 let max = max_scroll_y(viewport.track_content_height, viewport.height);
@@ -102,6 +101,7 @@ impl Scene {
                 self.keyboard_zoom(action);
                 return Ok(None);
             }
+            _ if self.in_roll() => return self.roll_command(action),
             _ => {}
         }
         self.context = Default::default();
@@ -476,21 +476,31 @@ impl Scene {
         let player = playback_state::snapshot(&self.player);
         let project = self.project.borrow();
         let minimum = min_seconds_per_pixel(frame_step_seconds(&project));
+        let (position, duration) = if let Some((item, _, _)) = self.roll_item(&project) {
+            (
+                player.position.saturating_sub(item.start),
+                item.end.saturating_sub(item.start),
+            )
+        } else {
+            (
+                player.position,
+                timeline_end(&project)
+                    .max(player.duration)
+                    .max(Time::from_seconds(1)),
+            )
+        };
         if matches!(action, TimelineCommand::Zoom | TimelineCommand::Fit) {
-            let duration = timeline_end(&project)
-                .max(player.duration)
-                .max(Time::from_seconds(1));
             crate::math::zoom_timeline(
                 &mut self.view,
                 duration,
-                (action == TimelineCommand::Zoom).then_some(player.position),
+                (action == TimelineCommand::Zoom).then_some(position),
                 width,
                 minimum,
             );
         } else {
             crate::math::step_timeline_zoom(
                 &mut self.view,
-                player.position,
+                position,
                 width,
                 minimum,
                 action == TimelineCommand::ZoomIn,

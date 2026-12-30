@@ -116,9 +116,6 @@ impl Scene {
     }
 
     fn dispatch_pointer(&mut self, event: PointerEvent<'_>, source: nori_ui::ScrollInput) {
-        if self.roll_pointer(event) {
-            return;
-        }
         match event {
             PointerEvent::Hover(input) | PointerEvent::Samples { input, .. } => {
                 let history = match event {
@@ -131,7 +128,14 @@ impl Scene {
             PointerEvent::Begin(input) => {
                 let point = input.sample.position;
                 if input.button == PointerButton::Secondary {
-                    self.open_context_menu(point, input.tool == nori::input::PointerTool::Touch);
+                    if self.in_roll() {
+                        self.roll_right_click(point);
+                    } else {
+                        self.open_context_menu(
+                            point,
+                            input.tool == nori::input::PointerTool::Touch,
+                        );
+                    }
                     return;
                 }
                 if input.button == PointerButton::Middle && !self.can_pan_at(point) {
@@ -185,6 +189,10 @@ impl Scene {
         self.pointer.touch = true;
         use nori::input::{TouchAction, TouchCancelReason};
         let previous = self.touch.input.single_contact();
+        // TouchState clears the previous tap when it accepts a new contact.
+        let double_tap = changes.iter().any(|c| {
+            c.phase == nori::input::TouchPhase::Begin && self.touch.input.double_tap(c.point)
+        });
         let actions = self.touch.input.update(changes);
         if let Some((origin, point)) = self.touch.input.single_contact() {
             if previous.is_none() && !self.in_roll() {
@@ -227,8 +235,10 @@ impl Scene {
                         playhead: player.position,
                         playing: player.playing,
                     });
+                    let mut input = PointerInput::touch(point);
+                    input.click_count = if double_tap { 2 } else { 1 };
                     self.dispatch_pointer(
-                        PointerEvent::Begin(PointerInput::touch(point)),
+                        PointerEvent::Begin(input),
                         nori_ui::ScrollInput::Gesture,
                     );
                 }
@@ -386,9 +396,7 @@ impl Scene {
         self.sync_revision();
         self.media_refresh.redraw.set(false);
         self.controls.animating = false;
-        if !self.draw_roll(painter, theme, false) {
-            frame::draw(self, painter, theme);
-        }
+        frame::draw(self, painter, theme);
     }
 
     /// Apply worker results and recording edits outside tracked paint, even when hidden.
@@ -514,6 +522,9 @@ impl Scene {
     }
 
     pub fn cursor_at(&self, point: Vec2) -> Cursor {
+        if self.scrollbar_at(point).is_some() {
+            return Cursor::Default;
+        }
         if let Some(cursor) = self.roll_cursor(point) {
             return cursor;
         }

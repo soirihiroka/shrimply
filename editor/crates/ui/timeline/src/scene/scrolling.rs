@@ -168,6 +168,14 @@ impl Scene {
 
     pub(super) fn track_viewport(&self) -> TrackViewport {
         let player = playback_state::snapshot(&self.player);
+        if let Some((item, _, _)) = self.roll_item(&self.project.borrow()) {
+            return TrackViewport {
+                timeline_width: timeline_width(self.viewport.width().into(), self.view),
+                height: self.viewport.height().into(),
+                track_content_height: f64::from(128. * roll::ROW),
+                duration_seconds: item.end.saturating_sub(item.start).as_secs_f64(),
+            };
+        }
         // A drag can change the provisional rows between two painted frames.
         let rows = if let Some(layout) = &self.track_layout
             && self.revision == player.revision
@@ -199,6 +207,9 @@ impl Scene {
     }
 
     pub(super) fn save_zoom(&self) {
+        if self.in_roll() {
+            return;
+        }
         let zoom = Time::from_seconds_f64(self.view.seconds_per_pixel);
         let mut project = self.project.borrow_mut();
         if project.timeline_zoom != Some(zoom) {

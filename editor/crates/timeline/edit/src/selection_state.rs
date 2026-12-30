@@ -78,7 +78,13 @@ impl EditorSelection {
                 else {
                     return None;
                 };
-                roll.note = roll.note.filter(|id| k.notes.iter().any(|n| n.id == *id));
+                roll.notes = Rc::new(
+                    k.notes
+                        .iter()
+                        .map(|n| n.id)
+                        .filter(|id| roll.notes.contains(id))
+                        .collect(),
+                );
                 (item.id == roll.clip).then_some(roll)
             });
             select_addresses(selection, project, self.items, self.focused_item, roll);
@@ -311,14 +317,14 @@ pub fn selected_item_addresses(
         .collect()
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PianoRoll {
     pub clip: uuid::Uuid,
-    pub note: Option<uuid::Uuid>,
+    pub notes: Rc<std::collections::BTreeSet<uuid::Uuid>>,
 }
 
 pub fn piano_roll(state: &SharedSelectionState) -> Option<PianoRoll> {
-    state.borrow().data.roll
+    state.borrow().data.roll.clone()
 }
 pub fn set_piano_roll(state: &SharedSelectionState, value: Option<PianoRoll>) {
     mutate_selection(state, |s| {

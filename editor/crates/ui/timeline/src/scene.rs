@@ -474,11 +474,7 @@ impl Scene {
     }
 
     pub fn track_label_width(&self) -> f32 {
-        if self.in_roll() {
-            roll::KEYS
-        } else {
-            self.view.label_width() as f32
-        }
+        self.view.label_width() as f32
     }
 
     pub fn tracks_changed(&mut self) -> bool {

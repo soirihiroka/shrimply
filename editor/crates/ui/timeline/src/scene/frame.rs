@@ -5,24 +5,25 @@ use crate::timeline_operation::SequenceTimeline;
 
 pub(super) fn draw(scene: &mut Scene, painter: &Painter, theme: &nori_ui::ResolvedTheme) {
     scene.source_events.take();
-    let width = f64::from(scene.viewport.width());
-    #[cfg(not(target_arch = "wasm32"))]
-    if scene
-        .import_preview
-        .as_ref()
-        .is_none_or(|drag| drag.point.is_none())
-    {
-        scene.import_preview = scene.external.imports.preview(&scene.project.borrow());
-    }
-    let virtual_tracks = scene.virtual_tracks();
-    if scene
-        .track_layout
-        .as_ref()
-        .is_none_or(|layout| layout.virtual_tracks.as_ref() != virtual_tracks)
-    {
-        scene.track_layout = Some(TrackLayout::build(&scene.project.borrow(), virtual_tracks));
-        // Row numbers from the previous layout can now refer to different tracks.
-        scene.drags.move_preview.ghosts.clear();
+    if !scene.in_roll() {
+        #[cfg(not(target_arch = "wasm32"))]
+        if scene
+            .import_preview
+            .as_ref()
+            .is_none_or(|drag| drag.point.is_none())
+        {
+            scene.import_preview = scene.external.imports.preview(&scene.project.borrow());
+        }
+        let virtual_tracks = scene.virtual_tracks();
+        if scene
+            .track_layout
+            .as_ref()
+            .is_none_or(|layout| layout.virtual_tracks.as_ref() != virtual_tracks)
+        {
+            scene.track_layout = Some(TrackLayout::build(&scene.project.borrow(), virtual_tracks));
+            // Row numbers from the previous layout can now refer to different tracks.
+            scene.drags.move_preview.ghosts.clear();
+        }
     }
     let viewport = scene.track_viewport();
     if viewport.timeline_width <= 0.0 {
@@ -37,7 +38,9 @@ pub(super) fn draw(scene: &mut Scene, painter: &Painter, theme: &nori_ui::Resolv
     scene
         .view
         .initialize(viewport.duration_seconds, viewport.timeline_width, min_spp);
-    if let Some(time) = scene.initial_center.take() {
+    if !scene.in_roll()
+        && let Some(time) = scene.initial_center.take()
+    {
         scene.view.center_time(time, viewport.timeline_width);
     }
 
@@ -54,6 +57,11 @@ pub(super) fn draw(scene: &mut Scene, painter: &Painter, theme: &nori_ui::Resolv
     let view = scene.presented_view();
     let effects = nori_ui::ScrollView::new(scene.viewport);
 
+    if scene.draw_roll(painter, theme, false) {
+        return;
+    }
+
+    let width = f64::from(scene.viewport.width());
     let source_project = scene.project.borrow();
     let preview_project = scene
         .drags
@@ -194,6 +202,12 @@ impl Scene {
             .last_playhead_position
             .replace(player.position)
             .is_some_and(|last| last != player.position);
+        let roll_start = self
+            .roll_item(&self.project.borrow())
+            .map(|(item, _, _)| item.start);
+        let position = player
+            .position
+            .saturating_sub(roll_start.unwrap_or_default());
         let (follow_mode, selection_follows) = self.app_settings.snapshot.with(|p| {
             (
                 p.timeline_playhead_follow,
@@ -201,6 +215,7 @@ impl Scene {
             )
         });
         let selection_changed = if selection_follows
+            && roll_start.is_none()
             && (moved || requested)
             && !player.playing
             && matches!(self.view.drag_mode, DragMode::None | DragMode::Seek)
@@ -221,15 +236,15 @@ impl Scene {
             let width = timeline_width(f64::from(self.viewport.width()), self.view);
             match follow_mode {
                 app_settings::PlayheadFollowMode::Page if !seeking => {
-                    self.view.page_time_visible(player.position, width);
+                    self.view.page_time_visible(position, width);
                 }
                 app_settings::PlayheadFollowMode::Center if !seeking => {
-                    self.view.center_time(player.position, width);
+                    self.view.center_time(position, width);
                 }
-                _ => self.view.keep_time_visible(player.position, width),
+                _ => self.view.keep_time_visible(position, width),
             }
             let max_scroll = crate::math::max_horizontal_scroll_seconds(
-                self.project.borrow().duration().as_secs_f64(),
+                self.track_viewport().duration_seconds,
                 width,
                 self.view.seconds_per_pixel,
             );
@@ -298,9 +313,10 @@ impl Scene {
         drop_clip: Option<&project::ItemAddress>,
     ) {
         if self.draw_roll(painter, resolved, true) {
+            self.draw_navigation(painter, resolved, self.track_viewport());
             return;
         }
-        use crate::drawing::{draw_collaborators, draw_playhead, draw_timeline_overscroll};
+        use crate::drawing::{draw_collaborators, draw_playhead};
         let view = self.presented_view();
         let width = f64::from(self.viewport.width());
         let player = playback_state::snapshot(&self.player);
@@ -386,6 +402,16 @@ impl Scene {
                 }
             },
         );
+        self.draw_navigation(painter, resolved, viewport);
+    }
+
+    fn draw_navigation(
+        &mut self,
+        painter: &Painter,
+        resolved: &nori_ui::ResolvedTheme,
+        viewport: TrackViewport,
+    ) {
+        let canvas = painter.canvas();
         let overscroll = TimelineOverscroll::sample(&mut self.scroll.overscroll);
         let (horizontal, vertical) = self.scrollbars_for(viewport);
         let h_frame = self
@@ -394,14 +420,14 @@ impl Scene {
             .frame(Some(horizontal), self.pointer.position);
         let v_frame = self.scroll.vertical.frame(vertical, self.pointer.position);
         if let Some((edge, distance)) = overscroll {
-            draw_timeline_overscroll(
+            crate::drawing::draw_timeline_overscroll(
                 painter,
-                timeline_x,
-                timeline_width,
-                height,
+                self.view.timeline_x(),
+                viewport.timeline_width,
+                viewport.height,
                 edge,
                 distance,
-                theme.view_fg,
+                resolved.colors.view_fg,
             );
         }
         for frame in [v_frame, h_frame] {

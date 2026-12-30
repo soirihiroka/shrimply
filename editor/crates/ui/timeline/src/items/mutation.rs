@@ -200,29 +200,51 @@ impl_media_track!(
 );
 
 pub fn overwrite_items<T: TimelineItem>(items: &mut Vec<T>, start: Time, end: Time) {
+    overwrite_segments(
+        items,
+        start..end,
+        |i| Some(i.start()..i.end()),
+        T::trim_start,
+        T::set_end,
+        T::reset_id,
+    );
+}
+
+/// Notes use ticks, clips use project time. A missing span skips other lanes and moving items.
+pub(crate) fn overwrite_segments<T: Clone, X: Copy + Ord>(
+    items: &mut Vec<T>,
+    cut: std::ops::Range<X>,
+    span: impl Fn(&T) -> Option<std::ops::Range<X>>,
+    trim_start: impl Fn(&mut T, X),
+    set_end: impl Fn(&mut T, X),
+    reset_id: impl Fn(&mut T),
+) {
     let mut index = 0;
     while index < items.len() {
-        let (item_start, item_end) = (items[index].start(), items[index].end());
-        if !time_ranges_collide(start, end, item_start, item_end) {
+        let item = &mut items[index];
+        let Some(range) =
+            span(item).filter(|r| time_ranges_collide(cut.start, cut.end, r.start, r.end))
+        else {
             index += 1;
             continue;
+        };
+        match (range.start < cut.start, range.end > cut.end) {
+            (false, false) => {
+                items.remove(index);
+                continue;
+            }
+            (true, true) => {
+                let mut right = item.clone();
+                reset_id(&mut right);
+                trim_start(&mut right, cut.end);
+                set_end(item, cut.start);
+                items.insert(index + 1, right);
+                index += 1;
+            }
+            (true, false) => set_end(item, cut.start),
+            (false, true) => trim_start(item, cut.end),
         }
-        if start <= item_start && end >= item_end {
-            items.remove(index);
-        } else if item_start < start && end < item_end {
-            let mut right = items[index].clone();
-            right.reset_id();
-            right.trim_start(end);
-            items[index].set_end(start);
-            items.insert(index + 1, right);
-            index += 2;
-        } else if item_start < start {
-            items[index].set_end(start);
-            index += 1;
-        } else {
-            items[index].trim_start(end);
-            index += 1;
-        }
+        index += 1;
     }
 }
 

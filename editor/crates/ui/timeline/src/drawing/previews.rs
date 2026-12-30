@@ -462,13 +462,31 @@ pub(super) fn draw_status_box(
         (item_width - 1.0).max(1.0),
         TRACK_HEIGHT - 2.0,
     );
-    let color = drag_status_color(&draw.theme, valid_drop, status);
+    draw_status_frame(
+        draw.painter,
+        bounds,
+        &draw.theme,
+        valid_drop,
+        status,
+        fill_background,
+    );
+}
+
+pub(crate) fn draw_status_frame(
+    painter: &Painter,
+    bounds: Rect,
+    theme: &nori_theme::Colors,
+    valid_drop: bool,
+    status: DragPreviewStatus,
+    fill_background: bool,
+) {
+    let color = drag_status_color(theme, valid_drop, status);
     let fill = if fill_background && status == DragPreviewStatus::Blocked {
         color.alpha_multiply(0.18)
     } else {
         Color::TRANSPARENT
     };
-    draw_framed_rect(draw.painter, bounds, 0., fill, Stroke::new(2.0, color));
+    draw_framed_rect(painter, bounds, 0., fill, Stroke::new(2.0, color));
 }
 
 fn drag_status_color(

@@ -13,8 +13,8 @@ pub use crate::math::{item_rect, row_screen_y, row_y};
 use decoration::{Icon, draw_collaborator_selection, draw_framed_rect, draw_icon};
 pub(crate) use decoration::{draw_label, draw_playhead};
 pub(crate) use items::{audio_colors, video_item_icon};
-pub(crate) use previews::MovePreview;
 use previews::*;
+pub(crate) use previews::{MovePreview, draw_status_frame};
 use tracks::{TrackDrawInput, draw_tracks};
 
 pub(crate) struct TimelineInput<'a, 'b> {
@@ -134,7 +134,14 @@ pub(crate) fn draw_timeline(input: TimelineInput<'_, '_>) -> bool {
             beat_grid::draw(&draw, input.beats, content_height);
         }
         if let Some(selection) = view.selection {
-            draw_selection(&draw, selection, content_height);
+            draw_selection(
+                draw.painter,
+                draw.view,
+                selection,
+                draw.timeline_width,
+                content_height,
+                draw.theme.accent_bg,
+            );
         }
         if !layout.virtual_tracks.is_empty() {
             draw_virtual_track_ghosts(&draw, content_height);
@@ -319,22 +326,29 @@ pub(crate) fn draw_timeline_overscroll(
     );
 }
 
-fn draw_selection(draw: &TimelineDraw<'_>, selection: TimelineSelection, height: f64) {
-    let x1 = time_to_x(selection.start.as_secs_f64(), draw.timeline_x, draw.view);
-    let x2 = time_to_x(selection.end.as_secs_f64(), draw.timeline_x, draw.view);
-    let left = x1.min(x2).max(draw.timeline_x);
-    let right = x1.max(x2).min(draw.timeline_x + draw.timeline_width);
-    let top =
-        (selection.start_y.min(selection.end_y) - draw.view.scroll_y).clamp(RULER_HEIGHT, height);
+pub(crate) fn draw_selection(
+    painter: &Painter,
+    view: TimelineViewState,
+    selection: TimelineSelection,
+    width: f64,
+    height: f64,
+    accent: Color,
+) {
+    let tx = view.timeline_x();
+    let x1 = time_to_x(selection.start.as_secs_f64(), tx, view);
+    let x2 = time_to_x(selection.end.as_secs_f64(), tx, view);
+    let left = x1.min(x2).max(tx);
+    let right = x1.max(x2).min(tx + width);
+    let top = (selection.start_y.min(selection.end_y) - view.scroll_y).clamp(RULER_HEIGHT, height);
     let bottom =
-        (selection.start_y.max(selection.end_y) - draw.view.scroll_y).clamp(RULER_HEIGHT, height);
+        (selection.start_y.max(selection.end_y) - view.scroll_y).clamp(RULER_HEIGHT, height);
     if right <= left || bottom <= top {
         return;
     }
     shrimply_nori_components::theme::draw_selection_rect(
-        draw.painter,
+        painter,
         rect(left, top, right - left, bottom - top),
-        draw.theme.accent_bg,
+        accent,
     );
 }
 

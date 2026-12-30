@@ -6,6 +6,7 @@ mod scrolling;
 use crate::cutting::timeline_cut;
 pub(crate) use crate::selection::select_item_in_context;
 use crate::track_controls::select_track;
+pub(super) use actions::begin_selection;
 use actions::*;
 use nori::input::PointerDrag;
 use scrolling::{handle_scroll, is_zoom_scroll};
@@ -119,6 +120,9 @@ fn prepare_pointer(
 ) -> Option<(TrackViewport, f64, Time)> {
     let (viewport, step) = active_viewport(runtime)?;
     let playhead = playback_state::current_time(&runtime.player);
+    if runtime.in_roll() {
+        return Some((viewport, step, playhead));
+    }
     runtime.update_snapping(project, playhead);
     sync_hover_at(
         runtime,
@@ -271,10 +275,12 @@ pub(super) fn on_press(runtime: &mut Scene) {
         }
         PointerButton::Primary => {
             begin_pointer_action(drag, &project, runtime, viewport);
-            if matches!(
-                runtime.view.drag_mode,
-                DragMode::Item | DragMode::ResizeItem | DragMode::Seek
-            ) {
+            if !runtime.in_roll()
+                && matches!(
+                    runtime.view.drag_mode,
+                    DragMode::Item | DragMode::ResizeItem | DragMode::Seek
+                )
+            {
                 runtime.update_snapping(&project, playhead);
             }
             update_pointer_action(drag, &project, runtime, viewport);
@@ -298,6 +304,11 @@ pub(super) fn on_release(runtime: &mut Scene, drag: PointerDrag<bool>) {
         }
         PointerButton::Primary => {
             update_pointer_action(drag, &project_rc.borrow(), runtime, viewport);
+            if runtime.in_roll() {
+                runtime.finish_roll_drag(drag);
+                runtime.pointer_cancelled();
+                return;
+            }
             let double_click = drag.state;
             if double_click
                 && !drag.moved
@@ -320,6 +331,9 @@ pub(super) fn on_release(runtime: &mut Scene, drag: PointerDrag<bool>) {
             end_pointer_action(pos, runtime);
         }
         PointerButton::Secondary => {}
+    }
+    if runtime.in_roll() {
+        return;
     }
     sync_hover_at(
         runtime,
@@ -390,6 +404,15 @@ impl Scene {
         }
         let project_rc = self.project.clone();
         let project = project_rc.borrow();
+        if self.in_roll() {
+            if let Some(drag) = self.pointer.drag().copied()
+                && matches!(self.view.drag_mode, DragMode::Item | DragMode::ResizeItem)
+            {
+                self.update_roll_drag(&project, drag);
+                self.media_refresh.redraw.set(true);
+            }
+            return;
+        }
         let playhead = playback_state::current_time(&self.player);
         if let Some(group) = self.drags.dragged_group.as_mut() {
             group.duplicate = modifiers.alt;

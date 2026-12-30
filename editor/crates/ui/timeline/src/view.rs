@@ -5,6 +5,7 @@ use crate::items::ItemEdge;
 pub struct TimelineViewState {
     pub scroll_seconds: f64,
     pub scroll_y: f64,
+    pub fixed_label_width: Option<f64>,
     pub track_index_width: f64,
     pub track_controls_progress: f64,
     pub seconds_per_pixel: f64,
@@ -75,6 +76,7 @@ impl Default for TimelineViewState {
         Self {
             scroll_seconds: 0.0,
             scroll_y: 0.0,
+            fixed_label_width: None,
             track_index_width: crate::metrics::MIN_TRACK_INDEX_WIDTH,
             track_controls_progress: 1.0,
             seconds_per_pixel: 1.0 / 60.0,
@@ -93,7 +95,9 @@ impl Default for TimelineViewState {
 
 impl TimelineViewState {
     pub fn label_width(self) -> f64 {
-        crate::math::track_label_width(self.track_index_width, self.track_controls_progress)
+        self.fixed_label_width.unwrap_or_else(|| {
+            crate::math::track_label_width(self.track_index_width, self.track_controls_progress)
+        })
     }
 
     pub fn timeline_x(self) -> f64 {

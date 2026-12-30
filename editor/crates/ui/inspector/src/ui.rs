@@ -689,7 +689,9 @@ impl InspectorController {
                         shrimply_timeline_edit::selection_state::piano_roll(&self.selection_state)
                             .filter(|r| r.clip == audio.id)
                 {
-                    let note = k.notes.iter().position(|n| Some(n.id) == roll.note);
+                    let note = (roll.notes.len() == 1)
+                        .then(|| k.notes.iter().position(|n| roll.notes.contains(&n.id)))
+                        .flatten();
                     let title = if note.is_some() { "Note" } else { "Keyboard" };
                     (
                         title.into(),

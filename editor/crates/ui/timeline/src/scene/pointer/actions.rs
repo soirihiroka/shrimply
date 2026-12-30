@@ -1,11 +1,15 @@
 use super::*;
 use crate::selection::commit_rectangle_selection;
 
-fn snapped_selection_point(runtime: &Scene, x: f64, y: f64) -> (Time, f64) {
+fn selection_point(runtime: &Scene, x: f64, y: f64) -> (Time, f64) {
     let view = runtime.presented_view();
     let time = Time::from_seconds_f64(x_to_time(x, view).max(0.0));
     (
-        runtime.snap_repository.snap(time).unwrap_or(time),
+        if runtime.in_roll() {
+            time
+        } else {
+            runtime.snap_repository.snap(time).unwrap_or(time)
+        },
         content_y(view, y),
     )
 }
@@ -31,6 +35,19 @@ fn begin_cut(
     DragMode::Cut
 }
 
+pub(in crate::scene) fn begin_selection(runtime: &mut Scene, x: f64, y: f64) -> DragMode {
+    let (time, cy) = selection_point(runtime, x, y);
+    runtime.view.selection = Some(TimelineSelection {
+        start: time,
+        end: time,
+        start_y: cy,
+        end_y: cy,
+        add_to_selection: runtime.pointer.modifiers.primary(),
+        ignore_grouping: runtime.pointer.modifiers.shift || runtime.pointer.modifiers.alt,
+    });
+    DragMode::Select
+}
+
 pub(super) fn begin_pointer_action(
     drag: PointerDrag<bool>,
     project: &Project,
@@ -52,7 +69,7 @@ pub(super) fn begin_pointer_action(
     use nori::slider::Begin;
     let (horizontal, vertical) = runtime.scrollbars_for(viewport);
     let tx = view.timeline_x();
-    let open = if double_click && tools.cursor == CursorTool::Pointer {
+    let open = if !runtime.in_roll() && double_click && tools.cursor == CursorTool::Pointer {
         hit_item_at(project, view, x, y).and_then(|key| selection_state::item_address(project, key))
     } else {
         None
@@ -72,6 +89,8 @@ pub(super) fn begin_pointer_action(
         == Begin::Drag
     {
         DragMode::SliderMove
+    } else if runtime.in_roll() {
+        runtime.begin_roll_drag(project, drag)
     } else if let Some(address) = &open
         && project
             .audio_item(address)
@@ -209,16 +228,7 @@ pub(super) fn begin_pointer_action(
     } else if double_click {
         DragMode::None
     } else {
-        let (time, cy) = snapped_selection_point(runtime, x, y);
-        runtime.view.selection = Some(TimelineSelection {
-            start: time,
-            end: time,
-            start_y: cy,
-            end_y: cy,
-            add_to_selection: runtime.pointer.modifiers.primary(),
-            ignore_grouping: runtime.pointer.modifiers.shift || runtime.pointer.modifiers.alt,
-        });
-        DragMode::Select
+        begin_selection(runtime, x, y)
     };
 }
 
@@ -232,6 +242,9 @@ pub(super) fn update_pointer_action(
     runtime.view.drag_moved = drag.moved;
     let view = runtime.presented_view();
     match runtime.view.drag_mode {
+        DragMode::None | DragMode::Item | DragMode::ResizeItem if runtime.in_roll() => {
+            runtime.update_roll_drag(project, drag)
+        }
         DragMode::None | DragMode::MiddlePan | DragMode::Cut => {}
         DragMode::Seek => {
             let pos_time = crate::math::time_at_x(view, x);
@@ -244,7 +257,7 @@ pub(super) fn update_pointer_action(
             );
         }
         DragMode::Select => {
-            let (end, end_y) = snapped_selection_point(runtime, x, y);
+            let (end, end_y) = selection_point(runtime, x, y);
             if let Some(selection) = runtime.view.selection.as_mut() {
                 selection.end = end;
                 selection.end_y = end_y;

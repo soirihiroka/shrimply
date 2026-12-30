@@ -263,7 +263,7 @@ pub fn collision_addresses(
         .collect())
 }
 
-pub fn time_ranges_collide(start: Time, end: Time, other_start: Time, other_end: Time) -> bool {
+pub fn time_ranges_collide<T: Ord>(start: T, end: T, other_start: T, other_end: T) -> bool {
     start < other_end && end > other_start
 }
 

@@ -4,7 +4,7 @@ use crate::timeline_operation::SequenceTimeline;
 
 pub(super) enum ClipboardContent {
     Clips(TimelineClipboard),
-    Note(project::KeyboardNote),
+    Notes(Box<[project::KeyboardNote]>),
 }
 
 pub struct ClipboardPaste {
@@ -231,8 +231,8 @@ impl Scene {
             .ok_or("Timeline clipboard is empty")?;
         let clipboard = match (clipboard.as_ref(), paste.roll) {
             (ClipboardContent::Clips(clips), None) => clips,
-            (ClipboardContent::Note(note), Some(_)) => {
-                return self.paste_note(note.clone(), Some(placement.start));
+            (ClipboardContent::Notes(notes), Some(_)) => {
+                return self.paste_notes(notes, Some(placement.start));
             }
             _ => return Err("Paste notes in a keyboard clip and clips on a timeline".into()),
         };

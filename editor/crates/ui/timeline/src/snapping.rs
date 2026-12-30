@@ -85,7 +85,7 @@ impl TLSnappable for TimelineSnappable<'_> {
 /// so even a long score only needs one nearest-target lookup.
 pub(crate) fn keyboard(
     k: &crate::project::Keyboard,
-    ignore: Option<uuid::Uuid>,
+    ignore: &std::collections::BTreeSet<uuid::Uuid>,
     ticks: std::ops::Range<u32>,
     step: u32,
     playhead: Time,
@@ -93,7 +93,7 @@ pub(crate) fn keyboard(
     let beats = k
         .notes
         .iter()
-        .filter(|n| Some(n.id) != ignore)
+        .filter(|n| !ignore.contains(&n.id))
         .flat_map(|n| [k.time(n.start), k.time(n.start.saturating_add(n.length))])
         .chain([k.time(ticks.start), playhead.snapped(k.time(1))])
         .collect();

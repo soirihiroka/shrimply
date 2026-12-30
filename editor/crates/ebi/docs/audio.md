@@ -18,10 +18,12 @@ Drop an Ebi file on the timeline. A score with no visual layers appears on an au
 
 Choose **+ → Keyboard** on an audio track at an empty frame. The clip shows its notes at their relative pitches. Click it to name the clip, choose an instrument, set the tempo or change its audio effects. Double-click to open the piano roll. The name appears beside the back button and above the note preview on the parent timeline.
 
-- Click a grid cell to add a beat. Drag the center of a note to move it. Drag either edge to trim it while keeping the other edge fixed. The timeline magnet attracts nearby edges to visible grid lines and other notes. Between targets, timing is free down to a single tick. Hold Shift to invert the magnet during a gesture.
-- Select a note to edit MIDI pitch, velocity, pan, start and length. A quarter note is 96 ticks. Right-click a note or press Delete to remove it.
-- Click the ruler to seek. Scroll to change octaves, hold Shift and scroll to pan, or hold Ctrl (Command on Mac) and scroll to zoom.
-- Press Escape to deselect the note and see the instrument controls. Press Escape again or click the back arrow to return to the parent timeline.
+- Click a note to select it or click empty space to clear the selection. Drag from empty space to select notes with a rectangle. Hold Ctrl (Command on Mac) to add a rectangle or toggle individual notes. Ctrl+A (Command+A on Mac) selects all notes.
+- Double-click empty space to insert a one-beat note. Drag a selected note to move the selection or drag either edge to trim it. The timeline magnet attracts nearby edges to visible grid lines and other notes. Hold Shift to invert the magnet during a gesture.
+- Select one note to edit MIDI pitch, velocity, pan, start and length. A quarter note is 96 ticks. Right-click a note to remove it or press Delete to remove the selection. Copy, cut, paste and duplicate preserve the spacing between notes.
+- Each pitch is a separate lane. Overwrite/Insert trims, splits or removes notes under the selection on that pitch. Block keeps a move at the last clear position and rejects overlapping trims. In New Track mode, a collision moves the edited selection into a separate keyboard clip on a new audio track, preserving pitch and timing. Trims stay on their original track and stop at other selected notes.
+- Click the ruler to seek. Pan with the middle mouse button or use either scrollbar. The wheel follows the timeline axis, direction and speed settings. Shift switches axes. Ctrl (Command on Mac) or Alt with the wheel zooms around the pointer.
+- Press Escape to clear the selection and see the instrument controls. Press Escape again or click the back arrow to return to the parent timeline.
 
 On desktop, use the piano keys on the left or play the computer keyboard while the roll has focus. Hold Shift for a stronger attack. The physical key positions follow this layout.
 
@@ -30,7 +32,7 @@ On desktop, use the piano keys on the left or play the computer keyboard while t
 | C3 to B3 | Z S X D C V G B H N J M |
 | C4 to E5 | Q 2 W 3 E R 5 T 6 Y 7 U I 9 O 0 P |
 
-Linux, macOS and Windows listen for connected MIDI input ports while the roll is open. Note velocity, key release and the sustain pedal work on each channel. Playing a key auditions the sound. Click Record notes in the roll header to capture a take from the playhead. Click Stop or pause playback to add it to the clip in a single undo step.
+Linux, macOS and Windows listen for connected MIDI input ports while the roll is open. Note velocity, key release and the sustain pedal work on each channel. Playing a key auditions the sound. Click Record notes in the roll header to capture a take from the playhead. Click Stop or pause playback to add it in a single undo step. If a take overlaps existing notes on the same pitch, Overwrite/Insert replaces the covered sections. Block and New Track keep the take on a new audio track so the performance is preserved.
 
 Choose **Drum kit** in the keyboard inspector for named percussion rows. Individual hits ring out on release until the end of the clip. A new hat closes the previous one. Use Q for kick, W for snare and 5 for a closed hat on the typing keyboard. The MIDI mapping starts at 35. The keyboard repeats pads 36–59 in two-octave blocks for other ranges.
 
