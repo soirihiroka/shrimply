@@ -8,14 +8,26 @@ pub const MAX_SEGMENTS: usize = 4096;
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Segment {
     Line(Vec2),
-    Arc { center: Vec2, sweep: Fraction },
+    Arc {
+        center: Vec2,
+        sweep: Fraction,
+    },
+    Quad {
+        control: Vec2,
+        to: Vec2,
+    },
+    Cubic {
+        control1: Vec2,
+        control2: Vec2,
+        to: Vec2,
+    },
 }
 
 pub(crate) fn curve_count(segments: &[Segment]) -> usize {
     segments
         .iter()
         .map(|s| match s {
-            Segment::Line(_) => 1,
+            Segment::Line(_) | Segment::Quad { .. } | Segment::Cubic { .. } => 1,
             Segment::Arc { .. } => 8,
         })
         .sum()
@@ -29,7 +41,13 @@ fn segment_type() -> Type {
     let pt = point_type();
     Type::union_of([
         Type::record([("to", pt.clone())]),
-        Type::record([("center", pt), ("sweep", Type::angle())]),
+        Type::record([("center", pt.clone()), ("sweep", Type::angle())]),
+        Type::record([("control", pt.clone()), ("to", pt.clone())]),
+        Type::record([
+            ("control1", pt.clone()),
+            ("control2", pt.clone()),
+            ("to", pt),
+        ]),
     ])
 }
 
@@ -68,7 +86,31 @@ pub fn parse(value: &Value) -> Result<Vec<Segment>, String> {
                     sweep: sweep.value,
                 });
             }
-            Err("use {to} for a line or {center, sweep} for an arc".into())
+            if fields.len() == 2
+                && let (Some(control), Some(to)) = (fields.get("control"), fields.get("to"))
+            {
+                return Ok(Segment::Quad {
+                    control: control.vec2()?,
+                    to: to.vec2()?,
+                });
+            }
+            if fields.len() == 3
+                && let (Some(control1), Some(control2), Some(to)) = (
+                    fields.get("control1"),
+                    fields.get("control2"),
+                    fields.get("to"),
+                )
+            {
+                return Ok(Segment::Cubic {
+                    control1: control1.vec2()?,
+                    control2: control2.vec2()?,
+                    to: to.vec2()?,
+                });
+            }
+            Err(
+                "use {to} for a line, {center, sweep} for an arc, {control, to} for a quadratic curve, or {control1, control2, to} for a cubic curve"
+                    .into(),
+            )
         })
         .collect()
 }
@@ -82,6 +124,18 @@ pub fn value(segments: &[Segment]) -> Result<Value, String> {
             Segment::Arc { center, sweep } => Ok(Value::record([
                 ("center", pt(center)?),
                 ("sweep", Value::num(sweep, Unit::Angle)),
+            ])),
+            Segment::Quad { control, to } => {
+                Ok(Value::record([("control", pt(control)?), ("to", pt(to)?)]))
+            }
+            Segment::Cubic {
+                control1,
+                control2,
+                to,
+            } => Ok(Value::record([
+                ("control1", pt(control1)?),
+                ("control2", pt(control2)?),
+                ("to", pt(to)?),
             ])),
         })
         .collect::<Result<Vec<_>, String>>()?;
@@ -115,6 +169,20 @@ pub fn build(start: Vec2, segments: &[Segment], closed: bool) -> Result<Path, St
                 point(center)?,
                 super::to_f64(sweep)?.to_radians() as f32,
             )?,
+            Segment::Quad { control, to } => {
+                let to = point(to)?;
+                path.quadratic_bezier_to(point(control)?, to);
+                to
+            }
+            Segment::Cubic {
+                control1,
+                control2,
+                to,
+            } => {
+                let to = point(to)?;
+                path.cubic_bezier_to(point(control1)?, point(control2)?, to);
+                to
+            }
         };
     }
     path.end(closed);

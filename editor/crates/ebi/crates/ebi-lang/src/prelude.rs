@@ -396,7 +396,7 @@ fn build_builtins() -> Vec<Builtin> {
             -> Element, native::element, "A rectangular element and layout container. Use children to compose horizontal, vertical, or overlaid layouts.";
         pure "TracedPath"("target": Element, ?"window": Type::duration(), ?"samples": num.clone(), ?"width": length.clone(), ?"fill": ebi_core::Paint::ty(), ?"opacity": num.clone(), ?"cap": LineCap::ty(), ?"join": LineJoin::ty(), ?"id": String)
             -> Element, native::element, "Draw the recent positions of a centered sibling over a sliding window of time.";
-        pure "Path"(..path_params) -> Element, native::element, "Draw a continuous stroke of connected straight and circular segments.";
+        pure "Path"(..path_params) -> Element, native::element, "Draw a continuous stroke of connected straight, circular, and Bézier curve segments.";
         pure "Outline"("path": Type::union_of([String, ebi_core::math::outline::part_type(), ebi_core::math::outline::glyph_type()]), ..common(), ?"cap": LineCap::ty(), ?"join": LineJoin::ty())
             -> Element, native::element, concat!(
                 "Draw a closed vector outline from an SVG path string or a shaped text part or glyph. ",
