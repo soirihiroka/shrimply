@@ -8,11 +8,6 @@
   gnumake,
   lib,
   libglvnd,
-  libx11,
-  libxcb,
-  libxcursor,
-  libxi,
-  libxkbcommon,
   lld,
   llvmPackages,
   mkShell,
@@ -26,6 +21,7 @@
   rustToolchain,
   shrimply-slang,
   shrimply-oidn,
+  shrimply-window-libraries,
   spirv-tools,
   uv,
   vulkan-headers,
@@ -78,13 +74,8 @@ mkShell {
         shrimply-slang
         shrimply-oidn
         libglvnd
-        libx11
-        libxcb
-        libxcursor
-        libxi
-        libxkbcommon
         vulkan-loader
-      ])
+      ] ++ shrimply-window-libraries)
     }:/run/opengl-driver/lib''${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
   '';
 }

@@ -85,6 +85,16 @@
             };
           shrimply-slang = prev.callPackage ./pkgs/slang.nix { };
           shrimply-oidn = prev.callPackage ./pkgs/oidn.nix { };
+          # winit loads these at runtime rather than linking them into the editor.
+          shrimply-window-libraries = with final; [
+            libx11
+            libxcb
+            libxcursor
+            libxi
+            libxkbcommon
+            libxrandr
+            wayland
+          ];
           shrimply = final.callPackage ./pkgs/shrimply.nix {
             inherit rustPlatform src;
             ffmpeg = final.shrimply-ffmpeg;
