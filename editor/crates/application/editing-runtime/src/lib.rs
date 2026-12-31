@@ -263,8 +263,9 @@ fn start_session(
     });
 
     let peers = Rc::new(RefCell::new(peers::Peers::default()));
-    let waveform_project = project.clone();
+    let (waveform_project, waveform_shutdown) = (project.clone(), shutdown.clone());
     let waveform_task = context.spawn_local(async move {
+        let _shutdown = waveform_shutdown.drop_guard();
         while let Ok((item_id, reply)) = waveform_receiver.recv().await {
             if !reply.is_closed() {
                 let project = waveform_project.borrow();
@@ -277,11 +278,16 @@ fn start_session(
         }
     });
 
-    let (actor_peers, presence_project, presence_remote) =
-        (peers.clone(), project.clone(), remote.clone());
+    let (actor_peers, presence_project, presence_remote, presence_shutdown) = (
+        peers.clone(),
+        project.clone(),
+        remote.clone(),
+        shutdown.clone(),
+    );
     let local_head = project.borrow().shared_revision.clone();
     let presence_head = local_head.clone();
     let presence_task = context.spawn_local(async move {
+        let _shutdown = presence_shutdown.drop_guard();
         let epoch = Uuid::new_v4();
         while let Ok(work) = presence_receiver.recv().await {
             let BridgeCommand::SessionUpdates(request) = work.command else {
@@ -341,6 +347,7 @@ fn start_session(
     let (executor_shutdown, remote_actor, command_peers) =
         (shutdown.clone(), remote.clone(), peers.clone());
     let task = context.spawn_local(async move {
+        let _shutdown = executor_shutdown.drop_guard();
         let mut receipts = HashMap::<_, Value>::new();
         let mut receipt_order = VecDeque::new();
         while let Ok(work) = receiver.recv().await {
@@ -427,7 +434,6 @@ fn start_session(
                 .is_ok_and(|v| v.get("closing").and_then(Value::as_bool) == Some(true));
             let _ = work.response.send(result);
             if closing {
-                executor_shutdown.cancel();
                 break;
             }
         }
