@@ -1817,6 +1817,15 @@ impl Animation {
                 }
                 to => (motion.from.clone().unwrap_or(current), to.clone(), None),
             };
+            if motion.property == Property::Fill {
+                let (from_paint, to_paint) = (
+                    crate::Paint::from_value(&from)?,
+                    crate::Paint::from_value(&to)?,
+                );
+                if start < end {
+                    math::paint::validate_paint_lerp(&from_paint, &to_paint)?;
+                }
+            }
             if matches!(motion.property, Property::Position | Property::Scroll) {
                 let (mut a, mut b) = (from.vec2()?, to.vec2()?);
                 if !matches!(b.unit, crate::Unit::Length | crate::Unit::Percent) {
@@ -2186,6 +2195,19 @@ fn lerp_value(
         }
         (Value::Color(a), Value::Color(b)) => {
             Ok(Value::Color(math::paint::color_lerp(a, b, bounded_p)?))
+        }
+        (Value::Color(_), Value::Record(_))
+        | (Value::Record(_), Value::Color(_))
+        | (Value::Record(_), Value::Record(_)) => {
+            if let (Ok(from_paint), Ok(to_paint)) =
+                (crate::Paint::from_value(from), crate::Paint::from_value(to))
+            {
+                Ok(math::paint::paint_lerp(&from_paint, &to_paint, bounded_p)?.value())
+            } else if from.ty().accepts(&to.ty()) || to.ty().accepts(&from.ty()) {
+                Ok(from.clone())
+            } else {
+                Err("incompatible track endpoints".into())
+            }
         }
         (a, b) if a.ty().accepts(&b.ty()) || b.ty().accepts(&a.ty()) => Ok(from.clone()),
         _ => Err("incompatible track endpoints".into()),

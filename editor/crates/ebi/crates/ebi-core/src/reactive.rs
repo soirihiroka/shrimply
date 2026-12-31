@@ -1739,6 +1739,7 @@ fn interpolated_type(ty: &Type) -> bool {
         ty,
         Type::Numeric(_) | Type::RefinedNumeric(_) | Type::Fraction | Type::Color
     ) || matches!(ty, Type::List(inner, _) if math::operations::scalar_unit(inner).is_some())
+        || crate::Paint::ty().accepts(ty)
 }
 
 fn validate_leaf(value: &Value, already_charged: bool) -> Result<(), String> {

@@ -17,9 +17,8 @@ fn check(element: &Element, context: &mut Context<'_>) -> Result<(), String> {
         || element.layout.clips()
         || element.layout.plot.is_some()
         || element.layout.padding != 0.into()
-        || !matches!(element.fill, Paint::Solid(_))
     {
-        return Err("transform requires solid shapes without material, clipping or padding".into());
+        return Err("transform requires shapes without material, clipping or padding".into());
     }
     if context.animation.reactive.properties(&element.id).is_some() {
         return Err(format!(
