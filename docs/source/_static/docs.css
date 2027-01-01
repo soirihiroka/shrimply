@@ -478,6 +478,8 @@ body:has(> .landing) { display: flex; flex-direction: column; min-height: 100dvh
   padding-block: clamp(1.25rem, 3vw, 2.5rem) 4rem;
   font-family: var(--font-sans);
 }
+.landing:lang(ja) { word-break: auto-phrase; }
+.landing:lang(ko), .landing-hero h1 span { word-break: keep-all; }
 .landing-hero {
   --hero-inset: clamp(1.4rem, 3.2vw, 3rem);
   display: grid;
@@ -491,6 +493,8 @@ body:has(> .landing) { display: flex; flex-direction: column; min-height: 100dvh
 .hero-intro { padding: var(--hero-inset); }
 .hero-heading { display: flex; align-items: center; gap: .75rem; }
 .landing-hero h1 {
+  flex: 1;
+  container-type: inline-size;
   margin: 0;
   padding: 0;
   font-size: clamp(1.75rem, 2.5vw, 2.65rem);
@@ -500,9 +504,12 @@ body:has(> .landing) { display: flex; flex-direction: column; min-height: 100dvh
 .landing-hero h1 span {
   display: block;
   color: light-dark(#c64600, #ffa348);
+  /* Leave at least 8em for the longest unbroken taglines. */
+  font-size: min(1em, 12.5cqi);
   font-weight: 400;
+  line-height: 1.15;
 }
-.landing-hero p { max-width: 37ch; margin: .85rem 0 1.2rem; }
+.landing-hero p { max-width: 37ch; margin: .85rem 0 1.2rem; text-wrap: balance; }
 .hero-actions { display: flex; flex-wrap: wrap; gap: .65rem; }
 .hero-icon {
   display: block;
@@ -511,7 +518,7 @@ body:has(> .landing) { display: flex; flex-direction: column; min-height: 100dvh
 }
 .hero-preview {
   position: relative;
-  align-self: stretch;
+  place-self: stretch;
   margin-block-start: var(--hero-inset);
   margin-inline-end: clamp(0px, calc(100% - 36rem), var(--hero-inset));
   overflow: hidden;
