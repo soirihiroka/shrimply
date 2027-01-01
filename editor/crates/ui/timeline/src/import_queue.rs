@@ -25,7 +25,7 @@ pub struct Destination {
 pub fn destination(project: &Project, placement: Placement) -> Destination {
     let track = match placement.target {
         NewItemTarget::Automatic => None,
-        NewItemTarget::AtY(y) => crate::rows::TrackRow::at_y(project, y),
+        NewItemTarget::AtRow(row) => crate::rows::TrackRow::at_row(project, row),
     };
     Destination {
         #[cfg(not(target_arch = "wasm32"))]
@@ -136,7 +136,7 @@ fn timeline_placement(
         let row = track
             .current_row(project)
             .ok_or("drop destination track was removed while inspecting media")?;
-        NewItemTarget::AtY(crate::math::row_y(row))
+        NewItemTarget::AtRow(row)
     } else {
         NewItemTarget::Automatic
     };

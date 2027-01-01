@@ -15,16 +15,27 @@ struct HitTarget<'a> {
     row: usize,
 }
 
-fn in_track_area(view: TimelineViewState, x: f64, y: f64) -> bool {
-    x >= view.timeline_x() && y >= RULER_HEIGHT
+pub(crate) fn hit_track_at(
+    project: &Project,
+    view: TimelineViewState,
+    x: f64,
+    y: f64,
+) -> Option<(TrackKey, usize)> {
+    if x < view.timeline_x() || y < RULER_HEIGHT {
+        return None;
+    }
+    let row = track_row_at_y(view, y)?;
+    Some((track_at_row(project, row)?, row))
 }
 
 fn transition_local_y(view: TimelineViewState, y: f64, target: &HitTarget<'_>) -> Option<f64> {
     if matches!(target.address.kind(), ItemKind::Caption | ItemKind::Comment) {
         return None;
     }
-    let local_y = y + view.scroll_y - row_y(target.row);
-    (0.0..=TRACK_HEIGHT).contains(&local_y).then_some(local_y)
+    let local_y = y - crate::math::row_screen_y(target.row, view);
+    (0.0..=view.track_height)
+        .contains(&local_y)
+        .then_some(local_y)
 }
 
 pub(crate) fn projected_resize_edge(
@@ -49,11 +60,8 @@ fn hit_target_at(
     x: f64,
     y: f64,
 ) -> Option<HitTarget<'_>> {
-    if !in_track_area(view, x, y) {
-        return None;
-    }
-    let row = track_row_at_y(y + view.scroll_y)?;
-    let key = hit_item_at(project, view, x, y)?;
+    let (track, row) = hit_track_at(project, view, x, y)?;
+    let key = hit_on_track(project, view, x, track)?;
     let (address, item) = crate::selection_state::root_item(project, key)?;
     Some(HitTarget {
         key,
@@ -121,11 +129,8 @@ pub fn is_item_dragged(
 }
 
 pub fn hit_item_at(project: &Project, view: TimelineViewState, x: f64, y: f64) -> Option<ItemKey> {
-    if !in_track_area(view, x, y) {
-        return None;
-    }
-    let (kind, track_index, _) = track_at_y(project, y + view.scroll_y)?;
-    hit_on_track(project, view, x, TrackKey { kind, track_index })
+    let (track, _) = hit_track_at(project, view, x, y)?;
+    hit_on_track(project, view, x, track)
 }
 
 pub(crate) fn hit_on_track(
@@ -157,13 +162,10 @@ pub fn hit_gap_at(
     x: f64,
     y: f64,
 ) -> Option<shrimply_timeline_edit::TrackGap> {
-    if !in_track_area(view, x, y) {
-        return None;
-    }
-    let (kind, track_index, _) = track_at_y(project, y + view.scroll_y)?;
+    let (track, _) = hit_track_at(project, view, x, y)?;
     track_gap_at(
         project,
-        TrackKey { kind, track_index },
+        track,
         Time::from_seconds_f64(x_to_time(x, view).max(0.0)),
     )
 }
@@ -188,14 +190,7 @@ pub fn hit_resize_handle_at(
     y: f64,
     handle_width: f64,
 ) -> Option<(ItemKey, ItemEdge)> {
-    if !in_track_area(view, x, y) {
-        return None;
-    }
-    let content_y = y + view.scroll_y;
-    let (kind, track_index, row) = track_at_y(project, content_y)?;
-    if !(row_y(row)..=row_y(row) + TRACK_HEIGHT).contains(&content_y) {
-        return None;
-    }
+    let (TrackKey { kind, track_index }, _) = hit_track_at(project, view, x, y)?;
     let min_time = Time::from_seconds_f64(x_to_time(x - handle_width - 1.0, view));
     let max_time = Time::from_seconds_f64(x_to_time(x + handle_width + 1.0, view));
     let origin = view.timeline_x();
@@ -289,7 +284,7 @@ fn hit_transition_for_target(
                 edge_x - hx,
             ),
         };
-        if in_span && local_y <= TRACK_HEIGHT * numerator / denom.max(f64::EPSILON) {
+        if in_span && local_y <= view.track_height * numerator / denom.max(f64::EPSILON) {
             return Some(make(side, TransitionHitAction::Body));
         }
     }

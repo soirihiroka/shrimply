@@ -6,6 +6,7 @@ pub fn selected_item_addresses(
     context: &SequenceTimeline,
     project: &Project,
     selection: TimelineSelection,
+    track_height: f64,
 ) -> Vec<ItemAddress> {
     let (start, end) = (
         selection.start.min(selection.end),
@@ -13,7 +14,9 @@ pub fn selected_item_addresses(
     );
     let mut selected = Vec::new();
     for (row, (track, track_ref)) in crate::rows::root_tracks(project).enumerate() {
-        if !selection_intersects_row(selection, row) || !context.contains_track(project, &track) {
+        if !selection_intersects_row(selection, row, track_height)
+            || !context.contains_track(project, &track)
+        {
             continue;
         }
         for item in track_ref.items() {
@@ -267,11 +270,15 @@ pub fn push_moved_selection(selection: &mut Vec<ItemKey>, key: ItemKey) {
     selection.push(key);
 }
 
-pub fn selection_intersects_row(selection: TimelineSelection, row: usize) -> bool {
+pub fn selection_intersects_row(
+    selection: TimelineSelection,
+    row: usize,
+    track_height: f64,
+) -> bool {
     let (top, bottom) = (
         selection.start_y.min(selection.end_y),
         selection.start_y.max(selection.end_y),
     );
-    let row_top = row_y(row);
-    top <= row_top + TRACK_HEIGHT && bottom >= row_top
+    let row_top = row_y(row, track_height);
+    top <= row_top + track_height && bottom >= row_top
 }

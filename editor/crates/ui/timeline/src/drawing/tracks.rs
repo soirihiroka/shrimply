@@ -78,7 +78,7 @@ fn for_visible_tracks<'a, T: TimelineTrack>(
             track_index,
             track,
             y,
-            tiny: TinyItems::new(draw.scratch, draw.timeline_x, draw.timeline_width),
+            tiny: TinyItems::new(draw),
         };
         let items = track.items();
         let mut visit_items = |visit: &mut ItemVisitor<'_, T::Item>| {
@@ -111,7 +111,7 @@ fn for_visible_tracks<'a, T: TimelineTrack>(
         draw_track_divider(
             draw.painter,
             draw.timeline_x,
-            y,
+            y + draw.view.track_height,
             draw.timeline_width,
             draw.theme.sidebar_shade,
         );

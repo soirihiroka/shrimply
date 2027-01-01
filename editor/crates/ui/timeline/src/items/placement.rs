@@ -3,14 +3,14 @@ use crate::timeline_search::{self, TimeSlice};
 
 use super::{
     DragCollisionMode, DragIndicator, DraggedGroup, DraggedGroupItem, ItemKey, TimelineTrack,
-    TrackKind, group_track_bounds, set_track_offset, target_item_times, target_track_at_y,
+    TrackKind, group_track_bounds, set_track_offset, target_item_times, target_track_at_row,
     target_track_index, track_count,
 };
 
 #[derive(Clone, Copy)]
 pub enum NewItemTarget {
     Automatic,
-    AtY(f64),
+    AtRow(usize),
 }
 
 #[derive(Clone, Copy)]
@@ -37,14 +37,14 @@ pub fn place_new_items(
     target: NewItemTarget,
     collision_mode: DragCollisionMode,
 ) -> NewItemPlacement {
-    let NewItemTarget::AtY(y) = target else {
+    let NewItemTarget::AtRow(row) = target else {
         return place_new_items_automatically(project, items);
     };
     if items.footprint.is_empty() {
         return NewItemPlacement::default();
     }
     let span = track_footprint_span(&items.footprint);
-    let Some((base, new_track)) = target_track_at_y(project, items.kind, y) else {
+    let Some((base, new_track)) = target_track_at_row(project, items.kind, row) else {
         return place_new_items_automatically(project, items);
     };
     if let Some(new_track) = new_track {

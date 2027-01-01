@@ -349,7 +349,13 @@ pub(super) fn end_pointer_action(pos: Vec2, runtime: &mut Scene) {
                 let project = runtime.project.borrow();
                 if runtime.view.drag_moved {
                     let context = SequenceTimeline::root();
-                    commit_rectangle_selection(&context, &project, &runtime.selection, selection);
+                    commit_rectangle_selection(
+                        &context,
+                        &project,
+                        &runtime.selection,
+                        selection,
+                        view.track_height,
+                    );
                 } else if !selection.add_to_selection {
                     if !selection.ignore_grouping
                         && let Some(gap) = hit_gap_at(&project, view, x, y)

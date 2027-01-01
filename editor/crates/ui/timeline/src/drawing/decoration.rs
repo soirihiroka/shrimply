@@ -92,26 +92,12 @@ pub fn draw_live_playback_lock(painter: &Painter, item: &crate::project::VideoIt
     }
 }
 
-pub fn draw_recording_progress(
-    painter: &Painter,
-    item_id: uuid::Uuid,
-    clip_x: f64,
-    y: f64,
-    clip_width: f64,
-) {
+pub fn draw_recording_progress(painter: &Painter, item_id: uuid::Uuid, mut bounds: Rect) {
     if let Some(progress) = shrimply_editor_state::live_state::recording_progress(item_id)
         && progress > 0.0
     {
-        painter.rect_filled(
-            rect(
-                clip_x,
-                y,
-                (clip_width * progress.clamp(0.0, 1.0)).max(1.0),
-                TRACK_HEIGHT,
-            ),
-            4.,
-            Color::RED4.alpha_multiply(0.45),
-        );
+        bounds.max.x = bounds.min.x + (bounds.width() * progress.min(1.) as f32).max(1.);
+        painter.rect_filled(bounds, 4., Color::RED4.alpha_multiply(0.45));
     }
 }
 
@@ -129,8 +115,8 @@ pub fn draw_label(painter: &Painter, bounds: Rect, text: &str, color: Color) {
     );
 }
 
-pub fn draw_track_divider(painter: &Painter, x: f64, y: f64, width: f64, color: Color) {
-    painter.rect_filled(rect(x, y + TRACK_HEIGHT - 1.0, width, 1.0), 0., color);
+pub fn draw_track_divider(painter: &Painter, x: f64, bottom: f64, width: f64, color: Color) {
+    painter.rect_filled(rect(x, bottom - 1.0, width, 1.0), 0., color);
 }
 
 pub fn draw_playhead(painter: &Painter, x: f64, frame_width: f64, height: f64, color: Color) {
@@ -254,7 +240,7 @@ pub fn draw_timed_item_box(
         (draw.view.scroll_seconds - 2.0 * draw.view.seconds_per_pixel).floor() as i64,
     );
     let marker_color = accent.alpha_multiply(0.9);
-    let marker_height = (TRACK_HEIGHT - 6.0).max(1.0);
+    let marker_height = draw.view.track_height - 6.0;
     let y = f64::from(bounds.min.y);
     crate::math::for_each_natural_end(
         marker.start,
@@ -346,7 +332,7 @@ pub fn draw_item_transitions(
     let start_x = time_to_x(start.as_secs_f64(), x, view);
     let end_x = time_to_x(end.as_secs_f64(), x, view);
     let top = y as f32;
-    let bottom = (y + TRACK_HEIGHT) as f32;
+    let bottom = (y + view.track_height) as f32;
     for (side, duration) in [
         (TransitionSide::Intro, intro),
         (TransitionSide::Outro, outro),
@@ -398,7 +384,7 @@ pub(in crate::drawing) fn flush_clip_transitions(
         let half = crate::math::clip_transition_half_duration(duration);
         let start_x = time_to_x(cut.saturating_sub(half).as_secs_f64(), x, view);
         let end_x = time_to_x(cut.saturating_add(half).as_secs_f64(), x, view);
-        let bounds = rect(start_x, y, (end_x - start_x).max(1.0), TRACK_HEIGHT);
+        let bounds = rect(start_x, y, (end_x - start_x).max(1.0), view.track_height);
         painter.rect_filled(bounds, 0., color.alpha_multiply(0.3));
         if focused.is_some_and(|(f, s)| f == &key && *s == TransitionSide::Outro) {
             painter.rect_stroke(bounds, 0., Stroke::new(2.0, color.alpha_multiply(0.9)));
@@ -420,7 +406,7 @@ pub fn draw_selected_track_fill(
     let fg = draw.theme.view_fg;
     let fill = fg.alpha_multiply(TRACK_SELECTION_ROW_ALPHA);
     let edge = fg.alpha_multiply(TRACK_SELECTION_EDGE_ALPHA);
-    let height = (TRACK_HEIGHT - 1.0).max(1.0);
+    let height = draw.view.track_height - 1.0;
     draw.painter.rect_filled(
         rect(draw.timeline_x, y, draw.timeline_width, height),
         0.,
@@ -439,6 +425,7 @@ pub(in crate::drawing) struct TinyItems<'a> {
     scratch: nori_ui::frame::FrameScratch<'a>,
     timeline_x: f64,
     width: usize,
+    track_height: f64,
     normal: TinyItemColumns<'a>,
     selected: TinyItemColumns<'a>,
     selected_subpixel: &'a mut [bool],
@@ -451,15 +438,12 @@ struct TinyItemColumns<'a> {
 }
 
 impl<'a> TinyItems<'a> {
-    pub fn new(
-        scratch: nori_ui::frame::FrameScratch<'a>,
-        timeline_x: f64,
-        timeline_width: f64,
-    ) -> Self {
+    pub fn new(draw: &TimelineDraw<'a>) -> Self {
         Self {
-            scratch,
-            timeline_x,
-            width: timeline_width.ceil() as usize,
+            scratch: draw.scratch,
+            timeline_x: draw.timeline_x,
+            width: draw.timeline_width.ceil() as usize,
+            track_height: draw.view.track_height,
             normal: Default::default(),
             selected: Default::default(),
             selected_subpixel: &mut [],
@@ -494,6 +478,23 @@ impl<'a> TinyItems<'a> {
         false
     }
 
+    fn draw_tiny_fill(
+        &self,
+        painter: &Painter,
+        columns: impl Iterator<Item = bool>,
+        y: f64,
+        color: Color,
+    ) {
+        let center_y = (y + self.track_height * 0.5) as f32;
+        let segments = filled_spans(columns).map(|span| {
+            [
+                vec2((self.timeline_x + span.start as f64) as f32, center_y),
+                vec2((self.timeline_x + span.end as f64) as f32, center_y),
+            ]
+        });
+        painter.stroke_segments(segments, Stroke::new(self.track_height as f32, color));
+    }
+
     pub fn draw_fill(&self, painter: &Painter, y: f64, fill: Color) {
         if self.normal.edges.is_empty() {
             return;
@@ -504,7 +505,7 @@ impl<'a> TinyItems<'a> {
             .iter()
             .zip(self.selected.fill.iter())
             .map(|(&n, &s)| n || s);
-        draw_tiny_fill(painter, occupied, self.timeline_x, y, fill);
+        self.draw_tiny_fill(painter, occupied, y, fill);
     }
 
     pub fn draw_borders(&self, painter: &Painter, y: f64, default_border: Color, highlight: Color) {
@@ -521,21 +522,20 @@ impl<'a> TinyItems<'a> {
                 .filter(|(_, edge)| **edge)
                 .map(|(col, _)| {
                     let x = (self.timeline_x + col as f64) as f32;
-                    [vec2(x, y as f32), vec2(x, (y + TRACK_HEIGHT) as f32)]
+                    [vec2(x, y as f32), vec2(x, (y + self.track_height) as f32)]
                 });
             painter.stroke_segments(vertical, stroke);
             let horizontal = filled_spans(cols.fill.iter().copied()).flat_map(|span| {
                 let left = (self.timeline_x + span.start as f64) as f32;
                 let right = (self.timeline_x + span.end as f64) as f32;
-                [y as f32 + inset, (y + TRACK_HEIGHT) as f32 - inset]
+                [y as f32 + inset, (y + self.track_height) as f32 - inset]
                     .map(|yy| [vec2(left, yy), vec2(right, yy)])
             });
             painter.stroke_segments(horizontal, stroke);
         }
-        draw_tiny_fill(
+        self.draw_tiny_fill(
             painter,
             self.selected_subpixel.iter().copied(),
-            self.timeline_x,
             y,
             highlight,
         );
@@ -546,23 +546,6 @@ fn mark_fill(columns: &mut [bool], timeline_x: f64, item_x: f64, item_width: f64
     let first = ((item_x - timeline_x).floor().max(0.0) as usize).min(columns.len());
     let end = ((item_x + item_width - timeline_x).ceil().max(0.0) as usize).min(columns.len());
     columns[first..end].fill(true);
-}
-
-fn draw_tiny_fill(
-    painter: &Painter,
-    columns: impl Iterator<Item = bool>,
-    timeline_x: f64,
-    y: f64,
-    color: Color,
-) {
-    let center_y = (y + TRACK_HEIGHT * 0.5) as f32;
-    let segments = filled_spans(columns).map(|span| {
-        [
-            vec2((timeline_x + span.start as f64) as f32, center_y),
-            vec2((timeline_x + span.end as f64) as f32, center_y),
-        ]
-    });
-    painter.stroke_segments(segments, Stroke::new(TRACK_HEIGHT as f32, color));
 }
 
 fn filled_spans(

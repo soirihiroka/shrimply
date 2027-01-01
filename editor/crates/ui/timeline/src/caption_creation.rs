@@ -1,5 +1,5 @@
 use crate::{
-    items::{ItemKey, TrackKind, free_range_on_track, hit_item_at, insert_sorted, track_at_y},
+    items::{ItemKey, TrackKind, free_range_on_track, hit_on_track, hit_track_at, insert_sorted},
     project::{CaptionItem, CommentItem, CommentTrack, Project, Time},
     view::TimelineViewState,
 };
@@ -42,17 +42,22 @@ pub fn insert(
     default_duration: Time,
 ) -> Option<ItemKey> {
     let (x, y) = (point.x, point.y);
-    if x < view.timeline_x() || hit_item_at(project, view, x, y).is_some() {
-        return None;
-    }
-    let (kind, track_index, _) = track_at_y(project, y + view.scroll_y)?;
-    if !matches!(kind, TrackKind::Caption | TrackKind::Comment) {
+    let (track, _) = hit_track_at(project, view, x, y)?;
+    if !matches!(track.kind, TrackKind::Caption | TrackKind::Comment)
+        || hit_on_track(project, view, x, track).is_some()
+    {
         return None;
     }
     let step = project.frame_step();
     let snapped_time =
         crate::snapping::snap_to_frame(snap_repository, crate::math::time_at_x(view, x), step);
-    insert_on_track(project, kind, track_index, snapped_time, default_duration)
+    insert_on_track(
+        project,
+        track.kind,
+        track.track_index,
+        snapped_time,
+        default_duration,
+    )
 }
 
 /// Insert a comment at the playhead, adding a comment track when none is free.

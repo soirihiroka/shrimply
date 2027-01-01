@@ -2,7 +2,7 @@ use super::*;
 use crate::drawing::decoration::{
     Icon, draw_icon_with_stylesheet, draw_track_divider, draw_track_toggle_icon,
 };
-use crate::rows::{LayoutRow, TrackLayout, color, track_at_y};
+use crate::rows::{LayoutRow, TrackLayout, color, track_at_row};
 use nori_theme::{ButtonInput, ButtonStyle, Radius, Theme};
 use renderer::TextAnchor;
 
@@ -10,8 +10,8 @@ pub fn visible_row_range(view: TimelineViewState, bounds: std::ops::Range<f64>) 
     let top = (bounds.start - RULER_HEIGHT + view.scroll_y).max(0.0);
     let bottom = (bounds.end - RULER_HEIGHT + view.scroll_y).max(top);
     (
-        (top / TRACK_HEIGHT).floor().max(0.0) as usize,
-        (bottom / TRACK_HEIGHT).ceil().max(0.0) as usize,
+        (top / view.track_height).floor().max(0.0) as usize,
+        (bottom / view.track_height).ceil().max(0.0) as usize,
     )
 }
 
@@ -74,16 +74,7 @@ pub(crate) fn draw_track_label_pane(
             &mut text_buf,
             format_args!("{}{}", track_index_prefix(key.kind), index),
         );
-        draw_track_label(
-            &row_painter,
-            y,
-            label_width,
-            view.track_index_width,
-            label,
-            label_color,
-            selected,
-            theme,
-        );
+        draw_track_label(&row_painter, y, view, label, label_color, selected, theme);
         if matches!(entry, LayoutRow::Virtual(_)) {
             continue;
         }
@@ -144,35 +135,44 @@ pub(crate) fn draw_track_label_pane(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn draw_track_label(
     painter: &Painter,
     y: f64,
-    width: f64,
-    index_width: f64,
+    view: TimelineViewState,
     text: &str,
     fill: Color,
     selected: bool,
     theme: &nori_theme::Colors,
 ) {
+    let width = view.label_width();
+    let index_width = view.track_index_width;
     if selected {
         painter.rect_filled(
-            rect(0.0, y, width, TRACK_HEIGHT - 1.0),
+            rect(0.0, y, width, view.track_height - 1.0),
             0.,
             theme.view_fg.alpha_multiply(TRACK_SELECTION_LABEL_ALPHA),
         );
     }
-    let badge = rect(0.0, y, index_width, TRACK_HEIGHT - 1.0);
+    let badge = rect(0.0, y, index_width, view.track_height - 1.0);
     let clipped = painter.with_clip_rect(badge);
     let radius = TRACK_INDEX_PADDING;
     clipped.rect_filled(
-        rect(-radius, y, index_width + radius, TRACK_HEIGHT - 1.0),
+        rect(-radius, y, index_width + radius, view.track_height - 1.0),
         radius as f32,
         fill,
     );
-    draw_track_divider(painter, 0.0, y, width, theme.sidebar_shade);
+    draw_track_divider(
+        painter,
+        0.0,
+        y + view.track_height,
+        width,
+        theme.sidebar_shade,
+    );
     clipped.text(
-        vec2(TRACK_INDEX_PADDING as f32, (y + TRACK_HEIGHT / 2.0) as f32),
+        vec2(
+            TRACK_INDEX_PADDING as f32,
+            (y + view.track_height / 2.0) as f32,
+        ),
         TextAnchor::LeftCenter,
         text,
         FontId::proportional(LABEL_FONT_SIZE),
@@ -193,10 +193,10 @@ pub fn track_label_action_at(
     if !(0.0..view.label_width()).contains(&x) || y < RULER_HEIGHT {
         return None;
     }
-    let (kind, track_index, row) = track_at_y(project, y + view.scroll_y)?;
-    let key = TrackKey { kind, track_index };
+    let row = crate::math::track_row_at_y(view, y)?;
+    let key = track_at_row(project, row)?;
     let point = vec2(x as f32, y as f32);
-    let action = track_buttons(kind)
+    let action = track_buttons(key.kind)
         .find(|&action| {
             crate::math::track_button_bounds_for_row(view, row, action)
                 .is_some_and(|bounds| bounds.contains(point))

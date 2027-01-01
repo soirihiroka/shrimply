@@ -26,6 +26,7 @@ pub enum TimelineCommand {
     Fit,
     ZoomIn,
     ZoomOut,
+    ResetTrackHeight,
     Split,
     SplitLeft,
     RippleTrim,
@@ -44,6 +45,7 @@ impl Scene {
         &mut self,
         action: TimelineCommand,
     ) -> Result<Option<ContextMenuRequest>, String> {
+        let hover = self.pointer.hover_position();
         let keep_seek = self.view.drag_mode == DragMode::Seek
             && !matches!(
                 action,
@@ -81,13 +83,20 @@ impl Scene {
                 );
                 return Ok(None);
             }
+            TimelineCommand::ResetTrackHeight => {
+                if !self.in_roll() {
+                    let anchor = hover.map_or(RULER_HEIGHT, |p| f64::from(p.y));
+                    self.set_track_height(DEFAULT_TRACK_HEIGHT, anchor, 0.);
+                }
+                return Ok(None);
+            }
             TimelineCommand::ScrollUp | TimelineCommand::ScrollDown => {
                 let viewport = self.track_viewport();
                 let max = max_scroll_y(viewport.track_content_height, viewport.height);
                 let delta = if action == TimelineCommand::ScrollUp {
-                    -TRACK_HEIGHT
+                    -self.view.track_height
                 } else {
-                    TRACK_HEIGHT
+                    self.view.track_height
                 };
                 self.scroll.vertical.cancel_scroll();
                 self.scroll.cancel_edges();

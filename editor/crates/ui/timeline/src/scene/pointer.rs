@@ -172,12 +172,18 @@ pub(super) fn on_scroll(
     unit: ScrollUnit,
     source: nori_ui::ScrollInput,
 ) {
+    let point = input.sample.position;
+    if (input.modifiers.primary() || input.modifiers.ctrl) && runtime.over_track_labels(point) {
+        if let Some(scale) = crate::math::wheel_zoom_scale(delta, unit) {
+            runtime.set_track_height(runtime.view.track_height * scale, point.y.into(), 0.);
+        }
+        return;
+    }
     let Some((viewport, frame_step_seconds)) = active_viewport(runtime) else {
         return;
     };
     let zoom = is_zoom_scroll(input, unit);
     if unit == ScrollUnit::Line && !zoom {
-        let point = input.sample.position;
         let (horizontal, vertical) = runtime.scrollbars_for(viewport);
         if vertical.is_some_and(|bar| {
             runtime

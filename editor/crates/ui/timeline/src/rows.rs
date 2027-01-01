@@ -126,9 +126,9 @@ impl TrackRow {
         Self { key, address }
     }
 
-    pub(crate) fn at_y(project: &Project, y: f64) -> Option<Self> {
-        let (kind, index, _) = track_at_y(project, y)?;
-        Some(Self::new(project, kind, index))
+    pub(crate) fn at_row(project: &Project, row: usize) -> Option<Self> {
+        let key = track_at_row(project, row)?;
+        Some(Self::new(project, key.kind, key.track_index))
     }
 
     pub(crate) fn current_row(&self, project: &Project) -> Option<usize> {
@@ -200,25 +200,26 @@ pub(crate) fn track_index_in_path(project: &Project, track: &TrackAddress) -> Op
     }
 }
 
-pub fn track_at_y(project: &Project, y: f64) -> Option<(TrackKind, usize, usize)> {
-    let row = crate::math::track_row_at_y(y)?;
+pub fn track_at_row(project: &Project, row: usize) -> Option<TrackKey> {
     let mut cursor = 0;
     for kind in ALL_TRACK_KINDS {
         let count = track_count(project, kind);
         if row < cursor + count {
-            return Some((kind, visual_index(kind, count, row - cursor), row));
+            return Some(TrackKey {
+                kind,
+                track_index: visual_index(kind, count, row - cursor),
+            });
         }
         cursor += count;
     }
     None
 }
 
-pub fn target_track_at_y(
+pub fn target_track_at_row(
     project: &Project,
     kind: TrackKind,
-    y: f64,
+    row: usize,
 ) -> Option<(usize, Option<usize>)> {
-    let row = crate::math::track_row_at_y(y)?;
     let count = track_count(project, kind);
     let ascending = indices_increase_downward(kind);
     let start_row = prior_root_rows(project, kind);

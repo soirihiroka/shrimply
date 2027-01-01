@@ -88,6 +88,7 @@ impl TrackControlsState {
 #[derive(Default)]
 pub(super) struct ScrollState {
     pub overscroll: Option<TimelineOverscroll>,
+    pinch_on_labels: Option<bool>,
     behavior: nori_theme::ScrollBehavior,
     axes: [nori_ui::VirtualList; 2],
     displacement: Vec2,

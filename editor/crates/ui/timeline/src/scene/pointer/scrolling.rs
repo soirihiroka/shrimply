@@ -24,16 +24,8 @@ pub(super) fn handle_scroll(
         if pointer_x < tx {
             return None;
         }
-        let pointer_seconds = x_to_time(pointer_x, *view);
-        let d = if delta.x.abs() > delta.y.abs() {
-            delta.x
-        } else {
-            delta.y
-        };
-        let zoom = if d < 0.0 { 0.8 } else { 1.25 };
-        view.seconds_per_pixel =
-            (view.seconds_per_pixel * zoom).clamp(min_spp, MAX_SECONDS_PER_PIXEL);
-        view.scroll_seconds = pointer_seconds - (pointer_x - tx) * view.seconds_per_pixel;
+        let scale = crate::math::wheel_zoom_scale(delta, ScrollUnit::Line)?;
+        crate::math::zoom_and_pan_x(view, pointer_x, pointer_x, scale, min_spp);
         viewport.clamp(view, min_spp);
         return None;
     }

@@ -139,7 +139,23 @@ pub(crate) fn step_timeline_zoom(
     );
 }
 
-fn zoom_and_pan_x(
+pub(crate) fn wheel_zoom_scale(delta: crate::Vec2, unit: nori::input::ScrollUnit) -> Option<f64> {
+    let d = if delta.x.abs() > delta.y.abs() {
+        delta.x
+    } else {
+        delta.y
+    };
+    if !d.is_finite() || d.abs() <= f32::EPSILON {
+        return None;
+    }
+    let steps = match unit {
+        nori::input::ScrollUnit::Line => f64::from(d.signum()),
+        nori::input::ScrollUnit::Pixel => f64::from(d) / crate::SCROLL_PIXELS_PER_STEP,
+    };
+    Some(1.25_f64.powf(-steps))
+}
+
+pub(crate) fn zoom_and_pan_x(
     view: &mut crate::view::TimelineViewState,
     anchor_x: f64,
     target_x: f64,
@@ -179,18 +195,30 @@ pub fn scrollbar_wheel_pages(delta: f64) -> f64 {
     delta / crate::metrics::SCROLL_PIXELS_PER_STEP * PAGE_FRACTION_PER_STEP
 }
 
-pub(crate) fn track_row_at_y(y: f64) -> Option<usize> {
-    (y.is_finite() && y >= crate::metrics::RULER_HEIGHT).then(|| {
-        ((y - crate::metrics::RULER_HEIGHT) / crate::metrics::TRACK_HEIGHT).floor() as usize
-    })
+/// Keep the same fractional row under the pointer or moving pinch center.
+pub(crate) fn set_track_height(
+    view: &mut crate::TimelineViewState,
+    height: f64,
+    anchor_y: f64,
+    pan_y: f64,
+) {
+    let offset = (anchor_y - crate::RULER_HEIGHT).max(0.);
+    let row = (view.scroll_y + offset) / view.track_height;
+    view.track_height = height.clamp(crate::MIN_TRACK_HEIGHT, crate::MAX_TRACK_HEIGHT);
+    view.scroll_y = row * view.track_height - offset - pan_y;
 }
 
-pub fn row_y(row: usize) -> f64 {
-    crate::metrics::RULER_HEIGHT + row as f64 * crate::metrics::TRACK_HEIGHT
+pub(crate) fn track_row_at_y(view: crate::TimelineViewState, y: f64) -> Option<usize> {
+    let offset = y - crate::RULER_HEIGHT + view.scroll_y;
+    (offset.is_finite() && offset >= 0.).then_some((offset / view.track_height) as usize)
+}
+
+pub fn row_y(row: usize, track_height: f64) -> f64 {
+    crate::RULER_HEIGHT + row as f64 * track_height
 }
 
 pub fn row_screen_y(row: usize, view: crate::TimelineViewState) -> f64 {
-    row_y(row) - view.scroll_y
+    row_y(row, view.track_height) - view.scroll_y
 }
 
 pub fn time_to_x(time_seconds: f64, x: f64, view: crate::TimelineViewState) -> f64 {
@@ -265,7 +293,7 @@ pub fn track_button_bounds_for_row(
         _ => return None,
     };
     let y = row_screen_y(row, view)
-        + ((crate::metrics::TRACK_HEIGHT - crate::metrics::TRACK_LABEL_BUTTON_SIZE) / 2.0).max(0.0);
+        + ((view.track_height - crate::metrics::TRACK_LABEL_BUTTON_SIZE) / 2.0).max(0.0);
     Some(crate::geometry::rect(
         view.track_index_width
             + crate::metrics::TRACK_LABEL_BUTTON_GAP

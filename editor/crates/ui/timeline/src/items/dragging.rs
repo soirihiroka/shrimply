@@ -62,7 +62,6 @@ pub fn update_dragged_group(
             group.valid_drop,
         )
     });
-    let content_y = y + view.scroll_y;
     let target = Time::from_seconds_f64(x_to_time(x, view)).signed_sub(group.pointer_offset);
     let target = crate::snapping::snap_to_frame(snap_repository, target, project.frame_step());
     let earliest_start = group
@@ -76,7 +75,7 @@ pub fn update_dragged_group(
     group.overwrite_indicators.clear();
 
     let hover_track = (y >= RULER_HEIGHT)
-        .then(|| crate::math::track_row_at_y(content_y))
+        .then(|| crate::math::track_row_at_y(view, y))
         .flatten()
         .map(|row| {
             group
@@ -109,7 +108,7 @@ pub fn update_dragged_group(
             return;
         }
         Some((_, DragTrackRow::Original(row))) => {
-            target_track_at_y(project, group.grabbed.kind, row_y(row)).map(|(index, edge)| {
+            target_track_at_row(project, group.grabbed.kind, row).map(|(index, edge)| {
                 index as isize - isize::from(edge == Some(0)) - group.grabbed.track_index as isize
             })
         }

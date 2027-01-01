@@ -73,7 +73,8 @@ impl Scene {
                     } else {
                         start
                     },
-                    target: NewItemTarget::AtY(pointer::content_y(view, point.y.into())),
+                    target: crate::math::track_row_at_y(view, f64::from(point.y).max(RULER_HEIGHT))
+                        .map_or(NewItemTarget::Automatic, NewItemTarget::AtRow),
                     collision: tools.drag_collision,
                 }
             }
@@ -94,14 +95,11 @@ impl Scene {
             return None;
         }
         let mut placement = self.external_placement(Some(point));
-        let NewItemTarget::AtY(y) = placement.target else {
-            return None;
-        };
-        let project = self.project.borrow();
-        let row = crate::math::track_row_at_y(y).filter(|&i| i < crate::rows::root_count(&project));
-        placement.target = row.map_or(NewItemTarget::Automatic, |row| {
-            NewItemTarget::AtY(crate::math::row_y(row))
-        });
+        if let NewItemTarget::AtRow(row) = placement.target
+            && row >= crate::rows::root_count(&self.project.borrow())
+        {
+            placement.target = NewItemTarget::Automatic;
+        }
         Some(placement)
     }
 

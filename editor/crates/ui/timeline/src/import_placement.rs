@@ -29,7 +29,7 @@ pub fn preview(
     let (start, end) = import_range(project, start, duration);
     let collision_mode = match target {
         items::NewItemTarget::Automatic => items::DragCollisionMode::NewTrack,
-        items::NewItemTarget::AtY(_) => collision,
+        items::NewItemTarget::AtRow(_) => collision,
     };
     let group = |kind, stream_count| items::NewItemGroup {
         kind,

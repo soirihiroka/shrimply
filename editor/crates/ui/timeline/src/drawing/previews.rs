@@ -13,7 +13,7 @@ fn draw_ghost(draw: &TimelineDraw<'_>, placement: &MovePlacement, y: f64) {
     let color = drag_status_color(&draw.theme, true, placement.status);
     draw_framed_rect(
         draw.painter,
-        rect(x - 1., y, width + 2., TRACK_HEIGHT - 1.),
+        rect(x - 1., y, width + 2., draw.view.track_height - 1.),
         1.,
         color.alpha_multiply(0.19),
         Stroke::new(1., color.alpha_multiply(0.72)),
@@ -147,8 +147,8 @@ impl MovePreview {
         } else {
             // Grab the leading edge of the nearest stream of the first file.
             let pointer_y = f64::from(self.pointer.expect("import pointer").y) + view.scroll_y;
-            let distance =
-                |p: &MovePlacement| (row_y(p.source.1) + TRACK_HEIGHT / 2. - pointer_y).abs();
+            let center = |row| row_y(row, view.track_height) + view.track_height / 2.;
+            let distance = |p: &MovePlacement| (center(p.source.1) - pointer_y).abs();
             let anchor = self
                 .placements
                 .iter()
@@ -156,11 +156,7 @@ impl MovePreview {
                 .min_by(|a, b| distance(a).total_cmp(&distance(b)))
                 .unwrap_or(first);
             let ((start, _), row) = anchor.source;
-            (
-                anchor.item.kind(),
-                start.as_secs_f64(),
-                row_y(row) + TRACK_HEIGHT / 2.,
-            )
+            (anchor.item.kind(), start.as_secs_f64(), center(row))
         };
         let now = AnimationInstant::now();
         for placement in &self.placements {
@@ -168,7 +164,7 @@ impl MovePreview {
                 self.ghosts.remove(&placement.index);
                 continue;
             }
-            let target = row_y(placement.destination.1);
+            let target = row_y(placement.destination.1, view.track_height);
             let top = self
                 .ghosts
                 .entry(placement.index)
@@ -363,7 +359,7 @@ pub(super) fn draw_cut_preview(draw: &TimelineDraw<'_>, cut: &TimelineCut) {
             .into_iter()
             .flat_map(move |row| {
                 let start_y = row_screen_y(row, draw.view);
-                dashed_vertical_segments(cut_x, start_y, start_y + TRACK_HEIGHT, 6.0, 4.0)
+                dashed_vertical_segments(cut_x, start_y, start_y + draw.view.track_height, 6.0, 4.0)
             })
     });
     draw.painter.stroke_segments(segments, stroke);
@@ -385,7 +381,7 @@ pub(super) fn draw_virtual_track_ghosts(draw: &TimelineDraw<'_>, height: f64) {
                 draw.timeline_x,
                 y,
                 draw.timeline_width,
-                TRACK_HEIGHT.min(height - y),
+                draw.view.track_height.min(height - y),
             ),
             0.,
             color.alpha_multiply(0.10),
@@ -403,7 +399,7 @@ pub(super) fn draw_virtual_track_ghosts(draw: &TimelineDraw<'_>, height: f64) {
         draw_track_divider(
             draw.painter,
             draw.timeline_x,
-            y,
+            y + draw.view.track_height,
             draw.timeline_width,
             draw.theme.sidebar_shade,
         );
@@ -453,14 +449,14 @@ pub(super) fn draw_status_box(
     fill_background: bool,
 ) {
     let (item_x, item_width) = item_rect(start, end, draw.timeline_x, draw.view);
-    if item_width <= 0.0 || TRACK_HEIGHT <= 0.0 {
+    if item_width <= 0.0 {
         return;
     }
     let bounds = rect(
         item_x + 0.5,
         y + 0.5,
         (item_width - 1.0).max(1.0),
-        TRACK_HEIGHT - 2.0,
+        draw.view.track_height - 2.0,
     );
     draw_status_frame(
         draw.painter,

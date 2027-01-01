@@ -9,7 +9,7 @@ use crate::project::{
 };
 use crate::rows::{DragTrackRow, drag_track_row, kind_order};
 pub use crate::rows::{
-    TrackRow, color as track_color, row_for_track, target_track_at_y, track_at_y, track_count,
+    TrackRow, color as track_color, row_for_track, target_track_at_row, track_at_row, track_count,
 };
 use crate::timeline_search::{self, TimeSlice};
 use shrimply_timeline_edit::TrackKey;
@@ -22,7 +22,7 @@ pub use shrimply_timeline_edit::{insert_sorted, next_group_id};
 use uuid::Uuid;
 
 use super::x_to_time;
-use super::{RULER_HEIGHT, TRACK_HEIGHT, TimelineSelection, TimelineViewState, row_y};
+use super::{RULER_HEIGHT, TimelineSelection, TimelineViewState, row_y};
 
 pub(crate) const ALL_TRACK_KINDS: [TrackKind; 4] = [
     TrackKind::Comment,

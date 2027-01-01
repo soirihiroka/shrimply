@@ -95,7 +95,12 @@ pub(crate) fn draw(
         draw.timeline_x,
         draw.timeline_x + draw.timeline_width,
     ) {
-        let bounds = rect(x, y + TRACK_HEIGHT - LABEL_HEIGHT, width, LABEL_HEIGHT);
+        let bounds = rect(
+            x,
+            y + draw.view.track_height - LABEL_HEIGHT,
+            width,
+            LABEL_HEIGHT,
+        );
         let fill = if preview.is_some_and(|(index, _)| index == i) {
             Color::YELLOW1
         } else {
@@ -107,8 +112,8 @@ pub(crate) fn draw(
 }
 
 pub(crate) fn hit(project: &Project, view: TimelineViewState, x: f64, y: f64) -> Option<Drag> {
-    let row = math::track_row_at_y(y + view.scroll_y)?;
-    if y < row_screen_y(row, view) + TRACK_HEIGHT - LABEL_HEIGHT {
+    let row = math::track_row_at_y(view, y)?;
+    if y < row_screen_y(row, view) + view.track_height - LABEL_HEIGHT {
         return None;
     }
     let key = items::hit_item_at(project, view, x, y)?;

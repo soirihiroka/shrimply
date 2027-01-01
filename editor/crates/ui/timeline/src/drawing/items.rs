@@ -64,7 +64,7 @@ pub fn draw_labeled_clip(
     let (clip_x, clip_width) = item_rect(start, end, draw.timeline_x, draw.view);
     draw_labeled_item_box(
         draw.painter,
-        rect(clip_x, y, clip_width, TRACK_HEIGHT),
+        rect(clip_x, y, clip_width, draw.view.track_height),
         fill,
         if selected {
             border
@@ -148,7 +148,7 @@ fn draw_video_item_styled(
     cache_style: VideoCacheStyle,
 ) -> (f64, f64) {
     let (clip_x, clip_width) = item_rect(marker.start, marker.end, draw.timeline_x, draw.view);
-    let bounds = rect(clip_x, y, clip_width, TRACK_HEIGHT);
+    let bounds = rect(clip_x, y, clip_width, draw.view.track_height);
     let is_cold = matches!(cache_style, VideoCacheStyle::Cold);
     let (fill, accent) = if enabled {
         let fill = if is_cold {
@@ -231,10 +231,11 @@ pub fn draw_video_clip(
         enabled,
         cache_style,
     );
+    let bounds = rect(span.0, y, span.1, draw.view.track_height);
     #[cfg(not(target_arch = "wasm32"))]
-    draw_live_playback_lock(draw.painter, item, rect(span.0, y, span.1, TRACK_HEIGHT));
+    draw_live_playback_lock(draw.painter, item, bounds);
     if item.is_live() {
-        draw_recording_progress(draw.painter, item.id, span.0, y, span.1);
+        draw_recording_progress(draw.painter, item.id, bounds);
     }
     if let VideoItemContent::FoldedSequence(reference) = item.content {
         let color = if enabled {
@@ -242,12 +243,7 @@ pub fn draw_video_clip(
         } else {
             Color::BLUE1.alpha_multiply(0.5)
         };
-        draw_sequence_name(
-            draw,
-            reference.sequence_id,
-            rect(span.0, y, span.1, TRACK_HEIGHT),
-            color,
-        );
+        draw_sequence_name(draw, reference.sequence_id, bounds, color);
     }
     if let Some(events) = events {
         draw_source_events(draw, item, &events, y);
@@ -385,7 +381,7 @@ fn draw_source_events(draw: &TimelineDraw<'_>, item: &VideoItem, events: &Events
     }
     let timing = crate::project::GeneratedEventTiming::from(item);
     let top = (y + 2.0) as f32;
-    let bottom = (y + TRACK_HEIGHT - 2.0) as f32;
+    let bottom = (y + draw.view.track_height - 2.0) as f32;
     let segments = std::iter::from_fn(|| {
         while cursor < visible_end {
             let next = crate::project::generated_event_neighbors(
@@ -468,7 +464,8 @@ pub fn draw_audio_clip(
         selected,
         detailed,
     );
-    let mut label = rect(clip_x, y, clip_width, TRACK_HEIGHT);
+    let bounds = rect(clip_x, y, clip_width, draw.view.track_height);
+    let mut label = bounds;
     if let AudioSource::Keyboard(k) = &item.source {
         label.max.y = label.top() + SEQUENCE_HEADER;
         let mut title = label;
@@ -480,7 +477,7 @@ pub fn draw_audio_clip(
             let low = k.notes.iter().map(|n| n.pitch).min().unwrap();
             let high = k.notes.iter().map(|n| n.pitch).max().unwrap();
             let rows = f64::from(high - low);
-            let step = (TRACK_HEIGHT - f64::from(SEQUENCE_HEADER) - 5.) / rows.max(8.);
+            let step = (draw.view.track_height - f64::from(SEQUENCE_HEADER) - 5.) / rows.max(8.);
             let scale = clip_width
                 / range
                     .1
@@ -488,14 +485,12 @@ pub fn draw_audio_clip(
                     .as_secs_f64()
                     .max(f64::EPSILON);
             let start = clip_x - time_offset.as_secs_f64() * scale;
-            let painter = draw
-                .painter
-                .with_clip_rect(rect(clip_x, y, clip_width, TRACK_HEIGHT));
+            let painter = draw.painter.with_clip_rect(bounds);
             for n in &k.notes {
                 let x = start + k.time(n.start).as_secs_f64() * scale;
                 let w = k.time(n.length).as_secs_f64() * scale;
                 let top = y
-                    + (TRACK_HEIGHT + f64::from(SEQUENCE_HEADER)) / 2.
+                    + (draw.view.track_height + f64::from(SEQUENCE_HEADER)) / 2.
                     + (f64::from(high - n.pitch) - rows / 2.) * step;
                 painter.rect_filled(
                     rect(x, top - 1., (w - 1.).max(1.), step.clamp(1.5, 3.)),
@@ -508,7 +503,7 @@ pub fn draw_audio_clip(
         label.max.y = label.top() + SEQUENCE_HEADER;
         draw_sequence_name(draw, reference.sequence_id, label, accent);
     } else if detailed {
-        draw_recording_progress(draw.painter, item.id, clip_x, y, clip_width);
+        draw_recording_progress(draw.painter, item.id, bounds);
     }
     let icon = if detailed
         && matches!(waveform, WaveformState::Loading)
@@ -575,7 +570,7 @@ fn draw_clip_markers(
             draw.painter.stroke_segments(
                 [[
                     panko::vec2(x, top + 7.0),
-                    panko::vec2(x, (y + TRACK_HEIGHT - 3.0) as f32),
+                    panko::vec2(x, (y + draw.view.track_height - 3.0) as f32),
                 ]],
                 nori_ui::canvas::Stroke::new(1.0, accent.alpha_multiply(0.55)),
             );
@@ -674,7 +669,7 @@ fn draw_audio_body(
                 time_offset,
                 start.signed_sub(waveform_start),
             ),
-            rect(clip_x, y, clip_width, TRACK_HEIGHT),
+            rect(clip_x, y, clip_width, draw.view.track_height),
             fill_color,
             selected,
             accent,
@@ -685,7 +680,7 @@ fn draw_audio_body(
         return (clip_x, clip_width);
     }
     let mut batch = draw.batch.borrow_mut();
-    let baseline = y + TRACK_HEIGHT - 3.0;
+    let baseline = y + draw.view.track_height - 3.0;
     let header = if matches!(item.source, AudioSource::FoldedSequence(_)) {
         SEQUENCE_HEADER
     } else {
@@ -693,7 +688,12 @@ fn draw_audio_body(
     };
     let waveform = match waveform {
         WaveformState::Loading if detailed => {
-            let mut body = rect(visible_clip_x, y, visible_clip_width, TRACK_HEIGHT);
+            let mut body = rect(
+                visible_clip_x,
+                y,
+                visible_clip_width,
+                draw.view.track_height,
+            );
             body.min.y += header;
             if let Some(bounds) = crate::math::waveform_spinner_bounds(body, draw.track_bounds) {
                 batch.animating = true;
@@ -809,7 +809,7 @@ pub fn draw_waveform_columns(draw: &TimelineDraw<'_>, y: f64, color: Color) {
     if batch.draws.is_empty() {
         return;
     }
-    let baseline = y + TRACK_HEIGHT - 3.0;
+    let baseline = y + draw.view.track_height - 3.0;
     for item in batch.draws.drain(..) {
         match item {
             crate::draw_state::WaveformDraw::Flat { x, width } => {
@@ -827,7 +827,12 @@ pub fn draw_waveform_columns(draw: &TimelineDraw<'_>, y: f64, color: Color) {
                 fade_curves,
             } => {
                 draw.painter.canvas().audio_waveform(
-                    ika::draw::rect([x as f32, top, (x + width) as f32, (y + TRACK_HEIGHT) as f32]),
+                    ika::draw::rect([
+                        x as f32,
+                        top,
+                        (x + width) as f32,
+                        (y + draw.view.track_height) as f32,
+                    ]),
                     ika::gpu::canvas::AudioWaveform {
                         values,
                         bin_count,

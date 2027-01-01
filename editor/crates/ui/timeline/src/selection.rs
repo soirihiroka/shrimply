@@ -28,6 +28,7 @@ pub fn commit_rectangle_selection(
     project: &Project,
     selection_state: &selection_state::SharedSelectionState,
     selection: crate::TimelineSelection,
+    track_height: f64,
 ) {
     let mut selected = if selection.add_to_selection {
         selection_state::selected_item_addresses(selection_state, project)
@@ -38,7 +39,10 @@ pub fn commit_rectangle_selection(
         Vec::new()
     };
     selected.extend(crate::items::selected_item_addresses(
-        context, project, selection,
+        context,
+        project,
+        selection,
+        track_height,
     ));
     if !selection.ignore_grouping {
         selected = crate::items::expand_grouped_item_addresses(context, project, &selected);

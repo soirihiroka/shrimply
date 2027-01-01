@@ -175,17 +175,17 @@ impl Scene {
             return None;
         }
         let project = self.project.borrow();
-        let content_y = y + view.scroll_y;
+        let index = crate::math::track_row_at_y(view, y)?;
         let row = if let Some(layout) = &self.track_layout
             && self.revision == playback_state::snapshot(&self.player).revision
         {
-            match layout.entries.get(crate::math::track_row_at_y(content_y)?) {
+            match layout.entries.get(index) {
                 Some(crate::rows::LayoutRow::Real(row)) => Some(row.clone()),
                 Some(crate::rows::LayoutRow::Virtual(_)) => return None,
                 None => None,
             }
         } else {
-            crate::rows::TrackRow::at_y(&project, content_y)
+            crate::rows::TrackRow::at_row(&project, index)
         };
         if let Some(row) = row {
             if x < view.timeline_x() {

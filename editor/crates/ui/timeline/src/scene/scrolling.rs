@@ -200,7 +200,7 @@ impl Scene {
         TrackViewport {
             timeline_width: timeline_width(f64::from(self.viewport.width()), self.view),
             height: f64::from(self.viewport.height()),
-            track_content_height: (rows + 1) as f64 * TRACK_HEIGHT,
+            track_content_height: (rows + 1) as f64 * self.view.track_height,
             duration_seconds: self
                 .timeline_end
                 .max(player.duration)
@@ -208,6 +208,20 @@ impl Scene {
                 .max(Time::from_seconds(1))
                 .as_secs_f64(),
         }
+    }
+
+    pub(super) fn over_track_labels(&self, point: Vec2) -> bool {
+        f64::from(point.x) < self.view.timeline_x() && !self.in_roll()
+    }
+
+    pub(super) fn set_track_height(&mut self, height: f64, anchor_y: f64, pan_y: f64) {
+        self.scroll.vertical.cancel_scroll();
+        self.scroll.cancel_edges();
+        crate::math::set_track_height(&mut self.view, height, anchor_y, pan_y);
+        let viewport = self.track_viewport();
+        self.view
+            .clamp_y(viewport.track_content_height, viewport.height);
+        self.media_refresh.redraw.set(true);
     }
 
     pub(super) fn save_zoom(&self) {

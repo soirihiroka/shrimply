@@ -46,6 +46,7 @@ register! { Editor {
     SHORTCUTS Shortcuts: { Apple: ["Primary+Alt+/"], Standard: ["Primary+?"] } => Sync(|app, el| app.project_action(Project::Shortcuts, el));
     INSPECTOR ("toggle-inspector", "Toggle Inspector"): ["Primary+1"] => Sync(|app, el| app.activate(Action::Inspector, el));
     TIMELINE ("toggle-timeline", "Toggle Timeline"): ["Primary+2"] => Sync(|app, el| app.activate(Action::Timeline, el));
+    RESET_TRACK_HEIGHT ("timeline-reset-track-height", "Reset track height"): { Apple: ["Primary+0", "Secondary+0"], Standard: ["Primary+0"] } once => Sync(|app, _| app.timeline_command(Timeline::ResetTrackHeight));
     FULLSCREEN ("fullscreen-preview", "Fullscreen Preview"): { Apple: ["Primary+Secondary+F"], Standard: ["F11"] } => Sync(|app, el| app.activate(Action::Fullscreen, el));
     CLOSE ("close", "Close Window"): ["Primary+W"] once => Sync(|app, el| {
         if let Screen::Editor(editor) = &app.screen

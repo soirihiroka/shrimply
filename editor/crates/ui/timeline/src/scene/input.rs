@@ -306,8 +306,22 @@ impl Scene {
         use nori::input::{TouchPhase, scroll::ScrollEvent};
         if gesture.phase == TouchPhase::Begin {
             self.scroll_phase(&ScrollEvent::Begin);
+            self.scroll.pinch_on_labels = None;
         }
-        if !gesture.is_noop() {
+        // Keep the zoom axis fixed if the fingers cross the label boundary.
+        let on_labels = self
+            .scroll
+            .pinch_on_labels
+            .unwrap_or_else(|| self.over_track_labels(gesture.anchor));
+        self.scroll.pinch_on_labels = Some(on_labels);
+        let moved = !gesture.is_noop();
+        if moved && on_labels {
+            self.set_track_height(
+                self.view.track_height * gesture.scale,
+                gesture.anchor.y.into(),
+                gesture.pan.y.into(),
+            );
+        } else if moved {
             self.cancel_scrollbars();
             let minimum = min_seconds_per_pixel(frame_step_seconds(&self.project.borrow()));
             let viewport = self.track_viewport();
@@ -331,7 +345,10 @@ impl Scene {
             self.scroll_phase(&ScrollEvent::End {
                 cancelled: gesture.phase == TouchPhase::Cancel,
             });
-            self.save_zoom();
+            self.scroll.pinch_on_labels = None;
+            if !on_labels {
+                self.save_zoom();
+            }
         }
     }
 
@@ -466,6 +483,7 @@ impl Scene {
                 self.active_sequence = project.active_sequence();
                 self.view = TimelineViewState {
                     track_controls_progress: self.view.track_controls_progress,
+                    track_height: self.view.track_height,
                     ..Default::default()
                 };
                 self.view.restore_zoom(project.timeline_zoom);

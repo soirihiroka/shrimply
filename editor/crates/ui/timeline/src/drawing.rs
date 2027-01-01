@@ -292,7 +292,7 @@ fn draw_selected_gap(draw: &TimelineDraw<'_>, gap: TrackGap) {
             left,
             row_screen_y(row, draw.view),
             right - left,
-            (TRACK_HEIGHT - 1.0).max(1.0),
+            draw.view.track_height - 1.0,
         ),
         0.,
         color.alpha_multiply(0.18),
@@ -365,7 +365,7 @@ pub(crate) fn clip_bounds(
         left,
         row_screen_y(row, view),
         width,
-        TRACK_HEIGHT - 1.0,
+        view.track_height - 1.0,
     ))
 }
 
@@ -404,7 +404,7 @@ pub(crate) fn draw_collaborators(
                             origin,
                             row_screen_y(row, view),
                             right - origin,
-                            TRACK_HEIGHT - 1.0,
+                            view.track_height - 1.0,
                         ),
                         color,
                         TRACK_SELECTION_ALPHA,
