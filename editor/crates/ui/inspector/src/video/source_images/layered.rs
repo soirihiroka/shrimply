@@ -1,8 +1,6 @@
 use super::*;
 use hashbrown::HashMap;
 
-const PREFIX: &str = "/content/layers/";
-
 // Keep stored indices stable across reorders. Layers added to the file or
 // missing after a reset get consecutive slots after the existing overrides.
 fn layer_indices(stored: &[LayerVisibility], layers: &[Layer]) -> (Vec<usize>, bool) {
@@ -65,7 +63,7 @@ pub(super) fn controls(
     let mut controls = Vec::new();
     for (row, (layer, index)) in layers.iter().zip(indices).enumerate() {
         let (id, visibility, transform) = layer.values(image.layers.get(index));
-        let path = format!("{PREFIX}{index}/visibility");
+        let path = format!("{LAYER_PREFIX}{index}/visibility");
         let label: String = layer
             .entry
             .name
@@ -98,7 +96,7 @@ pub(super) fn controls(
             layer.entry.depth + 1
         };
         let section = crate::present::transform_section(
-            format!("{PREFIX}{index}/transform"),
+            format!("{LAYER_PREFIX}{index}/transform"),
             transform,
             runtime,
             Some(id),
@@ -132,7 +130,7 @@ impl InspectorController {
         stored: &mut [LayerVisibility],
         path: &str,
     ) -> Result<(), String> {
-        let Some(path) = path.strip_prefix(PREFIX) else {
+        let Some(path) = path.strip_prefix(LAYER_PREFIX) else {
             return Ok(());
         };
         let (index, field) = layer_field(path)?;
@@ -170,7 +168,7 @@ impl InspectorController {
         let (index, field) = layer_field(
             control
                 .path
-                .strip_prefix(PREFIX)
+                .strip_prefix(LAYER_PREFIX)
                 .ok_or("Invalid layer control")?,
         )?;
         let (indices, _) = layer_indices(&image.layers, layers);
@@ -212,7 +210,7 @@ impl InspectorController {
             unreachable!("validated source type")
         };
         if index >= image.layers.len() {
-            for (source, i) in layers.iter().zip(indices) {
+            for (source, i) in layers[..=row].iter().zip(indices) {
                 if i == image.layers.len() {
                     image.layers.push(LayerVisibility {
                         id: source.id,

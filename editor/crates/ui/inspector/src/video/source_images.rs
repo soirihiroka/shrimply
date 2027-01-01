@@ -31,6 +31,7 @@ struct Layer {
     transform: Transform,
 }
 
+pub(crate) const LAYER_PREFIX: &str = "/content/layers/";
 pub(super) const KRITA_MODE: &str = "/content/krita_mode";
 
 enum Data {

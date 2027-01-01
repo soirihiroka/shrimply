@@ -18,7 +18,9 @@ impl InspectorController {
         control: &InspectorControl,
     ) -> Result<(), String> {
         #[cfg(not(target_arch = "wasm32"))]
-        if control.path.starts_with("/content/layers/")
+        if control
+            .path
+            .starts_with(crate::video::source_images::LAYER_PREFIX)
             && matches!(
                 control.kind,
                 ControlKind::LayeredBoolean
