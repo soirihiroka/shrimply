@@ -8,12 +8,14 @@ import { children, pageTree, sections } from "./navigation";
 
 export type Heading = { id: string; title: string; level: number };
 
+export type SearchEntry = { id: string; title: string; text: string };
+
 type Page = {
   locale: LocaleCode;
   id: string;
   title: string;
   html?: string;
-  searchIndex?: string;
+  searchIndex?: SearchEntry[];
   headings: Heading[];
   pages: ReadonlyMap<string, { title: string }>;
   previous?: string;
@@ -43,6 +45,9 @@ const discord = "https://discord.gg/NuTUMUEAwr";
 const hostedDocsUrl = (path: string) => "/docs/" + path;
 const attr = (text: string) => escape(text, true);
 const template = (strings: TemplateStringsArray, ...nodes: unknown[]) => ssr([...strings], ...nodes);
+
+// A literal closing script tag would terminate the HTML element, even inside a JSON string.
+const scriptJson = (data: unknown) => ssr(JSON.stringify(data).replaceAll("<", "\\u003c"));
 
 async function cleanSvg(path: string) {
   let svg = (await Bun.file(new URL(path, import.meta.url)).text())
@@ -302,7 +307,7 @@ function SiteDocument({ locale, title, assetUrl = hostedDocsUrl, head, children,
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link rel="stylesheet" href="${attr(webfontStylesheet(locale))}">
   <link rel="stylesheet" href="${attr(assetUrl("_static/docs.css"))}">
-  ${locale === defaultLocale ? "" : template`<script type="application/json" id="ebi-messages">${ssr(JSON.stringify(clientLabels).replaceAll("<", "\\u003c"))}</script>`}
+  ${locale === defaultLocale ? "" : template`<script type="application/json" id="ebi-messages">${scriptJson(clientLabels)}</script>`}
   ${head}
 </head>
 <body>${children}</body>
@@ -695,7 +700,7 @@ function Layout({ locale, id, title, html, headings, pages, searchIndex, previou
           data-empty="${attr(t.searchEmpty)}"
           data-unavailable="${attr(t.searchUnavailable)}"></p>
         <ol id="search-results"></ol>
-        <script type="application/json" id="search-index">${searchIndex}</script>` : ssr(html!)}
+        <script type="application/json" id="search-index">${scriptJson(searchIndex!)}</script>` : ssr(html!)}
       ${previous || next ? template`<nav class="related" aria-label="${attr(t.adjacentPages)}">
         ${previous ? pager("prev", previous, t.previous) : ""}
         ${next ? pager("next", next, t.next) : ""}
@@ -717,7 +722,7 @@ export function renderLanding(installation: Installation & { locale: LocaleCode 
   return render(() => createComponent(Landing, installation));
 }
 
-function EbiStudio({ templatesJson, locale }: { templatesJson: string; locale: LocaleCode }) {
+function EbiStudio({ templates, locale }: { templates: Record<string, StudioTemplate>; locale: LocaleCode }) {
   const table = ebiMessages[locale];
   const t = (key: string) => table[key];
   const localeUrl = (code: LocaleCode) => "/ebi/" + localePrefix(code);
@@ -805,12 +810,11 @@ function EbiStudio({ templatesJson, locale }: { templatesJson: string; locale: L
       </section>
     </div>
     <div class="studio-toast" data-studio-toast role="status" aria-live="polite" hidden></div>
-    <script type="application/json" id="studio-templates">${ssr(templatesJson)}</script>
+    <script type="application/json" id="studio-templates">${scriptJson(templates)}</script>
   </div>`,
   });
 }
 
 export function renderEbiStudio(templates: Record<string, StudioTemplate>, locale: LocaleCode) {
-  const templatesJson = JSON.stringify(templates).replaceAll("<", "\\u003c");
-  return render(() => createComponent(EbiStudio, { templatesJson, locale }));
+  return render(() => createComponent(EbiStudio, { templates, locale }));
 }

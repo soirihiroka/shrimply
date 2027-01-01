@@ -327,10 +327,10 @@ export async function renderSite() {
     const prefix = localePrefix(locale);
     documents.set("/ebi/" + prefix + "index.html", renderEbiStudio(studioTemplates, locale));
     const pages = localePages.get(locale)!;
-    const searchIndex = JSON.stringify(order.map((id) => {
+    const searchIndex = order.map((id) => {
       const { title, searchText } = pages.get(id)!;
       return { id, title, text: searchText };
-    })).replaceAll("<", "\\u003c");
+    });
 
     documents.set("/" + prefix + "index.html", renderLanding({ locale, flatpak, homebrew, powershell, obtainium }));
     documents.set("/docs/" + prefix + "search.html", renderPage({

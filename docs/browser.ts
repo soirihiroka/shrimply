@@ -1,3 +1,4 @@
+import type { SearchEntry } from "./page";
 import { createRouter, intentPreload, query, useLocation, useNavigate } from "@solidjs/router";
 import { createComponent, createMemo, createRenderEffect } from "solid-js";
 import { render } from "@solidjs/web";
@@ -181,10 +182,9 @@ if (root.protocol === "http:" || root.protocol === "https:") {
 }
 
 function renderSearchResults(query: string, results: HTMLOListElement, status: HTMLElement) {
-  type Entry = { id: string; title: string; text: string };
   const terms = query.toLowerCase().split(/\s+/);
   try {
-    const index: Entry[] = JSON.parse(document.querySelector("#search-index")!.textContent!);
+    const index: SearchEntry[] = JSON.parse(document.querySelector("#search-index")!.textContent!);
     const matches = index.flatMap(({ id, title, text }) => {
       const haystack = text.toLowerCase();
       if (!terms.every((term) => haystack.includes(term))) return [];

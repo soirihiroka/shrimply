@@ -2,11 +2,15 @@ import { tr } from "./messages";
 import { connectEditor, type EditorGpu, type EditorModel } from "./editor";
 import { playgroundMarkup, previewHeight, previewWidth } from "./playground-markup";
 import { bindCodeCopy } from "./code-copy";
-import type { EbiCodeTools } from "./code-highlight";
 import { defaultFrameRate, describe, displayFrameRate, mountPreview, type Evaluation, type Player } from "./preview";
 import { showResult, type ResultValue } from "./result-inspector";
 import { reflectionFields, type ReflectedInput } from "./reflection";
 import { inspectorTextLayer } from "./inspector-gpu";
+
+export type EbiCodeTools = {
+  format_source(source: string): string;
+  highlight_source(source: string, language?: string): [kind: string, text: string][];
+};
 
 export type Evaluator = {
   set_file(path: string, bytes: Uint8Array): void;
