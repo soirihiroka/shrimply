@@ -9162,7 +9162,6 @@ dependencies = [
  "shrimply-media-import",
  "shrimply-project-document",
  "shrimply-property-model",
- "shrimply-visual-modifiers",
  "uuid",
 ]
 
@@ -9725,7 +9724,6 @@ dependencies = [
  "shrimply-media-import",
  "shrimply-project-document",
  "shrimply-property-model",
- "shrimply-visual-modifiers",
  "uuid",
 ]
 

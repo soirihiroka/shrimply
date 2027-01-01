@@ -4,7 +4,8 @@ use panko::Vec2;
 use panko_core::{FRACTION_ZERO, Fraction, Time};
 use shrimply_audio_modifiers::{AudioModifierEffect, PanModifier};
 use shrimply_media_import::interchange::{
-    apply_audio_fade, math as ic_math, push_audio_modifier, push_raster_modifier,
+    apply_audio_fade, math as ic_math, push_audio_modifier, push_percentage_crop,
+    push_raster_modifier,
 };
 use shrimply_project_document::{
     AUDIO_TRACK_GAIN_MAX_DB, AUDIO_TRACK_GAIN_MIN_DB, AudioItem, CanvasSize, Color, FontFamily,
@@ -12,10 +13,6 @@ use shrimply_project_document::{
     Transform, TransitionSide, VideoItem, VisualSource, default_playback_speed,
 };
 use shrimply_property_model::timeline_value::{TimelineFraction, TimelineValue};
-use shrimply_visual_modifiers::{
-    RasterModifierEffect, VisitTimelines,
-    crop::{CropEdges, CropModifier},
-};
 
 use crate::math::{conform_rate_fps, parse_time, time_attribute};
 use crate::{Element, child, children};
@@ -251,21 +248,7 @@ pub fn visual(
                     )
                 })
         };
-        let edges = CropEdges {
-            top: edge("top"),
-            right: edge("right"),
-            bottom: edge("bottom"),
-            left: edge("left"),
-        };
-        if [&edges.top, &edges.right, &edges.bottom, &edges.left]
-            .iter()
-            .any(|v| v.has_keyframes() || v.fallback() > 0.0)
-        {
-            push_raster_modifier(
-                item,
-                RasterModifierEffect::Crop(CropModifier::Percentage(edges)),
-            );
-        }
+        push_percentage_crop(item, edge);
     }
 }
 

@@ -421,6 +421,27 @@ pub fn push_raster_modifier(item: &mut VideoItem, effect: RasterModifierEffect) 
         ))));
 }
 
+pub fn push_percentage_crop(item: &mut VideoItem, edge: impl Fn(&str) -> TimelineValue<f32>) {
+    use shrimply_visual_modifiers::crop::{CropEdges, CropModifier};
+
+    let edges = ["top", "right", "bottom", "left"].map(edge);
+    if edges
+        .iter()
+        .any(|v| v.has_keyframes() || v.fallback() > 0.0)
+    {
+        let [top, right, bottom, left] = edges;
+        push_raster_modifier(
+            item,
+            RasterModifierEffect::Crop(CropModifier::Percentage(CropEdges {
+                top,
+                right,
+                bottom,
+                left,
+            })),
+        );
+    }
+}
+
 pub fn push_audio_modifier(item: &mut AudioItem, effect: AudioModifierEffect) {
     item.modifiers.push(AudioModifier::new(effect));
 }

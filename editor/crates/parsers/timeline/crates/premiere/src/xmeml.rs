@@ -7,8 +7,8 @@ use shrimply_audio_modifiers::{AudioModifierEffect, PanModifier};
 use shrimply_media_import::interchange::{
     MediaClip, MediaTrackKind, NestedClip, apply_audio_cut_transition, apply_audio_fade,
     apply_video_cut_transition, apply_video_fade, background_item, comment_tracks,
-    join_marker_text, math as ic_math, pack_lanes, push_audio_modifier, push_raster_modifier,
-    solid_color_item,
+    join_marker_text, math as ic_math, pack_lanes, push_audio_modifier, push_percentage_crop,
+    push_raster_modifier, solid_color_item,
 };
 use shrimply_project_document::{
     AudioItem, AudioTrack, BackgroundGenerator, ClipMarker, Color, CommentItem, FoldedSequence,
@@ -16,10 +16,6 @@ use shrimply_project_document::{
     VisualSource, VisualTrack,
 };
 use shrimply_property_model::timeline_value::TimelineValue;
-use shrimply_visual_modifiers::{
-    RasterModifierEffect, VisitTimelines,
-    crop::{CropEdges, CropModifier},
-};
 use uuid::Uuid;
 
 use super::math::{tick_time, timebase_frame_rate};
@@ -681,21 +677,7 @@ fn apply_xmeml_video_properties(
                     param_scalar_tl(effect, pid, clip_in, fps, |v| v.clamp(0.0, 99.9))
                         .unwrap_or_else(|| TimelineValue::new_const(0.0))
                 };
-                let edges = CropEdges {
-                    top: edge("top"),
-                    right: edge("right"),
-                    bottom: edge("bottom"),
-                    left: edge("left"),
-                };
-                if [&edges.top, &edges.right, &edges.bottom, &edges.left]
-                    .iter()
-                    .any(|v| v.has_keyframes() || v.fallback() > 0.0)
-                {
-                    push_raster_modifier(
-                        item,
-                        RasterModifierEffect::Crop(CropModifier::Percentage(edges)),
-                    );
-                }
+                push_percentage_crop(item, edge);
             }
             _ => {
                 let radius =
