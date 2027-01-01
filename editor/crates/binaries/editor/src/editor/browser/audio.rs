@@ -399,6 +399,7 @@ impl Media {
                 let playback = Playback::prepare(
                     AudioMix::from_snapshot(snapshot, rate),
                     &self.sources.borrow(),
+                    false,
                 )?;
                 if !playback.streamed.is_empty() {
                     return Err("No decoded sequence audio available".into());
@@ -966,10 +967,7 @@ impl Media {
         if changed {
             self.mixed = None;
             let mut sources = self.sources.borrow_mut();
-            let reverse = project::playback_speed_is_negative(state.playback_speed);
-            if state.playback_speed == project::default_playback_speed() || reverse {
-                self.mixed = Playback::new(project, &sources, reverse)?;
-            }
+            self.mixed = Playback::new(project, &sources, state.playback_speed)?;
             if publish_analysis {
                 sources.prepared = self
                     .mixed
@@ -1193,30 +1191,54 @@ impl Playback {
     fn new(
         project: &Project,
         sources: &SourceMap,
-        force_mix: bool,
+        speed: panko_core::Fraction,
     ) -> Result<Option<Self>, String> {
+        let reverse = project::playback_speed_is_negative(speed);
+        let scores_only = !reverse && speed != project::default_playback_speed();
         if !project.audio_items().any(|item| {
-            item.enabled
-                && (force_mix
-                    || item.needs_project_mix()
-                    || item.transitions.to_next.is_some()
-                    || item.modifiers.iter().any(|m| m.affects_audio())
-                    || project::playback_speed_const(&item.playback_speed)
-                        .is_none_or(project::playback_speed_is_negative)
-                    || item.repeat_strategy == project::RepeatStrategy::PingPong)
+            if !item.enabled {
+                return false;
+            }
+            if scores_only {
+                return matches!(
+                    item.source,
+                    project::AudioSource::Keyboard(_) | project::AudioSource::Ebi(_)
+                );
+            }
+            reverse
+                || item.needs_project_mix()
+                || item.transitions.to_next.is_some()
+                || item.modifiers.iter().any(|m| m.affects_audio())
+                || project::playback_speed_const(&item.playback_speed)
+                    .is_none_or(project::playback_speed_is_negative)
+                || item.repeat_strategy == project::RepeatStrategy::PingPong
         }) {
             return Ok(None);
         }
-        Self::prepare(AudioMix::new(project, spectrogram::SAMPLE_RATE), sources).map(Some)
+        Self::prepare(
+            AudioMix::new(project, spectrogram::SAMPLE_RATE),
+            sources,
+            scores_only,
+        )
+        .map(Some)
     }
 
-    fn prepare(mut mix: AudioMix, sources: &SourceMap) -> Result<Self, String> {
+    fn prepare(mut mix: AudioMix, sources: &SourceMap, scores_only: bool) -> Result<Self, String> {
         let decoded = js_sys::Map::new();
         let mut streamed = std::collections::HashSet::new();
         let mut available = PCM_BUDGET;
         let tracks = js_sys::Array::new();
         for clip in AudioClip::inputs(&mix.project)? {
             let item = clip.item;
+            // Scores have no decoded buffer. At variable forward speeds leave
+            // other sources on the browser's pitch-preserving playback path.
+            if item.needs_project_mix() {
+                continue;
+            }
+            if scores_only {
+                streamed.insert(item.id);
+                continue;
+            }
             if !item.uses_file_asset() || item.file.as_os_str().is_empty() {
                 continue;
             }

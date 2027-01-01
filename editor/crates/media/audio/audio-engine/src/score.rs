@@ -1,7 +1,5 @@
 //! Ebi and piano-roll sources share one continuous, seekable 48 kHz renderer.
-use super::project::{
-    AudioItem, AudioSource, KeyboardNote, KeyboardSound, Project, ProjectSources, Time,
-};
+use super::project::{AudioItem, AudioSource, KeyboardNote, KeyboardSound, Project, Time};
 use ebi_core::{
     Fraction,
     audio::{Event, Mixer, RATE, Source, Stereo, Voice},
@@ -181,39 +179,13 @@ fn events(project: &Project, item: &AudioItem) -> Result<Vec<Event>, String> {
 
 const BLOCK: usize = 2048;
 pub(super) struct Score {
-    source: AudioSource,
-    project: Option<(
-        ProjectSources,
-        super::project::CanvasSize,
-        Fraction,
-        std::path::PathBuf,
-    )>,
-    duration: Time,
+    pub(super) duration: Time,
     events: Vec<Event>,
     mixer: Mixer,
     block: Box<[Stereo]>,
     next: u64,
 }
 impl Score {
-    pub fn matches(&self, project: &Project, item: &AudioItem) -> bool {
-        self.duration == item.source_duration
-            && match (&self.source, &item.source) {
-                (AudioSource::Keyboard(a), AudioSource::Keyboard(b)) => {
-                    a.sound == b.sound && a.bpm == b.bpm && a.notes == b.notes
-                }
-                (AudioSource::Ebi(a), AudioSource::Ebi(b)) => {
-                    a.project_file == b.project_file
-                        && a.parameters == b.parameters
-                        && self.project.as_ref().is_some_and(|(s, size, fps, path)| {
-                            *size == project.canvas_size
-                                && *fps == project.fps
-                                && path == item.file.path()
-                                && *s == project.project_sources()
-                        })
-                }
-                _ => false,
-            }
-    }
     pub fn new(project: &Project, item: &AudioItem) -> Result<Self, String> {
         let duration = item.source_duration;
         let events = events(project, item)?;
@@ -221,15 +193,6 @@ impl Score {
             mixer: Mixer::new(&events, duration.seconds)?,
             events,
             duration,
-            project: matches!(item.source, AudioSource::Ebi(_)).then(|| {
-                (
-                    project.project_sources(),
-                    project.canvas_size,
-                    project.fps,
-                    item.file.path().into(),
-                )
-            }),
-            source: item.source.clone(),
             block: vec![[0.; 2]; BLOCK + 1].into_boxed_slice(),
             next: 0,
         })

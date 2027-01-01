@@ -49,13 +49,14 @@ pub trait Sources {
     ) -> Result<std::ops::Range<usize>, String>;
 }
 
+/// Decoder and effect state for one immutable project snapshot. Start with
+/// fresh scratch when replacing the project, even if clip IDs are unchanged.
 #[derive(Default)]
 pub struct MixScratch {
     track: Vec<f32>,
     item: Vec<f32>,
-    scores: hashbrown::HashMap<uuid::Uuid, super::score::Score>,
     sequence_stack: Vec<uuid::Uuid>,
-    parents: hashbrown::HashMap<uuid::Uuid, ItemProcessor>,
+    parents: hashbrown::HashMap<uuid::Uuid, (ItemProcessor, Option<super::score::Score>)>,
 }
 
 pub fn mix_tracks_into<'a>(
@@ -298,6 +299,10 @@ fn mix_project_item(
     output: &mut Vec<f32>,
 ) -> Result<std::ops::Range<usize>, String> {
     let mut adjusted;
+    let (mut processor, mut score) = match scratch.parents.remove(&item.id) {
+        Some(state) if state.0.sample_rate == sample_rate => state,
+        _ => (ItemProcessor::new(item, sample_rate)?, None),
+    };
     let mut changed = false;
     let mut item = item;
     let sequence = if let AudioSource::FoldedSequence(reference) = &item.source {
@@ -325,23 +330,17 @@ fn mix_project_item(
                 item = &adjusted;
             }
         }
-        if !scratch
-            .scores
-            .get(&item.id)
-            .is_some_and(|s| s.matches(project, item))
+        // A transition may temporarily expose a different source duration.
+        if score
+            .as_ref()
+            .is_none_or(|s| s.duration != item.source_duration)
         {
-            scratch
-                .scores
-                .insert(item.id, super::score::Score::new(project, item)?);
+            score = Some(super::score::Score::new(project, item)?);
             changed = true;
         }
         None
     };
     let frame_count = end_frame.saturating_sub(start_frame) as usize;
-    let mut processor = match scratch.parents.remove(&item.id) {
-        Some(state) if state.sample_rate == sample_rate => state,
-        _ => ItemProcessor::new(item, sample_rate)?,
-    };
     if let Some(seq) = sequence {
         scratch.sequence_stack.push(seq.id);
     }
@@ -356,11 +355,7 @@ fn mix_project_item(
             output.fill(0.);
             let mut mix = |start, samples: &mut [f32]| {
                 let Some(sequence) = sequence else {
-                    return scratch.scores.get_mut(&item.id).unwrap().read(
-                        start,
-                        samples,
-                        sample_rate,
-                    );
+                    return score.as_mut().unwrap().read(start, samples, sample_rate);
                 };
                 mix_tracks_into(
                     project,
@@ -450,7 +445,7 @@ fn mix_project_item(
         scratch.sequence_stack.pop();
     }
     if result.is_ok() {
-        scratch.parents.insert(item.id, processor);
+        scratch.parents.insert(item.id, (processor, score));
     }
     result
 }
