@@ -75,6 +75,12 @@ impl<T: Copy> AnimExport<T> {
     }
 }
 
+impl AnimExport<f32> {
+    pub fn differs_from(&self, default: f32) -> bool {
+        self.is_animated() || (self.first() - default).abs() > EXPORT_EPS
+    }
+}
+
 pub(super) fn lerp_f32(a: f32, b: f32, t: f32) -> f32 {
     a + (b - a) * t
 }

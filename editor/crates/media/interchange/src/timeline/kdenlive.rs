@@ -443,12 +443,12 @@ impl KdenliveWriter<'_> {
                 self.emit_visual_modifier(m, entry_in);
             }
         } else {
-            if clip.gain_db.is_animated() || clip.gain_db.first().abs() > EXPORT_EPS {
+            if clip.gain_db.differs_from(0.0) {
                 let level = format_anim_scalar(&clip.gain_db, entry_in, |db| format!("{db:.2}"));
                 self.emit_filter("volume", &[("level", &level)]);
             }
             if let Some(pan) = &clip.pan
-                && (pan.is_animated() || pan.first().abs() > EXPORT_EPS)
+                && pan.differs_from(0.0)
             {
                 let start = format_anim_scalar(pan, entry_in, |p| {
                     format!("{:.4}", (p * 0.5 + 0.5).clamp(0.0, 1.0))
@@ -463,8 +463,7 @@ impl KdenliveWriter<'_> {
 
     fn emit_qtblend(&mut self, clip: &Clip, entry_in: i64) {
         let needs_qtblend = clip.transform.is_some()
-            || clip.opacity.is_animated()
-            || (clip.opacity.first() - 1.0).abs() > EXPORT_EPS
+            || clip.opacity.differs_from(1.0)
             || clip.blend_mode != LayerBlendMode::Normal;
         if !needs_qtblend {
             return;
@@ -679,12 +678,12 @@ impl KdenliveWriter<'_> {
                         ("av.gamma", &ga),
                     ],
                 );
-                if hue_degrees.is_animated() || hue_degrees.first().abs() > EXPORT_EPS {
+                if hue_degrees.differs_from(0.0) {
                     let hue =
                         format_anim_scalar(hue_degrees, entry_in, |v| format!("{:.4}", v / 360.0));
                     self.emit_filter("frei0r.hueshift0r", &[("Hue", &hue)]);
                 }
-                if value.is_animated() || (value.first() - 1.0).abs() > EXPORT_EPS {
+                if value.differs_from(1.0) {
                     let lv = format_anim_scalar(value, entry_in, |v| format!("{v:.4}"));
                     self.emit_filter("brightness", &[("level", &lv)]);
                 }

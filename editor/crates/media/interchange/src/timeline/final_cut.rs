@@ -669,10 +669,7 @@ impl FcpxmlWriter<'_> {
             if let Some(tr) = &clip.transform {
                 self.emit_transform(tr, base)?;
             }
-            if clip.opacity.is_animated()
-                || (clip.opacity.first() - 1.0).abs() > EXPORT_EPS
-                || clip.blend_mode != LayerBlendMode::Normal
-            {
+            if clip.opacity.differs_from(1.0) || clip.blend_mode != LayerBlendMode::Normal {
                 let fmt = |v: f32| format!("{v:.4}");
                 self.xml.start(
                     "adjust-blend",
@@ -685,8 +682,7 @@ impl FcpxmlWriter<'_> {
                 self.xml.end();
             }
         } else {
-            if clip.gain_db.is_animated()
-                || clip.gain_db.first().abs() > EXPORT_EPS
+            if clip.gain_db.differs_from(0.0)
                 || clip.intro_fade.is_some()
                 || clip.outro_fade.is_some()
             {
@@ -708,7 +704,7 @@ impl FcpxmlWriter<'_> {
                 self.xml.end();
             }
             if let Some(pan) = &clip.pan
-                && (pan.is_animated() || pan.first().abs() > EXPORT_EPS)
+                && pan.differs_from(0.0)
             {
                 let fmt = |v: f32| format!("{:.2}", v * 100.0);
                 self.xml
@@ -1226,7 +1222,7 @@ impl XmemlWriter<'_> {
     fn emit_clip_filters(&mut self, clip: &Clip, video: bool) -> Result<(), String> {
         let base = clip.cut.source_in;
         if !video {
-            if clip.gain_db.is_animated() || clip.gain_db.first().abs() > EXPORT_EPS {
+            if clip.gain_db.differs_from(0.0) {
                 self.filter(
                     "Audio Levels",
                     "audiolevels",
@@ -1240,7 +1236,7 @@ impl XmemlWriter<'_> {
                 )?;
             }
             if let Some(pan) = &clip.pan
-                && (pan.is_animated() || pan.first().abs() > EXPORT_EPS)
+                && pan.differs_from(0.0)
             {
                 self.filter("Audio Pan", "audiopan", "audiopan", "audiopan", |w| {
                     w.emit_param("pan", pan, base, |xml, v| xml.text(format_args!("{v:.4}")))
@@ -1289,7 +1285,7 @@ impl XmemlWriter<'_> {
                 Ok(())
             })?;
         }
-        if clip.opacity.is_animated() || (clip.opacity.first() - 1.0).abs() > EXPORT_EPS {
+        if clip.opacity.differs_from(1.0) {
             self.filter("Opacity", "opacity", "motion", "motion", |w| {
                 w.emit_param("opacity", &clip.opacity, base, |xml, v| {
                     decimal(xml, v * 100.0)
