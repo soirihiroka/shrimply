@@ -8,6 +8,28 @@ use crate::{InspectorRuntime, InspectorSection, InspectorTarget, model::Modifier
 type VoiceModelCatalog = Vec<(String, Vec<String>)>;
 static VOICE_MODELS: OnceLock<Mutex<VoiceModelCatalog>> = OnceLock::new();
 
+pub(crate) fn eq_snapshot(
+    eq: &shrimply_audio_modifiers::ParametricEqModifier,
+    t: shrimply_project_document::Time,
+) -> [f32; 14] {
+    [
+        eq.hp_freq_hz.value_at(t),
+        eq.hp_q.value_at(t),
+        eq.low_freq_hz.value_at(t),
+        eq.low_gain_db.value_at(t),
+        eq.low_q.value_at(t),
+        eq.low_mid_freq_hz.value_at(t),
+        eq.low_mid_gain_db.value_at(t),
+        eq.low_mid_q.value_at(t),
+        eq.high_mid_freq_hz.value_at(t),
+        eq.high_mid_gain_db.value_at(t),
+        eq.high_mid_q.value_at(t),
+        eq.high_freq_hz.value_at(t),
+        eq.high_gain_db.value_at(t),
+        eq.high_q.value_at(t),
+    ]
+}
+
 pub(crate) fn audio_modifier_section(
     modifier: &AudioModifier,
     index: usize,
@@ -25,22 +47,7 @@ pub(crate) fn audio_modifier_section(
             match effect {
                 AudioModifierEffect::ParametricEq(eq) => {
                     let t = crate::present::eval_time(runtime);
-                    let vals = [
-                        eq.hp_freq_hz.value_at(t),
-                        eq.hp_q.value_at(t),
-                        eq.low_freq_hz.value_at(t),
-                        eq.low_gain_db.value_at(t),
-                        eq.low_q.value_at(t),
-                        eq.low_mid_freq_hz.value_at(t),
-                        eq.low_mid_gain_db.value_at(t),
-                        eq.low_mid_q.value_at(t),
-                        eq.high_mid_freq_hz.value_at(t),
-                        eq.high_mid_gain_db.value_at(t),
-                        eq.high_mid_q.value_at(t),
-                        eq.high_freq_hz.value_at(t),
-                        eq.high_gain_db.value_at(t),
-                        eq.high_q.value_at(t),
-                    ];
+                    let vals = eq_snapshot(eq, t);
                     section.add(
                         crate::InspectorControl::new(
                             crate::ControlKind::ParametricEq,

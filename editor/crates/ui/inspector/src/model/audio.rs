@@ -325,22 +325,7 @@ impl crate::InspectorController {
             }
             _ => return Err("Invalid EQ band".into()),
         }
-        let snapshot = [
-            eq.hp_freq_hz.value_at(t),
-            eq.hp_q.value_at(t),
-            eq.low_freq_hz.value_at(t),
-            eq.low_gain_db.value_at(t),
-            eq.low_q.value_at(t),
-            eq.low_mid_freq_hz.value_at(t),
-            eq.low_mid_gain_db.value_at(t),
-            eq.low_mid_q.value_at(t),
-            eq.high_mid_freq_hz.value_at(t),
-            eq.high_mid_gain_db.value_at(t),
-            eq.high_mid_q.value_at(t),
-            eq.high_freq_hz.value_at(t),
-            eq.high_gain_db.value_at(t),
-            eq.high_q.value_at(t),
-        ];
+        let snapshot = crate::audio_modifiers::eq_snapshot(eq, t);
         let deferred = matches!(commit, crate::InspectorCommit::Deferred);
         crate::model::commit_project(&project, commit);
         drop(project);
