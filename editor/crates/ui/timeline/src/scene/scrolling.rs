@@ -173,7 +173,11 @@ impl Scene {
                 timeline_width: timeline_width(self.viewport.width().into(), self.view),
                 height: self.viewport.height().into(),
                 track_content_height: f64::from(128. * roll::ROW),
-                duration_seconds: item.end.saturating_sub(item.start).as_secs_f64(),
+                duration_seconds: item
+                    .end
+                    .saturating_sub(item.start)
+                    .as_secs_f64()
+                    .max(self.view.scroll_seconds),
             };
         }
         // A drag can change the provisional rows between two painted frames.

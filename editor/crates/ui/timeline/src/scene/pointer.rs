@@ -305,8 +305,12 @@ pub(super) fn on_release(runtime: &mut Scene, drag: PointerDrag<bool>) {
         PointerButton::Primary => {
             update_pointer_action(drag, &project_rc.borrow(), runtime, viewport);
             if runtime.in_roll() {
-                runtime.finish_roll_drag(drag);
-                runtime.pointer_cancelled();
+                if runtime.view.drag_mode == DragMode::Seek {
+                    end_pointer_action(pos, runtime);
+                } else {
+                    runtime.finish_roll_drag(drag);
+                    runtime.pointer_cancelled();
+                }
                 return;
             }
             let double_click = drag.state;

@@ -21,6 +21,7 @@ const STEP: u32 = Keyboard::GRID;
 pub(super) struct View {
     parent: Option<TimelineViewState>,
     drag: Option<Drag>,
+    envelope: Option<EnvelopeDrag>,
     pressed: Option<u8>,
     held: [u64; 2],
     sound: Option<KeyboardSound>,
@@ -35,9 +36,21 @@ struct Recording {
     clip: Uuid,
     origin: std::time::Instant,
     start: Time,
-    end: Time,
     synced: bool,
 }
+enum NotePart {
+    Body,
+    Resize(ItemEdge),
+    Envelope(ItemEdge),
+}
+
+struct EnvelopeDrag {
+    id: Uuid,
+    edge: ItemEdge,
+    initial: u16,
+    ms: u16,
+}
+
 struct Drag {
     note: KeyboardNote,
     edge: Option<ItemEdge>,
@@ -139,6 +152,7 @@ struct Grid {
     scroll_y: f32,
     left: f32,
     scale: f32,
+    ms_per_pixel: f32,
 }
 impl Grid {
     fn new(view: TimelineViewState, item: &AudioItem, k: &Keyboard) -> Self {
@@ -151,6 +165,7 @@ impl Grid {
             scroll_y: view.scroll_y as f32,
             left,
             scale,
+            ms_per_pixel: view.seconds_per_pixel as f32 * 1000.,
         }
     }
     fn step(&self) -> u32 {
@@ -206,7 +221,7 @@ impl Grid {
     fn tick(&self, x: f32) -> f32 {
         self.left + (x - KEYS) / self.scale
     }
-    fn hit<'a>(&self, k: &'a Keyboard, p: Vec2) -> Option<(&'a KeyboardNote, Option<ItemEdge>)> {
+    fn hit<'a>(&self, k: &'a Keyboard, p: Vec2) -> Option<(&'a KeyboardNote, NotePart)> {
         if p.x < self.x(self.ticks.first) || p.x > self.x(self.ticks.end) {
             return None;
         }
@@ -215,15 +230,25 @@ impl Grid {
         for n in self.ticks.notes(k).rev().filter(|n| n.pitch == pitch) {
             let start = self.x(n.start);
             let end = self.x(n.start.saturating_add(n.length));
+            if !(start..=end).contains(&p.x) {
+                continue;
+            }
+            // Keep the lower edges available for trimming, even on short notes.
+            let top = p.y - self.y(pitch) <= TRANSITION_HANDLE_RADIUS as f32;
+            let width = if top {
+                TRANSITION_HANDLE_RADIUS
+            } else {
+                ITEM_RESIZE_HANDLE_WIDTH.min(f64::from((end - start - 1.).max(0.)) / 3.)
+            };
+            let part = match resize_edge_at(start.into(), end.into(), p.x.into(), width) {
+                Some((edge, _)) if top => NotePart::Envelope(edge),
+                Some((edge, _)) => NotePart::Resize(edge),
+                None => NotePart::Body,
+            };
             if p.x == end {
-                boundary = Some((n, Some(ItemEdge::End)));
-            } else if (start..end).contains(&p.x) {
-                // Reserve a draggable centre even on the smallest visible step.
-                let width =
-                    ITEM_RESIZE_HANDLE_WIDTH.min(f64::from((end - start - 1.).max(0.)) / 3.);
-                let edge = resize_edge_at(start.into(), end.into(), p.x.into(), width)
-                    .map(|(edge, _)| edge);
-                return Some((n, edge));
+                boundary = Some((n, part));
+            } else {
+                return Some((n, part));
             }
         }
         boundary
@@ -233,6 +258,7 @@ impl Grid {
 impl View {
     pub(super) fn cancel_drag(&mut self) {
         self.drag = None;
+        self.envelope = None;
         self.audition(None);
     }
     fn audition(&mut self, pitch: Option<u8>) {
@@ -242,10 +268,10 @@ impl View {
         #[cfg(not(target_arch = "wasm32"))]
         if let Some(player) = &self.player {
             if let Some(old) = self.pressed {
-                player.key(old, 0, true);
+                player.key(old, 0, true, None);
             }
             if let Some(key) = pitch {
-                player.key(key, 100, true);
+                player.key(key, 100, true, self.drag.as_ref().map(|d| &d.note));
             }
         }
         self.pressed = pitch;
@@ -345,29 +371,24 @@ impl Scene {
             .player
             .as_ref()
             .ok_or("Keyboard input unavailable")?;
-        let (start, end, address, clip) = {
+        let (start, address, clip) = {
             let p = self.project.borrow();
             let (item, _, _) = self.roll_item(&p).ok_or("Keyboard clip unavailable")?;
             let pos = playback_state::current_time(&self.player);
             (
-                if pos < item.start || pos >= item.end {
-                    item.start
-                } else {
-                    pos
-                },
-                item.end,
+                pos.max(item.start),
                 selection_state::focused_item_address(&self.selection, &p)
                     .ok_or("No clip selected")?,
                 item.id,
             )
         };
         playback_state::set_playing(&self.player, false);
+        crate::recording::ensure_duration(&self.player, start);
         playback_state::seek_time(&self.player, start);
         playback_state::set_playing(&self.player, true);
         self.roll.take = Some(Recording {
             origin: std::time::Instant::now(),
             start,
-            end,
             address,
             clip,
             synced: false,
@@ -388,6 +409,8 @@ impl Scene {
             return;
         };
         playback_state::set_playing(&self.player, false);
+        let duration = self.project.borrow().duration();
+        playback_state::set_duration(&self.player, duration);
         let Some(player) = &self.roll.player else {
             return;
         };
@@ -417,13 +440,13 @@ impl Scene {
                     origin.saturating_duration_since(instant),
                 ))
                 .as_frame(ticks.rate)
-                .clamp(u64::from(ticks.first), u64::from(ticks.end)) as u32
+                .clamp(u64::from(ticks.first), u64::from(u32::MAX)) as u32
         };
         let notes: Vec<_> = recorded
             .into_iter()
             .filter_map(|n| {
                 let at = tick(n.start);
-                if at >= ticks.end {
+                if at == u32::MAX {
                     return None;
                 }
                 let length = tick(n.end.unwrap_or(now)).saturating_sub(at).max(1);
@@ -447,7 +470,7 @@ impl Scene {
                     clip,
                     notes: Rc::new(notes.iter().map(|n| n.id).collect()),
                 },
-                mode,
+                Some(mode),
                 move |k, _| {
                     k.notes.extend(notes);
                     true
@@ -468,12 +491,13 @@ impl Scene {
                 }
             }
             if !state.playing
-                || state.position >= take.end
                 || state.scrubbing
                 || state.playback_speed != 1.into()
                 || selection_state::piano_roll(&self.selection).is_none_or(|v| v.clip != take.clip)
             {
                 self.finish_notes()
+            } else {
+                crate::recording::ensure_duration(&self.player, state.position);
             }
         }
         if !self.in_roll() && self.roll.sound.is_none() {
@@ -535,29 +559,33 @@ impl Scene {
                 .max()
                 .unwrap()
         };
-        if notes
-            .iter()
-            .any(|n| start.saturating_add(n.start - first) >= ticks.end)
-        {
+        if notes.iter().any(|n| {
+            start
+                .checked_add(n.start - first)
+                .and_then(|at| at.checked_add(n.length))
+                .is_none()
+        }) {
             return Err("No room in the keyboard clip at this position".into());
         }
         drop(project);
-        self.edit_notes(self.app_settings.tools.get().drag_collision, |k, roll| {
-            let mut ids = std::collections::BTreeSet::new();
-            for n in notes {
-                let id = Uuid::new_v4();
-                let at = start + (n.start - first);
-                ids.insert(id);
-                k.notes.push(KeyboardNote {
-                    id,
-                    start: at,
-                    length: n.length.min(ticks.end - at),
-                    ..n.clone()
-                });
-            }
-            roll.notes = Rc::new(ids);
-            true
-        });
+        self.edit_notes(
+            Some(self.app_settings.tools.get().drag_collision),
+            |k, roll| {
+                let mut ids = std::collections::BTreeSet::new();
+                for n in notes {
+                    let id = Uuid::new_v4();
+                    let at = start + (n.start - first);
+                    ids.insert(id);
+                    k.notes.push(KeyboardNote {
+                        id,
+                        start: at,
+                        ..n.clone()
+                    });
+                }
+                roll.notes = Rc::new(ids);
+                true
+            },
+        );
         Ok(())
     }
 
@@ -642,7 +670,7 @@ impl Scene {
     }
 
     fn delete_notes(&mut self) {
-        self.edit_notes(self.app_settings.tools.get().drag_collision, |k, roll| {
+        self.edit_notes(None, |k, roll| {
             let len = k.notes.len();
             k.notes.retain(|n| !roll.notes.contains(&n.id));
             roll.notes = Default::default();
@@ -652,7 +680,7 @@ impl Scene {
 
     fn edit_notes(
         &mut self,
-        mode: DragCollisionMode,
+        mode: Option<DragCollisionMode>,
         edit: impl FnOnce(&mut Keyboard, &mut PianoRoll) -> bool,
     ) {
         let project = self.project.borrow();
@@ -672,7 +700,7 @@ impl Scene {
         &mut self,
         address: ItemAddress,
         mut roll: PianoRoll,
-        mode: DragCollisionMode,
+        mode: Option<DragCollisionMode>,
         edit: impl FnOnce(&mut Keyboard, &mut PianoRoll) -> bool,
     ) {
         let mut edited = self.project.borrow().clone();
@@ -688,7 +716,20 @@ impl Scene {
         if !edit(k, &mut roll) {
             return;
         }
-        match resolve_notes(k, &roll, mode) {
+        let old_extent = (item.end, item.source_duration);
+        let crosses_clip = !roll.notes.is_empty()
+            && audio::extend_keyboard(&self.project.borrow(), &address, item);
+        let AudioSource::Keyboard(k) = &mut item.source else {
+            unreachable!()
+        };
+        let status = if crosses_clip {
+            DragPreviewStatus::NewTrack
+        } else {
+            mode.map_or(DragPreviewStatus::Clear, |mode| {
+                resolve_notes(k, &roll, mode)
+            })
+        };
+        match status {
             DragPreviewStatus::Blocked => return,
             DragPreviewStatus::NewTrack => {
                 // A different row would transpose the notes. Keep the instrument and timing.
@@ -696,6 +737,7 @@ impl Scene {
                     .into_iter()
                     .partition(|n| roll.notes.contains(&n.id));
                 let mut layer = item.clone();
+                (item.end, item.source_duration) = old_extent;
                 layer.reset_id();
                 layer.group_id = None;
                 layer.transitions.to_next = None;
@@ -790,6 +832,7 @@ impl Scene {
                             0
                         },
                         false,
+                        None,
                     );
                 }
             }
@@ -800,11 +843,14 @@ impl Scene {
         let project = self.project.borrow();
         let (item, k, _) = self.roll_item(&project)?;
         let g = Grid::new(self.presented_view(), item, k);
-        Some(if p.x < KEYS || p.y < HEADER {
+        Some(if self.roll.envelope.is_some() {
+            Cursor::Crosshair
+        } else if p.x < KEYS || p.y < HEADER {
             Cursor::Pointer
         } else {
             match g.hit(k, p) {
-                Some((_, Some(_))) => Cursor::ResizeHorizontal,
+                Some((_, NotePart::Envelope(_))) => Cursor::Crosshair,
+                Some((_, NotePart::Resize(_))) => Cursor::ResizeHorizontal,
                 Some(_) => Cursor::Move,
                 None => Cursor::Default,
             }
@@ -848,15 +894,12 @@ impl Scene {
             return DragMode::None;
         }
         if p.y < HEADER {
-            if p.x >= KEYS {
-                let tick = (g.tick(p.x).round() as u32).clamp(g.ticks.first, g.ticks.end);
-                let t = item
-                    .start
-                    .saturating_add(k.time(tick).saturating_sub(item.time_offset))
-                    .min(item.end);
-                self.pending.seek = Some(t);
-            }
-            return DragMode::None;
+            // Half the playhead handle sits over the keyboard at time zero.
+            return if p.x >= KEYS - crate::metrics::PLAYHEAD_HANDLE_WIDTH as f32 * 0.5 {
+                DragMode::Seek
+            } else {
+                DragMode::None
+            };
         }
         if p.x < KEYS {
             roll.notes = Default::default();
@@ -864,8 +907,8 @@ impl Scene {
             self.roll.audition(Some(g.pitch(p)));
             return DragMode::None;
         }
-        let Some((n, edge)) = g.hit(k, p) else {
-            if drag.state && g.tick(p.x) < g.ticks.end as f32 {
+        let Some((n, part)) = g.hit(k, p) else {
+            if drag.state {
                 self.roll.audition(Some(g.pitch(p)));
             }
             return pointer::begin_selection(self, p.x.into(), p.y.into());
@@ -880,6 +923,27 @@ impl Scene {
         } else if !roll.notes.contains(&n.id) {
             roll.notes = Rc::new([n.id].into());
         }
+        let edge = match part {
+            NotePart::Body => None,
+            NotePart::Resize(edge) => Some(edge),
+            NotePart::Envelope(edge) => {
+                let (attack, release) = n.envelope_ms(k.sound);
+                let initial = if edge == ItemEdge::Start {
+                    attack
+                } else {
+                    release
+                };
+                self.roll.envelope = Some(EnvelopeDrag {
+                    id: n.id,
+                    edge,
+                    initial,
+                    ms: initial,
+                });
+                roll.notes = Rc::new([n.id].into());
+                selection_state::set_piano_roll(&self.selection, Some(roll));
+                return DragMode::ResizeItem;
+            }
+        };
         let magnet = self.note_magnet(&g, item, k, &roll);
         self.roll.drag = Some(Drag {
             note: n.clone(),
@@ -932,6 +996,16 @@ impl Scene {
         };
         let g = Grid::new(self.presented_view(), item, k);
         let p = drag.position;
+        let dx = drag.delta().x
+            + ((self.view.scroll_seconds - self.view.drag_start_scroll_seconds)
+                / self.view.seconds_per_pixel) as f32;
+        if let Some(d) = &mut self.roll.envelope {
+            if drag.moved {
+                let inward = if d.edge == ItemEdge::Start { dx } else { -dx };
+                d.ms = crate::math::envelope_ms_after_drag(d.initial, inward, g.ms_per_pixel);
+            }
+            return;
+        }
         let radius = self.snap_radius(self.pointer.modifiers.shift);
         let Some(d) = &mut self.roll.drag else {
             if self.roll.pressed.is_some() {
@@ -947,9 +1021,6 @@ impl Scene {
         } else {
             d.note.start
         };
-        let dx = drag.delta().x
-            + ((self.view.scroll_seconds - self.view.drag_start_scroll_seconds)
-                / self.view.seconds_per_pixel) as f32;
         let tick = if dx.abs() < crate::metrics::CLICK_DRAG_TOLERANCE {
             anchor
         } else {
@@ -968,7 +1039,7 @@ impl Scene {
         // Apply one bounded delta to the group so intervals survive at all four edges.
         for n in k.notes.iter().filter(|n| roll.notes.contains(&n.id)) {
             let left = i64::from(g.ticks.first) - i64::from(n.start);
-            let right = i64::from(g.ticks.end) - i64::from(n.start) - i64::from(n.length);
+            let right = i64::from(u32::MAX) - i64::from(n.start) - i64::from(n.length);
             let shrink = i64::from(n.length) - 1;
             let (min, max) = match d.edge {
                 None => (left, right),
@@ -998,9 +1069,24 @@ impl Scene {
 
     pub(super) fn finish_roll_drag(&mut self, drag: PointerDrag<bool>) {
         self.roll.audition(None);
+        if let Some(d) = self.roll.envelope.take() {
+            if d.ms != d.initial {
+                self.edit_notes(None, |k, _| {
+                    let Some(n) = k.notes.iter_mut().find(|n| n.id == d.id) else {
+                        return false;
+                    };
+                    match d.edge {
+                        ItemEdge::Start => n.attack_ms = Some(d.ms),
+                        ItemEdge::End => n.release_ms = Some(d.ms),
+                    }
+                    true
+                });
+            }
+            return;
+        }
         if let Some(d) = self.roll.drag.take() {
             if drag.moved && (d.ticks != 0 || d.edge.is_none() && d.semitones != 0) {
-                self.edit_notes(d.mode, |k, roll| {
+                self.edit_notes(Some(d.mode), |k, roll| {
                     for n in k.notes.iter_mut().filter(|n| roll.notes.contains(&n.id)) {
                         d.apply(n);
                     }
@@ -1047,9 +1133,6 @@ impl Scene {
         } else if drag.state {
             let p = drag.origin;
             let tick = g.tick(p.x).round() as u32;
-            if tick >= g.ticks.end {
-                return;
-            }
             roll.notes = Default::default();
             let mut magnet = self.note_magnet(&g, item, k, &roll);
             let start = g
@@ -1060,22 +1143,22 @@ impl Scene {
                     self.snap_radius(drag.modifiers.shift),
                     None,
                 )
-                .clamp(g.ticks.first, g.ticks.end - 1);
+                .clamp(g.ticks.first, u32::MAX - 1);
             let pitch = g.pitch(p);
             let note = KeyboardNote {
-                id: Uuid::new_v4(),
-                pitch,
                 start,
-                length: BEAT.min(g.ticks.end - start),
-                pan: 0.,
-                velocity: 100,
+                length: BEAT.min(u32::MAX - start),
+                ..KeyboardNote::new(pitch, 100)
             };
             drop(project);
-            self.edit_notes(self.app_settings.tools.get().drag_collision, |k, roll| {
-                roll.notes = Rc::new([note.id].into());
-                k.notes.push(note);
-                true
-            });
+            self.edit_notes(
+                Some(self.app_settings.tools.get().drag_collision),
+                |k, roll| {
+                    roll.notes = Rc::new([note.id].into());
+                    k.notes.push(note);
+                    true
+                },
+            );
             return;
         }
         selection_state::set_piano_roll(&self.selection, Some(roll));
@@ -1109,7 +1192,7 @@ impl Scene {
         let colors = theme.colors;
         if overlay {
             let pos = playback_state::current_time(&self.player);
-            if pos >= item.start && pos < item.end {
+            if pos >= item.start {
                 let view = self.presented_view();
                 let x = crate::math::time_to_x(
                     pos.saturating_sub(item.start).as_secs_f64(),
@@ -1229,19 +1312,6 @@ impl Scene {
             );
         }
         drop(rows);
-        let end = g.x(g.ticks.end).max(KEYS);
-        if end < size.x {
-            painter.rect_filled(
-                Rect::from_xywh(end, HEADER, size.x - end, grid.height()),
-                0.,
-                colors.view_bg.alpha_multiply(0.65),
-            );
-            painter.rect_filled(
-                Rect::from_xywh(end, HEADER, 1., grid.height()),
-                0.,
-                colors.border,
-            );
-        }
         // Keep the beat grid sparse and bar numbers legible at overview scales.
         let mut stride = g.step();
         let bar_ticks = 4 * BEAT;
@@ -1253,7 +1323,7 @@ impl Scene {
             label_stride *= 2;
         }
         let first = g.left as u32 / stride;
-        let last = (g.tick(size.x) as u32).min(g.ticks.end) / stride;
+        let last = g.tick(size.x) as u32 / stride;
         for i in first..=last {
             let tick = i * stride;
             let x = g.x(tick).round();
@@ -1290,19 +1360,16 @@ impl Scene {
                 painter.rect_filled(Rect::from_xywh(x, HEADER - 7., 1., 7.), 0., colors.border);
             }
         }
-        let notes = painter.with_clip_rect(Rect::from_xywh(
-            KEYS,
-            HEADER,
-            (end - KEYS).min(grid.width()),
-            grid.height(),
-        ));
+        let notes = painter.with_clip_rect(grid);
+        let clip_end = g.x(g.ticks.end);
+        let trimmed = Rect::from_xywh(KEYS, HEADER, (clip_end - KEYS).max(0.), grid.height());
         let (fill, accent) = crate::drawing::audio_colors(item);
+        let mut readout = None;
         for original in g.ticks.notes(k) {
             let selected = roll.notes.contains(&original.id);
             let mut preview;
-            let n = if let Some(d) = &self.roll.drag
-                && selected
-            {
+            let moving = self.roll.drag.as_ref().filter(|_| selected);
+            let n = if let Some(d) = moving {
                 preview = original.clone();
                 d.apply(&mut preview);
                 &preview
@@ -1316,6 +1383,8 @@ impl Scene {
                 continue;
             }
             let bounds = Rect::from_xywh(x, y, w, ROW - 2.);
+            let _trim = (bounds.right() > clip_end && moving.is_none())
+                .then(|| notes.with_clip_rect(trimmed));
             crate::drawing::decoration::draw_labeled_item_box(
                 &notes,
                 bounds,
@@ -1332,6 +1401,58 @@ impl Scene {
                     name(n.pitch)
                 },
             );
+            let mut envelope = n.envelope_ms(k.sound);
+            if let Some(d) = self.roll.envelope.as_ref().filter(|d| d.id == n.id) {
+                let label = match d.edge {
+                    ItemEdge::Start => {
+                        envelope.0 = d.ms;
+                        "Attack"
+                    }
+                    ItemEdge::End => {
+                        envelope.1 = d.ms;
+                        "Release"
+                    }
+                };
+                readout = Some((
+                    bounds,
+                    format!("{} {} ms", shrimply_i18n::text(label), d.ms),
+                ));
+            }
+            let grip = 4_f32.min(w * 0.5);
+            let color = accent.alpha_multiply(if selected { 1. } else { 0.65 });
+            for (x, sign, ms) in [
+                (bounds.left(), 1., envelope.0),
+                (bounds.right(), -1., envelope.1),
+            ] {
+                let width = (f32::from(ms) / g.ms_per_pixel).min(w * 0.5);
+                if width >= 1. {
+                    crate::drawing::decoration::draw_transition_ramp(
+                        &notes,
+                        x,
+                        x + sign * width,
+                        y..bounds.bottom(),
+                        color,
+                        false,
+                    );
+                }
+                notes.rect_filled(
+                    Rect::from_xywh(x.min(x + sign * grip), y, grip, grip),
+                    1.,
+                    color,
+                );
+            }
+        }
+        if let Some((bounds, text)) = readout {
+            let width = font.width(&text) + 2. * crate::metrics::LABEL_INSET;
+            let x = bounds.left().min(size.x - width).max(KEYS);
+            let y = if bounds.top() >= HEADER + ROW {
+                bounds.top() - ROW
+            } else {
+                bounds.bottom()
+            };
+            let badge = Rect::from_xywh(x, y, width, ROW);
+            notes.rect_filled(badge, 3., colors.headerbar_bg);
+            crate::drawing::decoration::draw_label(&notes, badge, &text, colors.headerbar_fg);
         }
         if let Some(d) = &self.roll.drag {
             let status = match d.mode {

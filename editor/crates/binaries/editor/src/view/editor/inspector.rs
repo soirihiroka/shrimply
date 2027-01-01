@@ -13,6 +13,14 @@ pub(super) enum Header {
     Tabs(usize),
 }
 
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) struct Props {
+    category: usize,
+    revision: Option<u64>,
+    #[cfg(not(target_arch = "wasm32"))]
+    recording: Option<bool>,
+}
+
 pub(super) fn draw(
     editor: &mut Editor,
     ui: &mut Ui<'_>,
@@ -293,12 +301,21 @@ pub(super) fn draw(
                 .inspector_field(ui.controls.focused()?)
                 .map(crate::app::TextField::revision)
         });
+    let props = Props {
+        category,
+        revision,
+        #[cfg(not(target_arch = "wasm32"))]
+        recording: editor
+            .timeline
+            .in_roll()
+            .then(|| editor.timeline.recording_notes()),
+    };
     if code {
         ctx.inspector_scroll.detach();
         editor
             .layers
             .inspector
-            .draw(ui, rows, &((category, revision), 0.0), |ui, bounds| {
+            .draw(ui, rows, &(props, 0.0), |ui, bounds| {
                 editor.document_revision.get();
                 editor.inspector_state.focus_regions.clear();
                 editor.inspector_state.eq_plots.clear();
@@ -315,7 +332,7 @@ pub(super) fn draw(
                     ui,
                     &mut editor.layers.inspector,
                     ctx.inspector_scroll,
-                    &(category, revision),
+                    &props,
                     |ui, content, scroll| {
                         editor.document_revision.get();
                         editor.inspector_state.focus_regions.clear();
@@ -344,7 +361,7 @@ pub(super) fn draw(
                 ui,
                 &mut editor.layers.inspector,
                 ctx.inspector_scroll,
-                &(category, revision),
+                &props,
                 |ui, content, scroll| {
                     let mut list = List {
                         state: &mut editor.inspector_state,
@@ -362,7 +379,7 @@ pub(super) fn draw(
                         ui,
                         &mut list,
                         doc,
-                        category,
+                        props,
                         content,
                         focus.as_ref().map(|f| f.card_key.as_str()),
                     );
@@ -553,11 +570,11 @@ fn document(
     ui: &mut Ui<'_>,
     ctx: &mut List<'_>,
     doc: &InspectorDocument,
-    category: usize,
+    props: Props,
     bounds: Rect,
     active: Option<&str>,
 ) {
-    let Some(category) = doc.categories.get(category) else {
+    let Some(category) = doc.categories.get(props.category) else {
         return;
     };
     if category.icon == CategoryIcon::Performance {
@@ -597,11 +614,30 @@ fn document(
                     open,
                     std::time::Duration::from_millis(180),
                 );
-                let width = header_width(item, switch_size.x);
+                let header = HeaderState {
+                    #[cfg(target_arch = "wasm32")]
+                    recording: None,
+                    #[cfg(not(target_arch = "wasm32"))]
+                    recording: props
+                        .recording
+                        .filter(|_| matches!(key.as_str(), "keyboard" | "keyboard-note")),
+                    grading: color_grading_header_control(item).map(
+                        |(offset, modifier_id, editable)| {
+                            let control = index + offset;
+                            (
+                                control,
+                                ctx.state.grading_wb_pick == Some((control, modifier_id)),
+                                editable,
+                            )
+                        },
+                    ),
+                };
+                let width = header_width(item, switch_size.x, header);
                 (
                     &item.section,
                     Some((
                         item,
+                        header,
                         Expander::new(bounds.width(), width)
                             .dimmed(active.is_some_and(|id| id != key)),
                     )),
@@ -657,8 +693,8 @@ fn document(
                 layouts.push(layout);
             }
         }
-        let height =
-            card.map_or(0., |(_, expander)| expander.header_height()) + (body * progress).round();
+        let height = card.map_or(0., |(_, _, expander)| expander.header_height())
+            + (body * progress).round();
         let layouts = layouts.into_bump_slice();
         sections.push((
             id, index, section, card, expanded, total, height, body, layouts,
@@ -679,7 +715,7 @@ fn document(
             continue;
         }
         let area = Rect::from_xywh(bounds.left(), top, bounds.width(), height);
-        if let Some((item, _)) = card {
+        if let Some((item, ..)) = card {
             ctx.state.focus_regions.push((
                 ui.surface_bounds(ui.hit_bounds(area)),
                 shrimply_inspector::item::ControlPreviewFocus::new(
@@ -688,7 +724,6 @@ fn document(
                 ),
             ));
         }
-        let wb_pick = ctx.state.grading_wb_pick;
         let mut controls = |ui: &mut Ui<'_>, rect: Rect| {
             let mut y = rect.bottom() - body + if card.is_some() { 4. } else { 0. };
             for (offset, (control, &layout)) in section.controls.iter().zip(layouts).enumerate() {
@@ -711,14 +746,14 @@ fn document(
                 y += height;
             }
         };
-        if let Some((item, expander)) = card {
+        if let Some((item, header, expander)) = card {
             let title = shrimply_i18n::text(&item.presentation.title);
             expander.show(
                 ui,
                 area,
                 Button::new(&title, Action::ExpandSection(id)),
                 expanded,
-                |ui, bounds| header_controls(ui, bounds, id, base, item, wb_pick, switch_size),
+                |ui, bounds| header_controls(ui, bounds, id, item, header, switch_size),
                 controls,
             );
         } else {
@@ -747,11 +782,18 @@ fn color_grading_header_control(_item: &InspectorItem) -> Option<(usize, uuid::U
     None
 }
 
-fn header_width(item: &InspectorItem, switch: f32) -> f32 {
+#[derive(Clone, Copy)]
+struct HeaderState {
+    recording: Option<bool>,
+    grading: Option<(usize, bool, bool)>,
+}
+
+fn header_width(item: &InspectorItem, switch: f32, header: HeaderState) -> f32 {
     let count = item.actions.len()
         + usize::from(item.reset.is_some())
         + usize::from(item.button_toggle.is_some())
-        + usize::from(color_grading_header_control(item).is_some());
+        + usize::from(header.grading.is_some())
+        + usize::from(header.recording.is_some());
     let buttons = count as f32 * (BUTTON + ACTION_GAP);
     (buttons
         + if item.toggle.is_some() {
@@ -767,13 +809,12 @@ fn header_controls(
     ui: &mut Ui<'_>,
     bounds: Rect,
     id: usize,
-    base: usize,
     item: &InspectorItem,
-    wb_pick: Option<(usize, uuid::Uuid)>,
+    header: HeaderState,
     switch: Vec2,
 ) {
     let mut x = bounds.left();
-    let scale = bounds.width() / header_width(item, switch.x);
+    let scale = bounds.width() / header_width(item, switch.x, header);
     let mut next = |width: f32, height: f32| {
         let rect = Rect::from_xywh(x, bounds.center().y - height / 2., width * scale, height);
         x += (width + ACTION_GAP) * scale;
@@ -786,8 +827,23 @@ fn header_controls(
             next(switch.x, switch.y),
         );
     }
-    if let Some((offset, modifier_id, editable)) = color_grading_header_control(item) {
-        let picking = wb_pick == Some((base + offset, modifier_id));
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Some(recording) = header.recording {
+        let (icon, label) = if recording {
+            ("media-playback-stop-symbolic", "Stop recording notes")
+        } else {
+            ("media-record-symbolic", "Record notes")
+        };
+        let label = shrimply_i18n::text(label);
+        ui.draw(
+            Button::new(&label, Action::RecordNotes)
+                .style(ButtonStyle::TEXT)
+                .tooltip(&label)
+                .child(Icon::new(icon)),
+            next(BUTTON, BUTTON),
+        );
+    }
+    if let Some((control, picking, editable)) = header.grading {
         let label = shrimply_i18n::text(if picking {
             "Cancel white balance picker"
         } else {
@@ -796,10 +852,7 @@ fn header_controls(
         ui.draw(
             Button::new(
                 &label,
-                Action::ColorGrading(
-                    base + offset,
-                    nori_ui::GradingAction::ToggleWhiteBalancePicker,
-                ),
+                Action::ColorGrading(control, nori_ui::GradingAction::ToggleWhiteBalancePicker),
             )
             .style(ButtonStyle::TEXT)
             .selected(picking)

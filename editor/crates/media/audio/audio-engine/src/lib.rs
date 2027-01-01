@@ -4,6 +4,7 @@ mod generator;
 mod score;
 pub use ebi_core::math::audio::drum;
 pub use generator::Generator;
+pub use score::extend_keyboard;
 pub use shrimply_project_document::project;
 
 pub mod beat;

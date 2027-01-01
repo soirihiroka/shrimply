@@ -294,6 +294,29 @@ pub fn dashed_vertical_segments(
     })
 }
 
+pub(crate) fn draw_transition_ramp(
+    painter: &Painter,
+    edge: f32,
+    boundary: f32,
+    y: std::ops::Range<f32>,
+    color: Color,
+    selected: bool,
+) {
+    let mut points = [
+        vec2(edge, y.start),
+        vec2(edge, y.end),
+        vec2(boundary, y.start),
+    ];
+    if boundary < edge {
+        points.swap(1, 2);
+    }
+    painter.convex_polygon(
+        &points,
+        color.alpha_multiply(0.24),
+        Stroke::new(if selected { 2.0 } else { 1.0 }, color.alpha_multiply(0.9)),
+    );
+}
+
 fn draw_transition_handle(painter: &Painter, x: f64, y: f64, color: Color) {
     painter.rect_filled(rect(x - 3.0, y, 6.0, 7.0), 1., color);
 }
@@ -336,24 +359,19 @@ pub fn draw_item_transitions(
             TransitionSide::Outro => end.saturating_sub(duration),
         };
         let boundary_x = time_to_x(boundary_time.as_secs_f64(), x, view);
-        let boundary = vec2(boundary_x as f32, top);
-        let points = match side {
-            TransitionSide::Intro => [
-                vec2(start_x as f32, top),
-                vec2(start_x as f32, bottom),
-                boundary,
-            ],
-            TransitionSide::Outro => [
-                boundary,
-                vec2(end_x as f32, top),
-                vec2(end_x as f32, bottom),
-            ],
-        };
         let selected = focused.is_some_and(|(f, s)| f == key && *s == side);
-        painter.convex_polygon(
-            &points,
-            color.alpha_multiply(0.24),
-            Stroke::new(if selected { 2.0 } else { 1.0 }, color.alpha_multiply(0.9)),
+        let edge_x = if side == TransitionSide::Intro {
+            start_x
+        } else {
+            end_x
+        };
+        draw_transition_ramp(
+            painter,
+            edge_x as f32,
+            boundary_x as f32,
+            top..bottom,
+            color,
+            selected,
         );
         if selected {
             draw_transition_handle(painter, boundary_x, y, color);

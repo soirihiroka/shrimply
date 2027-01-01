@@ -22,6 +22,7 @@ enum Message {
         status: u8,
         key: u8,
         value: u8,
+        preview: Option<KeyboardNote>,
     },
     Sound(KeyboardSound),
     Disconnect(u32),
@@ -156,19 +157,14 @@ impl Audition {
                             status,
                             key,
                             value,
+                            preview,
                         } => {
                             let channel = (u64::from(port) << 4) | u64::from(status & 15);
                             let id = (channel << 8) | u64::from(key);
                             match status & 0xf0 {
                                 0x90 if value != 0 => {
-                                    let note = KeyboardNote {
-                                        id: uuid::Uuid::new_v4(),
-                                        start: 0,
-                                        length: 1,
-                                        pitch: key,
-                                        velocity: value,
-                                        pan: 0.,
-                                    };
+                                    let note =
+                                        preview.unwrap_or_else(|| KeyboardNote::new(key, value));
                                     if let Some(t) = take {
                                         t.stop(id, now);
                                         t.down.insert(id, t.notes.len());
@@ -246,13 +242,17 @@ impl Audition {
     pub fn silence(&self) {
         let _ = self.input.send(Message::Silence);
     }
-    pub fn key(&self, key: u8, velocity: u8, pointer: bool) {
+    pub fn key(&self, key: u8, velocity: u8, pointer: bool, preview: Option<&KeyboardNote>) {
         let _ = self.input.send(Message::Key {
             at: std::time::Instant::now(),
             port: 0,
             status: 0x90 | u8::from(pointer),
             key,
             value: velocity,
+            preview: preview.map(|note| KeyboardNote {
+                pitch: key,
+                ..note.clone()
+            }),
         });
     }
 }
@@ -353,6 +353,7 @@ mod midi {
                                 status,
                                 key,
                                 value,
+                                preview: None,
                             });
                         }
                     },

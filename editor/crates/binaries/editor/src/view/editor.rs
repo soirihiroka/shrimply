@@ -37,7 +37,7 @@ pub(crate) struct Layers {
     pub(crate) meter: Layer<Action, ()>,
     tracks: Layer<Action, f64>,
     inspector_header: Layer<Action, inspector::Header>,
-    pub(crate) inspector: Layer<Action, ((usize, Option<u64>), f32)>,
+    pub(crate) inspector: Layer<Action, (inspector::Props, f32)>,
     pub(crate) media_bin: nori_ui::RecycledList<Action, (usize, bool, u64)>,
     pub(crate) playback: PlaybackControls,
 }
@@ -196,28 +196,6 @@ pub(super) fn draw(editor: &mut Editor, ui: &mut Ui<'_>, layout: &Layout, mut ct
                     ToolRail::new(rail).slot(),
                 );
                 let width = timeline.track_label_width() - rail.width();
-                #[cfg(not(target_arch = "wasm32"))]
-                let width = if timeline.in_roll() {
-                    let button = Rect::from_xywh(
-                        rail.right() + width - rail.width(),
-                        rail.top(),
-                        rail.width(),
-                        rail.height(),
-                    );
-                    let (icon, label) = if timeline.recording_notes() {
-                        ("media-playback-stop-symbolic", "Stop recording notes")
-                    } else {
-                        ("media-record-symbolic", "Record notes")
-                    };
-                    ui.draw(
-                        ToolRail::button(&shrimply_i18n::text(label), Action::RecordNotes)
-                            .child(Icon::new(icon)),
-                        ToolRail::new(button).slot(),
-                    );
-                    width - rail.width()
-                } else {
-                    width
-                };
                 let title = if timeline.in_roll() {
                     timeline
                         .roll_title(&project)

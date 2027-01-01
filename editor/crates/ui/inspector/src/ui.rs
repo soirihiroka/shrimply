@@ -1316,6 +1316,19 @@ fn keyboard_item(
                 .number(range(-1., 1., ""))
                 .immediate_commit(commit),
         );
+        let (attack, release) = n.envelope_ms(k.sound);
+        for (field, label, value) in [
+            ("attack_ms", "Attack (ms)", attack),
+            ("release_ms", "Release (ms)", release),
+        ] {
+            b.add(integer(
+                path(field),
+                label,
+                value.into(),
+                0.,
+                u16::MAX.into(),
+            ));
+        }
         InspectorItem::new("keyboard-note", "Note", b.finish(None))
     } else {
         b.add(

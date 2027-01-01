@@ -418,6 +418,47 @@ impl InspectorController {
         path: &str,
         text: &str,
     ) -> Result<(), String> {
+        if let InspectorTarget::Item(address @ ItemAddress::Audio { .. }) = target
+            && (path == "/source/bpm"
+                || (path.starts_with("/source/notes/")
+                    && matches!(
+                        path_tail(path),
+                        Some("start" | "length" | "attack_ms" | "release_ms")
+                    )))
+        {
+            let value = Value::Number(
+                text.parse()
+                    .map_err(|_| format!("invalid numeric inspector value: {text}"))?,
+            );
+            if path.ends_with("/attack_ms") {
+                return self.set_value(target, path, value);
+            }
+            return self.edit_project_if_changed(
+                target,
+                EditKind::Structural,
+                true,
+                None,
+                InspectorCommit::Immediate("edit-keyboard"),
+                |project| {
+                    let mut data =
+                        target_value(project, target).ok_or("Keyboard clip unavailable")?;
+                    if !shrimply_editing_api::inspector::replace_field(&mut data, path, value)? {
+                        return Ok(false);
+                    }
+                    let mut edited = project.clone();
+                    replace_target(&mut edited, target, data)?;
+                    let item = edited
+                        .audio_item_mut(address)
+                        .ok_or("Keyboard clip unavailable")?;
+                    if shrimply_audio_engine::extend_keyboard(project, address, item) {
+                        return Err("The keyboard note would overlap the next clip".into());
+                    }
+                    edited.validate()?;
+                    *project = edited;
+                    Ok(true)
+                },
+            );
+        }
         if path == "/enabled"
             && let InspectorTarget::Track(address) = target
         {

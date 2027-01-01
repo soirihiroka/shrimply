@@ -59,6 +59,11 @@ pub(crate) fn zoom_timeline(
     }
 }
 
+/// Envelope lengths stay independent of tempo. Only the pointer uses viewport units.
+pub(crate) fn envelope_ms_after_drag(initial: u16, pixels: f32, ms_per_pixel: f32) -> u16 {
+    (f32::from(initial) + pixels * ms_per_pixel).round() as u16
+}
+
 pub fn time_at_x(view: crate::view::TimelineViewState, x: f64) -> Time {
     Time::from_big_fraction(
         bf(view.scroll_seconds) + bf(x - view.timeline_x()) * bf(view.seconds_per_pixel),

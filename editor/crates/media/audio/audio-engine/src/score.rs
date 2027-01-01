@@ -1,5 +1,7 @@
 //! Ebi and piano-roll sources share one continuous, seekable 48 kHz renderer.
-use super::project::{AudioItem, AudioSource, KeyboardNote, KeyboardSound, Project, Time};
+use super::project::{
+    AudioItem, AudioSource, ItemAddress, Keyboard, KeyboardNote, KeyboardSound, Project, Time,
+};
 use ebi_core::{
     Fraction,
     audio::{Event, Mixer, RATE, Source, Stereo, Voice},
@@ -15,18 +17,18 @@ pub(super) fn voices(
     let level = f32::from(note.velocity.min(127)) / 127.;
     let velocity = f64::from(level);
     let pitch = f32::from(note.pitch.min(127));
-    let ms = |value: u64| Fraction::new(value, 1000u64);
+    let ms = |value: u16| Fraction::new(u64::from(value), 1000u64);
     let seed = note.id.as_u128() as u32;
-
-    let (driver, gain, attack, release) = match sound {
-        Drums => (Driver::Strike(note.pitch), 0.42, 0, 8),
-        Piano => (Driver::Hammer, 0.19, 3, 185),
-        Guitar => (Driver::Pick, 0.26, 1, 140),
-        Bow => (Driver::Bow, 0.085, 36, 130),
-        Flute => (Driver::Jet, 0.54, 29, 85),
-        Clarinet => (Driver::Reed, 0.56, 21, 70),
-        Horn => (Driver::Lip, 0.20, 32, 100),
-        Voice => (Driver::Vocal(Vowel::A, Vowel::A), 0.32, 38, 110),
+    let (attack, release) = note.envelope_ms(sound);
+    let (driver, gain) = match sound {
+        Drums => (Driver::Strike(note.pitch), 0.42),
+        Piano => (Driver::Hammer, 0.19),
+        Guitar => (Driver::Pick, 0.26),
+        Bow => (Driver::Bow, 0.085),
+        Flute => (Driver::Jet, 0.54),
+        Clarinet => (Driver::Reed, 0.56),
+        Horn => (Driver::Lip, 0.20),
+        Voice => (Driver::Vocal(Vowel::A, Vowel::A), 0.32),
     };
     // One wound bass string, two in the tenor and three in the treble.
     let offsets: &[f32] = match sound {
@@ -118,19 +120,85 @@ pub(super) fn voices(
     })
 }
 
+fn duration(k: &Keyboard, note: &KeyboardNote) -> Time {
+    if k.sound == KeyboardSound::Drums {
+        return Time::from_fraction(i64::from(super::drum::tail(note.pitch)), 1000);
+    }
+    let (_, release) = note.envelope_ms(k.sound);
+    k.time(note.length.max(1))
+        .saturating_add(Time::from_fraction(i64::from(release), 1000))
+}
+
+/// Before collision resolution, notes are edited in place or appended.
+/// Return true if the held notes need a separate track. A release alone
+/// can be clipped by the next item without moving the performance.
+pub fn extend_keyboard(project: &Project, address: &ItemAddress, item: &mut AudioItem) -> bool {
+    let Some(previous) = project.audio_item(address) else {
+        return false;
+    };
+    let (AudioSource::Keyboard(old), AudioSource::Keyboard(k)) = (&previous.source, &item.source)
+    else {
+        return false;
+    };
+    let visible_end = item
+        .time_offset
+        .saturating_add(item.end.saturating_sub(item.start));
+    let mut held = Time::ZERO;
+    let mut audible = Time::ZERO;
+    for (index, n) in k.notes.iter().enumerate() {
+        let end = n.start.saturating_add(n.length);
+        if let Some(before) = old.notes.get(index)
+            && before.id == n.id
+            && before.start == n.start
+            && before.length == n.length
+        {
+            // Keep trimmed source material hidden when editing the envelope or tempo.
+            if (k.bpm == old.bpm && n.release_ms == before.release_ms)
+                || old.time(end) > visible_end
+                || old.time(end) <= item.time_offset
+            {
+                continue;
+            }
+        }
+        held = held.max(k.time(end));
+        audible = audible.max(k.time(n.start).saturating_add(duration(k, n)));
+    }
+    let end = held.max(audible);
+    item.source_duration = item.source_duration.max(end);
+    let timeline = |t: Time| {
+        item.start
+            .saturating_add(t.saturating_sub(item.time_offset))
+    };
+    let required = timeline(end);
+    if required <= item.end {
+        return false;
+    }
+    let fps = project.fps;
+    item.end = panko_core::time_from_frame(required.as_frame_ceil(fps), fps)
+        .expect("keyboard end must fit the project frame grid");
+    if let Some(next) = project
+        .track(&address.track())
+        .and_then(|track| track.items().find(|other| other.times().0 > item.start))
+        .map(|other| other.times().0)
+    {
+        if timeline(held) > next {
+            return true;
+        }
+        item.end = item.end.min(next);
+    }
+    false
+}
+
 fn events(project: &Project, item: &AudioItem) -> Result<Vec<Event>, String> {
     match &item.source {
         AudioSource::Keyboard(k) => {
             let mut events = Vec::new();
             for note in &k.notes {
+                let duration = duration(k, note).seconds;
                 for voice in voices(k.sound, note) {
                     events.push(Event {
                         start: k.time(note.start).seconds,
-                        duration: if let Some(key) = voice.source.drum_key() {
-                            Fraction::new(u64::from(super::drum::tail(key)), 1000u64)
-                        } else {
-                            k.time(note.length.max(1)).seconds + voice.release
-                        },
+                        duration,
                         voice,
                         clip: None,
                         cycle: None,

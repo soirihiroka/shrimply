@@ -60,6 +60,44 @@ pub struct KeyboardNote {
     pub pitch: u8,
     pub velocity: u8,
     pub pan: f32,
+    #[serde(default)]
+    pub attack_ms: Option<u16>,
+    #[serde(default)]
+    pub release_ms: Option<u16>,
+}
+
+impl KeyboardNote {
+    pub fn new(pitch: u8, velocity: u8) -> Self {
+        Self {
+            id: uuid::Uuid::new_v4(),
+            start: 0,
+            length: 1,
+            pitch,
+            velocity,
+            pan: 0.,
+            attack_ms: None,
+            release_ms: None,
+        }
+    }
+
+    /// Unedited notes follow the instrument, even when the player changes it.
+    pub fn envelope_ms(&self, sound: KeyboardSound) -> (u16, u16) {
+        use KeyboardSound::*;
+        let (attack, release) = match sound {
+            Drums => (0, 8),
+            Piano => (3, 185),
+            Guitar => (1, 140),
+            Bow => (36, 130),
+            Flute => (29, 85),
+            Clarinet => (21, 70),
+            Horn => (32, 100),
+            Voice => (38, 110),
+        };
+        (
+            self.attack_ms.unwrap_or(attack),
+            self.release_ms.unwrap_or(release),
+        )
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]

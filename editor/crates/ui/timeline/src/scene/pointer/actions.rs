@@ -120,14 +120,6 @@ pub(super) fn begin_pointer_action(
     } else if x < tx || x > tx + viewport.timeline_width {
         DragMode::None
     } else if y < RULER_HEIGHT {
-        if runtime
-            .app_settings
-            .snapshot
-            .with(|p| p.timeline_scrub_stops_playback)
-        {
-            runtime.pending.pause_playback = true;
-        }
-        playback_state::set_scrubbing(&runtime.player, true);
         DragMode::Seek
     } else if let Some(gesture) = crate::transitions::Gesture::begin(
         project,
@@ -230,6 +222,16 @@ pub(super) fn begin_pointer_action(
     } else {
         begin_selection(runtime, x, y)
     };
+    if runtime.view.drag_mode == DragMode::Seek {
+        if runtime
+            .app_settings
+            .snapshot
+            .with(|p| p.timeline_scrub_stops_playback)
+        {
+            runtime.pending.pause_playback = true;
+        }
+        playback_state::set_scrubbing(&runtime.player, true);
+    }
 }
 
 pub(super) fn update_pointer_action(
@@ -248,13 +250,16 @@ pub(super) fn update_pointer_action(
         DragMode::None | DragMode::MiddlePan | DragMode::Cut => {}
         DragMode::Seek => {
             let pos_time = crate::math::time_at_x(view, x);
-            runtime.pending.seek = Some(
+            runtime.pending.seek = Some(if let Some((item, _, _)) = runtime.roll_item(project) {
+                // The roll ruler starts at the clip's visible in-point.
+                item.start.saturating_add(pos_time)
+            } else {
                 runtime
                     .snap_repository
                     .snap_seek(pos_time)
                     .unwrap_or(pos_time)
-                    .snapped(project.frame_step()),
-            );
+                    .snapped(project.frame_step())
+            });
         }
         DragMode::Select => {
             let (end, end_y) = selection_point(runtime, x, y);
