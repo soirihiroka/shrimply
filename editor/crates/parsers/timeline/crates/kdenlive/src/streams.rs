@@ -8,7 +8,8 @@ use std::{
     path::{Path, PathBuf},
 };
 
-pub(super) fn disabled(producer: Element<'_>, relative: &str, absolute: &str) -> bool {
+// A missing stream (-1) is distinct from a disabled clip with a valid stream.
+pub(super) fn missing(producer: Element<'_>, relative: &str, absolute: &str) -> bool {
     producer
         .property(relative)
         .or_else(|| producer.property(absolute))

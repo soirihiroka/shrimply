@@ -1,5 +1,5 @@
 use super::{
-    AlphaMaskExport, AudioModKind, Clip, ClipKind, MarkerExport, TextExport, Timeline, Track,
+    AlphaMaskExport, AudioModKind, Clip, ClipKind, MarkerExport, Sequence, TextExport, Timeline,
     VisualModKind, VisualModifierExport,
     math::{self, AnimExport, EXPORT_EPS, lerp_f32},
     xml::{HEADER, escape},
@@ -9,7 +9,7 @@ use crate::project::{
     default_playback_speed,
 };
 use panko::Vec2;
-use panko_core::{FRACTION_ZERO, fraction_as_f64, fraction_denominator, fraction_numerator};
+use panko_core::{FRACTION_ZERO, fraction_as_f64};
 use serde_json::json;
 use shrimply_audio_modifiers::FilterMode;
 use shrimply_visual_modifiers::gaussian_blur::GaussianBlurChannels;
@@ -17,12 +17,8 @@ use std::collections::BTreeSet;
 use std::fmt::Write;
 use uuid::Uuid;
 
-pub(super) fn kdenlive(timeline: &Timeline<'_>) -> Result<String, String> {
-    let fps_num = fraction_numerator(timeline.project.fps);
-    let fps_den = fraction_denominator(timeline.project.fps);
-    if fps_num <= 0 || fps_den <= 0 {
-        return Err("Invalid timeline frame rate.".into());
-    }
+pub(super) fn kdenlive(timeline: &Timeline) -> Result<String, String> {
+    let (fps_num, fps_den) = math::frame_rate_ratio(timeline.fps)?;
     KdenliveWriter {
         timeline,
         fps_num,
@@ -41,31 +37,35 @@ struct ProducerSpec<'a> {
     len: i64,
     service: &'a str,
     props: &'a [(&'a str, &'a str)],
-    stream: Option<(bool, u32, bool)>,
-    markers: &'a [MarkerExport],
-    add_to_bin: bool,
+    clip: Option<&'a Clip>,
+    stream: Option<(&'static str, u32)>,
 }
 
 struct KdenliveWriter<'a> {
-    timeline: &'a Timeline<'a>,
-    fps_num: i64,
-    fps_den: i64,
+    timeline: &'a Timeline,
+    fps_num: i128,
+    fps_den: i128,
     next_producer_id: usize,
     next_track_id: usize,
     producers_xml: String,
     sequences_xml: String,
-    bin_entries: Vec<String>,
+    bin_entries: Vec<(String, Uuid)>,
 }
 
 impl KdenliveWriter<'_> {
     fn write(mut self) -> Result<String, String> {
-        let size = self.timeline.project.canvas_size;
-        let max_dur = self.timeline.duration().max(1);
+        let size = self.timeline.canvas_size;
+        let max_dur = self
+            .timeline
+            .sequences()
+            .map(|seq| seq.duration)
+            .max()
+            .unwrap_or(1)
+            .max(1);
 
         for (idx, src) in self.timeline.sources.iter().enumerate() {
             let pid = format!("bin_src_{idx}");
             let path = src.path.to_string_lossy();
-            let bin_id = (idx + 1).to_string();
             self.emit_producer(ProducerSpec {
                 id: &pid,
                 len: src.duration,
@@ -73,31 +73,17 @@ impl KdenliveWriter<'_> {
                 props: &[
                     ("resource", path.as_ref()),
                     ("kdenlive:originalurl", path.as_ref()),
-                    ("kdenlive:id", &bin_id),
                 ],
                 stream: None,
-                markers: &[],
-                add_to_bin: true,
+                clip: None,
             });
         }
 
         for (idx, seq) in self.timeline.folded.iter().enumerate() {
-            let seq_id = format!("seq_folded_{idx}");
-            self.emit_sequence(&seq_id, seq.id, &seq.name, seq.duration, &seq.tracks, &[]);
-            self.bin_entries.push(seq_id);
+            self.emit_sequence(format!("seq_folded_{idx}"), seq);
         }
-
-        let main_uuid = Uuid::new_v4();
-        let main_id = "seq_main";
-        self.emit_sequence(
-            main_id,
-            main_uuid,
-            &self.timeline.project.name,
-            self.timeline.duration(),
-            &self.timeline.tracks,
-            &self.timeline.comments,
-        );
-        self.bin_entries.push(main_id.into());
+        let main_uuid = self.timeline.main.id;
+        self.emit_sequence("seq_main".into(), &self.timeline.main);
 
         let categories_json = serde_json::to_string(
             &CommentColor::ALL
@@ -141,7 +127,7 @@ impl KdenliveWriter<'_> {
             escape(&categories_json)
         )
         .unwrap();
-        for entry in &self.bin_entries {
+        for (entry, _) in &self.bin_entries {
             writeln!(xml, r#"<entry producer="{entry}"/>"#).unwrap();
         }
         xml.push_str("</playlist>\n</mlt>\n");
@@ -158,42 +144,40 @@ impl KdenliveWriter<'_> {
             spec.service
         )
         .unwrap();
-        for &(k, v) in spec.props {
+        emit_properties(&mut self.producers_xml, spec.props);
+        // A timeline producer (including timewarp) must identify the same
+        // bin clip as its original, even when it selects a different stream.
+        let bin = match spec.clip.map(|clip| &clip.kind) {
+            Some(ClipKind::Media { source, .. }) => *source,
+            _ => {
+                self.bin_entries.push((spec.id.to_owned(), Uuid::new_v4()));
+                self.bin_entries.len() - 1
+            }
+        };
+        emit_bin_identity(&mut self.producers_xml, bin, self.bin_entries[bin].1);
+        if let Some((key, index)) = spec.stream
+            && index != 0
+        {
             write!(
                 self.producers_xml,
-                r#"<property name="{k}">{}</property>"#,
-                escape(v)
+                r#"<property name="{key}">{index}</property>"#
             )
             .unwrap();
         }
-        if let Some((is_video, index, enabled)) = spec.stream {
-            let key = if is_video { "vstream" } else { "astream" };
-            if !enabled {
+        if let Some(clip) = spec.clip {
+            if !clip.enabled {
+                self.producers_xml.push_str(r#"<property name="set.test_image">1</property><property name="set.test_audio">1</property>"#);
+            }
+            if !clip.markers.is_empty() {
                 write!(
                     self.producers_xml,
-                    r#"<property name="{key}">-1</property>"#
-                )
-                .unwrap();
-            } else if index != 0 {
-                write!(
-                    self.producers_xml,
-                    r#"<property name="{key}">{index}</property>"#
+                    r#"<property name="kdenlive:markers">{}</property>"#,
+                    escape(&markers_json(&clip.markers))
                 )
                 .unwrap();
             }
         }
-        if !spec.markers.is_empty() {
-            write!(
-                self.producers_xml,
-                r#"<property name="kdenlive:markers">{}</property>"#,
-                escape(&markers_json(spec.markers))
-            )
-            .unwrap();
-        }
         self.producers_xml.push_str("</producer>\n");
-        if spec.add_to_bin {
-            self.bin_entries.push(spec.id.to_owned());
-        }
     }
 
     fn emit_filter(&mut self, service: &str, range: Option<(i64, i64)>, props: &[(&str, &str)]) {
@@ -207,26 +191,18 @@ impl KdenliveWriter<'_> {
             r#"<property name="mlt_service">{service}</property>"#
         )
         .unwrap();
-        for &(k, v) in props {
-            write!(
-                self.sequences_xml,
-                r#"<property name="{k}">{}</property>"#,
-                escape(v)
-            )
-            .unwrap();
-        }
+        emit_properties(&mut self.sequences_xml, props);
         self.sequences_xml.push_str("</filter>\n");
     }
 
-    fn emit_sequence(
-        &mut self,
-        tractor_id: &str,
-        uuid: Uuid,
-        name: &str,
-        duration: i64,
-        tracks: &[Track],
-        comments: &[MarkerExport],
-    ) {
+    fn emit_sequence(&mut self, tractor_id: String, sequence: &Sequence) {
+        let Sequence {
+            id: uuid,
+            name,
+            tracks,
+            comments,
+            ..
+        } = sequence;
         let mut outer_tracks = Vec::new();
         for is_video in [false, true] {
             for track in tracks.iter().filter(|t| t.video == is_video) {
@@ -282,7 +258,7 @@ impl KdenliveWriter<'_> {
             }
         }
 
-        let dur = duration.max(1);
+        let dur = sequence.duration.max(1);
         writeln!(
             self.sequences_xml,
             r#"<tractor id="{tractor_id}" in="0" out="{}">
@@ -293,6 +269,8 @@ impl KdenliveWriter<'_> {
             escape(name)
         )
         .unwrap();
+        emit_bin_identity(&mut self.sequences_xml, self.bin_entries.len(), *uuid);
+        self.bin_entries.push((tractor_id, *uuid));
         if !comments.is_empty() {
             writeln!(
                 self.sequences_xml,
@@ -320,7 +298,7 @@ impl KdenliveWriter<'_> {
     ) -> (String, i64, i64, Option<i64>) {
         let cut = &clip.cut;
         let clip_len = (cut.end - cut.start).max(1);
-        match &clip.kind {
+        let (service, props) = match &clip.kind {
             ClipKind::Media {
                 source,
                 stream,
@@ -330,48 +308,23 @@ impl KdenliveWriter<'_> {
             } => {
                 let src = &self.timeline.sources[*source];
                 let path = src.path.to_string_lossy();
-                let bin_id = (source + 1).to_string();
-                let s = speed.unwrap_or_else(default_playback_speed);
-
-                if s == FRACTION_ZERO {
-                    let pid = self.next_producer("media");
-                    let len = (cut.source_in + clip_len).max(src.duration).max(1);
-                    self.emit_producer(ProducerSpec {
-                        id: &pid,
-                        len,
-                        service: "avformat",
-                        props: &[
-                            ("resource", path.as_ref()),
-                            ("kdenlive:originalurl", path.as_ref()),
-                            ("kdenlive:id", &bin_id),
-                        ],
-                        stream: Some((is_video, *stream, clip.enabled)),
-                        markers: &clip.markers,
-                        add_to_bin: false,
-                    });
-                    return (
-                        pid,
-                        cut.source_in,
-                        cut.source_in + clip_len - 1,
-                        Some(cut.source_in),
-                    );
-                }
-
-                if s != default_playback_speed() {
+                let speed = speed.unwrap_or_else(default_playback_speed);
+                let stream_key = if is_video { "vstream" } else { "astream" };
+                if speed != FRACTION_ZERO && speed != default_playback_speed() {
                     let pid = self.next_producer("warp");
-                    let (entry_in, prod_len) = math::timewarp_range(
+                    let (entry_in, len) = math::timewarp_range(
                         src.duration,
                         cut.source_in,
                         cut.source_out,
                         clip_len,
-                        s,
+                        speed,
                     );
-                    let speed_str = format!("{:.6}", fraction_as_f64(s));
+                    let speed_str = format!("{:.6}", fraction_as_f64(speed));
                     let warp_res = format!("{speed_str}:{path}");
                     let pitch = if *preserve_pitch { "1" } else { "0" };
                     self.emit_producer(ProducerSpec {
                         id: &pid,
-                        len: prod_len,
+                        len,
                         service: "timewarp",
                         props: &[
                             ("resource", &warp_res),
@@ -379,102 +332,71 @@ impl KdenliveWriter<'_> {
                             ("warp_resource", path.as_ref()),
                             ("warp_pitch", pitch),
                             ("kdenlive:originalurl", path.as_ref()),
-                            ("kdenlive:id", &bin_id),
                         ],
-                        stream: Some((is_video, *stream, clip.enabled)),
-                        markers: &clip.markers,
-                        add_to_bin: false,
+                        stream: Some((stream_key, *stream)),
+                        clip: Some(clip),
                     });
                     return (pid, entry_in, entry_in + clip_len - 1, None);
                 }
 
-                if *stream == 0 && clip.enabled && clip.markers.is_empty() {
-                    return (
-                        format!("bin_src_{source}"),
-                        cut.source_in,
-                        cut.source_in + clip_len - 1,
-                        None,
-                    );
-                }
-                let pid = self.next_producer("media");
-                let len = src.duration.max(cut.source_in + clip_len).max(1);
-                self.emit_producer(ProducerSpec {
-                    id: &pid,
-                    len,
-                    service: "avformat",
-                    props: &[
-                        ("resource", path.as_ref()),
-                        ("kdenlive:originalurl", path.as_ref()),
-                        ("kdenlive:id", &bin_id),
-                    ],
-                    stream: Some((is_video, *stream, clip.enabled)),
-                    markers: &clip.markers,
-                    add_to_bin: false,
-                });
-                (pid, cut.source_in, cut.source_in + clip_len - 1, None)
+                let freeze = (speed == FRACTION_ZERO).then_some(cut.source_in);
+                let end = cut.source_in + clip_len;
+                let pid = if *stream == 0
+                    && clip.enabled
+                    && clip.markers.is_empty()
+                    && end <= src.duration
+                {
+                    self.bin_entries[*source].0.clone()
+                } else {
+                    let pid = self.next_producer("media");
+                    self.emit_producer(ProducerSpec {
+                        id: &pid,
+                        len: src.duration.max(end),
+                        service: "avformat",
+                        props: &[
+                            ("resource", path.as_ref()),
+                            ("kdenlive:originalurl", path.as_ref()),
+                        ],
+                        stream: Some((stream_key, *stream)),
+                        clip: Some(clip),
+                    });
+                    pid
+                };
+                return (pid, cut.source_in, end - 1, freeze);
             }
-            ClipKind::SolidColor(color) => {
-                let pid = self.next_producer("color");
-                let col = mlt_color(*color);
-                self.emit_producer(ProducerSpec {
-                    id: &pid,
-                    len: clip_len,
-                    service: "color",
-                    props: &[("resource", &col)],
-                    stream: Some((true, 0, clip.enabled)),
-                    markers: &clip.markers,
-                    add_to_bin: true,
-                });
-                (pid, 0, clip_len - 1, None)
+            ClipKind::FoldedSequence(idx) => {
+                return (
+                    format!("seq_folded_{idx}"),
+                    cut.source_in,
+                    cut.source_in + clip_len - 1,
+                    None,
+                );
             }
-            ClipKind::TestPattern => {
-                let pid = self.next_producer("bars");
-                self.emit_producer(ProducerSpec {
-                    id: &pid,
-                    len: clip_len,
-                    service: "frei0r.test_pat_B",
-                    props: &[],
-                    stream: Some((true, 0, clip.enabled)),
-                    markers: &clip.markers,
-                    add_to_bin: true,
-                });
-                (pid, 0, clip_len - 1, None)
-            }
-            ClipKind::WhiteNoise => {
-                let pid = self.next_producer("noise");
-                self.emit_producer(ProducerSpec {
-                    id: &pid,
-                    len: clip_len,
-                    service: "noise",
-                    props: &[],
-                    stream: Some((true, 0, clip.enabled)),
-                    markers: &clip.markers,
-                    add_to_bin: true,
-                });
-                (pid, 0, clip_len - 1, None)
-            }
+            ClipKind::SolidColor(color) => ("color", Some(("resource", mlt_color(*color)))),
+            ClipKind::TestPattern => ("frei0r.test_pat_B", None),
+            ClipKind::WhiteNoise => ("noise", None),
             ClipKind::Text(t) => {
-                let pid = self.next_producer("title");
-                let size = self.timeline.project.canvas_size;
-                let xmldata = kdenlive_title_xml(t, size.width, size.height, clip_len);
-                self.emit_producer(ProducerSpec {
-                    id: &pid,
-                    len: clip_len,
-                    service: "kdenlivetitle",
-                    props: &[("xmldata", &xmldata)],
-                    stream: Some((true, 0, clip.enabled)),
-                    markers: &clip.markers,
-                    add_to_bin: true,
-                });
-                (pid, 0, clip_len - 1, None)
+                let size = self.timeline.canvas_size;
+                (
+                    "kdenlivetitle",
+                    Some((
+                        "xmldata",
+                        kdenlive_title_xml(t, size.width, size.height, clip_len),
+                    )),
+                )
             }
-            ClipKind::FoldedSequence(idx) => (
-                format!("seq_folded_{idx}"),
-                cut.source_in,
-                cut.source_in + clip_len - 1,
-                None,
-            ),
-        }
+        };
+        let pid = self.next_producer("generator");
+        let property = props.as_ref().map(|(k, v)| (*k, v.as_str()));
+        self.emit_producer(ProducerSpec {
+            id: &pid,
+            len: clip_len,
+            service,
+            props: property.as_slice(),
+            stream: None,
+            clip: Some(clip),
+        });
+        (pid, 0, clip_len - 1, None)
     }
 
     fn next_producer(&mut self, prefix: &str) -> String {
@@ -564,7 +486,7 @@ impl KdenliveWriter<'_> {
         if !needs_qtblend {
             return;
         }
-        let size = self.timeline.project.canvas_size;
+        let size = self.timeline.canvas_size;
         let cw = size.width.max(1) as f32;
         let ch = size.height.max(1) as f32;
         let mut frames = BTreeSet::new();
@@ -630,7 +552,7 @@ impl KdenliveWriter<'_> {
     }
 
     fn emit_qtcrop(&mut self, crop: &[AnimExport<f32>; 4], entry_in: i64) {
-        let size = self.timeline.project.canvas_size;
+        let size = self.timeline.canvas_size;
         let cw = size.width.max(1) as f32;
         let ch = size.height.max(1) as f32;
         let mut frames = BTreeSet::new();
@@ -719,8 +641,8 @@ impl KdenliveWriter<'_> {
         if let Some(mask) = &modifier.mask {
             self.emit_alpha_mask_start(mask, entry_in);
         }
-        let cw = self.timeline.project.canvas_size.width.max(1) as f32;
-        let ch = self.timeline.project.canvas_size.height.max(1) as f32;
+        let cw = self.timeline.canvas_size.width.max(1) as f32;
+        let ch = self.timeline.canvas_size.height.max(1) as f32;
         match &modifier.kind {
             VisualModKind::GaussianBlur { radius, channels } => {
                 let sx = format_anim_vec2_axis(radius, entry_in, |v| v.x);
@@ -1053,6 +975,25 @@ impl KdenliveWriter<'_> {
             AudioModKind::Reverb | AudioModKind::Distortion => {}
         }
     }
+}
+
+fn emit_properties(xml: &mut String, props: &[(&str, &str)]) {
+    for &(key, value) in props {
+        write!(
+            xml,
+            r#"<property name="{key}">{}</property>"#,
+            escape(value)
+        )
+        .unwrap();
+    }
+}
+
+fn emit_bin_identity(xml: &mut String, index: usize, uuid: Uuid) {
+    write!(
+        xml,
+        r#"<property name="kdenlive:id">{}</property><property name="kdenlive:control_uuid">{{{uuid}}}</property>"#,
+        index + 1
+    ).unwrap();
 }
 
 fn format_anim_scalar<T: Copy>(

@@ -6,10 +6,11 @@ mod xml;
 use crate::project::{
     AUDIO_TRACK_GAIN_MAX_DB, AUDIO_TRACK_GAIN_MIN_DB, AlphaMaskShape, Asset,
     AudioClipTransitionCurve, AudioItem, AudioSource, AudioSpeedMethod, AudioTrack,
-    BackgroundGenerator, CanvasSize, Color, CommentColor, FoldedSequence, LayerBlendMode,
+    BackgroundGenerator, CanvasSize, Color, CommentColor, CommentTrack, LayerBlendMode,
     PlaybackSpeed, Project, ResolvedTransform, TextFontStyle, TextHorizontalAlign, Time, Transform,
     VideoItem, VisualAlphaMask, VisualClipTransitionKind, VisualSource, VisualTrack,
-    default_playback_speed, integrate_playback_speed, playback_speed_const, project_directory,
+    default_playback_speed, default_playback_speed_timeline, playback_speed_const,
+    project_directory,
 };
 use math::{AnimExport, Cut, EXPORT_EPS, MAX_CROP_PERCENT, extract_anim};
 use panko::Vec2;
@@ -77,20 +78,60 @@ impl Format {
     }
 }
 
-struct Timeline<'a> {
-    pub project: &'a Project,
-    pub sources: Vec<Source>,
-    pub tracks: Vec<Track>,
-    pub folded: Vec<FoldedExport>,
-    pub captions: Vec<CaptionTrackExport>,
-    pub comments: Vec<MarkerExport>,
+struct Timeline {
+    fps: Fraction,
+    canvas_size: CanvasSize,
+    sources: Vec<Source>,
+    main: Sequence,
+    folded: Vec<Sequence>,
+    captions: Vec<CaptionTrackExport>,
 }
 
-struct FoldedExport {
-    pub id: Uuid,
-    pub name: String,
-    pub duration: i64,
-    pub tracks: Vec<Track>,
+struct Sequence {
+    id: Uuid,
+    name: Box<str>,
+    duration: i64,
+    tracks: Vec<Track>,
+    comments: Vec<MarkerExport>,
+}
+
+impl Sequence {
+    fn new(
+        id: Uuid,
+        name: Box<str>,
+        tracks: Vec<Track>,
+        comment_tracks: &[CommentTrack],
+        fps: Fraction,
+    ) -> Self {
+        let duration = tracks
+            .iter()
+            .flat_map(|t| &t.clips)
+            .map(|c| c.cut.end)
+            .max()
+            .unwrap_or(0);
+        let comments = comment_tracks
+            .iter()
+            .filter(|t| t.enabled)
+            .flat_map(|t| t.items.iter())
+            .map(|c| {
+                let at = math::frame_of(c.start, fps).max(0);
+                let end = math::frame_of(c.end, fps).max(at);
+                MarkerExport {
+                    at,
+                    duration: end - at,
+                    text: c.text.clone(),
+                    color: c.color,
+                }
+            })
+            .collect();
+        Self {
+            id,
+            name,
+            duration,
+            tracks,
+            comments,
+        }
+    }
 }
 
 struct Source {
@@ -107,6 +148,13 @@ struct Track {
     pub enabled: bool,
     pub gain_db: f32,
     pub clips: Vec<Clip>,
+}
+
+impl Track {
+    // Collection removes transitions whose target is no longer adjacent.
+    fn incoming_transition(&self, index: usize) -> Option<&CutTransitionExport> {
+        self.clips[index.checked_sub(1)?].cut_transition.as_ref()
+    }
 }
 
 struct CaptionTrackExport {
@@ -345,14 +393,14 @@ impl Clip {
     }
 }
 
-struct MediaRequest<'a> {
+struct MediaRequest<'a, 'speed> {
     asset: &'a Asset,
-    video: bool,
+    audio: Option<AudioSpeedMethod>,
     stream: u32,
     times: (Time, Time),
     offset: Time,
     duration: Time,
-    speed: &'a PlaybackSpeed,
+    speed: &'speed PlaybackSpeed,
 }
 
 struct Collector<'a> {
@@ -360,8 +408,8 @@ struct Collector<'a> {
     format: Format,
     directory: PathBuf,
     sources: Vec<Source>,
-    source_ids: HashMap<PathBuf, usize>,
-    folded: Vec<FoldedExport>,
+    source_ids: HashMap<&'a Path, usize>,
+    folded: Vec<Sequence>,
     folded_ids: HashMap<Uuid, usize>,
     visiting: Vec<Uuid>,
 }
@@ -369,8 +417,8 @@ struct Collector<'a> {
 impl<'a> Collector<'a> {
     fn collect_tracks(
         &mut self,
-        video_tracks: &[VisualTrack],
-        audio_tracks: &[AudioTrack],
+        video_tracks: &'a [VisualTrack],
+        audio_tracks: &'a [AudioTrack],
     ) -> Result<Vec<Track>, String> {
         let mut tracks = Vec::new();
         let picture_only = self.format == Format::Edl;
@@ -404,65 +452,46 @@ impl<'a> Collector<'a> {
         Ok(tracks)
     }
 
-    fn collect_video_items(&mut self, items: &[VideoItem]) -> Result<Vec<Clip>, String> {
+    fn collect_video_items(&mut self, items: &'a [VideoItem]) -> Result<Vec<Clip>, String> {
         let fps = self.project.fps;
         let canvas = self.project.canvas_size;
         let picture_only = self.format == Format::Edl;
         let mut clips = Vec::new();
+        let still_speed = default_playback_speed_timeline();
         for v in items {
             let visible = v.visibility.value_at(Time::ZERO).get();
             if picture_only && !visible {
                 continue;
             }
             let (kind, cut) = match &v.content {
-                VisualSource::Image => {
-                    if v.file.path().as_os_str().is_empty() {
+                _ if v.is_video_media()
+                    || matches!(
+                        v.content,
+                        VisualSource::Image
+                            | VisualSource::Gif
+                            | VisualSource::AnimatedImage
+                            | VisualSource::Svg
+                            | VisualSource::Pdf(_)
+                            | VisualSource::LayeredImage(_)
+                    ) =>
+                {
+                    if v.file.path().as_os_str().is_empty() && !v.file.is_bound() {
                         continue;
                     }
-                    let (source, cut) = self.register_media(MediaRequest {
+                    let still = v.is_static_visual_media();
+                    self.register_media(MediaRequest {
                         asset: &v.file,
-                        video: true,
+                        audio: None,
                         stream: v.track_id,
                         times: (v.start, v.end),
-                        offset: Time::ZERO,
-                        duration: Time::ZERO,
-                        speed: &v.playback_speed,
-                    })?;
-                    (
-                        ClipKind::Media {
-                            source,
-                            stream: v.track_id,
-                            speed: Some(default_playback_speed()),
-                            speed_points: Vec::new(),
-                            preserve_pitch: true,
+                        offset: if still { Time::ZERO } else { v.time_offset },
+                        duration: if still { Time::ZERO } else { v.source_duration },
+                        speed: if still {
+                            &still_speed
+                        } else {
+                            &v.playback_speed
                         },
-                        cut,
-                    )
-                }
-                _ if v.is_video_media()
-                    || matches!(v.content, VisualSource::Gif | VisualSource::AnimatedImage) =>
-                {
-                    let (source, cut) = self.register_media(MediaRequest {
-                        asset: &v.file,
-                        video: true,
-                        stream: v.track_id,
-                        times: (v.start, v.end),
-                        offset: v.time_offset,
-                        duration: v.source_duration,
-                        speed: &v.playback_speed,
-                    })?;
-                    let (speed, speed_points) =
-                        collect_speed(v.start, v.end, v.time_offset, &v.playback_speed, fps);
-                    (
-                        ClipKind::Media {
-                            source,
-                            stream: v.track_id,
-                            speed,
-                            speed_points,
-                            preserve_pitch: true,
-                        },
-                        cut,
-                    )
+                    })?
                 }
                 VisualSource::Background(bg) if !picture_only => {
                     let cut = Cut::generated(fps, (v.start, v.end))?;
@@ -550,34 +579,22 @@ impl<'a> Collector<'a> {
 
     fn collect_audio_items(
         &mut self,
-        items: &[AudioItem],
+        items: &'a [AudioItem],
         track_gain_db: f32,
     ) -> Result<Vec<Clip>, String> {
         let fps = self.project.fps;
         let mut clips = Vec::new();
         for a in items {
-            let (kind, cut) = if a.uses_file_asset() {
-                let (source, cut) = self.register_media(MediaRequest {
+            let (kind, cut) = if !a.needs_project_mix() && a.uses_file_asset() {
+                self.register_media(MediaRequest {
                     asset: &a.file,
-                    video: false,
+                    audio: Some(a.speed_method),
                     stream: a.track_id,
                     times: (a.start, a.end),
                     offset: a.time_offset,
                     duration: a.source_duration,
                     speed: &a.playback_speed,
-                })?;
-                let (speed, speed_points) =
-                    collect_speed(a.start, a.end, a.time_offset, &a.playback_speed, fps);
-                (
-                    ClipKind::Media {
-                        source,
-                        stream: a.track_id,
-                        speed,
-                        speed_points,
-                        preserve_pitch: a.speed_method == AudioSpeedMethod::PreservePitch,
-                    },
-                    cut,
-                )
+                })?
             } else if let AudioSource::FoldedSequence(seq_ref) = &a.source {
                 let Some(folded_idx) = self.register_folded(seq_ref.sequence_id)? else {
                     continue;
@@ -643,7 +660,7 @@ impl<'a> Collector<'a> {
         Ok(clips)
     }
 
-    fn register_media(&mut self, req: MediaRequest<'_>) -> Result<(usize, Cut), String> {
+    fn register_media(&mut self, req: MediaRequest<'a, '_>) -> Result<(ClipKind, Cut), String> {
         let path = req.asset.path();
         if req.asset.is_bound() {
             return Err(format!(
@@ -651,6 +668,7 @@ impl<'a> Collector<'a> {
                 path.display()
             ));
         }
+        let speed = playback_speed_const(req.speed);
         if self.format == Format::Edl {
             if req.stream != 0 {
                 return Err(format!(
@@ -658,7 +676,7 @@ impl<'a> Collector<'a> {
                     path.display()
                 ));
             }
-            if playback_speed_const(req.speed).is_none_or(|s| s <= FRACTION_ZERO) {
+            if speed.is_none_or(|s| s <= FRACTION_ZERO) {
                 return Err(format!(
                     "CMX 3600 EDL only supports constant forward playback speed for {}. Use XML, FCPXML, Kdenlive or OTIO.",
                     path.display()
@@ -673,7 +691,7 @@ impl<'a> Collector<'a> {
             req.speed,
         )
         .map_err(|error| format!("{}: {error}", path.display()))?;
-        let source = match self.source_ids.entry(path.to_path_buf()) {
+        let source = match self.source_ids.entry(path) {
             Entry::Occupied(entry) => *entry.get(),
             Entry::Vacant(entry) => {
                 let id = self.sources.len();
@@ -684,9 +702,23 @@ impl<'a> Collector<'a> {
         };
         let media = &mut self.sources[source];
         media.duration = media.duration.max(cut.source_duration);
-        media.video |= req.video;
-        media.audio |= !req.video;
-        Ok((source, cut))
+        media.video |= req.audio.is_none();
+        media.audio |= req.audio.is_some();
+        let speed_points = if speed.is_none() && self.format == Format::Fcpxml {
+            math::sample_speed_points(&cut, req.offset, req.speed, self.project.fps)
+        } else {
+            Vec::new()
+        };
+        Ok((
+            ClipKind::Media {
+                source,
+                stream: req.stream,
+                speed,
+                speed_points,
+                preserve_pitch: req.audio != Some(AudioSpeedMethod::Naive),
+            },
+            cut,
+        ))
     }
 
     fn register_folded(&mut self, seq_id: Uuid) -> Result<Option<usize>, String> {
@@ -694,39 +726,31 @@ impl<'a> Collector<'a> {
             return Ok(Some(idx));
         }
         if self.visiting.contains(&seq_id) {
-            return Ok(None);
+            return Err(format!("Cyclic folded sequence reference: {seq_id}"));
         }
-        let Some(seq): Option<&FoldedSequence> = self
+        let seq = self
             .project
-            .folded_sequences
-            .iter()
-            .find(|s| s.id == seq_id)
-        else {
-            return Ok(None);
-        };
+            .folded_sequence(seq_id)
+            .ok_or_else(|| format!("Missing folded sequence: {seq_id}"))?;
         self.visiting.push(seq_id);
         let tracks = self.collect_tracks(&seq.video_tracks, &seq.audio_tracks)?;
         self.visiting.pop();
         if tracks.is_empty() {
             return Ok(None);
         }
-        let duration = tracks
-            .iter()
-            .flat_map(|t| &t.clips)
-            .map(|c| c.cut.end)
-            .max()
-            .unwrap_or(0);
         let idx = self.folded.len();
-        self.folded.push(FoldedExport {
-            id: seq.id,
-            name: if seq.name.is_empty() {
-                format!("Compound Clip {}", idx + 1)
-            } else {
-                seq.name.to_string()
-            },
-            duration,
+        let name = if seq.name.is_empty() {
+            format!("Compound Clip {}", idx + 1).into()
+        } else {
+            seq.name.clone()
+        };
+        self.folded.push(Sequence::new(
+            seq.id,
+            name,
             tracks,
-        });
+            &seq.comment_tracks,
+            self.project.fps,
+        ));
         self.folded_ids.insert(seq_id, idx);
         Ok(Some(idx))
     }
@@ -961,41 +985,6 @@ fn fade_frames(
     (conv(intro), conv(outro))
 }
 
-fn collect_speed(
-    start: Time,
-    end: Time,
-    offset: Time,
-    speed: &PlaybackSpeed,
-    fps: Fraction,
-) -> (Option<Fraction>, Vec<(i64, i64)>) {
-    let constant = playback_speed_const(speed);
-    let points = if constant.is_none() {
-        sample_speed_points(start, end, offset, speed, fps)
-    } else {
-        Vec::new()
-    };
-    (constant, points)
-}
-
-fn sample_speed_points(
-    start: Time,
-    end: Time,
-    offset: Time,
-    speed: &PlaybackSpeed,
-    fps: Fraction,
-) -> Vec<(i64, i64)> {
-    let total_frames = math::frame_of(end.saturating_sub(start), fps).max(1);
-    let steps = total_frames.clamp(2, 16);
-    let mut pts = Vec::with_capacity(steps as usize + 1);
-    for i in 0..=steps {
-        let local_f = (total_frames * i) / steps;
-        let local_t = panko_core::time_from_signed_frame(local_f, fps).unwrap_or(Time::ZERO);
-        let src_t = offset.saturating_add(integrate_playback_speed(speed, Time::ZERO, local_t));
-        pts.push((local_f, math::frame_of(src_t, fps).max(0)));
-    }
-    pts
-}
-
 fn extract_transform(v: &VideoItem, canvas: CanvasSize, fps: Fraction) -> Option<TransformExport> {
     let base = v
         .default_transform
@@ -1126,8 +1115,8 @@ fn export_markers(markers: &[crate::project::ClipMarker], fps: Fraction) -> Vec<
         .collect()
 }
 
-impl<'a> Timeline<'a> {
-    fn collect(project: &'a Project, format: Format) -> Result<Self, String> {
+impl Timeline {
+    fn collect(project: &Project, format: Format) -> Result<Self, String> {
         let mut collector = Collector {
             project,
             format,
@@ -1140,7 +1129,7 @@ impl<'a> Timeline<'a> {
         };
         let tracks = collector.collect_tracks(&project.video_tracks, &project.audio_tracks)?;
         let fps = project.fps;
-        let captions = if format == Format::Fcpxml {
+        let captions: Vec<CaptionTrackExport> = if format == Format::Fcpxml {
             project
                 .caption_tracks
                 .iter()
@@ -1166,22 +1155,6 @@ impl<'a> Timeline<'a> {
         } else {
             Vec::new()
         };
-        let comments = project
-            .comment_tracks
-            .iter()
-            .filter(|t| t.enabled)
-            .flat_map(|t| t.items.iter())
-            .map(|c| {
-                let at = math::frame_of(c.start, fps).max(0);
-                let end = math::frame_of(c.end, fps).max(at);
-                MarkerExport {
-                    at,
-                    duration: end - at,
-                    text: c.text.clone(),
-                    color: c.color,
-                }
-            })
-            .collect();
         if tracks.is_empty() && captions.is_empty() {
             return Err(if format == Format::Edl {
                 "EDL requires an enabled video track with local media."
@@ -1190,49 +1163,48 @@ impl<'a> Timeline<'a> {
             }
             .into());
         }
-        Ok(Self {
-            project,
-            sources: collector.sources,
+        let mut main = Sequence::new(
+            Uuid::new_v4(),
+            project.name.as_str().into(),
             tracks,
+            &project.comment_tracks,
+            fps,
+        );
+        for cue in captions.iter().flat_map(|t| &t.cues) {
+            main.duration = main.duration.max(cue.end);
+        }
+        Ok(Self {
+            fps,
+            canvas_size: project.canvas_size,
+            sources: collector.sources,
+            main,
             folded: collector.folded,
             captions,
-            comments,
         })
     }
 
-    pub(super) fn duration(&self) -> i64 {
-        self.tracks
-            .iter()
-            .flat_map(|track| &track.clips)
-            .map(|clip| clip.cut.end)
-            .chain(self.captions.iter().flat_map(|t| &t.cues).map(|c| c.end))
-            .max()
-            .unwrap_or(0)
-    }
-
-    pub(super) fn all_tracks(&self) -> impl Iterator<Item = &Track> {
-        self.tracks
-            .iter()
-            .chain(self.folded.iter().flat_map(|f| f.tracks.iter()))
+    fn sequences(&self) -> impl Iterator<Item = &Sequence> {
+        std::iter::once(&self.main).chain(&self.folded)
     }
 
     fn otio(&self) -> String {
-        let rate = fraction_as_f64(self.project.fps);
-        let stack = self.otio_stack(&self.tracks, &self.comments, rate);
+        let stack = self.otio_stack(&self.main, &[]);
         json!({
             "OTIO_SCHEMA": "Timeline.1",
-            "name": self.project.name,
+            "name": self.main.name,
             "tracks": stack,
         })
         .to_string()
     }
 
-    fn otio_stack(&self, tracks: &[Track], comments: &[MarkerExport], rate: f64) -> Value {
-        let otio_tracks: Vec<Value> = tracks
+    fn otio_stack(&self, sequence: &Sequence, clip_markers: &[MarkerExport]) -> Value {
+        let rate = fraction_as_f64(self.fps);
+        let otio_tracks: Vec<Value> = sequence
+            .tracks
             .iter()
             .map(|track| self.otio_track(track, rate))
             .collect();
-        let markers = otio_markers(comments, rate);
+        let markers = otio_markers(sequence.comments.iter().chain(clip_markers), rate);
         let mut stack = json!({
             "OTIO_SCHEMA": "Stack.1",
             "children": otio_tracks,
@@ -1259,7 +1231,7 @@ impl<'a> Timeline<'a> {
                 children.push(json!({"OTIO_SCHEMA":"Gap.1", "source_range":range(0, gap)}));
             }
             if let Some(intro) = clip.intro_fade
-                && (idx == 0 || gap > 0 || track.clips[idx - 1].cut_transition.is_none())
+                && track.incoming_transition(idx).is_none()
             {
                 children.push(json!({
                     "OTIO_SCHEMA": "Transition.1",
@@ -1377,16 +1349,15 @@ impl<'a> Timeline<'a> {
                 ),
                 ClipKind::FoldedSequence(idx) => {
                     let seq = &self.folded[*idx];
-                    let mut stack = self.otio_stack(&seq.tracks, &[], rate);
+                    let mut stack = self.otio_stack(seq, &clip.markers);
                     stack["name"] = json!(seq.name);
                     stack["enabled"] = json!(clip.enabled);
                     stack["source_range"] = range(cut.source_in, clip_len);
                     stack
                 }
             };
-            let markers = otio_markers(&clip.markers, rate);
-            if !markers.is_empty() {
-                node["markers"] = Value::Array(markers);
+            if !matches!(clip.kind, ClipKind::FoldedSequence(_)) && !clip.markers.is_empty() {
+                node["markers"] = Value::Array(otio_markers(clip.markers.iter(), rate));
             }
             if !shrimply_meta.is_empty() {
                 node["metadata"] = json!({"shrimply": shrimply_meta});
@@ -1427,7 +1398,7 @@ impl<'a> Timeline<'a> {
     }
 
     fn edl(&self) -> Result<String, String> {
-        let [track] = self.tracks.as_slice() else {
+        let [track] = self.main.tracks.as_slice() else {
             return Err(
                 "EDL supports one enabled video track. Use XML, FCPXML, Kdenlive or OTIO for multiple tracks."
                     .into(),
@@ -1439,12 +1410,12 @@ impl<'a> Timeline<'a> {
                     .into(),
             );
         }
-        let fps = self.project.fps;
+        let fps = self.fps;
         if !matches!(math::timebase(fps)?, (24 | 30, _) | (25, false)) {
             return Err("CMX 3600 export supports 23.976, 24, 25, 29.97 or 30 fps.".into());
         }
         let tc = |frame| math::timecode(frame, fps);
-        let title = self.project.name.replace(['\r', '\n'], " ");
+        let title = self.main.name.replace(['\r', '\n'], " ");
         let mut output = format!("TITLE: {title}\r\nFCM: NON-DROP FRAME\r\n");
         let mut event_num = 0_usize;
         for (index, clip) in track.clips.iter().enumerate() {
@@ -1455,14 +1426,10 @@ impl<'a> Timeline<'a> {
             let cut = &clip.cut;
             let source = &self.sources[source_id];
             let name = source.name.replace(['\r', '\n'], " ");
-            let edit_code = index
-                .checked_sub(1)
-                .and_then(|p| track.clips[p].cut_transition.as_ref())
-                .filter(|_| track.clips[index - 1].cut.end == cut.start)
-                .map_or_else(
-                    || "C       ".to_owned(),
-                    |tr| format!("D    {:03}", tr.duration.clamp(1, 999)),
-                );
+            let edit_code = track.incoming_transition(index).map_or_else(
+                || "C       ".to_owned(),
+                |tr| format!("D    {:03}", tr.duration.clamp(1, 999)),
+            );
             write!(
                 output,
                 "\r\n{:03}  AX       V     {edit_code} {} {} {} {}\r\n* FROM CLIP NAME: {name}\r\n* FROM CLIP: {}\r\n",
@@ -1502,7 +1469,7 @@ impl<'a> Timeline<'a> {
                 }
             }
         }
-        for c in &self.comments {
+        for c in &self.main.comments {
             let clean = c.text.replace(['\r', '\n'], " ");
             writeln!(
                 output,
@@ -1540,9 +1507,8 @@ fn otio_generator(
     })
 }
 
-fn otio_markers(markers: &[MarkerExport], rate: f64) -> Vec<Value> {
+fn otio_markers<'a>(markers: impl Iterator<Item = &'a MarkerExport>, rate: f64) -> Vec<Value> {
     markers
-        .iter()
         .map(|m| {
             json!({
                 "OTIO_SCHEMA": "Marker.2",

@@ -22,7 +22,7 @@ use shrimply_project_document::{
     Background, BackgroundGenerator, CanvasSize, CaptionTrack, Color, FoldedSequence, Project,
     SolidColor, Time, TrackItems, VideoItem, VideoItemContent, VisualTrack, WhiteNoise,
 };
-use shrimply_property_model::timeline_value::{TimelineExpression, TimelineValue};
+use shrimply_property_model::timeline_value::{TimelineBool, TimelineExpression, TimelineValue};
 use uuid::Uuid;
 
 pub(crate) type ImportError = Box<dyn Error + Send + Sync>;
@@ -223,29 +223,13 @@ impl<'a> Converter<'a> {
                     audio_tracks.push(AudioTrack {
                         enabled: hidden != "audio" && hidden != "both",
                         gain_db,
-                        items: self.walk_playlist(
-                            lane,
-                            "astream",
-                            "audio_index",
-                            |c, entry, prod, cursor, dur, items| {
-                                items.extend(c.audio_item(entry, prod, cursor, dur)?);
-                                Ok(())
-                            },
-                        )?,
+                        items: self.walk_playlist(lane, Self::audio_item)?,
                         ..AudioTrack::default()
                     });
                 } else {
                     video_tracks.push(VisualTrack {
                         enabled: hidden != "video" && hidden != "both",
-                        items: self.walk_playlist(
-                            lane,
-                            "vstream",
-                            "video_index",
-                            |c, entry, prod, cursor, dur, items| {
-                                items.push(c.video_item(entry, prod, cursor, dur)?);
-                                Ok(())
-                            },
-                        )?,
+                        items: self.walk_playlist(lane, Self::video_item)?,
                         ..VisualTrack::default()
                     });
                 }
@@ -254,34 +238,25 @@ impl<'a> Converter<'a> {
         Ok((video_tracks, audio_tracks))
     }
 
-    fn walk_playlist<T>(
+    fn walk_playlist<T, I: IntoIterator<Item = T>>(
         &mut self,
         playlist: Element<'a>,
-        relative_stream: &str,
-        absolute_stream: &str,
-        mut build: impl FnMut(
-            &mut Self,
-            Element<'a>,
-            Element<'a>,
-            i64,
-            i64,
-            &mut Vec<T>,
-        ) -> Result<(), ImportError>,
+        build: impl Fn(&mut Self, Element<'a>, Element<'a>, i64, i64) -> Result<I, ImportError>,
     ) -> Result<TrackItems<T>, ImportError> {
         let (mut cursor, mut items) = (0_i64, Vec::new());
-        for node in playlist.children() {
-            match node.tag_name().name() {
-                "blank" => cursor += element_duration(node, self.fps)?,
-                "entry" => {
-                    let duration = element_duration(node, self.fps)?;
-                    let producer = self.entry_producer(node)?;
-                    if !streams::disabled(producer, relative_stream, absolute_stream) {
-                        build(self, node, producer, cursor, duration, &mut items)?;
-                    }
-                    cursor += duration;
-                }
-                _ => {}
+        for node in playlist
+            .children()
+            .filter(|node| matches!(node.tag_name().name(), "entry" | "blank"))
+        {
+            let duration = element_duration(node, self.fps)?;
+            let end = cursor
+                .checked_add(duration)
+                .ok_or_else(|| invalid("playlist position overflowed"))?;
+            if node.has_tag_name("entry") {
+                let producer = self.entry_producer(node)?;
+                items.extend(build(self, node, producer, cursor, duration)?);
             }
+            cursor = end;
         }
         Ok(items.into())
     }
@@ -292,7 +267,10 @@ impl<'a> Converter<'a> {
         producer: Element<'a>,
         start_frame: i64,
         duration_frames: i64,
-    ) -> Result<VideoItem, ImportError> {
+    ) -> Result<Option<VideoItem>, ImportError> {
+        if streams::missing(producer, "vstream", "video_index") {
+            return Ok(None);
+        }
         let source = self.source(producer)?;
         let entry_in = entry_in(entry, self.fps)?;
         let (start, end, time_offset, source_duration) =
@@ -330,7 +308,10 @@ impl<'a> Converter<'a> {
         item.set_initial_transform(transform);
         item.markers = self.producer_clip_markers(producer)?;
         self.apply_visual_effects(entry, entry_in, &mut item)?;
-        Ok(item)
+        if producer.property("set.test_image") == Some("1") {
+            item.visibility = TimelineValue::new_const(TimelineBool::False);
+        }
+        Ok(Some(item))
     }
 
     fn audio_item(
@@ -340,37 +321,39 @@ impl<'a> Converter<'a> {
         start_frame: i64,
         duration_frames: i64,
     ) -> Result<Vec<AudioItem>, ImportError> {
+        if streams::missing(producer, "astream", "audio_index") {
+            return Ok(Vec::new());
+        }
         let source = self.source(producer)?;
         let entry_in = entry_in(entry, self.fps)?;
-        if let Some(counter) = source.counter {
-            let mut items =
-                self.counter_audio_items(entry, counter, start_frame, entry_in, duration_frames)?;
-            let clip_markers = self.producer_clip_markers(producer)?;
-            if !clip_markers.is_empty() {
-                for item in &mut items {
-                    item.markers = clip_markers.clone();
-                }
-            }
-            return Ok(items);
+        let mut items = if let Some(counter) = source.counter {
+            self.counter_audio_items(entry, counter, start_frame, entry_in, duration_frames)?
+        } else {
+            let (start, end, time_offset, source_duration) =
+                source.clip_timing(start_frame, duration_frames, entry_in, self.fps)?;
+            let item = AudioItem::builder(start, end)
+                .time_offset(time_offset)
+                .source_duration(source_duration)
+                .playback_speed(source.speed)
+                .speed_method(if source.pitch_preserved {
+                    AudioSpeedMethod::PreservePitch
+                } else {
+                    AudioSpeedMethod::Naive
+                })
+                .track_id(source.audio_track_id)
+                .file(source.path)
+                .source(source.audio)
+                .build();
+            vec![self.apply_audio_effects(entry, entry_in, item)?]
+        };
+        let enabled = producer.property("set.test_audio") != Some("1");
+        let markers = self.producer_clip_markers(producer)?;
+        let marker_sets = std::iter::repeat_n(markers, items.len());
+        for (item, markers) in items.iter_mut().zip(marker_sets) {
+            item.enabled = enabled;
+            item.markers = markers;
         }
-        let (start, end, time_offset, source_duration) =
-            source.clip_timing(start_frame, duration_frames, entry_in, self.fps)?;
-        let item = AudioItem::builder(start, end)
-            .time_offset(time_offset)
-            .source_duration(source_duration)
-            .playback_speed(source.speed)
-            .speed_method(if source.pitch_preserved {
-                AudioSpeedMethod::PreservePitch
-            } else {
-                AudioSpeedMethod::Naive
-            })
-            .track_id(source.audio_track_id)
-            .file(source.path)
-            .source(source.audio)
-            .build();
-        let mut item = self.apply_audio_effects(entry, entry_in, item)?;
-        item.markers = self.producer_clip_markers(producer)?;
-        Ok(vec![item])
+        Ok(items)
     }
 
     fn counter_audio_items(
@@ -992,14 +975,23 @@ fn sequence_duration(tractor: Element<'_>, fps: Fraction) -> Result<i64, ImportE
 }
 
 fn element_duration(node: Element<'_>, fps: Fraction) -> Result<i64, ImportError> {
-    if let Some(length) = node.attribute("length") {
-        return math::parse_frame(length, fps).map_err(invalid);
+    let duration = if let Some(length) = node.attribute("length") {
+        math::parse_frame(length, fps).map_err(invalid)?
+    } else {
+        let start = entry_in(node, fps)?;
+        let out = node
+            .attribute("out")
+            .ok_or_else(|| invalid("timeline element has no out point"))?;
+        math::parse_frame(out, fps)
+            .map_err(invalid)?
+            .checked_sub(start)
+            .and_then(|d| d.checked_add(1))
+            .ok_or_else(|| invalid("timeline element duration overflowed"))?
+    };
+    if duration < 0 {
+        return Err(invalid("negative timeline element duration"));
     }
-    let start = math::parse_frame(node.attribute("in").unwrap_or("0"), fps).map_err(invalid)?;
-    let out = node
-        .attribute("out")
-        .ok_or_else(|| invalid("timeline element has no out point"))?;
-    Ok(math::parse_frame(out, fps).map_err(invalid)? - start + 1)
+    Ok(duration)
 }
 
 fn entry_in(entry: Element<'_>, fps: Fraction) -> Result<i64, ImportError> {

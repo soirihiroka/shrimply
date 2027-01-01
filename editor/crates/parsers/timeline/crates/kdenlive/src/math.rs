@@ -1,4 +1,4 @@
-use num_traits::ToPrimitive;
+use num_traits::{CheckedAdd, CheckedMul};
 use panko::{Mat3, Vec2};
 use panko_core::Fraction;
 use panko_geometry::Rect;
@@ -331,29 +331,20 @@ pub fn parse_frame(value: &str, fps: Fraction) -> Result<i64, String> {
     let minutes: u64 = m
         .parse()
         .map_err(|e| format!("invalid animation minute: {e}"))?;
-    let total = Fraction::from(hours * 3600 + minutes * 60) + decimal_fraction(s)?;
-    (total * fps)
-        .to_f64()
-        .map(|frames| frames.round() as i64)
-        .ok_or_else(|| "animation timestamp is not finite".to_owned())
-}
-
-fn decimal_fraction(value: &str) -> Result<Fraction, String> {
-    let Some((whole, frac)) = value.split_once('.') else {
-        return value
-            .parse::<u64>()
-            .map(Fraction::from)
-            .map_err(|e| format!("invalid timestamp seconds: {e}"));
-    };
-    let den = 10_u64.pow(frac.len() as u32);
-    let num = whole
-        .parse::<u64>()
-        .map_err(|e| format!("invalid timestamp seconds: {e}"))?
-        * den
-        + frac
-            .parse::<u64>()
-            .map_err(|e| format!("invalid timestamp fraction: {e}"))?;
-    Ok(Fraction::new(num, den))
+    if s.contains(['-', '/']) || s.ends_with('.') {
+        return Err("invalid animation seconds".to_owned());
+    }
+    let seconds = s
+        .parse::<Fraction>()
+        .map_err(|e| format!("invalid animation seconds: {e}"))?;
+    hours
+        .checked_mul(60)
+        .and_then(|h| h.checked_add(minutes))
+        .and_then(|m| m.checked_mul(60))
+        .and_then(|whole| Fraction::from(whole).checked_add(&seconds))
+        .and_then(|total| total.checked_mul(&fps))
+        .and_then(|frames| i64::try_from(panko_core::fraction_round_nonnegative_u64(frames)).ok())
+        .ok_or_else(|| "animation timestamp overflowed".to_owned())
 }
 
 const EASING_INTERPOLATIONS: [Interpolation; 30] = {

@@ -1,6 +1,7 @@
 use panko_core::{
     FRACTION_ZERO, Fraction, Time, format_smpte_timecode, fraction_as_f64, fraction_as_u32_ratio,
-    fraction_ceil_i64, frame_count, frame_index, smpte_timecode, time_from_signed_frame,
+    fraction_ceil_i64, fraction_round_nonnegative_u64, frame_count, frame_index, smpte_timecode,
+    time_from_signed_frame,
 };
 use shrimply_project_document::{
     AUDIO_TRACK_GAIN_MAX_DB, AUDIO_TRACK_GAIN_MIN_DB, CommentColor, Interpolation, LayerBlendMode,
@@ -111,6 +112,7 @@ where
         TimelineBase::Keyframes(kfs) => {
             let mut raw: Vec<(i64, U, Interpolation)> = kfs
                 .iter()
+                .rev()
                 .map(|kf| {
                     (
                         frame_of(kf.time, fps).max(0),
@@ -119,21 +121,13 @@ where
                     )
                 })
                 .collect();
-            raw.sort_by_key(|(f, _, _)| *f);
-            let mut dedup: Vec<(i64, U, Interpolation)> = Vec::with_capacity(raw.len());
-            for entry in raw {
-                if let Some(last) = dedup.last_mut()
-                    && last.0 == entry.0
-                {
-                    *last = entry;
-                } else {
-                    dedup.push(entry);
-                }
-            }
-            if dedup.len() <= 1 {
-                AnimExport::Static(dedup[0].1)
+            // When multiple keys snap to one frame, the last key wins.
+            raw.sort_by_key(|(frame, _, _)| *frame);
+            raw.dedup_by_key(|(frame, _, _)| *frame);
+            if raw.len() == 1 {
+                AnimExport::Static(raw[0].1)
             } else {
-                AnimExport::Keyframes(dedup)
+                AnimExport::Keyframes(raw)
             }
         }
     }
@@ -243,6 +237,12 @@ pub(super) fn frame_of(time: Time, fps: Fraction) -> i64 {
     snap_frame(time, fps).unwrap_or(0)
 }
 
+pub(super) fn frame_rate_ratio(fps: Fraction) -> Result<(i128, i128), String> {
+    panko_core::fraction_ratio_i128(fps)
+        .filter(|&(num, den)| num > 0 && den > 0)
+        .ok_or_else(|| "Invalid timeline frame rate.".into())
+}
+
 pub(super) fn fcpxml_seconds(frames: i64, fps_num: i128, fps_den: i128) -> Result<String, String> {
     if frames == 0 {
         return Ok("0s".into());
@@ -253,9 +253,28 @@ pub(super) fn fcpxml_seconds(frames: i64, fps_num: i128, fps_den: i128) -> Resul
     Ok(format!("{numerator}/{fps_num}s"))
 }
 
+pub(super) fn sample_speed_points(
+    cut: &Cut,
+    offset: Time,
+    speed: &PlaybackSpeed,
+    fps: Fraction,
+) -> Vec<(i64, i64)> {
+    // Include both endpoints without duplicating frame zero for short ramps.
+    const MAX_SEGMENTS: i64 = 16;
+    let frames = cut.end - cut.start;
+    let steps = frames.min(MAX_SEGMENTS);
+    (0..=steps)
+        .map(|i| {
+            let frame = (i128::from(frames) * i128::from(i) / i128::from(steps)) as i64;
+            let time = time_from_signed_frame(frame, fps).unwrap_or(Time::ZERO);
+            let source = offset.saturating_add(integrate_playback_speed(speed, Time::ZERO, time));
+            (frame, frame_of(source, fps).max(0))
+        })
+        .collect()
+}
+
 fn fraction_round_i64(value: Fraction) -> Option<i64> {
-    let f = fraction_as_f64(value);
-    f.is_finite().then_some(f.round() as i64)
+    i64::try_from(fraction_round_nonnegative_u64(value)).ok()
 }
 
 pub(super) fn timewarp_range(

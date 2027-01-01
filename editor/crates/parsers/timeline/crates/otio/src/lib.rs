@@ -16,9 +16,9 @@ use shrimply_media_import::interchange::{
     project_name, push_audio_modifier, range_duration, solid_color_item, warn_if_offline,
 };
 use shrimply_project_document::{
-    AudioItem, AudioTrack, BackgroundGenerator, CanvasSize, ClipMarker, Color, CommentItem,
-    FoldedSequence, Project, Time, TransitionSide, VideoItem, VisualSource, VisualTrack,
-    WhiteNoise, default_playback_speed, scaled_time_delta,
+    AUDIO_TRACK_GAIN_MAX_DB, AUDIO_TRACK_GAIN_MIN_DB, AudioItem, AudioTrack, BackgroundGenerator,
+    CanvasSize, ClipMarker, Color, CommentItem, FoldedSequence, Project, Time, TransitionSide,
+    VideoItem, VisualSource, VisualTrack, WhiteNoise, default_playback_speed, scaled_time_delta,
 };
 use shrimply_property_model::timeline_value::{TimelineBool, TimelineValue};
 use uuid::Uuid;
@@ -53,7 +53,6 @@ pub fn from_value(
         frame_step: time_from_frame(1, fps).ok_or_else(|| "invalid project FPS".to_owned())?,
         warnings: BTreeSet::new(),
         folded_sequences: Vec::new(),
-        comments: Vec::new(),
     };
     let tracks = importer.composition(stack, MediaTrackKind::Video, &item_range(stack)?)?;
     let mut project = Project {
@@ -62,10 +61,18 @@ pub fn from_value(
         fps,
         video_tracks: tracks.video_tracks,
         audio_tracks: tracks.audio_tracks,
-        comment_tracks: comment_tracks(importer.comments, importer.frame_step),
+        comment_tracks: tracks.comment_tracks,
         folded_sequences: importer.folded_sequences,
         ..Default::default()
     };
+    if disabled(stack) {
+        for track in &mut project.video_tracks {
+            track.enabled = false;
+        }
+        for track in &mut project.audio_tracks {
+            track.enabled = false;
+        }
+    }
     project.normalize_clip_transitions();
     project.prune_folded_sequences();
     document(project, importer.warnings)
@@ -88,7 +95,6 @@ struct Importer<'a> {
     frame_step: Time,
     warnings: BTreeSet<String>,
     folded_sequences: Vec<FoldedSequence>,
-    comments: Vec<CommentItem>,
 }
 
 impl Importer<'_> {
@@ -99,52 +105,96 @@ impl Importer<'_> {
         trim: &Range<Time>,
     ) -> Result<FoldedSequence, String> {
         self.warn_annotations(node, false);
-        self.collect_comments(node, Time::ZERO, trim)?;
+        let mut comments = Vec::new();
+        self.collect_comments(node, Time::ZERO, trim, &mut comments)?;
         let mut result = FoldedSequence {
             name: node
                 .get("name")
                 .and_then(|v| v.as_str())
                 .unwrap_or_default()
                 .into(),
-            id: Uuid::new_v4(),
-            comment_tracks: Vec::new(),
-            video_tracks: Vec::new(),
-            audio_tracks: Vec::new(),
+            ..Default::default()
         };
-        match schema(node) {
-            Some("Stack.1") => {
-                for child in children(node)? {
-                    if schema(child) == Some("Track.1") {
-                        self.warn_annotations(child, false);
-                        let range = item_range(child)?;
-                        let visible = range.start.saturating_add(trim.start)
-                            ..range.end.min(range.start.saturating_add(trim.end));
-                        self.collect_comments(child, Time::ZERO, &visible)?;
-                        self.add_track(&mut result, child, inherited_kind, &visible)?;
-                    } else {
-                        self.add_track(&mut result, child, inherited_kind, trim)?;
-                    }
+        let stack = schema(node) == Some("Stack.1");
+        let tracks = if stack {
+            children(node)?
+        } else {
+            std::slice::from_ref(node)
+        };
+        for child in tracks {
+            let is_track = schema(child) == Some("Track.1");
+            // A direct clip or nested composition already owns its enabled
+            // state. Only a stack's explicit child tracks carry a track mute.
+            let (visible, enabled) = if stack && is_track {
+                self.warn_annotations(child, false);
+                let range = item_range(child)?;
+                let visible = range.start.saturating_add(trim.start)
+                    ..range.end.min(range.start.saturating_add(trim.end));
+                self.collect_comments(child, Time::ZERO, &visible, &mut comments)?;
+                (visible, !disabled(child))
+            } else {
+                (trim.clone(), true)
+            };
+            let kind = match child["kind"].as_str().filter(|_| is_track) {
+                Some("Video") => MediaTrackKind::Video,
+                Some("Audio") => MediaTrackKind::Audio,
+                Some(kind) => {
+                    self.warnings.insert(format!(
+                        "{} has unsupported track kind {kind} and was skipped",
+                        item_name(child)
+                    ));
+                    continue;
                 }
+                None => inherited_kind,
+            };
+            let children = if is_track {
+                children(child)?
+            } else {
+                std::slice::from_ref(child)
+            };
+            let items = self.track_items(children, kind, &visible, &mut comments)?;
+            match kind {
+                MediaTrackKind::Video => result.video_tracks.push(VisualTrack {
+                    id: Uuid::new_v4(),
+                    enabled,
+                    items: items
+                        .into_iter()
+                        .map(|item| match item {
+                            Item::Video(item) => *item,
+                            Item::Audio(_) => {
+                                unreachable!("visual track only receives visual items")
+                            }
+                        })
+                        .collect(),
+                }),
+                MediaTrackKind::Audio => result.audio_tracks.push(AudioTrack {
+                    id: Uuid::new_v4(),
+                    enabled,
+                    gain_db: if is_track {
+                        gain_db(child).unwrap_or_default()
+                    } else {
+                        0.0
+                    },
+                    items: items
+                        .into_iter()
+                        .map(|item| match item {
+                            Item::Audio(item) => *item,
+                            Item::Video(_) => unreachable!("audio track only receives audio items"),
+                        })
+                        .collect(),
+                }),
             }
-            Some("Track.1") => self.add_track(&mut result, node, inherited_kind, trim)?,
-            _ => unreachable!("only OTIO Stack and Track are compositions"),
         }
-        if disabled(node) {
-            for track in &mut result.video_tracks {
-                track.enabled = false;
-            }
-            for track in &mut result.audio_tracks {
-                track.enabled = false;
-            }
-        }
+        result.comment_tracks = comment_tracks(comments, self.frame_step);
         Ok(result)
     }
 
     fn collect_comments(
-        &mut self,
+        &self,
         node: &Value,
         origin: Time,
         trim: &Range<Time>,
+        comments: &mut Vec<CommentItem>,
     ) -> Result<(), String> {
         let Some(list) = node["markers"].as_array() else {
             return Ok(());
@@ -164,66 +214,7 @@ impl Importer<'_> {
                 .max(start.saturating_add(self.frame_step));
             let mut item = CommentItem::new(start, end, marker_text(entry));
             item.color = ic_math::named_comment_color(entry["color"].as_str().unwrap_or(""));
-            self.comments.push(item);
-        }
-        Ok(())
-    }
-
-    fn add_track(
-        &mut self,
-        result: &mut FoldedSequence,
-        node: &Value,
-        inherited_kind: MediaTrackKind,
-        trim: &Range<Time>,
-    ) -> Result<(), String> {
-        let is_track = schema(node) == Some("Track.1");
-        let kind = match node["kind"].as_str().filter(|_| is_track) {
-            Some("Video") => MediaTrackKind::Video,
-            Some("Audio") => MediaTrackKind::Audio,
-            Some(kind) => {
-                self.warnings.insert(format!(
-                    "{} has unsupported track kind {kind} and was skipped",
-                    item_name(node)
-                ));
-                return Ok(());
-            }
-            None => inherited_kind,
-        };
-        let children = if is_track {
-            children(node)?
-        } else {
-            std::slice::from_ref(node)
-        };
-        let items = self.track_items(children, kind, trim)?;
-        let gain_db = node
-            .pointer("/metadata/shrimply/gain_db")
-            .and_then(Value::as_f64)
-            .map(|v| (v as f32).clamp(-60.0, 36.0))
-            .unwrap_or(0.0);
-        match kind {
-            MediaTrackKind::Video => result.video_tracks.push(VisualTrack {
-                id: Uuid::new_v4(),
-                enabled: !disabled(node),
-                items: items
-                    .into_iter()
-                    .map(|item| match item {
-                        Item::Video(item) => *item,
-                        Item::Audio(_) => unreachable!("visual track only receives visual items"),
-                    })
-                    .collect(),
-            }),
-            MediaTrackKind::Audio => result.audio_tracks.push(AudioTrack {
-                id: Uuid::new_v4(),
-                enabled: !disabled(node),
-                gain_db,
-                items: items
-                    .into_iter()
-                    .map(|item| match item {
-                        Item::Audio(item) => *item,
-                        Item::Video(_) => unreachable!("audio track only receives audio items"),
-                    })
-                    .collect(),
-            }),
+            comments.push(item);
         }
         Ok(())
     }
@@ -233,6 +224,7 @@ impl Importer<'_> {
         children: &[Value],
         kind: MediaTrackKind,
         trim: &Range<Time>,
+        comments: &mut Vec<CommentItem>,
     ) -> Result<Vec<Item>, String> {
         let mut items = Vec::new();
         let mut cursor = Time::ZERO;
@@ -250,7 +242,7 @@ impl Importer<'_> {
             let source = item_range(child)?;
             let end = cursor.saturating_add(range_duration(&source));
             if matches!(schema(child), Some("Gap.1" | "Filler.1")) {
-                self.collect_comments(child, cursor, trim)?;
+                self.collect_comments(child, cursor, trim, comments)?;
             }
             let visible = intersect_range(&(cursor..end), trim);
             let mut item = if visible.start < visible.end {
@@ -298,21 +290,25 @@ impl Importer<'_> {
         source: &Range<Time>,
         trim_head: Time,
     ) -> Result<Option<Item>, String> {
-        if matches!(schema(node), Some("Gap.1" | "Filler.1")) {
-            return Ok(None);
-        }
-        match schema(node) {
-            Some("Clip.1" | "Clip.2") => self.clip(node, kind, range, source, trim_head),
-            Some("Track.1" | "Stack.1") => self.nested(node, kind, range, source, trim_head),
+        let mut item = match schema(node) {
+            Some("Gap.1" | "Filler.1") => return Ok(None),
+            Some("Clip.1" | "Clip.2") => self.clip(node, kind, range, source, trim_head)?,
+            Some("Track.1" | "Stack.1") => self.nested(node, kind, range, source, trim_head)?,
             other => {
                 self.warnings.insert(format!(
                     "Unsupported OTIO item {} ({}) was preserved as a gap",
                     item_name(node),
                     other.unwrap_or("unknown schema")
                 ));
-                Ok(None)
+                return Ok(None);
             }
+        };
+        match &mut item {
+            Some(Item::Video(video)) => apply_video_properties(node, video),
+            Some(Item::Audio(audio)) => apply_audio_properties(node, audio),
+            None => {}
         }
+        Ok(item)
     }
 
     fn clip(
@@ -324,7 +320,6 @@ impl Importer<'_> {
         trim_head: Time,
     ) -> Result<Option<Item>, String> {
         let reference = active_reference(clip)?;
-        let enabled = !disabled(clip);
         self.warn_annotations(clip, schema(reference) == Some("ExternalReference.1"));
         match schema(reference) {
             Some("ExternalReference.1") => {
@@ -359,7 +354,6 @@ impl Importer<'_> {
                     .and_then(Value::as_u64)
                     .unwrap_or(0) as u32;
                 let media = MediaClip {
-                    enabled,
                     speed,
                     stream,
                     source_offset: offset,
@@ -374,49 +368,25 @@ impl Importer<'_> {
                             item.playback_fps =
                                 rational_rate(&reference["available_range"]["duration"]["rate"])?;
                         }
-                        apply_shrimply_video_metadata(clip, &mut item);
                         Item::Video(Box::new(item))
                     }
-                    MediaTrackKind::Audio => {
-                        let mut item = media.audio();
-                        apply_shrimply_audio_metadata(clip, &mut item);
-                        Item::Audio(Box::new(item))
-                    }
+                    MediaTrackKind::Audio => Item::Audio(Box::new(media.audio())),
                 }))
             }
             Some("GeneratorReference.1") if kind == MediaTrackKind::Video => {
                 let gen_kind = reference["generator_kind"].as_str().unwrap_or("");
                 let lower = gen_kind.to_ascii_lowercase();
-                if let Some(color) = parse_generator_color(reference, &lower) {
-                    let mut item = solid_color_item(self.canvas_size, range, color);
-                    if !enabled {
-                        item.visibility = TimelineValue::new_const(TimelineBool::False);
-                    }
-                    apply_shrimply_video_metadata(clip, &mut item);
-                    return Ok(Some(Item::Video(Box::new(item))));
-                }
-                if lower.contains("bars") || lower.contains("smpte") {
-                    let mut item =
-                        background_item(self.canvas_size, range, BackgroundGenerator::TestPattern);
-                    if !enabled {
-                        item.visibility = TimelineValue::new_const(TimelineBool::False);
-                    }
-                    apply_shrimply_video_metadata(clip, &mut item);
-                    return Ok(Some(Item::Video(Box::new(item))));
-                }
-                if lower.contains("noise") {
-                    let mut item = background_item(
+                let mut item = if let Some(color) = parse_generator_color(reference, &lower) {
+                    solid_color_item(self.canvas_size, range, color)
+                } else if lower.contains("bars") || lower.contains("smpte") {
+                    background_item(self.canvas_size, range, BackgroundGenerator::TestPattern)
+                } else if lower.contains("noise") {
+                    background_item(
                         self.canvas_size,
                         range,
                         BackgroundGenerator::WhiteNoise(Box::<WhiteNoise>::default()),
-                    );
-                    if !enabled {
-                        item.visibility = TimelineValue::new_const(TimelineBool::False);
-                    }
-                    apply_shrimply_video_metadata(clip, &mut item);
-                    return Ok(Some(Item::Video(Box::new(item))));
-                }
-                if lower == "shrimply:text"
+                    )
+                } else if lower == "shrimply:text"
                     && let Some(text) = reference
                         .pointer("/parameters/text")
                         .and_then(Value::as_str)
@@ -425,17 +395,16 @@ impl Importer<'_> {
                     if let VisualSource::Text(ref mut t) = item.content {
                         t.text = TimelineValue::new_const(text.to_owned());
                     }
-                    if !enabled {
-                        item.visibility = TimelineValue::new_const(TimelineBool::False);
-                    }
-                    apply_shrimply_video_metadata(clip, &mut item);
-                    return Ok(Some(Item::Video(Box::new(item))));
-                }
-                self.warnings.insert(format!(
-                    "{} uses an unsupported generator and was preserved as a gap",
-                    item_name(clip)
-                ));
-                Ok(None)
+                    item
+                } else {
+                    self.warnings.insert(format!(
+                        "{} uses an unsupported generator and was preserved as a gap",
+                        item_name(clip)
+                    ));
+                    return Ok(None);
+                };
+                item.markers = parse_otio_markers(clip, source.start.saturating_add(trim_head))?;
+                Ok(Some(Item::Video(Box::new(item))))
             }
             None | Some("MissingReference.1") => {
                 self.warnings.insert(format!(
@@ -493,20 +462,9 @@ impl Importer<'_> {
             source_duration: range_duration(source),
         };
         self.folded_sequences.push(sequence);
-        let enabled = !disabled(node);
         Ok(Some(match kind {
-            MediaTrackKind::Video => {
-                let mut item = nested.video(self.canvas_size);
-                if !enabled {
-                    item.visibility = TimelineValue::new_const(TimelineBool::False);
-                }
-                Item::Video(Box::new(item))
-            }
-            MediaTrackKind::Audio => {
-                let mut item = nested.audio();
-                item.enabled = enabled;
-                Item::Audio(Box::new(item))
-            }
+            MediaTrackKind::Video => Item::Video(Box::new(nested.video(self.canvas_size))),
+            MediaTrackKind::Audio => Item::Audio(Box::new(nested.audio())),
         }))
     }
 
@@ -630,7 +588,10 @@ impl Importer<'_> {
     }
 }
 
-fn apply_shrimply_video_metadata(clip: &Value, item: &mut VideoItem) {
+fn apply_video_properties(clip: &Value, item: &mut VideoItem) {
+    if disabled(clip) {
+        item.visibility = TimelineValue::new_const(TimelineBool::False);
+    }
     let Some(meta) = clip.pointer("/metadata/shrimply") else {
         return;
     };
@@ -645,15 +606,23 @@ fn apply_shrimply_video_metadata(clip: &Value, item: &mut VideoItem) {
     }
 }
 
-fn apply_shrimply_audio_metadata(clip: &Value, item: &mut AudioItem) {
-    let Some(meta) = clip.pointer("/metadata/shrimply") else {
-        return;
-    };
-    if let Some(gain_db) = meta["gain_db"].as_f64() {
-        item.gain_mut_or_insert().decibels =
-            TimelineValue::new_const((gain_db as f32).clamp(-60.0, 36.0));
+fn gain_db(node: &Value) -> Option<f32> {
+    let db = node.pointer("/metadata/shrimply/gain_db")?.as_f64()?;
+    Some((db as f32).clamp(AUDIO_TRACK_GAIN_MIN_DB, AUDIO_TRACK_GAIN_MAX_DB))
+}
+
+fn apply_audio_properties(clip: &Value, item: &mut AudioItem) {
+    item.enabled = !disabled(clip);
+    // A nested track already owns its gain inside the folded sequence.
+    if schema(clip) != Some("Track.1")
+        && let Some(db) = gain_db(clip)
+    {
+        item.gain_mut_or_insert().decibels = TimelineValue::new_const(db);
     }
-    if let Some(pan) = meta["pan"].as_f64() {
+    if let Some(pan) = clip
+        .pointer("/metadata/shrimply/pan")
+        .and_then(Value::as_f64)
+    {
         push_audio_modifier(
             item,
             AudioModifierEffect::Pan(PanModifier {

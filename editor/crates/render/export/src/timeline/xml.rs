@@ -1,11 +1,11 @@
 use super::{
-    AudioModKind, Clip, ClipKind, MarkerExport, TextExport, Timeline, Track, TransformExport,
-    VisualModKind,
+    AudioModKind, Clip, ClipKind, MarkerExport, Sequence, TextExport, Timeline, Track,
+    TransformExport, VisualModKind,
     math::{self, AnimExport, EXPORT_EPS},
 };
 use crate::project::{Color, LayerBlendMode, TextHorizontalAlign, default_playback_speed};
 use panko::Vec2;
-use panko_core::{FRACTION_ZERO, fraction_as_f64, fraction_denominator, fraction_numerator};
+use panko_core::{FRACTION_ZERO, fraction_as_f64};
 use shrimply_audio_modifiers::FilterMode;
 use std::collections::{BTreeMap, HashMap};
 use std::fmt::Write;
@@ -210,16 +210,12 @@ fn audio_mod_meta(kind: &AudioModKind) -> (&'static str, &'static str, &'static 
     }
 }
 
-pub(super) fn fcpxml(timeline: &Timeline<'_>) -> Result<String, String> {
-    let fps_num = fraction_numerator(timeline.project.fps);
-    let fps_den = fraction_denominator(timeline.project.fps);
-    if fps_num <= 0 || fps_den <= 0 {
-        return Err("Invalid timeline frame rate.".into());
-    }
+pub(super) fn fcpxml(timeline: &Timeline) -> Result<String, String> {
+    let (fps_num, fps_den) = math::frame_rate_ratio(timeline.fps)?;
     FcpxmlWriter {
         timeline,
-        fps_num: fps_num.into(),
-        fps_den: fps_den.into(),
+        fps_num,
+        fps_den,
         style_id: 0,
         xml: String::new(),
     }
@@ -227,7 +223,7 @@ pub(super) fn fcpxml(timeline: &Timeline<'_>) -> Result<String, String> {
 }
 
 struct FcpxmlWriter<'a> {
-    timeline: &'a Timeline<'a>,
+    timeline: &'a Timeline,
     fps_num: i128,
     fps_den: i128,
     style_id: usize,
@@ -240,8 +236,7 @@ impl FcpxmlWriter<'_> {
     }
 
     fn write(mut self) -> Result<String, String> {
-        let project = self.timeline.project;
-        let size = project.canvas_size;
+        let size = self.timeline.canvas_size;
         writeln!(
             self.xml,
             r#"{HEADER}
@@ -272,7 +267,7 @@ impl FcpxmlWriter<'_> {
         let mut visual_effects: BTreeMap<&str, (&str, &str)> = BTreeMap::new();
         let mut audio_effects: BTreeMap<&str, (&str, &str)> = BTreeMap::new();
 
-        for track in self.timeline.all_tracks() {
+        for track in self.timeline.sequences().flat_map(|s| &s.tracks) {
             for clip in &track.clips {
                 match clip.kind {
                     ClipKind::Text(_) => has_text = true,
@@ -354,22 +349,21 @@ impl FcpxmlWriter<'_> {
                 escape(&seq.name)
             )
             .unwrap();
-            self.emit_tracks(&seq.tracks)?;
+            self.emit_sequence(seq)?;
             self.xml.push_str("</gap></spine></sequence></media>\n");
         }
 
-        let duration = self.seconds(self.timeline.duration())?;
+        let duration = self.seconds(self.timeline.main.duration)?;
         writeln!(
             self.xml,
             r#"</resources>
 <project name="{}"><sequence format="sequenceFormat" duration="{duration}" tcStart="0s">
 <spine><gap start="0s" offset="0s" duration="{duration}">"#,
-            escape(&project.name)
+            escape(&self.timeline.main.name)
         )
         .unwrap();
-        self.emit_markers(&self.timeline.comments)?;
-        self.emit_tracks(&self.timeline.tracks)?;
-        let video_count = self.timeline.tracks.iter().filter(|t| t.video).count();
+        self.emit_sequence(&self.timeline.main)?;
+        let video_count = self.timeline.main.tracks.iter().filter(|t| t.video).count();
         for (idx, cap_track) in self.timeline.captions.iter().enumerate() {
             let lang = escape(
                 &cap_track
@@ -395,7 +389,9 @@ impl FcpxmlWriter<'_> {
         Ok(self.xml)
     }
 
-    fn emit_tracks(&mut self, tracks: &[Track]) -> Result<(), String> {
+    fn emit_sequence(&mut self, sequence: &Sequence) -> Result<(), String> {
+        self.emit_markers(&sequence.comments)?;
+        let tracks = &sequence.tracks;
         let mut video = 0_usize;
         let mut audio = tracks.iter().filter(|t| !t.video).count();
         for track in tracks {
@@ -426,12 +422,8 @@ impl FcpxmlWriter<'_> {
                         )
                         .unwrap();
                     }
-                    let prev_tr = ci
-                        .checked_sub(1)
-                        .and_then(|p| track.clips[p].cut_transition.as_ref())
-                        .is_some();
                     if track.video
-                        && !prev_tr
+                        && track.incoming_transition(ci).is_none()
                         && let Some(intro) = clip.intro_fade
                     {
                         self.emit_transition(
@@ -989,8 +981,8 @@ fn emit_fcpxml_title_text(t: &TextExport, style_id: usize, xml: &mut String) {
     .unwrap();
 }
 
-pub(super) fn xmeml(timeline: &Timeline<'_>) -> Result<String, String> {
-    let (timebase, ntsc) = math::timebase(timeline.project.fps)?;
+pub(super) fn xmeml(timeline: &Timeline) -> Result<String, String> {
+    let (timebase, ntsc) = math::timebase(timeline.fps)?;
     let rate = format!(
         "<rate><timebase>{timebase}</timebase><ntsc>{}</ntsc></rate>",
         xml_bool(ntsc)
@@ -1002,12 +994,7 @@ pub(super) fn xmeml(timeline: &Timeline<'_>) -> Result<String, String> {
         next_clip_id: 0,
         xml: format!("{HEADER}\n<!DOCTYPE xmeml>\n<xmeml version=\"5\">\n"),
     };
-    writer.emit_sequence(
-        &timeline.project.name,
-        timeline.duration(),
-        &timeline.tracks,
-        &timeline.comments,
-    );
+    writer.emit_sequence(&timeline.main);
     writer.xml.push_str("</xmeml>\n");
     Ok(writer.xml)
 }
@@ -1019,7 +1006,7 @@ struct LinkMember {
 }
 
 struct XmemlWriter<'a> {
-    timeline: &'a Timeline<'a>,
+    timeline: &'a Timeline,
     rate: String,
     defined: Vec<bool>,
     next_clip_id: usize,
@@ -1027,14 +1014,15 @@ struct XmemlWriter<'a> {
 }
 
 impl XmemlWriter<'_> {
-    fn emit_sequence(
-        &mut self,
-        name: &str,
-        duration: i64,
-        tracks: &[Track],
-        comments: &[MarkerExport],
-    ) {
-        let size = self.timeline.project.canvas_size;
+    fn emit_sequence(&mut self, sequence: &Sequence) {
+        let Sequence {
+            name,
+            duration,
+            tracks,
+            comments,
+            ..
+        } = sequence;
+        let size = self.timeline.canvas_size;
         writeln!(
             self.xml,
             r#"<sequence><name>{}</name><duration>{duration}</duration>{}
@@ -1091,10 +1079,7 @@ impl XmemlWriter<'_> {
                 .unwrap();
                 for (ci, clip) in track.clips.iter().enumerate() {
                     let id = clip_ids[&(ti, ci)];
-                    let prev_tr = ci
-                        .checked_sub(1)
-                        .and_then(|p| track.clips[p].cut_transition.as_ref())
-                        .filter(|_| track.clips[ci - 1].cut.end == clip.cut.start);
+                    let prev_tr = track.incoming_transition(ci);
                     if prev_tr.is_none()
                         && let Some(intro) = clip.intro_fade
                     {
@@ -1352,7 +1337,7 @@ impl XmemlWriter<'_> {
                     cut.source_out
                 )
                 .unwrap();
-                self.emit_sequence(&seq.name, seq.duration, &seq.tracks, &[]);
+                self.emit_sequence(seq);
                 self.emit_clip_tail(clip, is_video, group_members);
                 self.xml.push_str("</clipitem>\n");
             }
@@ -1389,7 +1374,7 @@ impl XmemlWriter<'_> {
     }
 
     fn emit_clip_filters(&mut self, clip: &Clip, is_video: bool) {
-        let size = self.timeline.project.canvas_size;
+        let size = self.timeline.canvas_size;
         let base = clip.cut.source_in;
         if is_video {
             if let Some(tr) = &clip.transform {
