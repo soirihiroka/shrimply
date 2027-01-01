@@ -278,6 +278,7 @@ struct RecordKey {
 pub struct Renderer {
     // Keep both meshes for alternating fills and outlines.
     box_meshes: [Option<draw::BoxMesh>; 2],
+    #[cfg(not(target_arch = "wasm32"))]
     landscape_index: ika::gpu::raytrace::LandscapeIndex,
     states: Cache<StateKey, FrameState>,
     recordings: Cache<RecordKey, Recording>,
@@ -318,6 +319,7 @@ impl Renderer {
             ("model_textures", self.model_textures.usage().into()),
             ("scene_textures", self.scene_textures.usage().into()),
             ("geometry", self.geometry_cache.usage().into()),
+            #[cfg(not(target_arch = "wasm32"))]
             ("landscape_index", self.landscape_index.usage().into()),
             ("shared_textures", (textures.bytes, textures.entries).into()),
         ]);
@@ -348,6 +350,7 @@ impl Renderer {
         Self {
             states: Cache::new(limits.state_bytes, limits.entries),
             box_meshes: [None, None],
+            #[cfg(not(target_arch = "wasm32"))]
             landscape_index: ika::gpu::raytrace::LandscapeIndex::new(if limits.entries == 0 {
                 0
             } else {
@@ -483,6 +486,7 @@ impl Renderer {
     /// their bounded, content-keyed cache while discarding scene-dependent data.
     pub fn clear_scene_cache(&mut self) {
         self.box_meshes = [None, None];
+        #[cfg(not(target_arch = "wasm32"))]
         self.landscape_index.clear();
         self.recordings.clear();
         self.scene_textures.clear();
