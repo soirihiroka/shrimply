@@ -6401,7 +6401,9 @@ name = "shrimply-prores"
 version = "0.1.0"
 dependencies = [
  "bytemuck",
+ "rayon",
  "wgpu",
+ "wide 1.8.0",
 ]
 
 [[package]]
@@ -6557,7 +6559,9 @@ dependencies = [
 name = "shrimply-video-codec"
 version = "0.1.0"
 dependencies = [
+ "bytemuck",
  "ffmpeg-next",
+ "shrimply-prores",
 ]
 
 [[package]]

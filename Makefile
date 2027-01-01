@@ -209,6 +209,10 @@ NORI_DEPS := native-deps
 NORI_ENV = $(DEV_BUILD_ENV)
 endif
 
+.PHONY: prores-bench
+prores-bench: $(NORI_DEPS) | prepare-rust-sources
+	$(if $(filter Darwin,$(HOST_OS)),$(MACOS_BUILD_ENV),$(BUILD_ENV)) $(CARGO) run --release --locked -p shrimply-video-codec --example prores -- $(ARGS)
+
 nori-build nori-release: $(NORI_DEPS)
 	@$(NORI_ENV) $(CARGO) build --locked -p $(NORI_PACKAGE) $(if $(filter nori-release,$@),--release)
 

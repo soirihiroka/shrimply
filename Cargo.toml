@@ -332,6 +332,9 @@ opt-level = 3
 [profile.dev.package.shrimply-audio]
 opt-level = 3
 
+[profile.dev.package.shrimply-prores]
+opt-level = 3
+
 [profile.dev.package.shrimply-braw]
 opt-level = 2
 

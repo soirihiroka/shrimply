@@ -5,5 +5,13 @@ edition = "2024"
 license = "LGPL-3.0-or-later"
 
 [dependencies]
-bytemuck = "1"
-wgpu = { version = "31", default-features = false, features = ["std", "wgsl"] }
+bytemuck = { version = "1", optional = true }
+wgpu = { optional = true, version = "31", default-features = false, features = ["std", "wgsl"] }
+
+[features]
+default = ["decode"]
+decode = ["dep:bytemuck", "dep:wgpu"]
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+rayon.workspace = true
+wide = "1"

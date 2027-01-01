@@ -33,7 +33,6 @@ on:
       - "!editor/crates/ebi/web/**"
       - "!editor/crates/ika/crates/ika-video/web/**"
       - "!editor/crates/ika/crates/ika-video/Makefile"
-      - "!vendor/libcodec/shrimply-prores/**"
       - "!vendor/libcodec/shrimply-video-codec/src/web.c"
       - "!**/*.md"
       - "!**/*.rst"

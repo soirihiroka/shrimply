@@ -120,10 +120,7 @@ impl Picture {
         for row in 0..macroblocks[1] {
             let mut column = 0;
             while column < macroblocks[0] {
-                let mut count = slice_width;
-                while count > macroblocks[0] - column {
-                    count >>= 1;
-                }
+                let count = crate::slice_width(macroblocks[0] - column, slice_width);
                 let length = u16::from_be_bytes(
                     lengths
                         .next()

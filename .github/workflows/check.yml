@@ -11,7 +11,6 @@ on:
       - "editor/crates/ika/crates/ika-video/web/**"
       - "editor/crates/ika/crates/ika-video/Makefile"
       - "project-server/**"
-      - "vendor/libcodec/shrimply-prores/**"
       - "vendor/libcodec/shrimply-video-codec/src/web.c"
       - "docs/**"
       - "compute-server/**"

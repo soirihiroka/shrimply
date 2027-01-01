@@ -6,3 +6,5 @@ license = "LGPL-3.0-or-later"
 
 [dependencies]
 ffmpeg-next.workspace = true
+bytemuck = "1"
+shrimply-prores = { path = "../shrimply-prores", default-features = false }

@@ -106,7 +106,10 @@ define_encoders! {
     Vp9WebCodecs => (Vp9, "vp9-webcodecs", "VP9 (WebCodecs)", "vp9", WebCodecs),
     #[cfg(target_arch = "wasm32")]
     Av1WebCodecs => (Av1, "av1-webcodecs", "AV1 (WebCodecs)", "av1", WebCodecs),
+    #[cfg(target_arch = "wasm32")]
     ProRes => (ProRes, "prores", "Apple ProRes", "prores_ks", Software),
+    #[cfg(not(target_arch = "wasm32"))]
+    ProRes => (ProRes, "prores", "Apple ProRes", "shrimply-prores", Software),
     Png => (Png, "png", "PNG", "png", Software),
     Animation => (Animation, "qtrle", "QuickTime Animation", "qtrle", Software),
     Ffv1 => (Ffv1, "ffv1", "FFV1", "ffv1", Software),
@@ -179,7 +182,9 @@ impl Encoders {
                     EncoderKind::Gif => true,
                     #[cfg(not(target_arch = "wasm32"))]
                     EncoderKind::Software => {
-                        ffmpeg_next::codec::encoder::find_by_name(e.format().ffmpeg).is_some()
+                        e == VideoEncoder::ProRes
+                            || ffmpeg_next::codec::encoder::find_by_name(e.format().ffmpeg)
+                                .is_some()
                     }
                     _ => supported(e),
                 })
