@@ -4,9 +4,9 @@ use panko_core::{
     time_from_signed_frame,
 };
 use shrimply_project_document::{
-    AUDIO_TRACK_GAIN_MAX_DB, AUDIO_TRACK_GAIN_MIN_DB, CommentColor, Interpolation, LayerBlendMode,
-    PlaybackSpeed, VisualClipTransitionKind, integrate_playback_speed, playback_speed_const,
-    scaled_time_delta,
+    AUDIO_TRACK_GAIN_MAX_DB, AUDIO_TRACK_GAIN_MIN_DB, AudioItem, CommentColor, Interpolation,
+    LayerBlendMode, PlaybackSpeed, VisualClipTransitionKind, integrate_playback_speed,
+    playback_speed_const, scaled_time_delta,
 };
 use shrimply_property_model::timeline_value::{
     TimelineBase, TimelineCurveKeyframe, TimelineValue, TimelineValueType,
@@ -15,7 +15,6 @@ use shrimply_property_model::timeline_value::{
 pub(super) const EXPORT_EPS: f32 = 1e-3;
 pub(super) const MAX_CROP_PERCENT: f32 = 99.9;
 
-#[derive(Clone)]
 pub(super) enum AnimExport<T> {
     Static(T),
     Keyframes(Vec<(i64, T, Interpolation)>),
@@ -30,18 +29,7 @@ impl<T: Copy> AnimExport<T> {
     }
 
     pub fn is_animated(&self) -> bool {
-        matches!(self, Self::Keyframes(kfs) if kfs.len() > 1)
-    }
-
-    pub fn map<U: Copy>(&self, f: impl Fn(T) -> U) -> AnimExport<U> {
-        match self {
-            Self::Static(v) => AnimExport::Static(f(*v)),
-            Self::Keyframes(kfs) => AnimExport::Keyframes(
-                kfs.iter()
-                    .map(|&(frame, val, interp)| (frame, f(val), interp))
-                    .collect(),
-            ),
-        }
+        matches!(self, Self::Keyframes(_))
     }
 
     pub fn extend_frames(&self, frames: &mut std::collections::BTreeSet<i64>) {
@@ -65,7 +53,7 @@ impl<T: Copy> AnimExport<T> {
                 if next == 0 {
                     return kfs[0].1;
                 }
-                if next == kfs.len() {
+                if next == kfs.len() || kfs[next - 1].0 == frame {
                     return kfs[next - 1].1;
                 }
                 let (f0, v0, interp) = kfs[next - 1];
@@ -131,6 +119,54 @@ where
             }
         }
     }
+}
+
+pub(super) fn audio_gain(
+    item: &AudioItem,
+    mut base_db: f32,
+    fps: Fraction,
+    animated: bool,
+) -> AnimExport<f32> {
+    let mut curves = Vec::new();
+    for gain in item.gains() {
+        if !animated {
+            base_db += gain.decibels.value_at(Time::ZERO);
+            continue;
+        }
+        match extract_anim(&gain.decibels, fps, |db| db) {
+            AnimExport::Static(db) => base_db += db,
+            curve => curves.push(curve),
+        }
+    }
+    let level = |db: f32| (base_db + db).clamp(AUDIO_TRACK_GAIN_MIN_DB, AUDIO_TRACK_GAIN_MAX_DB);
+    match curves.as_mut_slice() {
+        [] => return AnimExport::Static(level(0.0)),
+        [AnimExport::Keyframes(keys)] => {
+            for (_, db, _) in keys.iter_mut() {
+                *db = level(*db);
+            }
+            return AnimExport::Keyframes(std::mem::take(keys));
+        }
+        _ => {}
+    }
+    // Sum at the union of key times. Keep the first interpolation at shared keys.
+    let mut frames = std::collections::BTreeMap::new();
+    for curve in &curves {
+        if let AnimExport::Keyframes(keys) = curve {
+            for &(frame, _, interp) in keys {
+                frames.entry(frame).or_insert(interp);
+            }
+        }
+    }
+    AnimExport::Keyframes(
+        frames
+            .into_iter()
+            .map(|(frame, interp)| {
+                let db = curves.iter().map(|c| c.sample(frame, lerp_f32)).sum();
+                (frame, level(db), interp)
+            })
+            .collect(),
+    )
 }
 
 pub(super) struct Cut {
@@ -466,7 +502,7 @@ pub(super) fn comment_color_index(color: CommentColor) -> usize {
     }
 }
 
-pub(super) fn comment_color_rgb(color: CommentColor) -> (u8, u8, u8) {
+pub(super) fn comment_color_rgb(color: CommentColor) -> [u8; 3] {
     let c = match color {
         CommentColor::Red => panko::Color::RED3,
         CommentColor::Orange => panko::Color::ORANGE3,
@@ -475,13 +511,10 @@ pub(super) fn comment_color_rgb(color: CommentColor) -> (u8, u8, u8) {
         CommentColor::Blue => panko::Color::BLUE3,
         CommentColor::Purple => panko::Color::PURPLE3,
     };
-    let [r, g, b] = c
-        .to_rgb_array()
-        .map(|v| (v.clamp(0.0, 1.0) * f32::from(u8::MAX)).round() as u8);
-    (r, g, b)
+    panko::Color::<u8>::from_srgb(c.to_rgb_array()).to_rgb_array()
 }
 
 pub(super) fn comment_color_hex(color: CommentColor) -> String {
-    let (r, g, b) = comment_color_rgb(color);
+    let [r, g, b] = comment_color_rgb(color);
     format!("#{r:02x}{g:02x}{b:02x}")
 }

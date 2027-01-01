@@ -5,7 +5,7 @@ pub mod audio;
 #[cfg(target_arch = "wasm32")]
 #[path = "audio/formats.rs"]
 pub mod audio;
-pub mod captions;
+pub use shrimply_interchange::captions;
 #[cfg(target_arch = "wasm32")]
 pub mod video {
     mod formats;
@@ -21,7 +21,7 @@ pub mod job;
 pub mod media;
 pub mod output;
 #[cfg(not(any(target_os = "android", target_arch = "wasm32")))]
-pub mod timeline;
+pub use shrimply_interchange::timeline;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod video;
 

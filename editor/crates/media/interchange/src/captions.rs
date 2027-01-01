@@ -121,7 +121,7 @@ pub fn prepare_export(
         }
         items.sort_by_key(|item| (item.start, item.end));
         let content = match settings.format {
-            CaptionFormat::Ytt => ytt::document(&items),
+            CaptionFormat::Ytt => ytt::document(&items)?,
             CaptionFormat::Ass => ass::document(&items, project.canvas_size)?,
             CaptionFormat::Srt => text::document(&items, false)?,
             CaptionFormat::Vtt => text::document(&items, true)?,

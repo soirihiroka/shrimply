@@ -9116,28 +9116,23 @@ dependencies = [
  "panko",
  "panko-core",
  "panko-media",
- "quick-xml 0.42.0",
  "serde",
  "serde_json",
  "shrimply-aac",
  "shrimply-audio-engine",
- "shrimply-audio-modifiers",
  "shrimply-compositor",
  "shrimply-dependency-queue",
  "shrimply-i18n",
+ "shrimply-interchange",
  "shrimply-preview-render",
  "shrimply-project-document",
- "shrimply-property-model",
  "shrimply-rpc",
  "shrimply-visual",
  "shrimply-visual-frame",
- "shrimply-visual-modifiers",
  "strum 0.28.0",
  "tempfile",
  "tokio",
  "tracing",
- "url",
- "uuid",
 ]
 
 [[package]]
@@ -9238,6 +9233,22 @@ dependencies = [
  "wasm-bindgen-futures",
  "web-sys",
  "web-time",
+]
+
+[[package]]
+name = "shrimply-interchange"
+version = "0.1.0"
+dependencies = [
+ "panko",
+ "panko-core",
+ "quick-xml 0.42.0",
+ "serde_json",
+ "shrimply-audio-modifiers",
+ "shrimply-project-document",
+ "shrimply-property-model",
+ "shrimply-visual-modifiers",
+ "url",
+ "uuid",
 ]
 
 [[package]]

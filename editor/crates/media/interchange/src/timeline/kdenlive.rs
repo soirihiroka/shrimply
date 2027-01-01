@@ -2,34 +2,139 @@ use super::{
     AlphaMaskExport, AudioModKind, Clip, ClipKind, MarkerExport, Sequence, TextExport, Timeline,
     VisualModKind, VisualModifierExport,
     math::{self, AnimExport, EXPORT_EPS, lerp_f32},
-    xml::{HEADER, escape},
 };
-use crate::project::{
-    AlphaMaskShape, Color, CommentColor, Interpolation, LayerBlendMode, TextHorizontalAlign,
-    default_playback_speed,
-};
+use crate::xml::Xml;
 use panko::Vec2;
 use panko_core::{FRACTION_ZERO, fraction_as_f64};
 use serde_json::json;
 use shrimply_audio_modifiers::FilterMode;
+use shrimply_project_document::project::{
+    AlphaMaskShape, Color, CommentColor, Interpolation, LayerBlendMode, TextHorizontalAlign,
+    default_playback_speed,
+};
 use shrimply_visual_modifiers::gaussian_blur::GaussianBlurChannels;
 use std::collections::BTreeSet;
-use std::fmt::Write;
+use std::fmt::{Display, Write};
 use uuid::Uuid;
 
 pub(super) fn kdenlive(timeline: &Timeline) -> Result<String, String> {
     let (fps_num, fps_den) = math::frame_rate_ratio(timeline.fps)?;
-    KdenliveWriter {
+    let size = timeline.canvas_size;
+    let width = size.width.to_string();
+    let height = size.height.to_string();
+    let max_dur = timeline
+        .sequences()
+        .map(|seq| seq.duration)
+        .max()
+        .unwrap_or(1);
+    let mut xml = Xml::document(None);
+    xml.start(
+        "mlt",
+        &[
+            ("LC_NUMERIC", "C"),
+            ("producer", "main_bin"),
+            ("version", "7.24.0"),
+        ],
+    );
+    xml.empty(
+        "profile",
+        &[
+            ("description", "Shrimply"),
+            ("width", &width),
+            ("height", &height),
+            ("progressive", "1"),
+            ("sample_aspect_num", "1"),
+            ("sample_aspect_den", "1"),
+            ("display_aspect_num", &width),
+            ("display_aspect_den", &height),
+            ("frame_rate_num", &fps_num.to_string()),
+            ("frame_rate_den", &fps_den.to_string()),
+            ("colorspace", "709"),
+        ],
+    );
+    xml.start_producer("black_track", max_dur, "color");
+    xml.property("resource", 0);
+    xml.property("kdenlive:playlistid", "black_track");
+    xml.end();
+
+    let mut writer = KdenliveWriter {
         timeline,
-        fps_num,
-        fps_den,
         next_producer_id: 0,
         next_track_id: 0,
-        producers_xml: String::new(),
-        sequences_xml: String::new(),
+        producers: xml,
+        sequences: Xml::default(),
         bin_entries: Vec::new(),
+    };
+    for (idx, src) in timeline.sources.iter().enumerate() {
+        let path = src.path.to_string_lossy();
+        writer.emit_producer(ProducerSpec {
+            id: &format!("bin_src_{idx}"),
+            len: src.duration,
+            service: "avformat",
+            props: &[("resource", &path), ("kdenlive:originalurl", &path)],
+            stream: None,
+            clip: None,
+        });
     }
-    .write()
+
+    for (idx, seq) in timeline.folded.iter().enumerate() {
+        writer.emit_sequence(format!("seq_folded_{idx}"), seq);
+    }
+    writer.emit_sequence("seq_main".into(), &timeline.main);
+
+    let categories = CommentColor::ALL.map(|c| {
+        json!({
+            "index": math::comment_color_index(c),
+            "comment": c.label(),
+            "color": math::comment_color_hex(c),
+        })
+    });
+    let mut xml = writer.producers;
+    xml.append(writer.sequences);
+    xml.start("playlist", &[("id", "main_bin")]);
+    xml.property(
+        "kdenlive:docproperties.activetimeline",
+        timeline.main.id.braced(),
+    );
+    xml.property(
+        "kdenlive:docproperties.guidesCategories",
+        serde_json::to_string(&categories).unwrap(),
+    );
+    for (entry, _) in writer.bin_entries {
+        xml.empty("entry", &[("producer", &entry)]);
+    }
+    xml.end();
+    xml.end();
+    xml.finish()
+}
+
+impl Xml {
+    fn property(&mut self, name: &str, value: impl Display) {
+        self.start("property", &[("name", name)]);
+        self.text(value);
+        self.end();
+    }
+
+    fn properties(&mut self, props: &[(&str, &str)]) {
+        for &(key, value) in props {
+            self.property(key, value);
+        }
+    }
+
+    fn start_producer(&mut self, id: &str, len: i64, service: &str) {
+        let len = len.max(1);
+        self.start(
+            "producer",
+            &[("id", id), ("in", "0"), ("out", &(len - 1).to_string())],
+        );
+        self.property("length", len);
+        self.property("mlt_service", service);
+    }
+
+    fn bin_identity(&mut self, index: usize, uuid: Uuid) {
+        self.property("kdenlive:id", index + 1);
+        self.property("kdenlive:control_uuid", uuid.braced());
+    }
 }
 
 struct ProducerSpec<'a> {
@@ -43,108 +148,18 @@ struct ProducerSpec<'a> {
 
 struct KdenliveWriter<'a> {
     timeline: &'a Timeline,
-    fps_num: i128,
-    fps_den: i128,
     next_producer_id: usize,
     next_track_id: usize,
-    producers_xml: String,
-    sequences_xml: String,
+    producers: Xml,
+    sequences: Xml,
     bin_entries: Vec<(String, Uuid)>,
 }
 
 impl KdenliveWriter<'_> {
-    fn write(mut self) -> Result<String, String> {
-        let size = self.timeline.canvas_size;
-        let max_dur = self
-            .timeline
-            .sequences()
-            .map(|seq| seq.duration)
-            .max()
-            .unwrap_or(1)
-            .max(1);
-
-        for (idx, src) in self.timeline.sources.iter().enumerate() {
-            let pid = format!("bin_src_{idx}");
-            let path = src.path.to_string_lossy();
-            self.emit_producer(ProducerSpec {
-                id: &pid,
-                len: src.duration,
-                service: "avformat",
-                props: &[
-                    ("resource", path.as_ref()),
-                    ("kdenlive:originalurl", path.as_ref()),
-                ],
-                stream: None,
-                clip: None,
-            });
-        }
-
-        for (idx, seq) in self.timeline.folded.iter().enumerate() {
-            self.emit_sequence(format!("seq_folded_{idx}"), seq);
-        }
-        let main_uuid = self.timeline.main.id;
-        self.emit_sequence("seq_main".into(), &self.timeline.main);
-
-        let categories_json = serde_json::to_string(
-            &CommentColor::ALL
-                .iter()
-                .map(|&c| {
-                    json!({
-                        "index": math::comment_color_index(c),
-                        "comment": c.label(),
-                        "color": math::comment_color_hex(c),
-                    })
-                })
-                .collect::<Vec<_>>(),
-        )
-        .unwrap();
-
-        let mut xml = String::new();
-        writeln!(
-            xml,
-            r#"{HEADER}
-<mlt LC_NUMERIC="C" producer="main_bin" version="7.24.0">
-<profile description="Shrimply" width="{}" height="{}" progressive="1" sample_aspect_num="1" sample_aspect_den="1" display_aspect_num="{}" display_aspect_den="{}" frame_rate_num="{}" frame_rate_den="{}" colorspace="709"/>
-<producer id="black_track" in="0" out="{}"><property name="length">{max_dur}</property><property name="mlt_service">color</property><property name="resource">0</property><property name="kdenlive:playlistid">black_track</property></producer>"#,
-            size.width,
-            size.height,
-            size.width,
-            size.height,
-            self.fps_num,
-            self.fps_den,
-            max_dur - 1
-        )
-        .unwrap();
-
-        xml.push_str(&self.producers_xml);
-        xml.push_str(&self.sequences_xml);
-
-        writeln!(
-            xml,
-            r#"<playlist id="main_bin">
-<property name="kdenlive:docproperties.activetimeline">{{{main_uuid}}}</property>
-<property name="kdenlive:docproperties.guidesCategories">{}</property>"#,
-            escape(&categories_json)
-        )
-        .unwrap();
-        for (entry, _) in &self.bin_entries {
-            writeln!(xml, r#"<entry producer="{entry}"/>"#).unwrap();
-        }
-        xml.push_str("</playlist>\n</mlt>\n");
-        Ok(xml)
-    }
-
     fn emit_producer(&mut self, spec: ProducerSpec<'_>) {
-        let len = spec.len.max(1);
-        write!(
-            self.producers_xml,
-            r#"<producer id="{}" in="0" out="{}"><property name="length">{len}</property><property name="mlt_service">{}</property>"#,
-            spec.id,
-            len - 1,
-            spec.service
-        )
-        .unwrap();
-        emit_properties(&mut self.producers_xml, spec.props);
+        let xml = &mut self.producers;
+        xml.start_producer(spec.id, spec.len, spec.service);
+        xml.properties(spec.props);
         // A timeline producer (including timewarp) must identify the same
         // bin clip as its original, even when it selects a different stream.
         let bin = match spec.clip.map(|clip| &clip.kind) {
@@ -154,100 +169,79 @@ impl KdenliveWriter<'_> {
                 self.bin_entries.len() - 1
             }
         };
-        emit_bin_identity(&mut self.producers_xml, bin, self.bin_entries[bin].1);
+        xml.bin_identity(bin, self.bin_entries[bin].1);
         if let Some((key, index)) = spec.stream
             && index != 0
         {
-            write!(
-                self.producers_xml,
-                r#"<property name="{key}">{index}</property>"#
-            )
-            .unwrap();
+            xml.property(key, index);
         }
         if let Some(clip) = spec.clip {
             if !clip.enabled {
-                self.producers_xml.push_str(r#"<property name="set.test_image">1</property><property name="set.test_audio">1</property>"#);
+                xml.property("set.test_image", 1);
+                xml.property("set.test_audio", 1);
             }
             if !clip.markers.is_empty() {
-                write!(
-                    self.producers_xml,
-                    r#"<property name="kdenlive:markers">{}</property>"#,
-                    escape(&markers_json(&clip.markers))
-                )
-                .unwrap();
+                xml.property("kdenlive:markers", markers_json(&clip.markers));
             }
         }
-        self.producers_xml.push_str("</producer>\n");
+        xml.end();
     }
 
-    fn emit_filter(&mut self, service: &str, range: Option<(i64, i64)>, props: &[(&str, &str)]) {
-        if let Some((in_f, out_f)) = range {
-            write!(self.sequences_xml, r#"<filter in="{in_f}" out="{out_f}">"#).unwrap();
-        } else {
-            self.sequences_xml.push_str("<filter>");
-        }
-        write!(
-            self.sequences_xml,
-            r#"<property name="mlt_service">{service}</property>"#
-        )
-        .unwrap();
-        emit_properties(&mut self.sequences_xml, props);
-        self.sequences_xml.push_str("</filter>\n");
+    fn emit_filter(&mut self, service: &str, props: &[(&str, &str)]) {
+        self.sequences.group("filter", |xml| {
+            xml.property("mlt_service", service);
+            xml.properties(props);
+        });
     }
 
     fn emit_sequence(&mut self, tractor_id: String, sequence: &Sequence) {
-        let Sequence {
-            id: uuid,
-            name,
-            tracks,
-            comments,
-            ..
-        } = sequence;
         let mut outer_tracks = Vec::new();
         for is_video in [false, true] {
-            for track in tracks.iter().filter(|t| t.video == is_video) {
+            for track in sequence.tracks.iter().filter(|t| t.video == is_video) {
                 let tid = self.next_track_id;
                 self.next_track_id += 1;
                 let pl_id = format!("playlist_{tid}");
                 let tr_id = format!("tractor_{tid}");
 
-                writeln!(self.sequences_xml, r#"<playlist id="{pl_id}">"#).unwrap();
+                self.sequences.start("playlist", &[("id", &pl_id)]);
                 let mut cursor = 0_i64;
                 for clip in &track.clips {
                     let gap = clip.cut.start - cursor;
                     if gap > 0 {
-                        writeln!(self.sequences_xml, r#"<blank length="{gap}"/>"#).unwrap();
+                        self.sequences
+                            .empty("blank", &[("length", &gap.to_string())]);
                     }
                     let (producer_id, entry_in, entry_out, freeze_frame) =
                         self.register_clip_producer(clip, track.video);
-                    writeln!(
-                        self.sequences_xml,
-                        r#"<entry producer="{producer_id}" in="{entry_in}" out="{entry_out}">"#
-                    )
-                    .unwrap();
+                    self.sequences.start(
+                        "entry",
+                        &[
+                            ("producer", &producer_id),
+                            ("in", &entry_in.to_string()),
+                            ("out", &entry_out.to_string()),
+                        ],
+                    );
                     if track.video
                         && let Some(frame) = freeze_frame
                     {
-                        let f = frame.to_string();
-                        self.emit_filter("freeze", None, &[("frame", &f)]);
+                        self.emit_filter("freeze", &[("frame", &frame.to_string())]);
                     }
                     self.emit_clip_filters(clip, track.video, entry_in, entry_out);
-                    self.sequences_xml.push_str("</entry>\n");
+                    self.sequences.end();
                     cursor = clip.cut.end;
                 }
-                self.sequences_xml.push_str("</playlist>\n");
+                self.sequences.end();
 
-                writeln!(self.sequences_xml, r#"<tractor id="{tr_id}">"#).unwrap();
+                self.sequences.start("tractor", &[("id", &tr_id)]);
                 if !track.video {
-                    self.sequences_xml
-                        .push_str("<property name=\"kdenlive:audio_track\">1</property>\n");
+                    self.sequences.property("kdenlive:audio_track", 1);
                 }
-                writeln!(self.sequences_xml, r#"<track producer="{pl_id}"/>"#).unwrap();
+                self.sequences.empty("track", &[("producer", &pl_id)]);
                 if !track.video && track.gain_db.abs() > EXPORT_EPS {
-                    let level = format!("0={:.2}", track.gain_db);
-                    self.emit_filter("volume", None, &[("level", &level)]);
+                    let level = static_key(0, format_args!("{:.2}", track.gain_db));
+                    self.emit_filter("volume", &[("level", &level)]);
                 }
-                self.sequences_xml.push_str("</tractor>\n");
+                self.sequences.end();
 
                 let hide = match (track.video, track.enabled) {
                     (true, true) => "audio",
@@ -259,36 +253,31 @@ impl KdenliveWriter<'_> {
         }
 
         let dur = sequence.duration.max(1);
-        writeln!(
-            self.sequences_xml,
-            r#"<tractor id="{tractor_id}" in="0" out="{}">
-<property name="kdenlive:uuid">{{{uuid}}}</property>
-<property name="kdenlive:clipname">{}</property>
-<property name="kdenlive:maxduration">{dur}</property>"#,
-            dur - 1,
-            escape(name)
-        )
-        .unwrap();
-        emit_bin_identity(&mut self.sequences_xml, self.bin_entries.len(), *uuid);
-        self.bin_entries.push((tractor_id, *uuid));
-        if !comments.is_empty() {
-            writeln!(
-                self.sequences_xml,
-                r#"<property name="kdenlive:sequenceproperties.guides">{}</property>"#,
-                escape(&markers_json(comments))
-            )
-            .unwrap();
+        let xml = &mut self.sequences;
+        xml.start(
+            "tractor",
+            &[
+                ("id", &tractor_id),
+                ("in", "0"),
+                ("out", &(dur - 1).to_string()),
+            ],
+        );
+        xml.property("kdenlive:uuid", sequence.id.braced());
+        xml.property("kdenlive:clipname", &sequence.name);
+        xml.property("kdenlive:maxduration", dur);
+        xml.bin_identity(self.bin_entries.len(), sequence.id);
+        self.bin_entries.push((tractor_id, sequence.id));
+        if !sequence.comments.is_empty() {
+            xml.property(
+                "kdenlive:sequenceproperties.guides",
+                markers_json(&sequence.comments),
+            );
         }
-        self.sequences_xml
-            .push_str("<track producer=\"black_track\"/>\n");
+        xml.empty("track", &[("producer", "black_track")]);
         for (tr_id, hide) in outer_tracks {
-            writeln!(
-                self.sequences_xml,
-                r#"<track producer="{tr_id}" hide="{hide}"/>"#
-            )
-            .unwrap();
+            xml.empty("track", &[("producer", &tr_id), ("hide", hide)]);
         }
-        self.sequences_xml.push_str("</tractor>\n");
+        xml.end();
     }
 
     fn register_clip_producer(
@@ -411,58 +400,52 @@ impl KdenliveWriter<'_> {
                 self.emit_qtcrop(crop, entry_in);
             }
             self.emit_qtblend(clip, entry_in);
-            if let Some(intro) = clip.intro_fade {
-                let out = (entry_in + intro - 1).min(entry_out);
-                let span = out - entry_in;
-                let alpha = if span > 0 {
-                    format!("0=0;{span}=1")
-                } else {
-                    "0=1".into()
-                };
-                self.emit_filter(
-                    "brightness",
-                    Some((entry_in, out)),
-                    &[("kdenlive_id", "fade_from_black"), ("alpha", &alpha)],
+        }
+        for (intro, duration) in [(true, clip.intro_fade), (false, clip.outro_fade)] {
+            let Some(duration) = duration else { continue };
+            let span = (duration - 1).min(entry_out - entry_in);
+            let (start, end, from, to) = if intro {
+                (entry_in, entry_in + span, 0, 1)
+            } else {
+                (entry_out - span, entry_out, 1, 0)
+            };
+            let xml = &mut self.sequences;
+            xml.start(
+                "filter",
+                &[("in", &start.to_string()), ("out", &end.to_string())],
+            );
+            if is_video {
+                xml.property("mlt_service", "brightness");
+                xml.property(
+                    "kdenlive_id",
+                    if intro {
+                        "fade_from_black"
+                    } else {
+                        "fade_to_black"
+                    },
                 );
+                let mut alpha = String::new();
+                if span > 0 {
+                    push_key(&mut alpha, 0, Interpolation::Linear, from);
+                }
+                push_key(&mut alpha, span, Interpolation::Linear, to);
+                xml.property("alpha", alpha);
+            } else {
+                xml.property("mlt_service", "volume");
+                xml.property("kdenlive_id", if intro { "fadein" } else { "fadeout" });
+                xml.property("gain", from);
+                xml.property("end", to);
             }
-            if let Some(outro) = clip.outro_fade {
-                let start = (entry_out - outro + 1).max(entry_in);
-                let span = entry_out - start;
-                let alpha = if span > 0 {
-                    format!("0=1;{span}=0")
-                } else {
-                    "0=0".into()
-                };
-                self.emit_filter(
-                    "brightness",
-                    Some((start, entry_out)),
-                    &[("kdenlive_id", "fade_to_black"), ("alpha", &alpha)],
-                );
-            }
+            xml.end();
+        }
+        if is_video {
             for m in &clip.visual_modifiers {
                 self.emit_visual_modifier(m, entry_in);
             }
         } else {
-            if let Some(intro) = clip.intro_fade {
-                let out = (entry_in + intro - 1).min(entry_out);
-                self.emit_filter(
-                    "volume",
-                    Some((entry_in, out)),
-                    &[("kdenlive_id", "fadein"), ("gain", "0"), ("end", "1")],
-                );
-            }
-            if let Some(outro) = clip.outro_fade {
-                let start = (entry_out - outro + 1).max(entry_in);
-                self.emit_filter(
-                    "volume",
-                    Some((start, entry_out)),
-                    &[("kdenlive_id", "fadeout"), ("gain", "1"), ("end", "0")],
-                );
-            }
-            if clip.clip_gain_db.is_animated() || clip.clip_gain_db.first().abs() > EXPORT_EPS {
-                let level =
-                    format_anim_scalar(&clip.clip_gain_db, entry_in, |db| format!("{db:.2}"));
-                self.emit_filter("volume", None, &[("level", &level)]);
+            if clip.gain_db.is_animated() || clip.gain_db.first().abs() > EXPORT_EPS {
+                let level = format_anim_scalar(&clip.gain_db, entry_in, |db| format!("{db:.2}"));
+                self.emit_filter("volume", &[("level", &level)]);
             }
             if let Some(pan) = &clip.pan
                 && (pan.is_animated() || pan.first().abs() > EXPORT_EPS)
@@ -470,7 +453,7 @@ impl KdenliveWriter<'_> {
                 let start = format_anim_scalar(pan, entry_in, |p| {
                     format!("{:.4}", (p * 0.5 + 0.5).clamp(0.0, 1.0))
                 });
-                self.emit_filter("panner", None, &[("start", &start)]);
+                self.emit_filter("panner", &[("start", &start)]);
             }
             for m in &clip.audio_modifiers {
                 self.emit_audio_modifier(m, entry_in);
@@ -497,10 +480,7 @@ impl KdenliveWriter<'_> {
         }
 
         let mut rect_prop = String::new();
-        for (idx, &f) in frames.iter().enumerate() {
-            if idx > 0 {
-                rect_prop.push(';');
-            }
+        for f in frames {
             let op = clip.opacity.sample(f, lerp_f32).clamp(0.0, 1.0);
             let (x, y, w, h, interp) = if let Some(tr) = &clip.transform {
                 let pos = tr.base.position + tr.position_delta.sample(f, Vec2::lerp);
@@ -523,24 +503,22 @@ impl KdenliveWriter<'_> {
                     clip.opacity.interp_at(f).unwrap_or(Interpolation::Linear),
                 )
             };
-            write!(
-                rect_prop,
-                "{}{}{x:.2} {y:.2} {w:.2} {h:.2} {op:.4}",
+            push_key(
+                &mut rect_prop,
                 entry_in + f,
-                math::kdenlive_interp_sep(interp)
-            )
-            .unwrap();
+                interp,
+                format_args!("{x:.2} {y:.2} {w:.2} {h:.2} {op:.4}"),
+            );
         }
 
         let rot_prop = clip.transform.as_ref().map_or_else(
-            || format!("{entry_in}=0"),
+            || static_key(entry_in, 0),
             |tr| format_anim_scalar(&tr.rotation_delta, entry_in, |r| format!("{r:.3}")),
         );
         let distort = if clip.transform.is_some() { "1" } else { "0" };
         let comp = math::blend_mode_kdenlive(clip.blend_mode).to_string();
         self.emit_filter(
             "qtblend",
-            None,
             &[
                 ("rect", &rect_prop),
                 ("rotation", &rot_prop),
@@ -560,10 +538,7 @@ impl KdenliveWriter<'_> {
             edge.extend_frames(&mut frames);
         }
         let mut rect_prop = String::new();
-        for (idx, &f) in frames.iter().enumerate() {
-            if idx > 0 {
-                rect_prop.push(';');
-            }
+        for f in frames {
             let top = crop[0].sample(f, lerp_f32) / 100.0;
             let right = crop[1].sample(f, lerp_f32) / 100.0;
             let bottom = crop[2].sample(f, lerp_f32) / 100.0;
@@ -576,17 +551,15 @@ impl KdenliveWriter<'_> {
                 .iter()
                 .find_map(|e| e.interp_at(f))
                 .unwrap_or(Interpolation::Linear);
-            write!(
-                rect_prop,
-                "{}{}{x:.2} {y:.2} {w:.2} {h:.2}",
+            push_key(
+                &mut rect_prop,
                 entry_in + f,
-                math::kdenlive_interp_sep(interp)
-            )
-            .unwrap();
+                interp,
+                format_args!("{x:.2} {y:.2} {w:.2} {h:.2}"),
+            );
         }
         self.emit_filter(
             "qtcrop",
-            None,
             &[
                 ("rect", &rect_prop),
                 ("radius", "0"),
@@ -609,11 +582,10 @@ impl KdenliveWriter<'_> {
             format!("{:.4}", math::wrap_unit_angle(d))
         });
         let feather = format_anim_scalar(&mask.feather, entry_in, |v| format!("{v:.4}"));
-        let fmin = format!("{entry_in}={min_v}");
-        let fmax = format!("{entry_in}={max_v}");
+        let fmin = static_key(entry_in, min_v);
+        let fmax = static_key(entry_in, max_v);
         self.emit_filter(
             "mask_start",
-            None,
             &[
                 ("kdenlive_id", "mask_start-frei0r.alphaspot"),
                 ("filter", "frei0r.alphaspot"),
@@ -654,7 +626,6 @@ impl KdenliveWriter<'_> {
                 };
                 self.emit_filter(
                     "avfilter.gblur",
-                    None,
                     &[("av.sigma", &sx), ("av.sigmaV", &sy), ("av.planes", planes)],
                 );
             }
@@ -664,11 +635,7 @@ impl KdenliveWriter<'_> {
             } => {
                 let r = format_anim_scalar(radius, entry_in, |v| format!("{v:.3}"));
                 let a = format_anim_scalar(angle_degrees, entry_in, |v| format!("{v:.3}"));
-                self.emit_filter(
-                    "avfilter.dblur",
-                    None,
-                    &[("av.radius", &r), ("av.angle", &a)],
-                );
+                self.emit_filter("avfilter.dblur", &[("av.radius", &r), ("av.angle", &a)]);
             }
             VisualModKind::ChromaKey {
                 key_color,
@@ -676,7 +643,7 @@ impl KdenliveWriter<'_> {
             } => {
                 let key = mlt_color(*key_color);
                 let sim = format_anim_scalar(similarity, entry_in, |v| format!("{v:.4}"));
-                self.emit_filter("chroma", None, &[("key", &key), ("variance", &sim)]);
+                self.emit_filter("chroma", &[("key", &key), ("variance", &sim)]);
             }
             VisualModKind::LumaKey {
                 threshold,
@@ -688,7 +655,6 @@ impl KdenliveWriter<'_> {
                 let pre = if *invert { "1" } else { "0" };
                 self.emit_filter(
                     "frei0r.lumakey",
-                    None,
                     &[("threshold", &th), ("slope", &sl), ("prelevel", pre)],
                 );
             }
@@ -706,7 +672,6 @@ impl KdenliveWriter<'_> {
                 let ga = format_anim_scalar(gamma, entry_in, |v| format!("{v:.4}"));
                 self.emit_filter(
                     "avfilter.eq",
-                    None,
                     &[
                         ("av.brightness", &br),
                         ("av.contrast", &co),
@@ -717,11 +682,11 @@ impl KdenliveWriter<'_> {
                 if hue_degrees.is_animated() || hue_degrees.first().abs() > EXPORT_EPS {
                     let hue =
                         format_anim_scalar(hue_degrees, entry_in, |v| format!("{:.4}", v / 360.0));
-                    self.emit_filter("frei0r.hueshift0r", None, &[("Hue", &hue)]);
+                    self.emit_filter("frei0r.hueshift0r", &[("Hue", &hue)]);
                 }
                 if value.is_animated() || (value.first() - 1.0).abs() > EXPORT_EPS {
                     let lv = format_anim_scalar(value, entry_in, |v| format!("{v:.4}"));
-                    self.emit_filter("brightness", None, &[("level", &lv)]);
+                    self.emit_filter("brightness", &[("level", &lv)]);
                 }
             }
             VisualModKind::ColorGrading {
@@ -737,7 +702,6 @@ impl KdenliveWriter<'_> {
                 let (nr, ng, nb) = (fmt(&gain[0]), fmt(&gain[1]), fmt(&gain[2]));
                 self.emit_filter(
                     "lift_gamma_gain",
-                    None,
                     &[
                         ("lift_r", &lr),
                         ("lift_g", &lg),
@@ -754,20 +718,20 @@ impl KdenliveWriter<'_> {
                     let k = format_anim_scalar(kelvin, entry_in, |v| {
                         format!("{:.4}", (v / 15000.0).clamp(0.0, 1.0))
                     });
-                    self.emit_filter("frei0r.colgate", None, &[("Color Temperature", &k)]);
+                    self.emit_filter("frei0r.colgate", &[("Color Temperature", &k)]);
                 }
             }
             VisualModKind::Lut(path) => {
-                self.emit_filter("avfilter.lut3d", None, &[("av.file", path)]);
+                self.emit_filter("avfilter.lut3d", &[("av.file", path)]);
             }
-            VisualModKind::Invert => self.emit_filter("frei0r.invert0r", None, &[]),
+            VisualModKind::Invert => self.emit_filter("frei0r.invert0r", &[]),
             VisualModKind::Mirror {
                 horizontal,
                 vertical,
             } => {
                 let x = if *horizontal { "1" } else { "0" };
                 let y = if *vertical { "1" } else { "0" };
-                self.emit_filter("frei0r.flippo", None, &[("X axis", x), ("Y axis", y)]);
+                self.emit_filter("frei0r.flippo", &[("X axis", x), ("Y axis", y)]);
             }
             VisualModKind::Pixelate {
                 block_width,
@@ -781,7 +745,6 @@ impl KdenliveWriter<'_> {
                 });
                 self.emit_filter(
                     "frei0r.pixeliz0r",
-                    None,
                     &[("Block Size X", &bx), ("Block Size Y", &by)],
                 );
             }
@@ -795,7 +758,6 @@ impl KdenliveWriter<'_> {
                 let o = format_anim_scalar(amount, entry_in, |v| format!("{v:.4}"));
                 self.emit_filter(
                     "vignette",
-                    None,
                     &[("radius", &r), ("smooth", &s), ("opacity", &o)],
                 );
             }
@@ -806,14 +768,13 @@ impl KdenliveWriter<'_> {
                 let s = format_anim_scalar(radius, entry_in, |v| {
                     format!("{:.4}", (v * 0.1).clamp(0.0, 1.0))
                 });
-                self.emit_filter("frei0r.sharpness", None, &[("Amount", &a), ("Size", &s)]);
+                self.emit_filter("frei0r.sharpness", &[("Amount", &a), ("Size", &s)]);
             }
             VisualModKind::Duotone { shadow, highlight } => {
                 let b = mlt_color(*shadow);
                 let w = mlt_color(*highlight);
                 self.emit_filter(
                     "frei0r.tint0r",
-                    None,
                     &[("Map black to", &b), ("Map white to", &w)],
                 );
             }
@@ -821,17 +782,17 @@ impl KdenliveWriter<'_> {
                 let lv = format_anim_scalar(levels, entry_in, |v| {
                     format!("{:.4}", ((v - 2.0) / 48.0).clamp(0.0, 1.0))
                 });
-                self.emit_filter("frei0r.posterize", None, &[("posterize_levels", &lv)]);
+                self.emit_filter("frei0r.posterize", &[("posterize_levels", &lv)]);
             }
             VisualModKind::Threshold(threshold) => {
                 let th = format_anim_scalar(threshold, entry_in, |v| format!("{v:.4}"));
-                self.emit_filter("frei0r.threshold0r", None, &[("Threshold", &th)]);
+                self.emit_filter("frei0r.threshold0r", &[("Threshold", &th)]);
             }
             VisualModKind::Glow(radius) => {
                 let b = format_anim_scalar(radius, entry_in, |v| {
                     format!("{:.4}", (v / 40.0).clamp(0.0, 1.0))
                 });
-                self.emit_filter("frei0r.glow", None, &[("Blur", &b)]);
+                self.emit_filter("frei0r.glow", &[("Blur", &b)]);
             }
             VisualModKind::Emboss { direction, depth } => {
                 let az = format_anim_scalar(direction, entry_in, |v| {
@@ -840,28 +801,28 @@ impl KdenliveWriter<'_> {
                 let d = format_anim_scalar(depth, entry_in, |v| {
                     format!("{:.4}", (v / 8.0).clamp(0.0, 1.0))
                 });
-                self.emit_filter("frei0r.emboss", None, &[("azimuth", &az), ("width45", &d)]);
+                self.emit_filter("frei0r.emboss", &[("azimuth", &az), ("width45", &d)]);
             }
-            VisualModKind::EdgeDetection => self.emit_filter("frei0r.sobel", None, &[]),
-            VisualModKind::Kaleidoscope => self.emit_filter("frei0r.kaleid0sc0pe", None, &[]),
+            VisualModKind::EdgeDetection => self.emit_filter("frei0r.sobel", &[]),
+            VisualModKind::Kaleidoscope => self.emit_filter("frei0r.kaleid0sc0pe", &[]),
             VisualModKind::LensDistortion(dist) => {
                 let k1 = format_anim_scalar(dist, entry_in, |v| format!("{v:.4}"));
-                self.emit_filter("avfilter.lenscorrection", None, &[("av.k1", &k1)]);
+                self.emit_filter("avfilter.lenscorrection", &[("av.k1", &k1)]);
             }
-            VisualModKind::ChromaticAberration => self.emit_filter("frei0r.rgbshift0r", None, &[]),
+            VisualModKind::ChromaticAberration => self.emit_filter("frei0r.rgbshift0r", &[]),
             VisualModKind::Glitch(strength) => {
                 let f = format_anim_scalar(strength, entry_in, |v| format!("{v:.4}"));
-                self.emit_filter("frei0r.glitch0r", None, &[("Glitch frequency", &f)]);
+                self.emit_filter("frei0r.glitch0r", &[("Glitch frequency", &f)]);
             }
             VisualModKind::FilmGrain(amount) => {
                 let a = format_anim_scalar(amount, entry_in, |v| format!("{:.2}", v * 100.0));
-                self.emit_filter("avfilter.noise", None, &[("av.alls", &a)]);
+                self.emit_filter("avfilter.noise", &[("av.alls", &a)]);
             }
-            VisualModKind::Dithering => self.emit_filter("frei0r.dither", None, &[]),
+            VisualModKind::Dithering => self.emit_filter("frei0r.dither", &[]),
             VisualModKind::RadialBlur | VisualModKind::ZoomBlur | VisualModKind::DropShadow => {}
         }
         if modifier.mask.is_some() {
-            self.emit_filter("mask_apply", None, &[]);
+            self.emit_filter("mask_apply", &[]);
         }
     }
 
@@ -873,13 +834,13 @@ impl KdenliveWriter<'_> {
                     FilterMode::HighPass => "avfilter.highpass",
                 };
                 let f = format_anim_scalar(cutoff_hz, entry_in, |v| format!("{v:.1}"));
-                self.emit_filter(service, None, &[("av.f", &f)]);
+                self.emit_filter(service, &[("av.f", &f)]);
             }
             AudioModKind::Pitch(semitones) => {
                 let scale = format_anim_scalar(semitones, entry_in, |s| {
                     format!("{:.5}", math::semitones_to_pitch_scale(s))
                 });
-                self.emit_filter("rbpitch", None, &[("pitchscale", &scale)]);
+                self.emit_filter("rbpitch", &[("pitchscale", &scale)]);
             }
             AudioModKind::Equalizer {
                 low_db,
@@ -889,7 +850,7 @@ impl KdenliveWriter<'_> {
                 let l = format_anim_scalar(low_db, entry_in, |v| format!("{v:.2}"));
                 let m = format_anim_scalar(mid_db, entry_in, |v| format!("{v:.2}"));
                 let h = format_anim_scalar(high_db, entry_in, |v| format!("{v:.2}"));
-                self.emit_filter("ladspa.1197", None, &[("0", &l), ("1", &m), ("2", &h)]);
+                self.emit_filter("ladspa.1197", &[("0", &l), ("1", &m), ("2", &h)]);
             }
             AudioModKind::Compressor {
                 threshold_db,
@@ -909,7 +870,6 @@ impl KdenliveWriter<'_> {
                 });
                 self.emit_filter(
                     "avfilter.acompressor",
-                    None,
                     &[
                         ("av.threshold", &th),
                         ("av.ratio", &ra),
@@ -929,7 +889,6 @@ impl KdenliveWriter<'_> {
                 let rel = format_anim_scalar(release_ms, entry_in, |v| format!("{v:.2}"));
                 self.emit_filter(
                     "avfilter.alimiter",
-                    None,
                     &[("av.limit", &lim), ("av.release", &rel)],
                 );
             }
@@ -945,7 +904,6 @@ impl KdenliveWriter<'_> {
                 let re = format_anim_scalar(release_ms, entry_in, |v| format!("{v:.2}"));
                 self.emit_filter(
                     "avfilter.agate",
-                    None,
                     &[
                         ("av.threshold", &th),
                         ("av.attack", &at),
@@ -956,44 +914,35 @@ impl KdenliveWriter<'_> {
             AudioModKind::Echo { delay_ms, feedback } => {
                 let d = format_anim_scalar(delay_ms, entry_in, |v| format!("{v:.1}"));
                 let f = format_anim_scalar(feedback, entry_in, |v| format!("{v:.3}"));
-                self.emit_filter(
-                    "avfilter.aecho",
-                    None,
-                    &[("av.delays", &d), ("av.decays", &f)],
-                );
+                self.emit_filter("avfilter.aecho", &[("av.delays", &d), ("av.decays", &f)]);
             }
-            AudioModKind::Chorus => self.emit_filter("avfilter.chorus", None, &[]),
+            AudioModKind::Chorus => self.emit_filter("avfilter.chorus", &[]),
             AudioModKind::Tremolo { rate_hz, depth } => {
                 let r = format_anim_scalar(rate_hz, entry_in, |v| format!("{v:.2}"));
                 let d = format_anim_scalar(depth, entry_in, |v| format!("{v:.3}"));
-                self.emit_filter("avfilter.tremolo", None, &[("av.f", &r), ("av.d", &d)]);
+                self.emit_filter("avfilter.tremolo", &[("av.f", &r), ("av.d", &d)]);
             }
             AudioModKind::LoudnessNormalize(lufs) => {
                 let t = format_anim_scalar(lufs, entry_in, |v| format!("{v:.1}"));
-                self.emit_filter("loudness", None, &[("target_loudness", &t)]);
+                self.emit_filter("loudness", &[("target_loudness", &t)]);
             }
             AudioModKind::Reverb | AudioModKind::Distortion => {}
         }
     }
 }
 
-fn emit_properties(xml: &mut String, props: &[(&str, &str)]) {
-    for &(key, value) in props {
-        write!(
-            xml,
-            r#"<property name="{key}">{}</property>"#,
-            escape(value)
-        )
-        .unwrap();
+// MLT encodes all animated properties as a semicolon-separated key list.
+fn push_key(out: &mut String, frame: i64, interp: Interpolation, value: impl Display) {
+    if !out.is_empty() {
+        out.push(';');
     }
+    write!(out, "{frame}{}{value}", math::kdenlive_interp_sep(interp)).unwrap();
 }
 
-fn emit_bin_identity(xml: &mut String, index: usize, uuid: Uuid) {
-    write!(
-        xml,
-        r#"<property name="kdenlive:id">{}</property><property name="kdenlive:control_uuid">{{{uuid}}}</property>"#,
-        index + 1
-    ).unwrap();
+fn static_key(frame: i64, value: impl Display) -> String {
+    let mut out = String::new();
+    push_key(&mut out, frame, Interpolation::Linear, value);
+    out
 }
 
 fn format_anim_scalar<T: Copy>(
@@ -1002,21 +951,11 @@ fn format_anim_scalar<T: Copy>(
     fmt: impl Fn(T) -> String,
 ) -> String {
     match anim {
-        AnimExport::Static(v) => format!("{entry_in}={}", fmt(*v)),
+        AnimExport::Static(v) => static_key(entry_in, fmt(*v)),
         AnimExport::Keyframes(kfs) => {
             let mut out = String::new();
-            for (idx, &(f, v, interp)) in kfs.iter().enumerate() {
-                if idx > 0 {
-                    out.push(';');
-                }
-                write!(
-                    out,
-                    "{}{}{}",
-                    entry_in + f,
-                    math::kdenlive_interp_sep(interp),
-                    fmt(v)
-                )
-                .unwrap();
+            for &(f, v, interp) in kfs {
+                push_key(&mut out, entry_in + f, interp, fmt(v));
             }
             out
         }
@@ -1054,23 +993,45 @@ fn markers_json(markers: &[MarkerExport]) -> String {
 
 fn kdenlive_title_xml(t: &TextExport, width: u32, height: u32, clip_len: i64) -> String {
     let align = match t.align {
-        TextHorizontalAlign::Left => 1,
-        TextHorizontalAlign::Right => 2,
-        TextHorizontalAlign::Center | TextHorizontalAlign::Fill => 4,
+        TextHorizontalAlign::Left => "1",
+        TextHorizontalAlign::Right => "2",
+        TextHorizontalAlign::Center | TextHorizontalAlign::Fill => "4",
     };
     let font = t.font.as_deref().unwrap_or("Sans Serif");
-    let weight = if t.bold { 75 } else { 50 };
-    let italic = u8::from(t.italic);
+    let color = t.color;
     let dur = clip_len.max(1);
-    format!(
-        r#"<kdenlivetitle duration="{dur}" LC_NUMERIC="C" width="{width}" height="{height}" out="{}"><item type="QGraphicsTextItem" z-index="0"><position x="0" y="0"><transform>1,0,0,0,1,0,0,0,1</transform></position><content font="{}" font-size="{:.1}" font-weight="{weight}" font-italic="{italic}" font-color="{},{},{},{}" alignment="{align}">{}</content></item></kdenlivetitle>"#,
-        dur - 1,
-        escape(font),
-        t.font_size,
-        t.color.r,
-        t.color.g,
-        t.color.b,
-        t.color.a,
-        escape(&t.text)
-    )
+    let mut xml = Xml::default();
+    xml.start(
+        "kdenlivetitle",
+        &[
+            ("duration", &dur.to_string()),
+            ("LC_NUMERIC", "C"),
+            ("width", &width.to_string()),
+            ("height", &height.to_string()),
+            ("out", &(dur - 1).to_string()),
+        ],
+    );
+    xml.start("item", &[("type", "QGraphicsTextItem"), ("z-index", "0")]);
+    xml.start("position", &[("x", "0"), ("y", "0")]);
+    xml.element("transform", "1,0,0,0,1,0,0,0,1");
+    xml.end();
+    xml.start(
+        "content",
+        &[
+            ("font", font),
+            ("font-size", &format!("{:.1}", t.font_size)),
+            ("font-weight", if t.bold { "75" } else { "50" }),
+            ("font-italic", if t.italic { "1" } else { "0" }),
+            (
+                "font-color",
+                &format!("{},{},{},{}", color.r, color.g, color.b, color.a),
+            ),
+            ("alignment", align),
+        ],
+    );
+    xml.text(&t.text);
+    xml.end();
+    xml.end();
+    xml.end();
+    xml.fragment()
 }

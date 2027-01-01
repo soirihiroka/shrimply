@@ -1,22 +1,21 @@
 //! Editable timelines referencing the original media. No decoding or rendering.
+mod final_cut;
 mod kdenlive;
 mod math;
-mod xml;
 
-use crate::project::{
-    AUDIO_TRACK_GAIN_MAX_DB, AUDIO_TRACK_GAIN_MIN_DB, AlphaMaskShape, Asset,
-    AudioClipTransitionCurve, AudioItem, AudioSource, AudioSpeedMethod, AudioTrack,
-    BackgroundGenerator, CanvasSize, Color, CommentColor, CommentTrack, LayerBlendMode,
-    PlaybackSpeed, Project, ResolvedTransform, TextFontStyle, TextHorizontalAlign, Time, Transform,
-    VideoItem, VisualAlphaMask, VisualClipTransitionKind, VisualSource, VisualTrack,
-    default_playback_speed, default_playback_speed_timeline, playback_speed_const,
-    project_directory,
-};
 use math::{AnimExport, Cut, EXPORT_EPS, MAX_CROP_PERCENT, extract_anim};
 use panko::Vec2;
 use panko_core::{FRACTION_ZERO, Fraction, fraction_as_f64};
 use serde_json::{Value, json};
 use shrimply_audio_modifiers::{AudioModifierEffect, FilterMode};
+use shrimply_project_document::project::{
+    AlphaMaskShape, Asset, AudioClipTransitionCurve, AudioItem, AudioSource, AudioSpeedMethod,
+    AudioTrack, BackgroundGenerator, CanvasSize, ClipMarker, Color, CommentColor, CommentTrack,
+    LayerBlendMode, PlaybackSpeed, Project, ResolvedTransform, TextFontStyle, TextHorizontalAlign,
+    Time, Transform, VideoItem, VisualAlphaMask, VisualClipTransitionKind, VisualSource,
+    VisualTrack, default_playback_speed, default_playback_speed_timeline, playback_speed_const,
+    project_directory,
+};
 use shrimply_visual_modifiers::{
     ModifierEffect, RasterModifierEffect, crop::CropModifier, gaussian_blur::GaussianBlurChannels,
 };
@@ -69,8 +68,8 @@ impl Format {
     pub fn export(self, project: &Project) -> Result<String, String> {
         let timeline = Timeline::collect(project, self)?;
         match self {
-            Self::Xmeml => xml::xmeml(&timeline),
-            Self::Fcpxml => xml::fcpxml(&timeline),
+            Self::Xmeml => final_cut::xmeml(&timeline),
+            Self::Fcpxml => final_cut::fcpxml(&timeline),
             Self::Kdenlive => kdenlive::kdenlive(&timeline),
             Self::Otio => Ok(timeline.otio()),
             Self::Edl => timeline.edl(),
@@ -358,8 +357,7 @@ struct Clip {
     pub blend_mode: LayerBlendMode,
     pub transform: Option<TransformExport>,
     pub crop: Option<[AnimExport<f32>; 4]>,
-    pub clip_gain_db: AnimExport<f32>,
-    pub effective_gain_db: AnimExport<f32>,
+    pub gain_db: AnimExport<f32>,
     pub pan: Option<AnimExport<f32>>,
     pub visual_modifiers: Vec<VisualModifierExport>,
     pub audio_modifiers: Vec<AudioModKind>,
@@ -367,30 +365,6 @@ struct Clip {
     pub outro_fade: Option<i64>,
     pub cut_transition: Option<CutTransitionExport>,
     pub markers: Vec<MarkerExport>,
-}
-
-impl Clip {
-    pub fn media_source(&self) -> Option<(usize, u32, Option<Fraction>)> {
-        match self.kind {
-            ClipKind::Media {
-                source,
-                stream,
-                speed,
-                ..
-            } => Some((source, stream, speed)),
-            _ => None,
-        }
-    }
-
-    pub fn is_generator(&self) -> bool {
-        matches!(
-            self.kind,
-            ClipKind::SolidColor(_)
-                | ClipKind::TestPattern
-                | ClipKind::WhiteNoise
-                | ClipKind::Text(_)
-        )
-    }
 }
 
 struct MediaRequest<'a, 'speed> {
@@ -438,12 +412,18 @@ impl<'a> Collector<'a> {
         }
         if !picture_only {
             for track in audio_tracks {
-                let clips = self.collect_audio_items(&track.items, track.gain_db)?;
+                // Both XML writers encode track volume on each clip. Other
+                // formats keep it on the track, never in both places.
+                let (clip_gain, track_gain) = match self.format {
+                    Format::Xmeml | Format::Fcpxml => (track.gain_db, 0.0),
+                    _ => (0.0, track.gain_db),
+                };
+                let clips = self.collect_audio_items(&track.items, clip_gain)?;
                 if !clips.is_empty() {
                     tracks.push(Track {
                         video: false,
                         enabled: track.enabled,
-                        gain_db: track.gain_db,
+                        gain_db: track_gain,
                         clips,
                     });
                 }
@@ -562,8 +542,7 @@ impl<'a> Collector<'a> {
                 blend_mode: v.compositing.blend_mode.value_at(Time::ZERO),
                 transform: extract_transform(v, canvas, fps),
                 crop: extract_crop(v, fps),
-                clip_gain_db: AnimExport::Static(0.0),
-                effective_gain_db: AnimExport::Static(0.0),
+                gain_db: AnimExport::Static(0.0),
                 pan: None,
                 visual_modifiers: extract_visual_modifiers(v, fps),
                 audio_modifiers: Vec::new(),
@@ -611,7 +590,6 @@ impl<'a> Collector<'a> {
                 continue;
             };
 
-            let (clip_gain_db, effective_gain_db) = extract_audio_gain(a, track_gain_db, fps);
             let pan = a.modifiers.iter().find_map(|m| match &m.effect {
                 AudioModifierEffect::Pan(p) if m.enabled => {
                     Some(extract_anim(&p.position, fps, |v| v.clamp(-1.0, 1.0)))
@@ -645,8 +623,7 @@ impl<'a> Collector<'a> {
                 blend_mode: LayerBlendMode::Normal,
                 transform: None,
                 crop: None,
-                clip_gain_db,
-                effective_gain_db,
+                gain_db: math::audio_gain(a, track_gain_db, fps, self.format != Format::Otio),
                 pan,
                 visual_modifiers: Vec::new(),
                 audio_modifiers: extract_audio_modifiers(a, fps),
@@ -754,24 +731,6 @@ impl<'a> Collector<'a> {
         self.folded_ids.insert(seq_id, idx);
         Ok(Some(idx))
     }
-}
-
-fn extract_audio_gain(
-    a: &AudioItem,
-    track_gain_db: f32,
-    fps: Fraction,
-) -> (AnimExport<f32>, AnimExport<f32>) {
-    let clamp = |db: f32| db.clamp(AUDIO_TRACK_GAIN_MIN_DB, AUDIO_TRACK_GAIN_MAX_DB);
-    let gains: Vec<_> = a.gains().collect();
-    if let [single] = gains.as_slice() {
-        let clip_gain = extract_anim(&single.decibels, fps, clamp);
-        let effective = clip_gain.map(|db| clamp(db + track_gain_db));
-        return (clip_gain, effective);
-    }
-    let static_sum: f32 = gains.iter().map(|g| g.decibels.value_at(Time::ZERO)).sum();
-    let clip_gain = AnimExport::Static(clamp(static_sum));
-    let effective = AnimExport::Static(clamp(static_sum + track_gain_db));
-    (clip_gain, effective)
 }
 
 fn extract_mask(mask: Option<&VisualAlphaMask>, fps: Fraction) -> Option<AlphaMaskExport> {
@@ -1067,32 +1026,21 @@ fn extract_crop(v: &VideoItem, fps: Fraction) -> Option<[AnimExport<f32>; 4]> {
         let RasterModifierEffect::Crop(crop) = raster.as_ref() else {
             continue;
         };
-        let edges = match crop {
-            CropModifier::Percentage(e) => [
-                extract_anim(&e.top, fps, |x| x.clamp(0.0, MAX_CROP_PERCENT)),
-                extract_anim(&e.right, fps, |x| x.clamp(0.0, MAX_CROP_PERCENT)),
-                extract_anim(&e.bottom, fps, |x| x.clamp(0.0, MAX_CROP_PERCENT)),
-                extract_anim(&e.left, fps, |x| x.clamp(0.0, MAX_CROP_PERCENT)),
-            ],
-            CropModifier::Pixels(e) => {
-                let w = v.source_width.max(1) as f32;
-                let h = v.source_height.max(1) as f32;
-                [
-                    extract_anim(&e.top, fps, |x| {
-                        (x / h * 100.0).clamp(0.0, MAX_CROP_PERCENT)
-                    }),
-                    extract_anim(&e.right, fps, |x| {
-                        (x / w * 100.0).clamp(0.0, MAX_CROP_PERCENT)
-                    }),
-                    extract_anim(&e.bottom, fps, |x| {
-                        (x / h * 100.0).clamp(0.0, MAX_CROP_PERCENT)
-                    }),
-                    extract_anim(&e.left, fps, |x| {
-                        (x / w * 100.0).clamp(0.0, MAX_CROP_PERCENT)
-                    }),
-                ]
-            }
+        let (edges, x_scale, y_scale) = match crop {
+            CropModifier::Percentage(e) => (e, 1.0, 1.0),
+            CropModifier::Pixels(e) => (
+                e,
+                100.0 / v.source_width.max(1) as f32,
+                100.0 / v.source_height.max(1) as f32,
+            ),
         };
+        let edges = [
+            (&edges.top, y_scale),
+            (&edges.right, x_scale),
+            (&edges.bottom, y_scale),
+            (&edges.left, x_scale),
+        ]
+        .map(|(edge, scale)| extract_anim(edge, fps, |x| (x * scale).clamp(0.0, MAX_CROP_PERCENT)));
         if edges
             .iter()
             .any(|e| e.is_animated() || e.first() > EXPORT_EPS)
@@ -1103,7 +1051,7 @@ fn extract_crop(v: &VideoItem, fps: Fraction) -> Option<[AnimExport<f32>; 4]> {
     None
 }
 
-fn export_markers(markers: &[crate::project::ClipMarker], fps: Fraction) -> Vec<MarkerExport> {
+fn export_markers(markers: &[ClipMarker], fps: Fraction) -> Vec<MarkerExport> {
     markers
         .iter()
         .map(|m| MarkerExport {
@@ -1255,7 +1203,7 @@ impl Timeline {
                     );
                 }
             } else {
-                let db = clip.clip_gain_db.first();
+                let db = clip.gain_db.first();
                 if db.abs() > EXPORT_EPS {
                     shrimply_meta.insert("gain_db".into(), json!(db));
                 }
@@ -1419,7 +1367,12 @@ impl Timeline {
         let mut output = format!("TITLE: {title}\r\nFCM: NON-DROP FRAME\r\n");
         let mut event_num = 0_usize;
         for (index, clip) in track.clips.iter().enumerate() {
-            let Some((source_id, _, speed)) = clip.media_source() else {
+            let ClipKind::Media {
+                source: source_id,
+                speed,
+                ..
+            } = clip.kind
+            else {
                 continue;
             };
             event_num += 1;

@@ -29,6 +29,7 @@ members = [
     "editor/crates/media/audio/audio-engine",
     "editor/crates/media/audio/lip-sync",
     "editor/crates/media/audio/transcription",
+    "editor/crates/media/interchange",
     "editor/crates/media/media-import",
     "editor/crates/media/visual",
     "editor/crates/media/visual/3d/3dgs/3dgs-shaders",
@@ -131,6 +132,7 @@ ebi-editor = { path = "editor/crates/ebi/crates/ebi-editor" }
 ebi-lang = { path = "editor/crates/ebi/crates/ebi-lang", default-features = false }
 ebi-runtime = { path = "editor/crates/ebi/crates/ebi-runtime" }
 shrimply-editing-runtime = { path = "editor/crates/application/editing-runtime" }
+shrimply-interchange = { path = "editor/crates/media/interchange" }
 shrimply-media-import = { path = "editor/crates/media/media-import" }
 clap = { version = "4", default-features = false, features = ["std", "help", "usage", "error-context", "suggestions", "string"] }
 regex = "1"
