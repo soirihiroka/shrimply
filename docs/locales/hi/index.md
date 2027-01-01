@@ -9,7 +9,7 @@
 - <span id="build-a-timeline"></span>[टाइमलाइन](editor/timeline.md): ट्रैक, टूल रेल, ड्रैग मोड, बीट स्नैपिंग, रिकॉर्डिंग और शॉर्टकट प्रीसेट।
 - [ट्रांज़िशन](editor/transitions.md): टॉप-स्ट्रिप हैंडल, कट सीम, अनलिंक्ड मोशन कट और स्रोत A/B प्रीव्यू।
 - [मॉडिफ़ायर](editor/effects.md): वेक्टर और रास्टर चरण, मास्किंग, कैश बेकिंग, कीफ़्रेम और पेंट टूल।
-- <span id="save-and-export"></span>[निर्यात](editor/export.md), [आयात](editor/import.md), [इंटीग्रेशन](editor/integrations.md) (जिनमें [लोकल AI](editor/integrations/local-ai.md) और [Google AI](editor/integrations/google-ai.md) शामिल हैं), और [CLI](editor/cli.md)।
+- <span id="save-and-export"></span>[निर्यात](editor/export.md), [टाइमलाइन इंटरचेंज](editor/interchange.md), [इंटीग्रेशन](editor/integrations.md) (जिनमें [लोकल AI](editor/integrations/local-ai.md) और [Google AI](editor/integrations/google-ai.md) शामिल हैं), और [CLI](editor/cli.md)।
 
 ## Ebi
 

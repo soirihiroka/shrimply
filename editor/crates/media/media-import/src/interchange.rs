@@ -1,12 +1,16 @@
 //! File references and media clips shared by timeline importers.
-use super::av::{check_cancellation, remux_to};
+use super::remux::check_cancellation;
 use super::*;
 use percent_encoding::percent_decode_str;
+use shrimply_audio_modifiers::{AudioModifier, AudioModifierEffect};
 use shrimply_project_document::project::{
-    AudioSource, AudioTrack, AudioTransition, InterchangeDocument, SequenceReference,
-    TransitionSide, VisualSource, VisualTrack, VisualTransition, scaled_time_delta,
+    AudioClipTransition, AudioSource, AudioTrack, AudioTransition, Background, BackgroundGenerator,
+    ClipMarker, Color, CommentItem, CommentTrack, InterchangeDocument, LayerBlendMode,
+    SequenceReference, SolidColor, TransitionSide, VisualClipTransition, VisualSource, VisualTrack,
+    VisualTransition, scaled_time_delta,
 };
 use shrimply_resource_pipeline::CancelToken;
+use shrimply_visual_modifiers::{ModifierEffect, RasterModifierEffect};
 use std::collections::BTreeSet;
 use std::io::{ErrorKind, Read};
 use std::ops::Range;
@@ -27,7 +31,7 @@ pub mod xml {
             .map_err(|error| format!("Could not read {}: {error}", path.display()))
     }
 
-    pub fn parse_str(xml: &str) -> Result<Document<'_>, roxmltree::Error> {
+    pub fn parse_str<'a>(path: &Path, xml: &'a str) -> Result<Document<'a>, String> {
         Document::parse_with_options(
             xml,
             ParsingOptions {
@@ -35,6 +39,7 @@ pub mod xml {
                 ..ParsingOptions::default()
             },
         )
+        .map_err(|error| format!("Could not parse {}: {error}", path.display()))
     }
 
     pub fn children<'a, 'input>(
@@ -122,6 +127,8 @@ pub struct MediaClip {
     pub group_id: Option<u64>,
     pub level: f32,
     pub fades: [Time; 2],
+    pub blend_mode: LayerBlendMode,
+    pub markers: Vec<ClipMarker>,
 }
 
 impl MediaClip {
@@ -137,6 +144,8 @@ impl MediaClip {
             group_id: None,
             level: 1.0,
             fades: [Time::ZERO; 2],
+            blend_mode: LayerBlendMode::Normal,
+            markers: Vec::new(),
         }
     }
 
@@ -185,6 +194,10 @@ impl MediaClip {
         if self.level != 1.0 {
             item.compositing.opacity = TimelineValue::new_const(self.level.min(1.0));
         }
+        if self.blend_mode != LayerBlendMode::Normal {
+            item.compositing.blend_mode = TimelineValue::new_const(self.blend_mode);
+        }
+        item.markers = self.markers.clone();
         [item.transitions.intro, item.transitions.outro] =
             self.fades(|side, duration| VisualTransition::new(side, duration, canvas_size));
         if !self.enabled {
@@ -208,6 +221,7 @@ impl MediaClip {
             .file(Asset::new(&self.path))
             .build();
         item.enabled = self.enabled && self.level > 0.0;
+        item.markers = self.markers.clone();
         [item.transitions.intro, item.transitions.outro] = self.fades(AudioTransition::new);
         item
     }
@@ -218,6 +232,7 @@ pub fn push_tracks(
     kind: MediaTrackKind,
     enabled: bool,
     clips: Vec<MediaClip>,
+    transitions: &[(Range<Time>, String)],
     warnings: &mut BTreeSet<String>,
 ) {
     // An interchange track can contain overlapping source intervals even without
@@ -231,27 +246,284 @@ pub fn push_tracks(
     if overflowed {
         warnings.insert("Overlapping clips were placed on adjacent tracks.".into());
     }
-    match kind {
-        MediaTrackKind::Video => project.video_tracks.extend(lanes.into_iter().map(|clips| {
-            VisualTrack {
-                enabled,
-                items: clips
-                    .into_iter()
-                    .map(|clip| clip.video(project.canvas_size))
-                    .collect(),
-                ..VisualTrack::default()
-            }
-        })),
-        MediaTrackKind::Audio => {
-            project
-                .audio_tracks
-                .extend(lanes.into_iter().map(|clips| AudioTrack {
+    let step = project.frame_step();
+    for lane in lanes {
+        match kind {
+            MediaTrackKind::Video => {
+                let mut items: Vec<_> = lane.iter().map(|c| c.video(project.canvas_size)).collect();
+                apply_range_video_transitions(&mut items, transitions, project.canvas_size, step);
+                project.video_tracks.push(VisualTrack {
                     enabled,
-                    items: clips.into_iter().map(|clip| clip.audio()).collect(),
+                    items: items.into(),
+                    ..VisualTrack::default()
+                });
+            }
+            MediaTrackKind::Audio => {
+                let mut items: Vec<_> = lane.iter().map(MediaClip::audio).collect();
+                apply_range_audio_transitions(&mut items, transitions, step);
+                project.audio_tracks.push(AudioTrack {
+                    enabled,
+                    items: items.into(),
                     ..AudioTrack::default()
-                }))
+                });
+            }
         }
     }
+}
+
+fn apply_fade_slot<T>(
+    clip_duration: Time,
+    side: TransitionSide,
+    duration: Time,
+    (intro_slot, outro_slot): (&mut Option<T>, &mut Option<T>),
+    duration_mut: fn(&mut T) -> &mut Time,
+    make: impl Fn(TransitionSide, Time) -> T,
+) {
+    if duration <= Time::ZERO {
+        return;
+    }
+    let (intro_req, outro_req) = match side {
+        TransitionSide::Intro => (
+            Some(duration),
+            outro_slot.as_mut().map(|t| *duration_mut(t)),
+        ),
+        TransitionSide::Outro => (
+            intro_slot.as_mut().map(|t| *duration_mut(t)),
+            Some(duration),
+        ),
+    };
+    let (intro, outro) = shrimply_timeline_edit::edit::fitted_transition_durations(
+        clip_duration,
+        intro_req,
+        outro_req,
+    );
+    let (target, target_dur, other, other_dur) = match side {
+        TransitionSide::Intro => (intro_slot, intro, outro_slot, outro),
+        TransitionSide::Outro => (outro_slot, outro, intro_slot, intro),
+    };
+    *target = target_dur.map(|len| make(side, len));
+    if let Some(existing) = other.as_mut() {
+        if let Some(len) = other_dur {
+            *duration_mut(existing) = len;
+        } else {
+            *other = None;
+        }
+    }
+}
+
+pub fn apply_video_fade(
+    item: &mut VideoItem,
+    side: TransitionSide,
+    duration: Time,
+    canvas_size: CanvasSize,
+) {
+    apply_fade_slot(
+        item.end.saturating_sub(item.start),
+        side,
+        duration,
+        (&mut item.transitions.intro, &mut item.transitions.outro),
+        |t| &mut t.duration,
+        |side, len| VisualTransition::new(side, len, canvas_size),
+    );
+}
+
+pub fn apply_audio_fade(item: &mut AudioItem, side: TransitionSide, duration: Time) {
+    apply_fade_slot(
+        item.end.saturating_sub(item.start),
+        side,
+        duration,
+        (&mut item.transitions.intro, &mut item.transitions.outro),
+        |t| &mut t.duration,
+        AudioTransition::new,
+    );
+}
+
+pub fn apply_video_cut_transition(
+    left: &mut VideoItem,
+    right_id: Uuid,
+    duration: Time,
+    name: &str,
+) {
+    if duration <= Time::ZERO {
+        return;
+    }
+    let mut transition = VisualClipTransition::new(right_id, duration);
+    let (kind, color) = math::classify_visual_transition(name);
+    transition.set_kind(kind);
+    if let Some(color) = color {
+        transition.fade_color = color;
+    }
+    left.transitions.to_next = Some(transition);
+}
+
+pub fn apply_audio_cut_transition(
+    left: &mut AudioItem,
+    right_id: Uuid,
+    duration: Time,
+    name: &str,
+) {
+    if duration <= Time::ZERO {
+        return;
+    }
+    left.transitions.to_next = Some(Box::new(AudioClipTransition {
+        target_item_id: right_id,
+        duration,
+        curve: math::classify_audio_transition(name),
+    }));
+}
+
+// Importers pack clips into sorted, non-overlapping lanes before matching
+// transitions. A fade can touch a cut without spanning both clips.
+fn apply_range_transitions<T: timeline_search::TimeSlice>(
+    items: &mut [T],
+    transitions: &[(Range<Time>, String)],
+    tolerance: Time,
+    cut: impl Fn(&mut T, &T, Time, &str),
+    fade: impl Fn(&mut T, TransitionSide, Time),
+) {
+    for (range, name) in transitions {
+        let first = items.partition_point(|item| item.end() <= range.start);
+        let Some((item, rest)) = items[first..].split_first_mut() else {
+            continue;
+        };
+        if item.start() >= range.end {
+            continue;
+        }
+        let duration = range_duration(range);
+        if let Some(next) = rest.first()
+            && item.end() == next.start()
+            && next.start() < range.end
+        {
+            cut(item, next, duration, name);
+            continue;
+        }
+        let intro = item.start().abs_diff(range.start);
+        let outro = item.end().abs_diff(range.end);
+        if intro <= tolerance && intro <= outro {
+            fade(item, TransitionSide::Intro, duration);
+        } else if outro <= tolerance {
+            fade(item, TransitionSide::Outro, duration);
+        }
+    }
+}
+
+pub fn apply_range_video_transitions(
+    items: &mut [VideoItem],
+    transitions: &[(Range<Time>, String)],
+    canvas: CanvasSize,
+    tolerance: Time,
+) {
+    apply_range_transitions(
+        items,
+        transitions,
+        tolerance,
+        |left, right, duration, name| apply_video_cut_transition(left, right.id, duration, name),
+        |item, side, duration| apply_video_fade(item, side, duration, canvas),
+    );
+}
+
+pub fn apply_range_audio_transitions(
+    items: &mut [AudioItem],
+    transitions: &[(Range<Time>, String)],
+    tolerance: Time,
+) {
+    apply_range_transitions(
+        items,
+        transitions,
+        tolerance,
+        |left, right, duration, name| apply_audio_cut_transition(left, right.id, duration, name),
+        apply_audio_fade,
+    );
+}
+
+pub fn push_raster_modifier(item: &mut VideoItem, effect: RasterModifierEffect) {
+    item.modifiers
+        .push(VisualModifier::new(ModifierEffect::Raster(Box::new(
+            effect,
+        ))));
+}
+
+pub fn push_percentage_crop(item: &mut VideoItem, edge: impl Fn(&str) -> TimelineValue<f32>) {
+    use shrimply_visual_modifiers::crop::{CropEdges, CropModifier};
+
+    let edges = ["top", "right", "bottom", "left"].map(edge);
+    if edges
+        .iter()
+        .any(|v| v.has_keyframes() || v.fallback() > 0.0)
+    {
+        let [top, right, bottom, left] = edges;
+        push_raster_modifier(
+            item,
+            RasterModifierEffect::Crop(CropModifier::Percentage(CropEdges {
+                top,
+                right,
+                bottom,
+                left,
+            })),
+        );
+    }
+}
+
+pub fn push_audio_modifier(item: &mut AudioItem, effect: AudioModifierEffect) {
+    item.modifiers.push(AudioModifier::new(effect));
+}
+
+pub fn background_item(
+    canvas_size: CanvasSize,
+    range: Range<Time>,
+    generator: BackgroundGenerator,
+) -> VideoItem {
+    let mut item = VideoItem::background_item(canvas_size, range.start, range.end);
+    item.source_duration = range_duration(&range);
+    item.content = VisualSource::Background(Box::new(Background { generator }));
+    item
+}
+
+pub fn solid_color_item(
+    canvas_size: CanvasSize,
+    range: Range<Time>,
+    color: Color<u8>,
+) -> VideoItem {
+    background_item(
+        canvas_size,
+        range,
+        BackgroundGenerator::SolidColor(Box::new(SolidColor {
+            color: TimelineValue::new_const(color),
+        })),
+    )
+}
+
+pub fn join_marker_text(primary: &str, secondary: &str) -> Option<String> {
+    let primary = primary.trim();
+    let secondary = secondary.trim();
+    match (primary.is_empty(), secondary.is_empty()) {
+        (false, false) => Some(format!("{primary}: {secondary}")),
+        (false, true) => Some(primary.to_owned()),
+        (true, false) => Some(secondary.to_owned()),
+        (true, true) => None,
+    }
+}
+
+pub fn comment_tracks(mut items: Vec<CommentItem>, step: Time) -> Vec<CommentTrack> {
+    if items.is_empty() {
+        return Vec::new();
+    }
+    for item in &mut items {
+        item.start = item.start.snapped(step);
+        item.end = item.end.snapped(step).max(item.start.saturating_add(step));
+    }
+    pack_tracks(
+        items
+            .into_iter()
+            .map(|item| (item.start..item.end, item))
+            .collect(),
+    )
+    .into_iter()
+    .map(|items| CommentTrack {
+        items: items.into(),
+        ..CommentTrack::default()
+    })
+    .collect()
 }
 
 pub fn document(
@@ -386,19 +658,8 @@ pub fn image_reference(
 }
 
 fn requires_remux(path: &Path) -> Result<bool, String> {
-    let kind = file_kind(path);
     if !path.is_file() {
-        return if kind == Some(FileKind::RemuxToMp4) {
-            Err(format!(
-                "{} must be remuxed to MP4. Relink the missing media before importing the project.",
-                path.display()
-            ))
-        } else {
-            Ok(false) // Preserve ordinary offline media for relinking.
-        };
-    }
-    if kind == Some(FileKind::RemuxToMp4) {
-        return Ok(true);
+        return Ok(false); // Preserve offline media for relinking.
     }
 
     // FFmpeg's Matroska demuxer requires the EBML header. Sniff only the
@@ -411,7 +672,7 @@ fn requires_remux(path: &Path) -> Result<bool, String> {
         Err(error) if error.kind() == ErrorKind::UnexpectedEof => return Ok(false),
         Err(error) => return Err(format!("Could not read {}: {error}", path.display())),
     }
-    match kind {
+    match file_kind(path) {
         None | Some(FileKind::Visual(VisualMediaKind::Video) | FileKind::Audio) => Ok(true),
         _ => Err(format!(
             "{} is an EBML container. Relink it as MKV/WebM before importing the project.",
@@ -428,6 +689,8 @@ pub fn save_interchange_project(
     cancellation: CancelToken,
     save: impl FnOnce(&Path, &Project) -> Result<(), String>,
 ) -> Result<(), String> {
+    let directory = std::path::absolute(destination).map_err(|error| error.to_string())?;
+    let directory = directory.parent().ok_or("Missing project directory")?;
     let mut outputs = HashMap::new();
     let sources: BTreeSet<_> = project.assets().into_iter().map(Asset::path).collect();
     for path in sources {
@@ -436,10 +699,7 @@ pub fn save_interchange_project(
             continue;
         }
         let snapshot = Asset::new(path).snapshot()?;
-        let name = path.file_name().ok_or("Missing media filename")?;
-        let target = std::path::absolute(destination.with_file_name(name).with_extension("mp4"))
-            .map_err(|error| error.to_string())?;
-        let output = remux_to(path, target, cancellation.clone())?;
+        let output = remux(path, directory, &cancellation)?;
         snapshot.verify_current()?;
         outputs.insert(path.to_owned(), output);
     }

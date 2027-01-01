@@ -54,34 +54,42 @@ cualquier prefijo de ruta de la URL.
 
 ## Proyectos compartidos e historial de versiones
 
-Los colaboradores mantienen cursores de reproducción y selecciones
-independientes. Las ediciones que no se solapan se fusionan automáticamente
-sobre la última revisión; la edición activa requiere conexión con el servidor.
+Las bases de datos de escritorio y los proyectos compartidos usan el mismo grafo de historial. Abre **Ajustes del proyecto → Historial** en el editor o **Propiedades → Historial** en el lanzador. El grafo muestra todas las ramas, con la revisión más reciente primero. Cada punto es una revisión. Sigue una línea de color hacia abajo para ver dónde comenzó una rama. **HEAD** marca la rama abierta y una estrella marca la rama predeterminada.
 
-- Usa **Guardar como** para exportar un archivo `.shrimp` independiente junto
-  con su carpeta `.media` adyacente (mueve ambos juntos).
-- Renderiza las escenas de [Blender](../editor/integrations/blender.md) y
-  [Manim](../editor/integrations/manim.md) a archivos multimedia antes de
-  añadirlas a un proyecto compartido.
-- **Configuración → Caché → Vaciar** elimina los medios descargados localmente y
-  los recursos remotos de Ebi fijados sin afectar al almacenamiento del servidor.
+Selecciona una revisión para ver su descripción y los cambios respecto a su padre debajo del grafo. Cada propiedad editada muestra juntos el valor anterior y el nuevo, por ejemplo **Anchura del lienzo** 1920 → 1080. Selecciona una rama o un punto de control en la barra lateral para saltar a él. Haz clic derecho en una fila o abre el menú **⋮** para trabajar con esa revisión. **Comparar desde aquí** usa la revisión seleccionada como punto de partida hasta que detengas la comparación.
+
+Usa las flechas para expandir o contraer ediciones. Un punto de bifurcación permanece visible incluso cuando su grupo está contraído. El grafo muestra las ediciones heredadas una sola vez, en la rama donde se realizaron.
+
+- **Vista previa** abre una copia de solo lectura en una ventana independiente de escritorio.
+- **Cambiar a esta versión** abre una copia editable de cualquier revisión. El primer cambio que guardes crea una rama en esa revisión. Cerrar sin editar no deja ninguna rama nueva.
+- Selecciona una revisión para abrir su rama, renombrarla o **Establecer como predeterminado**. Cambiar la rama predeterminada afecta a futuras aperturas. Los editores que ya trabajan en una rama permanecen en ella.
+- **Crear punto de control…** asigna a una revisión un título y una descripción opcional. Un punto de control agrupa todas las ediciones desde el punto de control anterior, incluido el trabajo de los colaboradores. Las ediciones posteriores forman un grupo en el extremo de la rama. Expande cualquier grupo para comparar, cambiar a una revisión o crear un punto de control en una edición individual. La expansión es local a tu vista.
+- Un punto de control aparece en todas las ramas que incluyan su revisión. Por ejemplo, añadir un punto de control en la revisión 20 entre los puntos de control de las revisiones 10 y 30 divide el grupo en 11–20 y 21–30 en un historial lineal. Eliminarlo vuelve a unir los grupos. Todas las revisiones siguen disponibles.
+
+Los colaboradores en una misma rama mantienen cabezales de reproducción y selecciones independientes. Shrimply aplica automáticamente las ediciones compatibles a la última revisión. Si las ediciones simultáneas entran en conflicto, **Guardar como nueva rama** conserva tu borrador en una rama separada y la abre. **Recargar rama** pide confirmación antes de reemplazar tu borrador con la versión compartida. La edición activa requiere conexión con el servidor. Cada revisión tiene como máximo un padre. No existe fusión entre ramas.
+
+- **Guardar como…** guarda la revisión compartida actual como un nuevo proyecto `.shrimplydb` local o como una instantánea `.shrimp`. El historial del servidor permanece en el servidor. Conserva la carpeta `.media` adyacente junto al archivo guardado.
+- Las escenas de [Blender](../editor/integrations/blender.md) y [Manim](../editor/integrations/manim.md) solo son compatibles con proyectos locales de escritorio: ejecutan herramientas locales externas y dependen de importaciones locales o recursos externos que no están incluidos en el servidor. Renderízalas a archivos multimedia antes de añadirlas a un proyecto compartido.
+- **Configuración → Caché → Borrar** elimina los medios descargados localmente y los recursos remotos de Ebi fijados sin afectar al almacenamiento del servidor.
 
 ### Historial de versiones en la CLI
 
-Actualiza Shrimply y el servidor de proyectos a la vez. Especifica un proyecto
-compartido en la CLI con `SERVER_URL#PROJECT_UUID`:
+Actualiza Shrimply y el servidor de proyectos juntos. Dirígete a un proyecto compartido en la CLI con `SERVER_URL#PROJECT_UUID` para seguir su rama predeterminada actual.
 
 ```sh
 shared_project='https://project-server.example#00000000-0000-4000-8000-000000000001'
-shrimply --project "$shared_project" project history list
+shrimply --project "$shared_project" project history branches
+shrimply --project "$shared_project" project history list --grouped
+shrimply --project "$shared_project" project history checkout --revision 8
 shrimply --project "$shared_project" project history diff --from 8 --to 12
-shrimply --project "$shared_project" project history name --revision 12 --name 'Review cut'
+shrimply --project "$shared_project" project history checkpoint --revision 12 --name 'Review cut' --description 'Trimmed the opening scene'
+shrimply --project "$shared_project" --dry-run project history remove-checkpoint --revision 12
 shrimply --project "$shared_project" --dry-run project history restore --revision 8 --expected-head 12
 ```
 
-Omite `--dry-run` para publicar la revisión restaurada como nueva cabecera
-(`--expected-head` cancela la operación si entretanto se guardaron ediciones más
-recientes).
+Usa el `target` devuelto por `checkout` o `branches` como el siguiente argumento de `--project` para permanecer en esa rama. Cada checkout crea un nuevo destino. Reutiliza el mismo destino para seguir editándolo. Usa `project history rename-branch --branch UUID --name NAME` y `project history make-default --branch UUID` con el ID de rama obtenido de `branches`. Omite `--grouped` para listar todas las ediciones.
+
+Omite `--dry-run` en `restore` para publicar la revisión restaurada como un nuevo extremo (`--expected-head` cancela la operación si entretanto han llegado ediciones más recientes).
 
 ### Archivos de texto incrustados del proyecto
 
@@ -102,12 +110,9 @@ colaboradores.
 
 ## Almacenamiento, configuración y actualizaciones
 
-El contenedor almacena `/data/projects.sqlite` junto a
-`/data/projects.sqlite.blobs/`. Para montar directorios del host en lugar de un
-volumen con nombre, hazlos escribibles por UID/GID `10001` (por ejemplo,
-`sudo install -d -o 10001 -g 10001 /srv/shrimply-projects`) y móntalos en
-`/data`. Detén el servidor antes de hacer copias de seguridad o mover ambas
-rutas juntas.
+El contenedor almacena `/data/projects.sqlite` junto con `/data/projects.sqlite.blobs/`. Para montar mediante enlace directorios del host en lugar de un volumen con nombre, hazlos escribibles por el UID/GID `10001` (por ejemplo, `sudo install -d -o 10001 -g 10001 /srv/shrimply-projects`) y móntalos en `/data`. Detén el servidor antes de hacer copias de seguridad o mover ambas rutas juntas.
+
+Actualiza el editor y el servidor juntos para el protocolo de proyectos 7. Haz una copia de seguridad de ambas rutas antes del primer inicio. La actualización coloca las revisiones existentes en **Main**, conserva sus ID y convierte los nombres de versión existentes en puntos de control. Para revertir, restaura juntos la base de datos y los blobs previos a la actualización.
 
 ### Variables de entorno y CLI
 

@@ -15,6 +15,10 @@ mídia no indicador de reprodução. Quando várias faixas do mesmo tipo estão 
 arquivo é adicionado a cada uma delas. Itens recém-criados param antes do próximo clipe nessa
 faixa.
 
+Para transformar legendas em texto editável, selecione uma ou mais legendas, clique com o botão direito em uma delas e escolha **Converter em clipes de texto**. Cada legenda selecionada vai para uma nova faixa de vídeo correspondente à sua faixa de origem e mantém seus tempos de início e fim. Legendas não selecionadas permanecem no lugar.
+
+Para substituir uma faixa de legendas inteira, clique com o botão direito no cabeçalho dela e escolha **Converter em faixa de vídeo**. O texto convertido aparece no vídeo e não é mais incluído nas exportações de legendas. Desfazer restaura as legendas originais.
+
 ## Barra de ferramentas e modos de colisão ao arrastar
 
 A barra vertical na borda esquerda da linha do tempo controla o encaixe magnético,
@@ -60,7 +64,7 @@ O encaixe nas batidas usa a análise por clipe em conjunto com o encaixe da linh
 
 1. Selecione um clipe de áudio baseado em arquivo e ative **Detecção de batidas** na
    aba Efeito do inspetor (ou clique com o botão direito no clipe de áudio na linha do tempo e
-   escolha **Ativar detecção de batidas**).
+   escolha **Habilitar detecção de batidas**).
 2. Ative o Ímã (<kbd>N</kbd>) na barra de ferramentas.
 3. Clique com o botão direito no cabeçalho à esquerda da régua de tempo para abrir o menu da Linha do tempo.
    Verifique se **Mostrar batidas** está ativado (padrão).
@@ -79,14 +83,10 @@ O encaixe nas batidas usa a análise por clipe em conjunto com o encaixe da linh
 
 ## Gravação e captura ao vivo
 
-- Mova o indicador de reprodução para o ponto inicial e clique no ícone Gravar no cabeçalho de uma faixa
-  de vídeo ou áudio. A reprodução continua durante a captura e para automaticamente
-  antes do próximo clipe nessa faixa.
-- Clique com o botão direito no ícone Gravar de uma faixa para escolher entre entradas de microfone,
-  **Gravação de tela** (desktop) ou entradas de câmera (web).
-- Escolha **Adicionar → Adicionar clipe… → Vídeo ao vivo** ou **Microfone ao vivo** para inserir um
-  espaço de captura reutilizável na linha do tempo e controlar a gravação pelo
-  inspetor.
+- Mova o indicador de reprodução para o tempo inicial e clique no ícone Gravar no cabeçalho de uma faixa de vídeo ou de áudio. A reprodução é executada durante a captura e para automaticamente antes do próximo clipe nessa faixa.
+- Clique com o botão direito no ícone Gravar de uma faixa para escolher entre entradas de microfone, **Gravação de tela** (desktop) ou entradas de câmera (web).
+- Escolha **Adicionar → Adicionar clipe… → Vídeo ao vivo** ou **Microfone ao vivo** para colocar um espaço de captura reutilizável na linha do tempo e controlar a gravação pelo Inspetor.
+- No Android, selecione um clipe **Vídeo ao vivo** e escolha uma câmera em **Entrada ao vivo**. Toque em **Ativar câmera** para um projeto local ou **Compartilhar câmera com o projeto** para um projeto compartilhado. Permita o acesso à câmera e toque em **Gravar clipe**. A captura é somente de vídeo. Sair do editor para a câmera.
 
 ## Atalhos de teclado e predefinições
 

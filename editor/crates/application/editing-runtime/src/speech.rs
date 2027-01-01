@@ -33,10 +33,10 @@ fn select_model<'a, T>(
 }
 
 pub(super) async fn list_stt_models(
-    preferences: &SharedPreferences,
+    app_settings: &SharedSettings,
     canceled: CancelToken,
 ) -> Result<Value, String> {
-    let pref = preferences::snapshot(preferences);
+    let pref = app_settings::snapshot(app_settings);
     let server_urls = pref.compute_server_urls;
     let models = run_cancellable("STT model discovery", &canceled, move || {
         all_stt_models(&server_urls)
@@ -52,10 +52,10 @@ pub(super) async fn list_stt_models(
 }
 
 pub(super) async fn list_tts_models(
-    preferences: &SharedPreferences,
+    app_settings: &SharedSettings,
     canceled: CancelToken,
 ) -> Result<Value, String> {
-    let pref = preferences::snapshot(preferences);
+    let pref = app_settings::snapshot(app_settings);
     let server_urls = pref.compute_server_urls;
     let label = "TTS model discovery";
     let task = shrimply_dependency_queue::enqueue(label, move |_| async move {
@@ -79,7 +79,7 @@ pub(super) async fn list_tts_models(
 
 fn all_stt_models(server_urls: &[String]) -> Result<Vec<String>, String> {
     if server_urls.is_empty() {
-        return Err("Configure an Inference Server in Preferences".into());
+        return Err("Configure an Inference Server in Settings".into());
     }
     let mut models = Vec::new();
     let mut last_error = None;
@@ -116,7 +116,7 @@ fn all_stt_models(server_urls: &[String]) -> Result<Vec<String>, String> {
 
 async fn all_tts_models(server_urls: &[String]) -> Result<Vec<shrimply_tts::TtsModel>, String> {
     if server_urls.is_empty() {
-        return Err("Configure an Inference Server in Preferences".into());
+        return Err("Configure an Inference Server in Settings".into());
     }
     let mut models = Vec::new();
     let mut last_error = None;
@@ -156,7 +156,7 @@ pub(super) async fn transcribe_audio(
     let mut project = context.project.borrow().clone();
     let original = content_revision(&project)?;
     let (transcription_project, ranges) = transcription_source(&project, &request)?;
-    let pref = preferences::snapshot(context.preferences);
+    let pref = app_settings::snapshot(context.app_settings);
     let active_job = Arc::new(Mutex::new(
         None::<shrimply_compute_client::CancellationToken>,
     ));
@@ -245,7 +245,7 @@ pub(super) async fn transcribe_audio(
             &canceled,
         )
         .await?;
-    preferences::set_last_stt_model(context.preferences, &model);
+    app_settings::set_last_stt_model(context.app_settings, &model);
     single_op_edit_response(
         &context.project.borrow(),
         context.player,
@@ -478,9 +478,9 @@ pub(super) async fn generate_tts(
     let project_path = active_project_path();
     let mut project = context.project.borrow().clone();
     let original = content_revision(&project)?;
-    let playhead_frame = player_state::current_time(context.player).as_frame(project.fps);
+    let playhead_frame = playback_state::current_time(context.player).as_frame(project.fps);
     let active_scope = selection_state::active_scope(context.selection);
-    let pref = preferences::snapshot(context.preferences);
+    let pref = app_settings::snapshot(context.app_settings);
     let active_job = Arc::new(Mutex::new(
         None::<shrimply_compute_client::CancellationToken>,
     ));
@@ -631,7 +631,7 @@ async fn prepare_generated_tts(
     })
     .await?;
     let audio = GeneratedOpus::save(
-        &shrimply_path_core::project_directory_for(&project_path),
+        &shrimply_paths::project_directory_for(&project_path),
         &request.filename,
         speech.wav,
     )

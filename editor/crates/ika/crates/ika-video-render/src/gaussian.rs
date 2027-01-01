@@ -1,7 +1,7 @@
 use crate::{Buffer, Renderer, device::pod_bytes};
 use ika_compositing::wgpu_util::{self, Stage};
 use rayon::prelude::*;
-use shrimply_3dgs_core::{RenderParams, RenderSession};
+use shrimply_3dgs::{RenderParams, RenderSession};
 use shrimply_3dgs_shaders::shader;
 use shrimply_asset::AssetSnapshot;
 use std::num::NonZeroU64;

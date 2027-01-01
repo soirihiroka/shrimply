@@ -20,3 +20,5 @@ các phần tử cũ ra ngoài khi chuyển trang.
 ```ebi-scene
 scenes/presenter.ebi
 ```
+
+Từ CLI, kết xuất một điểm dừng đơn lẻ bằng `ebi render deck.ebi --page 1 --output slide.png`, hoặc xuất mọi trang trong một lượt bằng `ebi pages deck.ebi --output slides/`.

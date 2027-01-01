@@ -5,7 +5,7 @@ from pathlib import Path
 import shutil
 import sys
 
-from native_sources import FFMPEG, ffmpeg_revision
+from native_sources import FFMPEG, WINDOWS_PATCHES, ffmpeg_revision
 
 
 def main():
@@ -38,21 +38,18 @@ def main():
         if name == "ffmpeg":
             # 9.1 removed the OpenGL output device; our port does not request it.
             build = build.replace(" --disable-opengl", "")
-            for patch in ("prebuilt-bin2c.patch", "libmp3lame-msvc.patch"):
-                shutil.copyfile(Path(__file__).with_name("windows") / "vcpkg" / patch, overlay / patch)
-            alpha_patch = Path(__file__).with_name("ffmpeg-nvenc-alpha.patch")
-            shutil.copyfile(alpha_patch, overlay / alpha_patch.name)
-            declaration += '''    PATCHES
-        0003-fix-windowsinclude.patch
-        0005-fix-nasm.patch
-        0013-define-WINVER.patch
-        prebuilt-bin2c.patch
-        libmp3lame-msvc.patch
-        ffmpeg-nvenc-alpha.patch
-        0046-fix-msvc-detection.patch
-        0050-fix-test-ld-absolute-lib-paths.patch
-        0051-fix-msvc-undef-flags.patch
-'''
+            for patch in WINDOWS_PATCHES:
+                shutil.copyfile(patch, overlay / patch.name)
+            patches = (
+                "0003-fix-windowsinclude.patch",
+                "0005-fix-nasm.patch",
+                "0013-define-WINVER.patch",
+                *(patch.name for patch in WINDOWS_PATCHES),
+                "0046-fix-msvc-detection.patch",
+                "0050-fix-test-ld-absolute-lib-paths.patch",
+                "0051-fix-msvc-undef-flags.patch",
+            )
+            declaration += "    PATCHES\n" + "".join(f"        {name}\n" for name in patches)
         version_file = 'configure_file("${SOURCE_PATH}/RELEASE" "${SOURCE_PATH}/FF_VERSION" COPYONLY)'
         port.write_text(before + declaration + ")\n" + version_file + "\n" + build)
 

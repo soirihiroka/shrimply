@@ -89,7 +89,7 @@ pub(crate) fn builtins() -> Vec<Builtin> {
     vec![
         Builtin::new(
             "Model3D",
-            "Load a 3D model or animated rig (OBJ+MTL, glTF/GLB/VRM, Adobe Mixamo FBX, or OpenUSD .usd/.usda/.usdc/.usdz) normalized into Z-up meters.",
+            "Load a 3D model or animated rig (OBJ+MTL, STL, glTF/GLB/VRM, Adobe Mixamo FBX, or OpenUSD .usd/.usda/.usdc/.usdz) normalized into Z-up meters.",
             model_params.clone(),
             Type::Model3D,
             Execution::Source(load_model),

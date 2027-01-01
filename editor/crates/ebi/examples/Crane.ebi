@@ -1,0 +1,566 @@
+fn brush(control: List<List<Number, 2>>): List<List<Length, 3>> {
+  let coords = control.map(
+    fn (p: List<Number, 2>): List<Length, 3> {
+      return [(p[0] - 480) * 1pt, (270 - p[1]) * 1pt, 0pt]
+    },
+  )
+  return BezierCurve3D(points = coords, count = 32)
+}
+let canvas = element_bounds(<Box w-full h-full />)
+let fit = 2 * min(canvas.max[0] / 960pt, canvas.max[1] / 540pt)
+fn woodcut(ctx: FragmentContext): Color {
+  let x = ctx.position[0] / 1pt
+  let y = ctx.position[1] / 1pt
+  let cloud = simplex_noise([x * 0.004, y * 0.008])[0]
+  let fiber = perlin_noise([x * 0.05, y * 0.63 + cloud])[0]
+  let grain = simplex_noise([x * 1.6, y * 1.6])[0]
+  let paper_tone = 0.055 * grain + 0.035 * fiber + 0.017 * cloud
+  let light = 1 - smoothstep(30, 495, hypot(x - 13, y + 10))
+  let glow = (0.7 + 0.3 * cloud) * light + 0.35 * (1 - smoothstep(-120, 240, y))
+  let disk = hypot(x - 13, y - 56) + 0.55 * grain + 0.45 * fiber
+  if disk < 171 {
+    let a = smoothstep(-96, 215, y)
+    return Rgb(
+      0.916 + 0.053 * a + paper_tone,
+      0.294 + 0.294 * a + paper_tone,
+      0.203 + 0.161 * a + paper_tone,
+    )
+  }
+  let ripple = simplex_noise([x * 0.024, y * 0.35])[0]
+  if y < -176 {
+    let gleam = (1 - smoothstep(2, 177, abs(x + 48 * ripple))) * max(0, ripple - 0.1)
+    return Rgb(
+      0.051 + glow * 0.09 + 0.33 * gleam + paper_tone,
+      0.132 + glow * 0.16 + 0.19 * gleam + paper_tone,
+      0.167 + glow * 0.15 + paper_tone,
+    )
+  }
+  return Rgb(
+    0.036 + 0.064 * glow + paper_tone,
+    0.108 + 0.166 * glow + paper_tone,
+    0.147 + 0.144 * glow + paper_tone,
+  )
+}
+let paper = Mesh3D(
+  [[-900pt, -600pt, 0pt], [900pt, -600pt, 0pt], [-900pt, 600pt, 0pt], [900pt, 600pt, 0pt]],
+  [[0, 1, 2], [1, 3, 2]],
+  opaque = true,
+  fragment = woodcut,
+)
+
+let mist = CurvesToGreasePencil3D(
+  layer = "mist",
+  color = Color("#285361"),
+  width = 2pt * fit,
+  pressure = [0.005, 0.95, 0.72, 0.005],
+  depth = 3pt,
+  softness = 0,
+  curves = [
+    brush([[0, 376], [127, 366], [293, 376]]),
+    brush([[89, 384], [240, 375], [360, 380]]),
+    brush([[670, 359], [777, 353], [963, 354]]),
+    brush([[645, 371], [732, 366], [841, 368]]),
+    brush([[654, 349], [742, 345], [804, 345]]),
+    brush([[0, 422], [120, 410], [351, 425]]),
+    brush([[593, 419], [728, 413], [932, 415]]),
+  ],
+)
+let haze = CurvesToGreasePencil3D(
+  strokes = mist,
+  layer = "haze",
+  color = Color("#e45e42"),
+  width = 3pt * fit,
+  pressure = [0.005, 0.95, 0.72, 0.005],
+  depth = 4pt,
+  softness = 0,
+  curves = [
+    brush([[378, 90], [454, 94], [582, 92]]),
+    brush([[506, 100], [562, 102], [617, 98]]),
+    brush([[326, 253], [438, 253], [485, 257]]),
+    brush([[518, 332], [538, 329], [616, 332]]),
+    brush([[358, 304], [411, 299], [449, 304]]),
+  ],
+)
+let gust = CurvesToGreasePencil3D(
+  strokes = haze,
+  layer = "gust",
+  color = Color("#f7ad76"),
+  width = 1.6pt * fit,
+  pressure = [0.005, 0.95, 0.72, 0.005],
+  depth = 5pt,
+  softness = 0,
+  curves = [
+    brush([[345, 139], [405, 142], [464, 139]]),
+    brush([[376, 145], [422, 147], [439, 145]]),
+    brush([[348, 128], [380, 127], [400, 128]]),
+    brush([[513, 228], [576, 228], [626, 226]]),
+    brush([[552, 235], [594, 233], [625, 234]]),
+  ],
+)
+let birds = CurvesToGreasePencil3D(
+  strokes = gust,
+  layer = "birds",
+  color = Color("#0a1b27"),
+  width = 4pt * fit,
+  pressure = [0.04, 0.75, 1, 0.4, 0.98, 0.76, 0.04],
+  depth = 6pt,
+  softness = 0,
+  curves = [
+    brush([[684, 155], [698, 148], [708, 165], [712, 138], [739, 134]]),
+    brush([[761, 120], [778, 114], [778, 130], [797, 112], [806, 118]]),
+    brush([[750, 171], [757, 167], [766, 176], [771, 161], [787, 162]]),
+  ],
+)
+let cover = CurvesToGreasePencil3D(
+  strokes = birds,
+  layer = "cover",
+  color = Color("#0a1b27"),
+  width = 36pt * fit,
+  pressure = [0.04, 0.88, 1, 0.81, 0.01],
+  depth = 7pt,
+  softness = 0,
+  curves = [brush([[292, 304], [341, 260], [407, 356], [435, 306]])],
+)
+let legs = CurvesToGreasePencil3D(
+  strokes = cover,
+  layer = "legs",
+  color = Color("#0a1b27"),
+  width = 6pt * fit,
+  pressure = [1, 0.9, 0.66, 1, 0.8, 0.44],
+  depth = 8pt,
+  softness = 0,
+  curves = [
+    brush([[416, 306], [428, 371], [425, 412], [419, 467]]),
+    brush([[463, 312], [478, 370], [478, 416], [476, 472]]),
+  ],
+)
+let gilt = CurvesToGreasePencil3D(
+  strokes = legs,
+  layer = "gilt",
+  color = Color("#da925a"),
+  width = 1.5pt * fit,
+  pressure = [0.15, 1, 0.65],
+  depth = 9pt,
+  softness = 0,
+  curves = [brush([[426, 376], [425, 417], [420, 464]]), brush([[477, 380], [478, 420], [477, 469]])],
+)
+let tail = CurvesToGreasePencil3D(
+  strokes = gilt,
+  layer = "tail",
+  color = Color("#0a1b27"),
+  width = 27pt * fit,
+  pressure = [0.03, 0.7, 1, 0.92, 0.61, 0.28, 0.01],
+  depth = 10pt,
+  softness = 0,
+  curves = [
+    brush([[433, 272], [358, 252], [303, 264], [248, 343]]),
+    brush([[438, 273], [380, 278], [325, 257], [281, 350]]),
+    brush([[451, 286], [342, 289], [340, 285], [304, 366]]),
+    brush([[462, 293], [392, 311], [366, 291], [322, 357]]),
+    brush([[453, 301], [423, 321], [363, 310], [357, 362]]),
+  ],
+)
+let breast = CurvesToGreasePencil3D(
+  strokes = tail,
+  layer = "breast",
+  color = Color("#dbd6bd"),
+  width = 81pt * fit,
+  pressure = [0.01, 0.68, 0.94, 1, 0.84, 0.3, 0.01],
+  depth = 11pt,
+  softness = 0,
+  curves = [brush([[314, 272], [399, 279], [529, 370], [539, 253]])],
+)
+let neck = CurvesToGreasePencil3D(
+  strokes = breast,
+  layer = "neck",
+  color = Color("#ffefd4"),
+  width = 24pt * fit,
+  pressure = [0.95, 0.72, 0.54, 0.62, 0.79, 1, 1],
+  depth = 12pt,
+  softness = 0,
+  curves = [brush([[514, 291], [590, 285], [474, 178], [449, 107], [531, 113]])],
+)
+let mantle = CurvesToGreasePencil3D(
+  strokes = neck,
+  layer = "mantle",
+  color = Color("#fff3d9"),
+  width = 82pt * fit,
+  pressure = [0.01, 0.29, 0.65, 0.99, 1, 0.74, 0.23, 0.01],
+  depth = 13pt,
+  softness = 0,
+  curves = [brush([[284, 280], [394, 222], [490, 356], [532, 276], [493, 191]])],
+)
+let plume = CurvesToGreasePencil3D(
+  strokes = mantle,
+  layer = "plume",
+  color = Color("#ecd9b5"),
+  width = 9pt * fit,
+  pressure = [0.03, 0.7, 1, 0.92, 0.61, 0.28, 0.01],
+  depth = 14pt,
+  softness = 0,
+  curves = [
+    brush([[489, 258], [430, 231], [402, 259], [348, 267]]),
+    brush([[494, 261], [434, 244], [405, 273], [351, 279]]),
+    brush([[499, 264], [438, 257], [408, 287], [354, 291]]),
+    brush([[504, 267], [442, 270], [411, 301], [357, 303]]),
+  ],
+)
+let coverts = CurvesToGreasePencil3D(
+  strokes = plume,
+  layer = "coverts",
+  color = Color("#fff5de"),
+  width = 13pt * fit,
+  pressure = [0.03, 0.7, 1, 0.92, 0.61, 0.28, 0.01],
+  depth = 15pt,
+  softness = 0,
+  curves = [
+    brush([[494, 261], [421, 234], [390, 264], [334, 276]]),
+    brush([[497, 263], [430, 247], [393, 277], [345, 286]]),
+    brush([[500, 265], [439, 260], [396, 290], [356, 296]]),
+    brush([[503, 267], [448, 273], [399, 303], [367, 306]]),
+    brush([[506, 269], [457, 286], [402, 316], [378, 316]]),
+  ],
+)
+let feather = CurvesToGreasePencil3D(
+  strokes = coverts,
+  layer = "feather",
+  color = Color("#bca78a"),
+  width = 1.3pt * fit,
+  pressure = [0.005, 0.95, 0.72, 0.005],
+  depth = 16pt,
+  softness = 0,
+  curves = [
+    brush([[384, 260], [434, 247], [475, 259]]),
+    brush([[393, 272], [444, 259], [480, 268]]),
+    brush([[402, 284], [454, 271], [485, 277]]),
+    brush([[411, 296], [464, 283], [490, 286]]),
+  ],
+)
+let throat = CurvesToGreasePencil3D(
+  strokes = feather,
+  layer = "throat",
+  color = Color("#0a1b27"),
+  width = 12pt * fit,
+  pressure = [0.01, 0.95, 0.86, 0.72, 0.92, 0.83, 0.1],
+  depth = 17pt,
+  softness = 0,
+  curves = [brush([[527, 113], [449, 104], [471, 170], [559, 244], [519, 287]])],
+)
+let crown = CurvesToGreasePencil3D(
+  strokes = throat,
+  layer = "crown",
+  color = Color("#fff0d7"),
+  width = 23pt * fit,
+  pressure = [0.1, 0.9, 1, 0.83, 0.01],
+  depth = 18pt,
+  softness = 0,
+  curves = [brush([[478, 138], [501, 100], [536, 110], [563, 114]])],
+)
+let bill = CurvesToGreasePencil3D(
+  strokes = crown,
+  layer = "bill",
+  color = Color("#0a1b27"),
+  width = 9pt * fit,
+  pressure = [1, 0.87, 0.5, 0.01],
+  depth = 19pt,
+  softness = 0,
+  curves = [brush([[541, 112], [582, 110], [649, 120]])],
+)
+let beak_light = CurvesToGreasePencil3D(
+  strokes = bill,
+  layer = "beak_light",
+  color = Color("#fcbb68"),
+  width = 2.5pt * fit,
+  pressure = [1, 0.7, 0.01],
+  depth = 20pt,
+  softness = 0,
+  curves = [brush([[544, 111], [583, 110], [642, 119]])],
+)
+let mask = CurvesToGreasePencil3D(
+  strokes = beak_light,
+  layer = "mask",
+  color = Color("#0a1b27"),
+  width = 9pt * fit,
+  pressure = [0.7, 0.85, 1, 0.65],
+  depth = 21pt,
+  softness = 0,
+  curves = [brush([[479, 138], [507, 107], [533, 115], [551, 113]])],
+)
+let vermilion = CurvesToGreasePencil3D(
+  strokes = mask,
+  layer = "vermilion",
+  color = Color("#ca3728"),
+  width = 9pt * fit,
+  pressure = [0.02, 0.99, 0.85, 0.02],
+  depth = 22pt,
+  softness = 0,
+  curves = [brush([[489, 116], [501, 100], [530, 98], [547, 112]])],
+)
+let eye = CurvesToGreasePencil3D(
+  strokes = vermilion,
+  layer = "eye",
+  color = Color("#ffd78a"),
+  width = 5pt * fit,
+  pressure = [1, 1],
+  depth = 23pt,
+  softness = 0,
+  curves = [brush([[531, 111], [532, 111]])],
+)
+let fine = CurvesToGreasePencil3D(
+  strokes = eye,
+  layer = "fine",
+  color = Color("#ffebbc"),
+  width = 0.85pt * fit,
+  pressure = [0.005, 0.95, 0.72, 0.005],
+  depth = 24pt,
+  softness = 0,
+  curves = [
+    brush([[410, 295], [448, 260], [481, 272]]),
+    brush([[441, 325], [492, 312], [518, 293]]),
+    brush([[494, 185], [505, 201], [512, 212]]),
+    brush([[484, 137], [494, 118], [509, 115]]),
+  ],
+)
+let pupil = CurvesToGreasePencil3D(
+  strokes = fine,
+  layer = "pupil",
+  color = Color("#0a1b27"),
+  width = 2.6pt * fit,
+  pressure = [1, 1],
+  depth = 25pt,
+  softness = 0,
+  curves = [brush([[532, 111], [532.6, 111]])],
+)
+let ripples = CurvesToGreasePencil3D(
+  strokes = pupil,
+  layer = "ripples",
+  color = Color("#66918a"),
+  width = 1.5pt * fit,
+  pressure = [0.005, 0.95, 0.72, 0.005],
+  depth = 26pt,
+  softness = 0,
+  curves = [
+    brush([[306.4, 451], [452.2, 445.1], [597.9, 451]]),
+    brush([[687.1, 451], [738.0, 449.5], [788.8, 451]]),
+    brush([[261.1, 458], [422.1, 458.7], [583.1, 458]]),
+    brush([[659.9, 458], [742.5, 459.9], [825.0, 458]]),
+    brush([[278.8, 468], [402.8, 462.7], [526.8, 468]]),
+    brush([[540.7, 468], [644.2, 471.8], [747.7, 468]]),
+    brush([[243.5, 479], [392.2, 483.1], [540.9, 479]]),
+    brush([[607.8, 479], [676.7, 473.2], [745.6, 479]]),
+    brush([[218.6, 491], [390.1, 496.8], [561.6, 491]]),
+    brush([[661.4, 491], [708.7, 496.4], [755.9, 491]]),
+    brush([[275.6, 497], [397.9, 498.5], [520.2, 497]]),
+    brush([[576.6, 497], [639.1, 493.0], [701.7, 497]]),
+    brush([[400.4, 513], [485.5, 511.8], [570.7, 513]]),
+    brush([[548.6, 513], [645.8, 512.0], [743.1, 513]]),
+    brush([[342.7, 531], [470.4, 533.7], [598.1, 531]]),
+    brush([[642.4, 531], [685.5, 536.6], [728.6, 531]]),
+  ],
+)
+let glimmer = CurvesToGreasePencil3D(
+  strokes = ripples,
+  layer = "glimmer",
+  color = Color("#ea9a57"),
+  width = 2.4pt * fit,
+  pressure = [0.005, 0.95, 0.72, 0.005],
+  depth = 27pt,
+  softness = 0,
+  curves = [
+    brush([[466.8, 452], [522.0, 451.1], [577.1, 452]]),
+    brush([[386.8, 454], [443.5, 455.0], [500.1, 454]]),
+    brush([[380.4, 460], [411.6, 459.2], [442.7, 460]]),
+    brush([[399.1, 467], [462.5, 467.0], [525.8, 467]]),
+    brush([[336.5, 471], [400.6, 470.6], [464.7, 471]]),
+    brush([[433.0, 475], [463.4, 474.6], [493.9, 475]]),
+    brush([[385.5, 486], [446.7, 483.6], [507.9, 486]]),
+    brush([[439.4, 489], [467.4, 490.2], [495.4, 489]]),
+    brush([[368.2, 501], [401.7, 500.1], [435.2, 501]]),
+    brush([[457.6, 514], [478.5, 513.8], [499.4, 514]]),
+    brush([[389.9, 519], [423.7, 518.9], [457.5, 519]]),
+    brush([[474.8, 535], [519.7, 537.7], [564.7, 535]]),
+  ],
+)
+let stems0 = CurvesToGreasePencil3D(
+  strokes = glimmer,
+  layer = "stems0",
+  color = Color("#315a58"),
+  width = 2pt * fit,
+  pressure = [1, 0.82, 0.53],
+  depth = 28pt,
+  softness = 0,
+  curves = [
+    brush([[51.6, 558], [57.3, 507.6], [108.5, 457.3]]),
+    brush([[11.7, 558], [21.3, 435.1], [107.6, 312.3]]),
+    brush([[19.9, 558], [31.6, 473.9], [136.4, 389.8]]),
+    brush([[90.0, 558], [100.2, 492.5], [191.8, 427.0]]),
+    brush([[128.4, 558], [133.1, 474.8], [175.6, 391.6]]),
+    brush([[82.2, 558], [87.1, 502.0], [131.0, 446.0]]),
+    brush([[184.8, 558], [189.7, 429.2], [234.1, 300.3]]),
+    brush([[42.7, 558], [48.9, 503.5], [105.0, 448.9]]),
+    brush([[870.9, 558], [882.0, 474.5], [981.3, 391.1]]),
+    brush([[877.1, 558], [886.9, 505.1], [974.9, 452.1]]),
+    brush([[908.9, 558], [911.3, 467.7], [932.6, 377.5]]),
+    brush([[943.9, 558], [951.2, 506.1], [1017.2, 454.2]]),
+    brush([[826.3, 558], [837.5, 440.0], [938.0, 322.0]]),
+    brush([[776.9, 558], [785.9, 464.5], [866.2, 371.1]]),
+  ],
+)
+let blades0 = CurvesToGreasePencil3D(
+  strokes = stems0,
+  layer = "blades0",
+  color = Color("#315a58"),
+  width = 9pt * fit,
+  pressure = [0.03, 0.7, 1, 0.92, 0.61, 0.28, 0.01],
+  depth = 29pt,
+  softness = 0,
+  curves = [
+    brush([[51.6, 554], [27.2, 489.3], [57.4, 479.1]]),
+    brush([[51.6, 560], [76.6, 495.3], [173.5, 511.3]]),
+    brush([[11.7, 554], [-8.1, 344.3], [-21.0, 312.5]]),
+    brush([[11.7, 560], [53.9, 350.3], [172.6, 366.3]]),
+    brush([[19.9, 554], [19.9, 421.8], [7.2, 390.4]]),
+    brush([[19.9, 560], [71.2, 427.8], [201.4, 443.8]]),
+    brush([[90.0, 554], [79.2, 459.0], [56.4, 439.7]]),
+    brush([[90.0, 560], [134.8, 465.0], [256.8, 481.0]]),
+    brush([[128.4, 554], [126.8, 423.6], [145.4, 395.5]]),
+    brush([[128.4, 560], [149.2, 429.6], [240.6, 445.6]]),
+    brush([[82.2, 554], [80.6, 478.0], [70.4, 462.7]]),
+    brush([[82.2, 560], [103.7, 484.0], [196.0, 500.0]]),
+    brush([[184.8, 554], [162.4, 332.3], [185.7, 317.0]]),
+    brush([[184.8, 560], [206.5, 338.3], [299.1, 354.3]]),
+    brush([[42.7, 554], [19.9, 480.9], [24.8, 472.4]]),
+    brush([[42.7, 560], [70.1, 486.9], [170.0, 502.9]]),
+    brush([[870.9, 554], [869.8, 423.1], [877.7, 401.1]]),
+    brush([[870.9, 560], [919.5, 429.1], [1046.3, 445.1]]),
+    brush([[877.1, 554], [864.5, 484.1], [852.5, 461.0]]),
+    brush([[877.1, 560], [920.1, 490.1], [1039.9, 506.1]]),
+    brush([[908.9, 554], [900.2, 409.5], [926.6, 396.6]]),
+    brush([[908.9, 560], [919.3, 415.5], [997.6, 431.5]]),
+    brush([[943.9, 554], [937.5, 486.2], [921.7, 456.6]]),
+    brush([[943.9, 560], [976.1, 492.2], [1082.2, 508.2]]),
+    brush([[826.3, 554], [817.0, 354.0], [816.4, 336.9]]),
+    brush([[826.3, 560], [875.4, 360.0], [1003.0, 376.0]]),
+    brush([[776.9, 554], [758.8, 403.1], [744.6, 380.8]]),
+    brush([[776.9, 560], [816.2, 409.1], [931.2, 425.1]]),
+  ],
+)
+let seed0 = CurvesToGreasePencil3D(
+  strokes = blades0,
+  layer = "seed0",
+  color = Color("#cb9354"),
+  width = 4pt * fit,
+  pressure = [0.03, 0.7, 1, 0.92, 0.61, 0.28, 0.01],
+  depth = 30pt,
+  softness = 0,
+  curves = [
+    brush([[108.5, 457.3], [118.5, 443.3], [132.5, 435.3]]),
+    brush([[107.6, 312.3], [117.6, 298.3], [131.6, 290.3]]),
+    brush([[136.4, 389.8], [146.4, 375.8], [160.4, 367.8]]),
+    brush([[191.8, 427.0], [201.8, 413.0], [215.8, 405.0]]),
+    brush([[175.6, 391.6], [185.6, 377.6], [199.6, 369.6]]),
+    brush([[131.0, 446.0], [141.0, 432.0], [155.0, 424.0]]),
+    brush([[234.1, 300.3], [244.1, 286.3], [258.1, 278.3]]),
+    brush([[105.0, 448.9], [115.0, 434.9], [129.0, 426.9]]),
+    brush([[981.3, 391.1], [991.3, 377.1], [1005.3, 369.1]]),
+    brush([[974.9, 452.1], [984.9, 438.1], [998.9, 430.1]]),
+    brush([[932.6, 377.5], [942.6, 363.5], [956.6, 355.5]]),
+    brush([[1017.2, 454.2], [1027.2, 440.2], [1041.2, 432.2]]),
+    brush([[938.0, 322.0], [948.0, 308.0], [962.0, 300.0]]),
+    brush([[866.2, 371.1], [876.2, 357.1], [890.2, 349.1]]),
+  ],
+)
+let stems1 = CurvesToGreasePencil3D(
+  strokes = seed0,
+  layer = "stems1",
+  color = Color("#0a222b"),
+  width = 2pt * fit,
+  pressure = [1, 0.82, 0.53],
+  depth = 31pt,
+  softness = 0,
+  curves = [
+    brush([[90.3, 558], [93.8, 494.7], [125.9, 431.4]]),
+    brush([[198.4, 558], [209.6, 491.9], [310.1, 425.7]]),
+    brush([[120.0, 558], [128.6, 438.8], [206.1, 319.6]]),
+    brush([[244.1, 558], [249.7, 419.9], [300.7, 281.7]]),
+    brush([[64.7, 558], [71.7, 520.5], [134.8, 483.1]]),
+    brush([[160.4, 558], [165.0, 512.1], [206.4, 466.3]]),
+    brush([[66.4, 558], [75.9, 478.4], [161.5, 398.9]]),
+    brush([[251.2, 558], [259.9, 480.2], [338.5, 402.4]]),
+    brush([[858.0, 558], [863.1, 458.9], [909.5, 359.7]]),
+    brush([[804.4, 558], [814.3, 424.1], [903.5, 290.1]]),
+    brush([[834.0, 558], [844.9, 515.5], [942.2, 473.0]]),
+    brush([[932.0, 558], [941.8, 486.2], [1029.3, 414.5]]),
+    brush([[837.9, 558], [843.8, 461.0], [896.8, 363.9]]),
+    brush([[794.3, 558], [805.8, 447.1], [909.5, 336.3]]),
+  ],
+)
+let blades1 = CurvesToGreasePencil3D(
+  strokes = stems1,
+  layer = "blades1",
+  color = Color("#0a222b"),
+  width = 9pt * fit,
+  pressure = [0.03, 0.7, 1, 0.92, 0.61, 0.28, 0.01],
+  depth = 32pt,
+  softness = 0,
+  curves = [
+    brush([[90.3, 554], [63.0, 463.4], [63.0, 448.1]]),
+    brush([[90.3, 560], [105.9, 469.4], [190.9, 485.4]]),
+    brush([[198.4, 554], [179.4, 457.7], [149.6, 437.4]]),
+    brush([[198.4, 560], [247.5, 463.7], [375.1, 479.7]]),
+    brush([[120.0, 554], [100.3, 351.6], [87.1, 327.5]]),
+    brush([[120.0, 560], [157.9, 357.6], [271.1, 373.6]]),
+    brush([[244.1, 554], [222.5, 313.7], [208.4, 292.1]]),
+    brush([[244.1, 560], [269.0, 319.7], [365.7, 335.7]]),
+    brush([[64.7, 554], [55.6, 515.1], [26.0, 494.2]]),
+    brush([[64.7, 560], [95.5, 521.1], [199.8, 537.1]]),
+    brush([[160.4, 554], [144.2, 498.3], [174.4, 486.2]]),
+    brush([[160.4, 560], [180.7, 504.3], [271.4, 520.3]]),
+    brush([[66.4, 554], [48.3, 430.9], [66.6, 414.8]]),
+    brush([[66.4, 560], [108.3, 436.9], [226.5, 452.9]]),
+    brush([[251.2, 554], [231.7, 434.4], [255.8, 410.1]]),
+    brush([[251.2, 560], [289.6, 440.4], [403.5, 456.4]]),
+    brush([[858.0, 554], [832.1, 391.7], [824.1, 372.8]]),
+    brush([[858.0, 560], [880.6, 397.7], [974.5, 413.7]]),
+    brush([[804.4, 554], [783.0, 322.1], [824.5, 304.5]]),
+    brush([[804.4, 560], [848.0, 328.1], [968.5, 344.1]]),
+    brush([[834.0, 554], [813.7, 505.0], [792.6, 488.3]]),
+    brush([[834.0, 560], [881.6, 511.0], [1007.2, 527.0]]),
+    brush([[932.0, 554], [914.4, 446.5], [928.0, 420.8]]),
+    brush([[932.0, 560], [974.8, 452.5], [1094.3, 468.5]]),
+    brush([[837.9, 554], [819.9, 395.9], [848.2, 368.0]]),
+    brush([[837.9, 560], [863.8, 401.9], [961.8, 417.9]]),
+    brush([[794.3, 554], [780.0, 368.3], [747.3, 356.3]]),
+    brush([[794.3, 560], [845.0, 374.3], [974.5, 390.3]]),
+  ],
+)
+let seed1 = CurvesToGreasePencil3D(
+  strokes = blades1,
+  layer = "seed1",
+  color = Color("#dda360"),
+  width = 4pt * fit,
+  pressure = [0.03, 0.7, 1, 0.92, 0.61, 0.28, 0.01],
+  depth = 33pt,
+  softness = 0,
+  curves = [
+    brush([[125.9, 431.4], [135.9, 417.4], [149.9, 409.4]]),
+    brush([[310.1, 425.7], [320.1, 411.7], [334.1, 403.7]]),
+    brush([[206.1, 319.6], [216.1, 305.6], [230.1, 297.6]]),
+    brush([[300.7, 281.7], [310.7, 267.7], [324.7, 259.7]]),
+    brush([[134.8, 483.1], [144.8, 469.1], [158.8, 461.1]]),
+    brush([[206.4, 466.3], [216.4, 452.3], [230.4, 444.3]]),
+    brush([[161.5, 398.9], [171.5, 384.9], [185.5, 376.9]]),
+    brush([[338.5, 402.4], [348.5, 388.4], [362.5, 380.4]]),
+    brush([[909.5, 359.7], [919.5, 345.7], [933.5, 337.7]]),
+    brush([[903.5, 290.1], [913.5, 276.1], [927.5, 268.1]]),
+    brush([[942.2, 473.0], [952.2, 459.0], [966.2, 451.0]]),
+    brush([[1029.3, 414.5], [1039.3, 400.5], [1053.3, 392.5]]),
+    brush([[896.8, 363.9], [906.8, 349.9], [920.8, 341.9]]),
+    brush([[909.5, 336.3], [919.5, 322.3], [933.5, 314.3]]),
+  ],
+)
+let strokes = GreasePencilPaths3D(strokes = seed1)
+let cam = Camera3D(azimuth = -90deg, elevation = 90deg, zoom = fit)
+<Scene3D w-full h-full camera={cam} series={[paper]} />
+<Scene3D w-full h-full camera={cam} series={strokes} />
+wait(1s)

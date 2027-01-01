@@ -8,7 +8,7 @@ Edytor webowy ma charakter eksperymentalny i nie jest zalecany do rzeczywistej p
 
 ## Otwieranie w przeglądarce
 
-Otwórz [shrimply.pages.dev/editor](https://shrimply.pages.dev/editor/), aby korzystać z Shrimply bez instalowania czegokolwiek.
+Otwórz [shrimply.pages.dev/editor](https://shrimply.pages.dev/editor/) (Tumbleweed) lub [dev.shrimply.pages.dev/editor](https://dev.shrimply.pages.dev/editor/) (Dev), aby wypróbować Shrimply w przeglądarce bez instalowania czegokolwiek.
 
 Aby preferować dedykowaną lub zintegrowaną kartę GPU w systemie z wieloma GPU, otwórz **Ustawienia → Wydajność**, zmień preferencję zasilania WebGPU (Wysoka wydajność, Domyślne przeglądarki lub Niskie zużycie energii) i odśwież kartę.
 

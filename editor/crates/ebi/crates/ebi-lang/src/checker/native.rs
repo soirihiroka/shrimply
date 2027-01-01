@@ -1,5 +1,6 @@
 //! Native constructor and host-operation argument/type checking.
 use super::*;
+use ebi_core::math::spatial::{Op, field_context};
 
 pub(super) fn constant_arg_count(
     builtin: &prelude::Builtin,
@@ -127,6 +128,22 @@ impl Checker<'_> {
             self.checked.reflected.insert(expr.span.start, declaration);
         }
         let cast = ebi_core::math::cast::Cast::function(name).map(|(cast, _)| cast);
+        // A literal key becomes part of the captured geometry's record type.
+        let named_geometry = matches!(
+            name,
+            "StoreNamedAttribute3D"
+                | "NamedAttribute3D"
+                | "RenameAttribute3D"
+                | "RemoveNamedAttribute3D"
+                | "MeshToCurvesInfo3D"
+        ) && param_index(builtin, "geometry")
+            .is_some_and(|i| ordered[i].is_some());
+        let spatial = Op::from_name(name);
+        let grid = spatial.filter(|op| {
+            op.voxel_fields()
+                && param_index(builtin, "volume").is_some_and(|i| ordered[i].is_some())
+        });
+        let mut requests = Vec::new();
         let mut actuals = Vec::with_capacity(ordered.len());
         for (parameter, value) in builtin.parameters.iter().zip(ordered.iter().copied()) {
             let Some(value) = value else {
@@ -158,6 +175,41 @@ impl Checker<'_> {
                 continue;
             }
             let ty = self.expression(value, Some(expected))?;
+            if spatial.is_some_and(|op| op.accepts_field(parameter.name)) && ty.contains_function()
+            {
+                let record = parameter.name.ends_with("fields");
+                let context = grid.map(|op| (op, parameter.name));
+                let resolved = if let Type::Record(columns) = &ty
+                    && record
+                {
+                    // Preserve the input schema for lowering. Each member may
+                    // be an immediate column, a column function, or a row function.
+                    self.record_result(value.span, &ty)?;
+                    let inputs = match &value.kind {
+                        ExprKind::Record(fields) => fields
+                            .iter()
+                            .map(|(k, v)| (k, v))
+                            .collect::<BTreeMap<_, _>>(),
+                        _ => BTreeMap::new(),
+                    };
+                    let mut result = BTreeMap::new();
+                    for (name, item) in columns {
+                        let column = if item.contains_function() {
+                            let input = inputs.get(name).copied().unwrap_or(value);
+                            self.geometry_field(input, item, false, context, &mut requests)?
+                        } else {
+                            item.clone()
+                        };
+                        result.insert(name.clone(), column);
+                    }
+                    Type::Record(result)
+                } else {
+                    self.geometry_field(value, &ty, record, context, &mut requests)?
+                };
+                self.expect(expected, &resolved, value.span)?;
+                actuals.push(resolved);
+                continue;
+            }
             let ty = if cast.is_none() {
                 self.coerce_argument(expected, ty, value.span)?
             } else {
@@ -166,7 +218,32 @@ impl Checker<'_> {
             if !cast.is_some_and(|cast| cast.accepts(&ty)) {
                 self.expect(expected, &ty, value.span)?;
             }
-            actuals.push(ty);
+            if named_geometry
+                && matches!(parameter.name, "name" | "new_name" | "domain" | "mode")
+                && let ExprKind::String(text) = &value.kind
+            {
+                actuals.push(Type::StringLiteral(text.clone().into()));
+            } else {
+                actuals.push(ty);
+            }
+        }
+        for (span, request) in requests {
+            let op = spatial.expect("only spatial kernels have field requests");
+            let source = param_index(builtin, op.field_source())
+                .and_then(|i| ordered[i].map(|_| &actuals[i]));
+            op.check_field(source, &request)
+                .map_err(self.err("S106", span))?;
+        }
+        if matches!(name, "GetBundleItem3D" | "StoreBundleItem3D") {
+            let path = ordered[1].expect("required bundle path");
+            let ExprKind::String(key) = &path.kind else {
+                return self.fail(
+                    "S106",
+                    "typed bundle paths must be string literals",
+                    path.span,
+                );
+            };
+            actuals[1] = Type::StringLiteral(key.clone().into());
         }
         if builtin.name == "Sql" {
             self.sql_template(ordered[0].expect("required SQL template"))?;
@@ -210,6 +287,43 @@ impl Checker<'_> {
             self.record_result(expr.span, &result)?;
         }
         Ok(result)
+    }
+
+    fn geometry_field(
+        &mut self,
+        value: &Expr,
+        ty: &Type,
+        record: bool,
+        context: Option<(Op, &str)>,
+        requests: &mut Vec<(Span, Type)>,
+    ) -> Result<Type, Diagnostic> {
+        if value
+            .qualified_name()
+            .is_some_and(|n| crate::analysis::constructor_name(&n, &self.checked.schemas))
+        {
+            return self.fail(
+                "S106",
+                "a geometry field requires a function, not a constructor",
+                value.span,
+            );
+        }
+        let (request, result, columns) =
+            field_context::signature(ty, context).map_err(self.err("S106", value.span))?;
+        if let (Some(function), ExprKind::Name(key)) = (&self.function, &value.kind) {
+            self.calls
+                .entry(function.clone())
+                .or_default()
+                .insert(key.clone());
+        }
+        if let Some(columns) = columns {
+            let ty = field_context::row_result_type(result, record, &columns)
+                .map_err(self.err("S106", value.span))?;
+            requests.push((value.span, columns));
+            Ok(ty)
+        } else {
+            requests.push((value.span, request.clone()));
+            Ok(result.clone())
+        }
     }
 
     fn check_cell_animation(

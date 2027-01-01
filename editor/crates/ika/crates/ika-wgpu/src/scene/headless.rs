@@ -28,6 +28,9 @@ pub(crate) fn headless_device() -> Result<(wgpu::Device, wgpu::Queue), String> {
                 .map_err(|error| format!("request Ika WebGPU adapter: {error}"))?;
             let base_desc = wgpu::DeviceDescriptor {
                 label: Some("Ika headless device"),
+                // Headless jobs share VRAM with desktop clients. Keep small transient
+                // geometry uploads from reserving a full performance-sized heap.
+                memory_hints: wgpu::MemoryHints::MemoryUsage,
                 required_features: ika_compositing::wgpu_util::pipeline_cache_features(&adapter),
                 required_limits: wgpu::Limits::default().or_worse_values_from(&adapter.limits()),
                 ..Default::default()
@@ -117,6 +120,79 @@ pub(crate) fn copy_headless_region(
     drop(renderer);
     readback.wait(&device, submission)?;
     Ok(readback)
+}
+
+/// Object-space geometry for the CPU acceleration structure builder.
+pub struct BakedMesh {
+    pub positions: Vec<[f32; 3]>,
+    pub normals: Vec<[f32; 3]>,
+    pub indices: Vec<u32>,
+}
+
+/// Dispatch the same generators as the raster path. Cache by program and
+/// uniforms so moving the camera doesn't require another GPU round trip.
+pub fn bake_mesh(generator: super::MeshGenerator<'_>) -> Result<std::sync::Arc<BakedMesh>, String> {
+    use std::sync::Arc;
+    use wgpu::BufferUsages;
+    static CACHE: OnceLock<Mutex<Cache<super::mesh::GenerationKey, BakedMesh>>> = OnceLock::new();
+    let cache = CACHE.get_or_init(|| Mutex::new(Cache::new(16 * 1024 * 1024, 32)));
+    let mut renderer = headless_renderer()?;
+    let key = renderer.meshes.generation_key(&generator, 1);
+    if let Some(mesh) = cache.lock().expect("mesh cache").get(&key) {
+        return Ok(mesh);
+    }
+    let device = renderer.device().clone();
+    let mut encoder = device.create_command_encoder(&Default::default());
+    let mesh = renderer
+        .meshes
+        .generate(&device, &mut encoder, generator, u32::MAX, 1)?;
+    let size = mesh.vertices.size() + mesh.indices.size();
+    let staging = crate::gpu::buffer(
+        &device,
+        "Ika generated geometry readback",
+        size + 4,
+        BufferUsages::MAP_READ | BufferUsages::COPY_DST,
+    );
+    encoder.copy_buffer_to_buffer(&mesh.vertices, 0, &staging, 0, mesh.vertices.size());
+    encoder.copy_buffer_to_buffer(
+        &mesh.indices,
+        0,
+        &staging,
+        mesh.vertices.size(),
+        mesh.indices.size(),
+    );
+    encoder.copy_buffer_to_buffer(&mesh.indirect, 0, &staging, size, 4);
+    let submission = renderer.queue().submit([encoder.finish()]);
+    drop(renderer);
+    crate::map_buffer_sync(&device, &staging, submission)?;
+    let data = staging
+        .slice(..)
+        .get_mapped_range()
+        .map_err(|e| e.to_string())?;
+    let (geometry, count) = data.split_at(size as usize);
+    let (vertices, indices) = geometry.split_at(mesh.vertices.size() as usize);
+    if *bytemuck::from_bytes::<u32>(count) as usize != indices.len() / 4 {
+        return Err("mesh generator produced non-finite vertices or invalid triangles".into());
+    }
+    let (positions, normals) = bytemuck::cast_slice::<_, super::Vertex>(vertices)
+        .iter()
+        .map(|v| {
+            (
+                v.position,
+                [v.normal[0], v.normal[1], v.normal[2]].map(|n| (f32::from(n) / 32767.).max(-1.)),
+            )
+        })
+        .unzip();
+    let baked = Arc::new(BakedMesh {
+        positions,
+        normals,
+        indices: bytemuck::cast_slice(indices).to_vec(),
+    });
+    cache
+        .lock()
+        .expect("mesh cache")
+        .insert(key, baked.clone(), size as usize);
+    Ok(baked)
 }
 
 pub fn bake_shader(shader: Shader<'_>) -> Result<Vec<u8>, String> {

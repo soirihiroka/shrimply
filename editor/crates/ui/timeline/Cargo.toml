@@ -1,0 +1,59 @@
+[package]
+name = "shrimply-timeline"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+shrimply-media-import.workspace = true
+nori = { workspace = true, features = ["surface"] }
+nori-signals.workspace = true
+nori-ui.workspace = true
+shrimply-asset.workspace = true
+async-channel.workspace = true
+serde_json.workspace = true
+shrimply-process-reporting = { workspace = true }
+hashbrown.workspace = true
+shrimply-property-model = { workspace = true }
+panko-core = { workspace = true }
+shrimply-project-document = { workspace = true, features = ["editor"] }
+shrimply-property-transfer = { workspace = true }
+shrimply-resource-pipeline = { workspace = true }
+shrimply-editor-state.workspace = true
+shrimply-playback.workspace = true
+shrimply-settings.workspace = true
+shrimply-timeline-edit = { workspace = true }
+shrimply-tts = { workspace = true }
+shrimply-visual-modifiers.workspace = true
+uuid = { workspace = true, features = ["v4"] }
+shrimply-audio-engine = { workspace = true }
+panko-media = { workspace = true }
+panko = { workspace = true }
+shrimply-playback-performance = { workspace = true }
+shrimply-nori-components = { workspace = true }
+nori-theme = { workspace = true }
+shrimply-i18n = { workspace = true }
+tracing.workspace = true
+ika = { workspace = true, features = ["draw", "scene", "icon-draw"] }
+lyon_path = "1"
+shrimply-timeline-snap = { workspace = true }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+url.workspace = true
+ika = { workspace = true, features = ["media"] }
+shrimply-video-recording = { workspace = true, features = ["capture"] }
+shrimply-compute-client = { workspace = true }
+shrimply-dependency-queue.workspace = true
+shrimply-rpc.workspace = true
+tokio.workspace = true
+shrimply-editing-api = { workspace = true, features = ["local"] }
+shrimply-project-service.workspace = true
+shrimply-transcription = { workspace = true }
+tokio-util = { workspace = true, features = ["rt"] }
+
+[target.'cfg(not(any(target_arch = "wasm32", target_os = "android")))'.dependencies]
+shrimply-trust.workspace = true
+tempfile.workspace = true
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+shrimply-editing-api.workspace = true
+wasm-bindgen-futures = "0.4"

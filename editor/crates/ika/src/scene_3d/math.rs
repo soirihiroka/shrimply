@@ -12,7 +12,8 @@ impl Projection {
         transform: Affine2,
         viewport: [f32; 2],
     ) -> [f32; 2] {
-        if uvs.len() != mesh.vertices.len() || mesh.indices.is_empty() {
+        if !mesh.instances.is_empty() || uvs.len() != mesh.vertices.len() || mesh.indices.is_empty()
+        {
             return viewport;
         }
         let camera = Mat4::from_affine_rows(mesh.camera);
@@ -206,6 +207,7 @@ impl View {
         depth_scale: f64,
         origin: DVec3,
         depth: [f64; 2],
+        gradient: Option<[f32; 2]>,
     ) -> Option<Arc<Stroke>> {
         if self.perspective {
             return None;
@@ -228,6 +230,7 @@ impl View {
         };
         let zoom = self.zoom;
         Some(Arc::new(Stroke {
+            gradient: gradient.unwrap_or_default(),
             points: points.clone(),
             camera: [
                 row(self.right, zoom, origin.x * zoom, 1. / 64.)?,
@@ -278,6 +281,7 @@ impl View {
 /// An orthographic stroke's fixed world positions and per-frame camera rows.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Stroke {
+    pub gradient: [f32; 2],
     pub points: Arc<Vec<[f64; 3]>>,
     pub camera: [[f32; 4]; 3],
 }
@@ -288,7 +292,9 @@ impl Stroke {
         let rows = self.camera.map(Vec4::from_array);
         let project = |p| {
             let rel = (DVec3::from_array(p) - origin).as_vec3().extend(1.);
-            Vec3::from_array(rows.map(|r| r.dot(rel)))
+            let mut p = Vec3::from_array(rows.map(|r| r.dot(rel)));
+            p.z += Vec2::from_array(self.gradient).dot(point - p.truncate());
+            p
         };
         let mut a = project(origin.to_array());
         let max_d2 = radius * radius;
@@ -306,6 +312,6 @@ impl Stroke {
             }
             a = b;
         }
-        depth
+        depth.map(|z| z.clamp(0., 1.))
     }
 }

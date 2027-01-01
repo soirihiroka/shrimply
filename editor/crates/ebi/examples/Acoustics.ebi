@@ -1,0 +1,43 @@
+# Ghost notes and accents on the same snare. At 2.25 s the stick catches the rim.
+fn snare(strength: Number, gap: Number, edge: Number, seed: Number): Audio {
+  return Drum(38, 600ms, velocity=strength, wire_gap=gap, wire_tension=1.15,
+    position=0.19+edge*0.32, rim=edge, hardness=0.54, gain=0.31, seed=seed)
+}
+fn figure(gap: Number): Audio {
+  return Audio(stagger=150ms, children=[
+    snare(0.92,gap,0,11), snare(0.32,gap,0,15), snare(0.41,gap,0,22),
+    snare(0.75,gap,0,51), snare(0.29,gap,0,23), snare(0.48,gap,0,61),
+  ])
+}
+Audio(stagger=900ms, children=[
+  figure(0.1), figure(0.8),
+  Audio(stagger=150ms, children=[
+    snare(0.42,0.19,0.1,64), snare(0.55,0.19,0.2,17),
+    snare(0.7,0.19,0.38,22), snare(0.95,0.19,0.87,41),
+  ]),
+])
+
+# The hand closes on the second crash at 440 ms and releases it at 600 ms.
+let hand = Curve(keys=[
+  Keyframe(0ms,0), Keyframe(440ms,0), Keyframe(458ms,1),
+  Keyframe(550ms,1), Keyframe(600ms,0), Keyframe(1600ms,0),
+])
+Drum(49,1600ms,flex=0.8,seed=71)
+Drum(49,1600ms,flex=0.8,seed=71,choke=hand)
+Audio(stagger=285ms, children=[
+  Drum(51,1600ms,velocity=0.93,flex=0.81,seed=19),
+  Drum(53,1100ms,velocity=0.62,position=0.14,seed=17),
+  Drum(51,1600ms,velocity=0.68,flex=0.76,seed=22),
+  Drum(51,1600ms,velocity=0.91,grip=0.18,seed=28),
+])
+
+# The same chord with the bridge disconnected, then connected to the body.
+fn chord(bridge: Number): Audio {
+  return Audio(stagger=93ms, children=[43,50,55,59,62,67].map(fn(n: Number): Audio {
+    return StringVoice(n,2200ms,driver="pick",bridge=bridge,body_scale=1.03,
+      body_decay=1.6,coupling=0.18,unison_cents=4,position=0.16,hardness=0.72,
+      loss=1.58,pickup=0.3,gain=0.155,release=180ms)
+  }))
+}
+chord(0)
+chord(0.84)

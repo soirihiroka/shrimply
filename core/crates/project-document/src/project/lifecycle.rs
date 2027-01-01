@@ -322,7 +322,7 @@ impl Project {
                     }
                 }
                 for clip in edited.audio_items() {
-                    let mut used = false;
+                    let mut used = clip.project_text_path() == Some(path);
                     clip.visit_assets(&mut |asset| used |= asset.project_path() == Some(path));
                     if used {
                         removed.insert(clip.id);
@@ -388,21 +388,20 @@ impl Project {
             let VideoItemContent::Obj(scene) = std::mem::take(&mut item.content) else {
                 unreachable!();
             };
-            item.content =
-                VideoItemContent::Gaussian(Box::new(shrimply_3dgs_core::GaussianScene {
-                    model: scene.model,
-                    camera: shrimply_3dgs_core::Camera3d {
-                        source: scene.camera.source,
-                        projection: scene.camera.projection,
-                        position: scene.camera.position,
-                        rotation_degrees: scene.camera.rotation_degrees,
-                        vertical_fov_degrees: scene.camera.vertical_fov_degrees,
-                        orthographic_height: scene.camera.orthographic_height,
-                        focus_distance: scene.camera.focus_distance,
-                        f_stop: scene.camera.f_stop,
-                        exposure_ev: scene.camera.exposure_ev,
-                    },
-                }));
+            item.content = VideoItemContent::Gaussian(Box::new(shrimply_3dgs::GaussianScene {
+                model: scene.model,
+                camera: shrimply_3dgs::Camera3d {
+                    source: scene.camera.source,
+                    projection: scene.camera.projection,
+                    position: scene.camera.position,
+                    rotation_degrees: scene.camera.rotation_degrees,
+                    vertical_fov_degrees: scene.camera.vertical_fov_degrees,
+                    orthographic_height: scene.camera.orthographic_height,
+                    focus_distance: scene.camera.focus_distance,
+                    f_stop: scene.camera.f_stop,
+                    exposure_ev: scene.camera.exposure_ev,
+                },
+            }));
         }
     }
 
@@ -418,14 +417,27 @@ impl Project {
     }
 
     pub fn validate_shared(&self) -> Result<(), String> {
+        let external = self
+            .video_items()
+            .filter(|i| {
+                matches!(i.content, VideoItemContent::Ebi(_)) && i.project_text_path().is_none()
+            })
+            .map(|i| &i.file)
+            .chain(
+                self.audio_items()
+                    .filter(|i| {
+                        matches!(i.source, AudioSource::Ebi(_)) && i.project_text_path().is_none()
+                    })
+                    .map(|i| &i.file),
+            );
+        if let Some(file) = external.into_iter().next() {
+            return Err(format!(
+                "Shared source projects require project-owned Ebi files. Import {} into the project",
+                file.path().display()
+            ));
+        }
         for clip in self.video_items() {
             match &clip.content {
-                VideoItemContent::Ebi(_) if clip.project_text_path().is_none() => {
-                    return Err(format!(
-                        "Shared source projects require project-owned Ebi files. Import {} into the project",
-                        clip.file.path().display()
-                    ));
-                }
                 VideoItemContent::Browser { .. } | VideoItemContent::WebAnimation(_) => {
                     return Err("Export web clips to video before sharing the project".into());
                 }
@@ -683,7 +695,8 @@ impl Project {
         let mut used = false;
         self.audio_items()
             .for_each(|item| item.visit_assets(&mut |a| used |= a.path() == path));
-        used
+        used || self.audio_items().any(|i| i.project_text_path().is_some())
+            && self.asset_files.values().any(|asset| asset.path() == path)
     }
 
     fn visit_assets<'a>(&'a self, mut visit: impl FnMut(&'a Asset)) {
@@ -898,6 +911,24 @@ fn validate_audio_tracks(tracks: &[AudioTrack], folded: bool) -> Result<(), Stri
         tracks,
         if folded { "folded audio" } else { "audio" },
         |track_index, item_index, item| {
+            if let super::AudioSource::Keyboard(k) = &item.source {
+                let mut ids = HashSet::new();
+                if !(20..=400).contains(&k.bpm)
+                    || k.notes.iter().any(|n| {
+                        n.pitch > 127
+                            || !(1..=127).contains(&n.velocity)
+                            || !(-1.0..=1.).contains(&n.pan)
+                            || n.length == 0
+                            || n.start.checked_add(n.length).is_none()
+                            || !ids.insert(n.id)
+                    })
+                {
+                    return Err(format!(
+                        "invalid keyboard tempo or notes in clip {}",
+                        item.id
+                    ));
+                }
+            }
             validate_transition_durations(
                 item.end.saturating_sub(item.start),
                 item.transitions.intro.as_ref().map(|v| v.duration),

@@ -12,3 +12,5 @@
 ```ebi-scene
 scenes/presenter.ebi
 ```
+
+Из CLI отрендерите один слайд командой `ebi render deck.ebi --page 1 --output slide.png` или экспортируйте все страницы за один проход командой `ebi pages deck.ebi --output slides/`.

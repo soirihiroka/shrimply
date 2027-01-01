@@ -1,0 +1,11 @@
+[package]
+name = "shrimply-exr-parser"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+exr.workspace = true
+half.workspace = true
+ika-compositing.workspace = true
+shrimply-asset.workspace = true
+shrimply-layered-image-common.workspace = true

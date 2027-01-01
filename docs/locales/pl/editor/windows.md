@@ -10,24 +10,27 @@ Kompilacje dla systemu Windows są wspierane przez społeczność.
 
 ## Instalacja za pomocą WinGet
 
-Uruchom skrypt instalacyjny w PowerShell, aby zarejestrować źródło WinGet dla
-Shrimply i zainstalować Shrimply Dev:
+Uruchom skrypt instalacyjny w programie PowerShell, aby zarejestrować źródło Shrimply WinGet i zainstalować Shrimply Tumbleweed (kompilacje ciągłe z gałęzi `main`):
 
 ```powershell
 irm https://shrimply.pages.dev/install.ps1 | iex
 ```
 
-Zatwierdź monit administratora przy pierwszej instalacji na tym samym koncie
-systemu Windows, a następnie otwórz nowy terminal, aby używać `shrimply`.
+Aby zainstalować Shrimply Dev (aktywne kompilacje rozwojowe z gałęzi `dev`) obok Tumbleweed (udostępnia polecenie `shrimply-dev`):
 
-Aby zaktualizować do najnowszej kompilacji:
+```powershell
+irm https://shrimply.pages.dev/install-dev.ps1 | iex
+```
+
+Zatwierdź monit administratora przy pierwszej instalacji na tym samym koncie Windows, a następnie otwórz nowy terminal, aby używać `shrimply` (lub `shrimply-dev`).
+
+Aby zaktualizować do najnowszych kompilacji:
 
 ```powershell
 winget upgrade --source shrimply --id Soirihiroka.Shrimply.Tumbleweed --exact
+winget upgrade --source shrimply --id Soirihiroka.Shrimply.Dev --exact
 ```
 
 ### Archiwum przenośne
 
-Możesz też pobrać archiwum `.zip` dla systemu Windows z serwisu
-[GitHub Releases](https://github.com/soirihiroka/shrimply/releases), rozpakować
-je i uruchomić `shrimply.exe`.
+Alternatywnie pobierz archiwum `.zip` dla systemu Windows (`shrimply-windows-x86_64.zip` dla Tumbleweed lub `shrimply-dev-windows-x86_64.zip` dla Dev) z [GitHub Releases](https://github.com/soirihiroka/shrimply/releases), rozpakuj je i uruchom `shrimply.exe` dla Tumbleweed lub `shrimply-dev.exe` dla Dev.

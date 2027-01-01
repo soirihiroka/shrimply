@@ -2,10 +2,13 @@
 
 ## Vector paths
 
-Use `Path` to draw polylines, circular arcs, and closed vector shapes. Each
-segment starts where the previous segment ended: `{to = [x, y]}` draws a
-straight line, and `{center = [cx, cy], sweep = angle}` sweeps an arc around
-`center` (positive angles sweep clockwise; `360deg` draws a full circle).
+Use `Path` to draw polylines, circular arcs, Bézier curves, and closed vector
+shapes. Each segment starts where the previous segment ended: `{to = [x, y]}`
+draws a straight line, `{center = [cx, cy], sweep = angle}` sweeps an arc around
+`center` (positive angles sweep clockwise; `360deg` draws a full circle),
+`{control = [cx, cy], to = [x, y]}` draws a quadratic Bézier curve, and
+`{control1 = [c1x, c1y], control2 = [c2x, c2y], to = [x, y]}` draws a cubic
+Bézier curve.
 
 ```ebi-demo-open
 mut turn = 0.25

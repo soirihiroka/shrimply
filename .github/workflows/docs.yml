@@ -8,7 +8,7 @@ on:
       - "project-server/**"
       - "packaging/android/**"
       - "packaging/linux/**"
-      - "packaging/macos/*.patch"
+      - "patch/ffmpeg/**"
       - "packaging/macos/*.plist"
       - "packaging/macos/*.py"
       - "packaging/macos/*.sh"

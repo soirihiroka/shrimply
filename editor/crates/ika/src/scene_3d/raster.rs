@@ -91,7 +91,7 @@ impl Scene<Surface> {
             (asset, Some(&textures)),
             pose,
             view,
-            model_to_world,
+            (model_to_world, &[]),
             depth_scale,
             use_dual_quat,
         )
@@ -116,7 +116,7 @@ impl Scene<Surface> {
         ),
         pose: Option<&ika_3d_core::Pose>,
         view: &super::View,
-        model_to_world: panko::Mat4,
+        (model_to_world, instances): (panko::Mat4, &[panko::DMat4]),
         depth_scale: f64,
         use_dual_quat: bool,
     ) -> Result<(), String> {
@@ -182,6 +182,11 @@ impl Scene<Surface> {
                 normals,
                 indices: prim.indices.to_vec(),
                 camera,
+                tints: Vec::new(),
+                instances: instances
+                    .iter()
+                    .map(|&m| view.camera_matrix(m * eval.node_world.as_dmat4(), depth_scale))
+                    .collect(),
                 material: Surface {
                     colors,
                     uvs,
@@ -191,6 +196,7 @@ impl Scene<Surface> {
                     nearest,
                     lit,
                     texture,
+                    ..Surface::default()
                 },
             })?;
         }

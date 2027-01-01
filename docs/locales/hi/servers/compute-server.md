@@ -47,7 +47,7 @@ $ docker compose up -d
 
 ### GPU और CPU इमेज
 
-- CUDA 12.6 डिफ़ॉल्ट इमेज (`tumbleweed`) है।
+- - CUDA 12.6 डिफ़ॉल्ट इमेज है (`tumbleweed`, या Dev चैनल के लिए `dev`)।
 - CUDA 13.0 (संगत ड्राइवर के साथ Turing या नए NVIDIA GPU के लिए):
 
 ```console

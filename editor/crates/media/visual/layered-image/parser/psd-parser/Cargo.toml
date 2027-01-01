@@ -1,8 +1,0 @@
-[package]
-name = "shrimply-psd-parser"
-version = "0.1.0"
-edition = "2024"
-
-[dependencies]
-ika-compositing.workspace = true
-psd.workspace = true

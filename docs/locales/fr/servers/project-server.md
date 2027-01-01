@@ -54,34 +54,42 @@ préfixe de chemin d’URL.
 
 ## Projets partagés et historique des versions
 
-Les collaborateurs conservent des têtes de lecture et des sélections
-indépendantes. Les modifications sans chevauchement fusionnent automatiquement
-sur la dernière révision ; l’édition active requiert une connexion au serveur.
+Les bases de données locales et les projets partagés utilisent le même graphe d'historique. Ouvrez **Paramètres du projet → Historique** dans l'éditeur ou **Propriétés → Historique** dans le lanceur. Le graphe affiche toutes les branches, de la révision la plus récente à la plus ancienne. Chaque point représente une révision. Suivez une ligne colorée vers le bas pour voir où une branche a commencé. **HEAD** marque la branche ouverte et une étoile marque la branche par défaut.
 
-- Utilisez **Enregistrer sous** pour exporter un fichier `.shrimp` autonome
-  avec son dossier `.media` adjacent (déplacez les deux ensemble).
-- Rendez les scènes [Blender](../editor/integrations/blender.md) et
-  [Manim](../editor/integrations/manim.md) en fichiers médias avant de les
-  ajouter à un projet partagé.
-- **Paramètres → Cache → Vider** supprime les médias téléchargés localement et
-  les ressources Ebi distantes épinglées sans affecter le stockage du serveur.
+Sélectionnez une révision pour afficher sa description et les modifications par rapport à son parent sous le graphe. Chaque propriété modifiée affiche l'ancienne et la nouvelle valeur côte à côte, par exemple **Largeur du canevas** 1920 → 1080. Sélectionnez une branche ou un point de contrôle dans la barre latérale pour y accéder directement. Faites un clic droit sur une ligne ou ouvrez le menu **⋮** pour agir sur cette révision. **Comparer à partir d'ici** utilise la révision sélectionnée comme point de départ jusqu'à ce que vous arrêtiez la comparaison.
+
+Utilisez les flèches pour développer ou réduire les modifications. Un point de bifurcation reste visible même lorsque son groupe est réduit. Le graphe affiche les modifications héritées une seule fois, sur la branche où elles ont été effectuées.
+
+- **Aperçu** ouvre une copie en lecture seule dans une fenêtre d'ordinateur distincte.
+- **Passer à cette version** ouvre une copie modifiable de n'importe quelle révision. La première modification que vous enregistrez crée une branche à partir de cette révision. Fermer sans modifier ne crée aucune nouvelle branche.
+- Sélectionnez une révision pour ouvrir sa branche, la renommer ou choisir **Définir par défaut**. La modification de la branche par défaut s'applique aux ouvertures ultérieures. Les monteurs déjà en train de travailler sur une branche y restent.
+- **Créer un point de contrôle…** attribue un titre et une description facultative à une révision. Un point de contrôle regroupe toutes les modifications depuis le point de contrôle précédent, y compris le travail des collaborateurs. Les modifications ultérieures forment un groupe à l'extrémité de la branche. Développez n'importe quel groupe pour comparer, extraire ou créer un point de contrôle sur une modification individuelle. L'état de développement est propre à votre affichage.
+- Un point de contrôle apparaît sur chaque branche qui inclut sa révision. Par exemple, ajouter un point de contrôle à la révision 20 entre les points de contrôle aux révisions 10 et 30 scinde le groupe en 11–20 et 21–30 sur un historique linéaire. Le supprimer réunit de nouveau les groupes. Chaque révision reste accessible.
+
+Les collaborateurs sur une même branche conservent des têtes de lecture et des sélections indépendantes. Shrimply applique automatiquement les modifications compatibles à la dernière révision. En cas de conflit entre modifications simultanées, **Enregistrer comme nouvelle branche** préserve votre brouillon sur une branche distincte et l'ouvre. **Recharger la branche** demande confirmation avant de remplacer votre brouillon par la version partagée. Le montage actif nécessite une connexion au serveur. Chaque révision a au plus un parent. Il n'existe pas de fusion inter-branches.
+
+- **Enregistrer sous…** enregistre la révision partagée actuelle en tant que nouveau projet local `.shrimplydb` ou instantané `.shrimp`. L'historique du serveur reste sur le serveur. Conservez le dossier `.media` adjacent avec le fichier enregistré.
+- Les scènes [Blender](../editor/integrations/blender.md) et [Manim](../editor/integrations/manim.md) sont prises en charge uniquement dans les projets locaux sur ordinateur : elles exécutent des outils locaux externes et s'appuient sur des importations locales ou des ressources externes non incluses sur le serveur. Effectuez leur rendu en fichiers média avant de les ajouter à un projet partagé.
+- **Paramètres → Cache → Effacer** supprime les médias téléchargés localement et les ressources Ebi distantes épinglées sans affecter le stockage du serveur.
 
 ### Historique des versions en CLI
 
-Mettez à jour Shrimply et le serveur de projets ensemble. Adressez un projet
-partagé dans la CLI avec `SERVER_URL#PROJECT_UUID` :
+Mettez à niveau Shrimply et le serveur de projets ensemble. Adressez un projet partagé dans la CLI avec `SERVER_URL#PROJECT_UUID` pour suivre sa branche par défaut actuelle.
 
 ```sh
 shared_project='https://project-server.example#00000000-0000-4000-8000-000000000001'
-shrimply --project "$shared_project" project history list
+shrimply --project "$shared_project" project history branches
+shrimply --project "$shared_project" project history list --grouped
+shrimply --project "$shared_project" project history checkout --revision 8
 shrimply --project "$shared_project" project history diff --from 8 --to 12
-shrimply --project "$shared_project" project history name --revision 12 --name 'Review cut'
+shrimply --project "$shared_project" project history checkpoint --revision 12 --name 'Review cut' --description 'Trimmed the opening scene'
+shrimply --project "$shared_project" --dry-run project history remove-checkpoint --revision 12
 shrimply --project "$shared_project" --dry-run project history restore --revision 8 --expected-head 12
 ```
 
-Omettez `--dry-run` pour publier la révision restaurée comme nouvelle tête
-(`--expected-head` annule l’opération si des modifications plus récentes sont
-arrivées entre-temps).
+Utilisez la cible `target` renvoyée par `checkout` ou `branches` comme prochain argument `--project` pour rester sur cette branche. Une extraction crée une nouvelle cible à chaque fois. Réutilisez la même cible pour continuer à la modifier. Utilisez `project history rename-branch --branch UUID --name NAME` et `project history make-default --branch UUID` avec l'ID de branche issu de `branches`. Omettez `--grouped` pour lister chaque modification.
+
+Omettez `--dry-run` sur `restore` pour publier la révision restaurée comme nouvelle tête (`--expected-head` abandonne si de nouvelles modifications ont été publiées entre-temps).
 
 ### Fichiers texte intégrés au projet
 
@@ -101,12 +109,9 @@ Ebi partagé sont épinglées sur le serveur pour tous les collaborateurs.
 
 ## Stockage, configuration et mises à niveau
 
-Le conteneur stocke `/data/projects.sqlite` à côté de
-`/data/projects.sqlite.blobs/`. Pour monter en bind des répertoires de l’hôte au
-lieu d’un volume nommé, rendez-les accessibles en écriture à l’UID/GID `10001`
-(par exemple `sudo install -d -o 10001 -g 10001 /srv/shrimply-projects`) et
-montez-les sur `/data`. Arrêtez le serveur avant de sauvegarder ou déplacer les
-deux chemins ensemble.
+Le conteneur stocke `/data/projects.sqlite` aux côtés de `/data/projects.sqlite.blobs/`. Pour monter en bind-mount des répertoires hôtes au lieu d'un volume nommé, rendez-les accessibles en écriture par l'UID/GID `10001` (par exemple, `sudo install -d -o 10001 -g 10001 /srv/shrimply-projects`) et montez-les sur `/data`. Arrêtez le serveur avant de sauvegarder ou de déplacer les deux chemins ensemble.
+
+Mettez à niveau l'éditeur et le serveur ensemble pour le protocole de projet 7. Sauvegardez les deux chemins avant le premier démarrage. La mise à niveau place les révisions existantes sur **Main**, préserve leurs identifiants et transforme les noms de versions existants en points de contrôle. Pour revenir en arrière, restaurez ensemble la base de données et les blobs d'avant la mise à niveau.
 
 ### Variables d’environnement et CLI
 

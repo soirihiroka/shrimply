@@ -15,6 +15,158 @@ pub fn color_lerp(
     Ok(channels.into())
 }
 
+fn same_stop_offsets(a: &[crate::GradientStop], b: &[crate::GradientStop]) -> bool {
+    a.iter().map(|s| s.offset).eq(b.iter().map(|s| s.offset))
+}
+
+fn merged_gradient_samples(
+    a_stops: &[crate::GradientStop],
+    b_stops: &[crate::GradientStop],
+) -> Result<Vec<(Fraction, bool)>, String> {
+    // Keep both limits of a hard stop even if only one gradient has it.
+    let mut samples = Vec::with_capacity(a_stops.len() + b_stops.len());
+    for stops in [a_stops, b_stops] {
+        for group in stops.chunk_by(|a, b| a.offset == b.offset) {
+            samples.push((group[0].offset, false));
+            if group.len() > 1 {
+                samples.push((group[0].offset, true));
+            }
+        }
+    }
+    samples.sort_unstable();
+    samples.dedup();
+    if samples.len() > crate::paint::MAX_GRADIENT_STOPS {
+        return Err(format!(
+            "interpolated LinearGradient exceeds {} stops",
+            crate::paint::MAX_GRADIENT_STOPS
+        ));
+    }
+    Ok(samples)
+}
+
+fn sample_gradient_stops(
+    stops: &[crate::GradientStop],
+    offset: Fraction,
+    right_limit: bool,
+) -> Result<crate::Color, String> {
+    // Partition before or after the entire group of equal offsets.
+    let i = stops.partition_point(|s| s.offset < offset || (right_limit && s.offset == offset));
+    let (left, right) = stops.split_at(i);
+    let (a, b) = match (left.last(), right.first()) {
+        (Some(a), Some(b)) => (a, b),
+        (Some(stop), None) | (None, Some(stop)) => return Ok(stop.color.clone()),
+        (None, None) => return Err("empty gradient".into()),
+    };
+    let local = match super::progress(offset, a.offset, b.offset) {
+        Ok(p) => p,
+        Err(_) => {
+            let frac = calc(
+                "/",
+                calc("-", to_f64(offset)?, to_f64(a.offset)?)?,
+                calc("-", to_f64(b.offset)?, to_f64(a.offset)?)?,
+            )?;
+            super::from_visual_f64(frac.clamp(0., 1.))?
+        }
+    };
+    color_lerp(&a.color, &b.color, local)
+}
+
+pub fn validate_paint_lerp(from: &crate::Paint, to: &crate::Paint) -> Result<(), String> {
+    if let (
+        crate::Paint::LinearGradient { stops: a, .. },
+        crate::Paint::LinearGradient { stops: b, .. },
+    ) = (from, to)
+        && !same_stop_offsets(a, b)
+    {
+        merged_gradient_samples(a, b)?;
+    }
+    Ok(())
+}
+
+/// Interpolate solid colors and multi-stop linear gradients without losing stop alignment.
+pub fn paint_lerp(
+    from: &crate::Paint,
+    to: &crate::Paint,
+    progress: Fraction,
+) -> Result<crate::Paint, String> {
+    if !super::finite(&progress) {
+        return Err("paint interpolation progress must be finite".into());
+    }
+    if progress <= 0.into() || from == to {
+        return Ok(from.clone());
+    }
+    if progress >= 1.into() {
+        return Ok(to.clone());
+    }
+    match (from, to) {
+        (crate::Paint::Solid(a), crate::Paint::Solid(b)) => {
+            Ok(crate::Paint::Solid(color_lerp(a, b, progress)?))
+        }
+        (
+            crate::Paint::LinearGradient {
+                angle: a_angle,
+                stops: a_stops,
+            },
+            crate::Paint::LinearGradient {
+                angle: b_angle,
+                stops: b_stops,
+            },
+        ) => {
+            let angle = super::visual_lerp(*a_angle, *b_angle, progress)?;
+            let stops = if same_stop_offsets(a_stops, b_stops) {
+                a_stops
+                    .iter()
+                    .zip(b_stops.iter())
+                    .map(|(a, b)| {
+                        Ok(crate::GradientStop {
+                            offset: a.offset,
+                            color: color_lerp(&a.color, &b.color, progress)?,
+                        })
+                    })
+                    .collect::<Result<Vec<_>, String>>()?
+            } else {
+                merged_gradient_samples(a_stops, b_stops)?
+                    .into_iter()
+                    .map(|(offset, right_limit)| {
+                        let a = sample_gradient_stops(a_stops, offset, right_limit)?;
+                        let b = sample_gradient_stops(b_stops, offset, right_limit)?;
+                        Ok(crate::GradientStop {
+                            offset,
+                            color: color_lerp(&a, &b, progress)?,
+                        })
+                    })
+                    .collect::<Result<Vec<_>, String>>()?
+            };
+            Ok(crate::Paint::LinearGradient {
+                angle,
+                stops: stops.into(),
+            })
+        }
+        (crate::Paint::Solid(solid), crate::Paint::LinearGradient { angle, stops })
+        | (crate::Paint::LinearGradient { angle, stops }, crate::Paint::Solid(solid)) => {
+            let solid_first = matches!(from, crate::Paint::Solid(_));
+            let stops = stops
+                .iter()
+                .map(|stop| {
+                    let (a, b) = if solid_first {
+                        (solid, &stop.color)
+                    } else {
+                        (&stop.color, solid)
+                    };
+                    Ok(crate::GradientStop {
+                        offset: stop.offset,
+                        color: color_lerp(a, b, progress)?,
+                    })
+                })
+                .collect::<Result<Vec<_>, String>>()?;
+            Ok(crate::Paint::LinearGradient {
+                angle: *angle,
+                stops: stops.into(),
+            })
+        }
+    }
+}
+
 /// Remove the old changed span before revealing its replacement.
 pub fn edit_opacities(progress: Fraction) -> Result<[Fraction; 2], String> {
     let doubled = super::visual_product(progress, 2.into())?;

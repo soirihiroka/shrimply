@@ -1,5 +1,8 @@
+#![recursion_limit = "256"]
 use panko_media as math;
 mod generator;
+mod score;
+pub use ebi_core::math::audio::drum;
 pub use generator::Generator;
 pub use shrimply_project_document::project;
 
@@ -85,6 +88,8 @@ pub(crate) fn frames_for_ms(sample_rate: u32, milliseconds: u64) -> usize {
     (u64::from(sample_rate) * milliseconds / 1_000) as usize
 }
 
+#[cfg(all(feature = "devices", not(target_arch = "wasm32")))]
+pub mod audition;
 #[cfg(all(feature = "devices", not(target_arch = "wasm32")))]
 mod device;
 #[cfg(target_arch = "wasm32")]

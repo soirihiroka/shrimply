@@ -66,7 +66,7 @@ fn runtime_directory() -> Result<PathBuf, String> {
     if let Some(path) = std::env::var_os("XDG_RUNTIME_DIR") {
         return Ok(PathBuf::from(path).join("shrimply"));
     }
-    Ok(shrimply_path_core::cache_directory()?.join("run"))
+    Ok(shrimply_paths::cache_directory()?.join("run"))
 }
 
 pub fn socket_path(owner: &ProjectLockOwner) -> Result<PathBuf, String> {

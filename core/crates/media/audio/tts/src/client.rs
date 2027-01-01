@@ -199,8 +199,30 @@ async fn encode_value(
             }
             Ok(InputValue::Number { value: *value })
         }
-        (InputDefinition::Table { .. }, TtsValue::Table { rows }) => {
-            Ok(InputValue::Table { rows: rows.clone() })
+        (InputDefinition::Table { columns, .. }, TtsValue::Table { rows }) => {
+            let mut encoded = Vec::with_capacity(rows.len());
+            for row in rows {
+                if row
+                    .keys()
+                    .any(|key| columns.iter().all(|column| column.key != *key))
+                {
+                    return Err(format!("{label} contains unknown columns"));
+                }
+                let non_empty = row.values().any(|cell| !cell.trim().is_empty());
+                for column in columns {
+                    let cell = row.get(&column.key).map_or("", String::as_str);
+                    if cell.chars().count() > column.max_length {
+                        return Err(format!("{} in {label} is too long", column.label));
+                    }
+                    if non_empty && column.required && cell.trim().is_empty() {
+                        return Err(format!("{} is required in {label}", column.label));
+                    }
+                }
+                if non_empty {
+                    encoded.push(row.clone());
+                }
+            }
+            Ok(InputValue::Table { rows: encoded })
         }
         _ => Err(format!("{label} has the wrong value type")),
     }

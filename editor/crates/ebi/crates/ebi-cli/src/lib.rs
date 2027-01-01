@@ -9,6 +9,7 @@ use std::{
     time::Instant,
 };
 
+mod audio;
 mod catalog;
 mod console;
 mod profile;
@@ -28,6 +29,14 @@ struct Args {
     frame: u64,
     page: Option<usize>,
     ffmpeg: Option<PathBuf>,
+    encoder: Option<Box<str>>,
+    float: bool,
+    bits: Option<u16>,
+    sample_rate: Option<u32>,
+    dither: bool,
+    unlimited: bool,
+    stem: Option<String>,
+    meter: bool,
     time: Option<Fraction>,
     duration: Option<Fraction>,
     viewport: Viewport,
@@ -175,7 +184,17 @@ fn parse(argv: Vec<String>) -> Result<Args, String> {
                 }
             }
             "output" => args.output = Some(value.into()),
+            "float" => args.float = true,
+            "bits" => {
+                args.bits = Some(u16::try_from(dim()?).map_err(|_| "expected 16 or 24 bits")?)
+            }
+            "sample-rate" => args.sample_rate = Some(dim()?),
+            "dither" => args.dither = true,
+            "unlimited" => args.unlimited = true,
+            "stem" => args.stem = Some(value.to_owned()),
+            "meter" => args.meter = true,
             "ffmpeg" => args.ffmpeg = Some(value.into()),
+            "encoder" => args.encoder = Some(value.into()),
             "frame" => args.frame = int()?,
             "page" => {
                 let n = usize::try_from(int()?).map_err(|_| "--page exceeds usize")?;
@@ -224,7 +243,7 @@ fn parse(argv: Vec<String>) -> Result<Args, String> {
     }
     ensure(
         !catalog::needs_output(&args.command) || args.output.is_some(),
-        "render/pages/video/watch requires --output PATH",
+        "bake/render/pages/audio/video/watch requires --output PATH",
     )?;
     ensure(args.cycles != Some(0), "--cycles must be positive")?;
     if args
@@ -270,7 +289,7 @@ async fn execute(args: Args, video_export: Option<NativeExport>) -> Result<u8, S
         .and_then(|v| v.to_str())
         .ok_or("script filename must be UTF-8")?;
     match args.command.as_str() {
-        "run" => return console::run(&args, entry, sources).await,
+        "run" | "bake" => return console::run(&args, entry, sources).await,
         "watch" => return watch(&args, entry, &sources),
         _ => {}
     }
@@ -378,6 +397,7 @@ async fn execute(args: Args, video_export: Option<NativeExport>) -> Result<u8, S
             })))
             .map_err(|e| e.to_string())?
         ),
+        "audio" => println!("{}", report(audio::render(&prepared, &args)?)),
         "video" => println!("{}", report(video::render(prepared, &args, video_export)?)),
         "profile" => println!(
             "{}",
@@ -537,6 +557,23 @@ pub(crate) fn read_path_bounded(path: &Path, limit: usize) -> Result<Vec<u8>, St
             .map_err(|e| format!("cannot open source {}: {e}", path.display()))?;
         read_bounded(file, limit).map_err(|e| e.to_string())
     }
+}
+
+fn check_output(prepared: &Prepared, args: &Args, output: &Path) -> Result<(), String> {
+    if let Ok(canon) = output.canonicalize() {
+        let root = parent_dir(&args.path);
+        if prepared.dependencies.keys().any(|dep| {
+            root.join(ebi_lang::source::dependency_path(dep))
+                .canonicalize()
+                .is_ok_and(|input| input == canon)
+        }) {
+            return Err(format!(
+                "Media export would overwrite a scene input: {}",
+                canon.display()
+            ));
+        }
+    }
+    Ok(())
 }
 
 pub(crate) fn atomic_file<T>(
@@ -730,7 +767,7 @@ impl Args {
         (engine.limits, engine.available_duration) = (self.limits.clone(), self.duration);
         if matches!(
             self.command.as_str(),
-            "render" | "pages" | "video" | "profile"
+            "render" | "pages" | "audio" | "video" | "profile"
         ) {
             engine.preparation = ebi_lang::Preparation::Demand;
         }

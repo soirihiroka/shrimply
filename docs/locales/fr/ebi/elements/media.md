@@ -83,6 +83,28 @@ Un calque `<Video>` commence sa lecture dès qu’il est monté sur la timeline 
 wait(4s)
 ```
 
+**Inochi2D**
+
+Placez un fichier `.inp` ou `.inx` local à côté du fichier Ebi. Utilisez les noms exacts des paramètres et des nœuds physiques de votre rig. L'exemple suivant tourne la tête, relâche tous les moteurs physiques, puis les redémarre.
+
+```ebi
+let avatar = <Inochi2D src="Aka.inx" width={480pt} height={480pt}
+    keys={[
+        {at: 0s, name: "Head:: Yaw-Pitch", x: -0.7, y: 0},
+        {at: 1s, name: "Head:: Yaw-Pitch", x: 0.7, y: 0}
+    ]}
+    switches={[
+        {at: 800ms, node: "*", enabled: false},
+        {at: 1500ms, node: "*", enabled: true}
+    ]} />
+Animation(children=[avatar])
+wait(2s)
+```
+
+Les temps suivent l'horloge de lecture de l'élément. Les valeurs utilisent les plages de paramètres du rig. Réglez `y` sur zéro pour un paramètre unidimensionnel. Chaque piste interpole linéairement à partir de sa valeur par défaut et maintient sa dernière image clé. La physique démarre activée sauf si vous définissez `physics={false}`. Remplacez `*` par le nom d'un moteur pour ne contrôler que celui-ci. Le dernier commutateur applicable l'emporte. Lorsqu'il est désactivé, un moteur laisse son paramètre cible disponible pour une animation directe.
+
+Le moteur de rendu prend en charge les textures PNG et TGA, les parties, les composites, les groupes de maillages et la physique de pendule simple. Il redessine le maillage déformé à la taille de sortie. Les animations intégrées au modèle et les textures BC7 ne sont pas prises en charge.
+
 ## Code QR
 
 Utilisez `<QrCode>` pour placer un code QR net et scannable conforme à ISO/IEC 18004 directement dans une scène, ou [`Texture.qr_code`](../graphics/textures.md#creating-and-loading-textures) pour en générer un sous forme de `Texture` destinée à la composition, aux filtres ou aux matériaux 3D.

@@ -1,0 +1,130 @@
+# Seed heads | A close study of tapered dry grass.
+import "./sunpass/Neural" as neural
+mut time = 0
+sig wind = 0.56 * sin(time * TAU * 1.21) + 0.14 * sin(time * TAU * 3.62)
+# One tuft has short, recurved leaves and taller, wind-combed stems.
+let roots = [[0pt, 0pt, 0pt]]
+let leaves = HairCurves3D(
+  roots = roots,
+  count = 38,
+  segments = 7,
+  length = 37pt,
+  clump_radius = 5.6pt,
+  spread = 0.45,
+  bend = 1.6,
+  curl = 0.09,
+  droop = 2.3,
+  variation = 0.49,
+  seed = 453,
+)
+let blades = SetHairCurveProfile3D(
+  curves = leaves,
+  radius = 0.27pt,
+  shape = 0.32,
+  color = Color("#817238"),
+)
+let stems = HairCurves3D(
+  roots = roots,
+  count = 18,
+  segments = 9,
+  length = 51pt,
+  clump_radius = 3.6pt,
+  spread = 0.23,
+  bend = 0.83,
+  curl = 0.14,
+  variation = 0.46,
+  seed = 171,
+)
+let straw = SetHairCurveProfile3D(
+  curves = GroomHair3D(curves = stems, displacement = [0pt, 8pt, 0pt], smooth = 0.4),
+  radius = 0.16pt,
+  shape = 0.28,
+  color = Color("#cf9845"),
+)
+# Share both profiles and their acceleration tree. Positions are in world space.
+let meadow = StrandInstances3D(
+  profiles = [blades, straw],
+  points = [
+    [0pt, -14pt, -5pt], [-8pt, -8pt, -6pt], [-17pt, -29pt, -6pt],
+    [-27pt, 33pt, -6pt], [-42pt, 19pt, -8pt], [-47pt, -16pt, -6pt],
+    [-69pt, -38pt, -5pt], [-75pt, 15pt, -5pt], [-67pt, 31pt, -8pt],
+  ],
+  rotation_order = "XYZ",
+  rotations = [
+    [0deg, 0deg, 0deg], [2deg, -7deg, 48deg], [0deg, 4deg, -67deg],
+    [7deg, -1deg, 115deg], [1deg, 0deg, 82deg], [-8deg, 2deg, -25deg],
+    [2deg, 3deg, 137deg], [5deg, 0deg, -140deg], [-4deg, 8deg, 5deg],
+  ],
+  scales = [1, 0.74, 0.86, 1.15, 0.82, 0.53, 0.97, 0.58, 1.03],
+  colors = [
+    Color("#ffffff"), Color("#e6f5b2"), Color("#ffd299"),
+    Color("#d5fed3"), Color("#ffa951"), Color("#eaea9c"),
+    Color("#ffdfbd"), Color("#e0f4ae"), Color("#eee28c"),
+  ],
+)
+# Each seed head and its stem share the same guide and wind response.
+let upright = Spline3D(
+  kind = "nurbs", order = 3, knot_mode = "endpoint", resolution = 4,
+  controls = [
+    [0pt, -15pt, -5pt], [0pt, -15pt, 12pt], [0pt, -12pt, 29pt],
+    [0pt, -8pt, 39pt], [0pt, -7pt, 41pt], [0pt, -6pt, 43pt],
+    [0pt, -4pt, 46pt], [0pt, -3pt, 48pt],
+  ],
+  radii = [0.33pt, 0.28pt, 0.19pt, 0.16pt, 0.48pt, 0.71pt, 0.38pt, 0pt],
+)
+let leaning = SetSpline3D(
+  spline = upright,
+  controls = [
+    [3pt, -11pt, -5pt], [3pt, -8pt, 14pt], [3pt, -3pt, 26pt],
+    [3pt, 2pt, 32pt], [3pt, 3pt, 33pt], [3pt, 5pt, 35pt],
+    [3pt, 8pt, 38pt], [3pt, 10pt, 39pt],
+  ],
+  weights = [1, 1, 1.35, 1.5, 1, 0.75, 1, 1],
+)
+let amber = SetHairCurveProfile3D(
+  curves = [upright.points], radii = upright.sample_radii,
+  shape = 0, color = Color("#f3bf60"),
+)
+let ochre = SetHairCurveProfile3D(
+  curves = [leaning.points], radii = leaning.sample_radii,
+  shape = 0, color = Color("#dea448"),
+)
+let focus = [0pt, 0pt, 23pt]
+let canvas = element_bounds(<Box w-full h-full />)
+let camera = Camera3D(
+  azimuth = 0deg,
+  elevation = -1deg,
+  focal_distance = 350pt,
+  perspective = true,
+  target = focus,
+  zoom = canvas.max[0] / 65pt,
+)
+let soil = neural.soil(read<neural.Decoder>("sunpass/soil.json"))
+<Scene3D
+  w-full
+  h-full
+  renderer="ray_tracing"
+  camera={camera}
+  ray_strands={[amber, ochre]}
+  ray_strand_instances={[meadow]}
+  ray_wind={wind}
+  ray_bed={[0.042, 0.519, 0.32, 0]}
+  ray_samples={8}
+  ray_bounces={1}
+  ray_sun_radius={0.62deg}
+  ray_sun={[1, 0.866, 0.73]}
+  ray_light={[-0.74, 0.75, 0.23, 3.6]}
+  ray_sky={[0.67, 0.79, 1]}
+  ray_exposure={-1.15}
+  ray_landscape={{
+    scale = 100pt,
+    path = [0, 0, 0, 0],
+    slope = [0, 0, 0, 0],
+    scatter = [0, 0, 0, 0],
+    seed = 873,
+    blocks = [],
+    soil = soil,
+    rock = read<neural.Decoder>("sunpass/rock.json"),
+  }}
+/>
+Animation(children = [animate(time, to = 1, duration = 6s, ease = "linear")])

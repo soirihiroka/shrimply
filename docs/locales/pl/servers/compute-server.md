@@ -47,7 +47,7 @@ Modele są pobierane przy pierwszym użyciu do `.docker/huggingface` obok
 
 ### Obrazy GPU i CPU
 
-- CUDA 12.6 to domyślny obraz (`tumbleweed`).
+- - CUDA 12.6 to domyślny obraz (`tumbleweed`, lub `dev` dla kanału Dev).
 - CUDA 13.0 (dla GPU NVIDIA z architektury Turing lub nowszej ze zgodnym sterownikiem):
 
 ```console

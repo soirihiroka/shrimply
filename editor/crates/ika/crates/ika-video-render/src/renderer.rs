@@ -1364,7 +1364,7 @@ impl Renderer {
         let layer0_direct_copy = visible.first().is_some_and(|(p, buf)| {
             region.origin == [0, 0]
                 && p.motion_sample_count == 0
-                && p.clipping_base == 0
+                && p.clip_to_base == 0
                 && p.blend_mode == panko::LayerBlendMode::Normal
                 && matches!(p.kind, LayerKind::Rgba | LayerKind::RgbaOpaque)
                 && (background == 0 || p.kind == LayerKind::RgbaOpaque)
@@ -1404,7 +1404,7 @@ impl Renderer {
             // Ordinary still-image upscaling must not compile the full NV12,
             // motion blur and pixel-art pipeline at the first accurate frame.
             let normal_affine = params.blend_mode == panko::LayerBlendMode::Normal
-                && params.clipping_base == 0
+                && params.clip_to_base == 0
                 && has_affine_bounds(params);
             let scaled_rgba = normal_affine
                 && params.motion_sample_count == 0
@@ -1441,31 +1441,7 @@ impl Renderer {
                 })?;
                 args.set_buffer("rgba", buffer)?
                     .set_buffer("output", &output)?;
-                let mut p = *params;
-                if !normal_affine {
-                    let clip = p
-                        .clipping_base
-                        .checked_sub(1)
-                        .map(|idx| layers.get(idx as usize).ok_or("invalid clipping base"))
-                        .transpose()?;
-                    let mut rect = [0i32; 4];
-                    let mut pitch = 0;
-                    if let Some((base, _)) = clip {
-                        let origin = base.inverse.z_axis;
-                        rect = [
-                            (-origin.x) as i32,
-                            (-origin.y) as i32,
-                            base.source_width as i32,
-                            base.source_height as i32,
-                        ];
-                        pitch = base.rgba_pitch;
-                        p.opacity *= base.opacity;
-                    }
-                    args.set_opt_buffer("clip_rgba", clip.map(|(_, b)| b))?
-                        .set_val("clip_rect", rect)?
-                        .set_val("clip_pitch", pitch)?;
-                }
-                set_layer_params(&mut args, &p)?;
+                set_layer_params(&mut args, params)?;
                 args
             } else if use_fast_rgba {
                 let mut args = self.arguments("composite_layer_rgba_motion")?;
@@ -1547,7 +1523,7 @@ fn set_layer_params(args: &mut Arguments, p: &Nv12LayerParams) -> Result<(), Str
         .set_val("p.motion_transform_count", p.motion_transform_count)?
         .set_val("p.motion_sample_count", p.motion_sample_count)?
         .set_val("p.noise_seed", p.noise_seed)?
-        .set_val("p.clipping_base", p.clipping_base)?
+        .set_val("p.clip_to_base", p.clip_to_base)?
         .set_val("p.opacity", p.opacity)?
         .set_val("p.blend_mode", p.blend_mode as u32)?
         .set_val("p.sample_method", p.sample_method as u32)?

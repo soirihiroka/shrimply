@@ -40,7 +40,7 @@ New-Item -ItemType Directory -Force $stage | Out-Null
 
 $source = Join-Path $release "shrimply-nori.exe"
 if (!(Test-Path $source)) { throw "Missing release executable: $source" }
-Copy-Item $source (Join-Path $stage "shrimply.exe")
+Copy-Item $source (Join-Path $stage "$packagePrefix.exe")
 $gitRoot = Split-Path (Split-Path (Get-Command git.exe).Source -Parent) -Parent
 Push-Location (Join-Path $root "vendor/nonfree-codec")
 try {
@@ -130,7 +130,7 @@ $project = $project -replace 'manimgl = \{ path = .*', "manimgl = { url = `"http
 & uv.exe lock --python 3.14 --project $manim
 if ($LASTEXITCODE -ne 0) { throw "Could not lock bundled Manim environment" }
 
-& (Join-Path $stage "shrimply.exe") --version
+& (Join-Path $stage "$packagePrefix.exe") --version
 if ($LASTEXITCODE -ne 0) { throw "Packaged Shrimply CLI exited $LASTEXITCODE" }
 
 Compress-Archive -Path (Join-Path $stage "*") -DestinationPath $archive -CompressionLevel Optimal

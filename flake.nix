@@ -76,7 +76,7 @@
               }).overrideAttrs (old: {
                 # The pinned nixpkgs recipe still configures the removed OpenGL output.
                 configureFlags = builtins.filter (flag: flag != "--disable-opengl") old.configureFlags;
-                patches = (old.patches or []) ++ [ ./packaging/ffmpeg-nvenc-alpha.patch ];
+                patches = (old.patches or []) ++ [ ./patch/ffmpeg/nvenc-alpha.patch ];
                 postPatch = (old.postPatch or "") + "\ncp RELEASE FF_VERSION\n";
               });
             in final.symlinkJoin {
@@ -85,6 +85,16 @@
             };
           shrimply-slang = prev.callPackage ./pkgs/slang.nix { };
           shrimply-oidn = prev.callPackage ./pkgs/oidn.nix { };
+          # winit loads these at runtime rather than linking them into the editor.
+          shrimply-window-libraries = with final; [
+            libx11
+            libxcb
+            libxcursor
+            libxi
+            libxkbcommon
+            libxrandr
+            wayland
+          ];
           shrimply = final.callPackage ./pkgs/shrimply.nix {
             inherit rustPlatform src;
             ffmpeg = final.shrimply-ffmpeg;

@@ -49,7 +49,7 @@ Pneuma-Stimmkonvertierungsgewichte (`.safetensors` oder `.pth`) in
 
 ### GPU- und CPU-Images
 
-- CUDA 12.6 ist das Standard-Image (`tumbleweed`).
+- - CUDA 12.6 ist das Standard-Image (`tumbleweed`, oder `dev` für den Dev-Kanal).
 - CUDA 13.0 (für NVIDIA-GPUs ab Turing mit kompatiblem Treiber):
 
 ```console

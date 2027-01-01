@@ -1,10 +1,16 @@
 # Çalışma Alanı
 
 Bir proje oluşturun, tuval boyutlarını ve kare hızını ayarlayın ve dört bölmede
-çalışın: solda Denetçi, ortada Önizleme, sağda Kapsamlar (Scopes) ve altta Zaman
+çalışın: solda Denetleyici, ortada Önizleme, sağda Video Ölçüm Araçları (Scopes) ve altta Zaman
 Çizelgesi.
 
 ![Zaman cetvelinin solunda Zaman Çizelgesi menüsü ve sağda Ses Monitörü ile Shrimply çalışma alanı](../img/editor-workspace-scopes.svg)
+
+Masaüstünde her proje için yeni bir `.shrimplydb` dosyası seçin. Bu veritabanı zaman çizelgesini, proje dosyalarını, medya referanslarını, düzenlemeleri, dalları ve kontrol noktalarını barındırır. Orijinal medyayı saklayın. Günlüğündeki bekleyen yazma işlemlerinin proje dosyasına ulaşması için veritabanını kopyalamadan önce tüm oturumları kapatın.
+
+[Dal grafiğini](../servers/project-server.md#shared-projects-and-version-history) görmek için **Proje Ayarları → Geçmiş** bölümünü açın. **Sürüme geç** herhangi bir revizyondan başlar. İlk düzenleme bir dal oluşturur. **Varsayılan Yap** bir sonraki sefer hangi dalın açılacağını değiştirir. Önceki kontrol noktasından bu yana yapılan düzenlemeleri gruplamak için herhangi bir revizyonda **Kontrol Noktası Oluştur…** seçeneğini seçin. Daha eski bir kontrol noktası eklemek grubu otomatik olarak böler. Proje **Etiketler**, projeleri başlatıcıda düzenler.
+
+Bir biçim seçmek için **Farklı Kaydet…** seçeneğini kullanın. Yeni bir `.shrimplydb`, tüm yerel dalları, revizyonları ve kontrol noktalarını içeren bir kopya açar. Yeni bir dosya adı seçin ve orijinal medyayı erişilebilir tutun. Bir `.shrimp` anlık görüntüsü yalnızca geçerli revizyonu içerir ve sizi açık dalda bırakır. Bir anlık görüntüyü açmak yeni bir veritabanı içe aktarır ve orijinal dosyaya dokunmaz.
 
 ## Üst çubuk denetimleri
 
@@ -47,15 +53,17 @@ Sol bölme, geçerli seçiminize uygun olarak sekmelerini değiştirir:
 
 ## Kapsamlar ve Ses Monitörü
 
-Kapsamlar (Scopes), Denetçi'den ayrı olan sağ taraftaki analiz bölmesidir. Bir
-klibe odaklanmak Kapsamlar'ı otomatik olarak o klip türünün varsayılan görünümüne
-geçirir ve üst menüden istediğiniz zaman başka bir mod seçebilirsiniz:
+**Skop** bölmesi oynatıcının sağında yer alır. Üstten bir sekme seçin veya sığmayan sekmeleri görmek için **…** düğmesini açın. Daha fazla sekme için yer açmak üzere bölme ayırıcısını sürükleyin. Konsol etkin değilse bir klip seçmek onun varsayılan görünümünü açar.
 
-| Odaklanılan klip | Varsayılan mod | Açılır menüde kullanılabilir modlar |
+| Odaklanan klip | Varsayılan sekme | Diğer analiz sekmeleri |
 | --- | --- | --- |
-| Video klibi veya seçim yok | Dalga Biçimi (Waveform) | Dalga Biçimi ve RGB Parade (birleştirilmiş karenin canlı GPU renk kapsamları). |
-| Ses klibi | Spektrogram | Spektrogram, Frekans Spektrumu, Stereo Dalga Biçimi (Sol ve Sağ), Dalga Biçimi ve RGB Parade. |
-| Ebi klibi | Ebi Öğe Ağacı | Üstte canlı öğe ağacı ve altta hesaplanan stil/düzen özellikleri, ayrıca tuval öğe seçici düğmesi (artı Dalga Biçimi ve RGB Parade). |
+| Video klibi veya seçim yok | Dalga Biçimi | RGB Parade |
+| Ses klibi | Spektrogram | Frekans Spektrumu, Stereo Dalga Biçimi, Dalga Biçimi, RGB Parade |
+| Ebi klibi | Öğeler | Dalga Biçimi, RGB Parade |
+
+Ebi klipleri için ağaçtan bir öğe seçin veya önizlemede seçmek için işaretçi düğmesini kullanın. Alt bölme, seçili öğenin özelliklerini gösterir.
+
+**Konsol**, çalışan düzenleyiciden gelen son günlük mesajlarını gösterir. Otomatik kaydırmayı duraklatmak için yukarı kaydırın ve yeni mesajları takip etmek için en alta dönün. **Kopyala** görüntülenen geçmişi kopyalar. **Temizle** bu geçmişi temizler.
 
 ### Canlı ses seviyesi ölçer
 

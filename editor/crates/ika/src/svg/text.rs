@@ -4,13 +4,16 @@ use crate::{
     draw::{self, PathMeasure},
     fonts::{
         Font, TextSegment,
-        portable::shaping::{MAX_TEXT_BYTES, Options, glyph_outlines, shape},
+        portable::shaping::{MAX_TEXT_BYTES, Options, glyph_outlines, paragraph, shape},
         typography::FontStyle,
     },
 };
 use panko::{DAffine2, DVec2};
-use quick_xml::escape::escape;
-use std::{fmt::Write, sync::Arc};
+use quick_xml::{
+    Writer,
+    events::{BytesEnd, BytesStart, Event as XmlEvent},
+};
+use std::sync::Arc;
 use svgtypes::{Length, LengthListParser, NumberListParser};
 use usvg::roxmltree::{Document, Node};
 
@@ -23,18 +26,21 @@ pub(super) fn outline(source: &str, document: &Document<'_>) -> Result<String, S
     {
         return Err("Ika SVG text does not yet resolve stylesheet rules".into());
     }
-    let (mut out, mut offset) = (String::with_capacity(source.len()), 0);
+    let source = source.as_bytes();
+    let mut out = Writer::new(Vec::with_capacity(source.len()));
+    let mut offset = 0;
     for node in document
         .descendants()
         .filter(|n| n.has_tag_name((NAMESPACE, "text")))
     {
         let range = node.range();
-        out.push_str(&source[offset..range.start]);
+        out.get_mut()
+            .extend_from_slice(&source[offset..range.start]);
         Layout::default().outline(node, &mut out)?;
         offset = range.end;
     }
-    out.push_str(&source[offset..]);
-    Ok(out)
+    out.get_mut().extend_from_slice(&source[offset..]);
+    String::from_utf8(out.into_inner()).map_err(|e| e.to_string())
 }
 
 struct TextPath {
@@ -61,9 +67,8 @@ impl TextPath {
         {
             return Err("SVG textPath requires a basic shape or path".into());
         }
-        let mut svg = format!(
-            "<svg xmlns=\"{NAMESPACE}\" width=\"1\" height=\"1\"><{name} id=\"text-path\" stroke=\"black\""
-        );
+        let mut shape =
+            BytesStart::new(name).with_attributes([("id", "text-path"), ("stroke", "black")]);
         for prop in [
             "d",
             "points",
@@ -86,11 +91,15 @@ impl TextPath {
                 if value.contains('%') {
                     return Err("SVG textPath source percentage geometry is unsupported".into());
                 }
-                write!(svg, " {prop}=\"{}\"", escape(value)).expect("write path geometry");
+                shape.push_attribute((prop, value));
             }
         }
-        svg.push_str("/></svg>");
-        let tree = usvg::Tree::from_str(&svg, &usvg::Options::default())
+        let mut svg = Writer::new(Vec::new());
+        svg.create_element("svg")
+            .with_attributes([("xmlns", NAMESPACE), ("width", "1"), ("height", "1")])
+            .write_inner_content(|xml| xml.write_event(XmlEvent::Empty(shape)))
+            .expect("write SVG geometry to Vec");
+        let tree = usvg::Tree::from_data(svg.get_ref(), &usvg::Options::default())
             .map_err(|e| format!("SVG textPath: {e}"))?;
         let Some(usvg::Node::Path(path)) = tree.node_by_id("text-path") else {
             return Err("SVG textPath has no measurable geometry".into());
@@ -200,27 +209,38 @@ impl PositionLists {
 }
 
 impl<'a, 'input: 'a> Layout<'a, 'input> {
-    fn outline(mut self, node: Node<'a, 'input>, out: &mut String) -> Result<(), String> {
+    fn outline(mut self, node: Node<'a, 'input>, out: &mut Writer<Vec<u8>>) -> Result<(), String> {
         self.group(node, true, node.children().any(|c| c.is_element()))?;
         self.align_chunk();
+        let mut path = BytesStart::new("path");
+        let mut data = String::new();
         for event in self.events {
-            match event {
+            let event = match event {
                 Event::Open(node) => {
-                    write!(out, "<g xmlns=\"{NAMESPACE}\"").expect("write SVG text group");
+                    let mut group = BytesStart::new("g");
+                    group.push_attribute(("xmlns", NAMESPACE));
                     for attr in node.attributes().filter(|a| a.namespace().is_none()) {
                         if !matches!(
                             attr.name(),
                             "x" | "y" | "dx" | "dy" | "rotate" | "href" | "startOffset"
                         ) {
-                            write!(out, " {}=\"{}\"", attr.name(), escape(attr.value()))
-                                .expect("write SVG attribute");
+                            group.push_attribute((attr.name(), attr.value()));
                         }
                     }
-                    out.push('>');
+                    XmlEvent::Start(group)
                 }
-                Event::Path(o) => o.write(out),
-                Event::Close => out.push_str("</g>"),
-            }
+                Event::Path(o) => {
+                    data.clear();
+                    o.write_geometry(&mut data);
+                    if data.is_empty() {
+                        continue;
+                    }
+                    path.clear_attributes().push_attribute(("d", data.as_str()));
+                    XmlEvent::Empty(path.borrow())
+                }
+                Event::Close => XmlEvent::End(BytesEnd::new("g")),
+            };
+            out.write_event(event).expect("write SVG outlines to Vec");
         }
         Ok(())
     }
@@ -229,7 +249,7 @@ impl<'a, 'input: 'a> Layout<'a, 'input> {
         if self.positions.len() == MAX_DEPTH {
             return Err("SVG text nesting exceeds the image budget".into());
         }
-        const UNSUPPORTED: [&str; 10] = [
+        const UNSUPPORTED: &[&str] = &[
             "textLength",
             "lengthAdjust",
             "dominant-baseline",
@@ -239,12 +259,9 @@ impl<'a, 'input: 'a> Layout<'a, 'input> {
             "font-stretch",
             "direction",
             "writing-mode",
-            "word-spacing",
         ];
-        if UNSUPPORTED.iter().any(|n| property(node, n).is_some()) {
-            return Err(
-                "SVG text positioning or styling is outside Ika's supported text runs".into(),
-            );
+        if let Some(name) = UNSUPPORTED.iter().find(|n| property(node, n).is_some()) {
+            return Err(format!("Unsupported SVG text property: {name}"));
         }
         if multi
             && ["fill", "stroke"]
@@ -276,10 +293,18 @@ impl<'a, 'input: 'a> Layout<'a, 'input> {
             self.text_path = Some(tp);
         }
         self.events.push(Event::Open(node));
-        let preserve = node
-            .ancestors()
-            .find_map(|a| a.attribute(("http://www.w3.org/XML/1998/namespace", "space")))
-            == Some("preserve");
+        let (preserve_spaces, preserve_breaks) = match property(node, "white-space") {
+            Some("pre" | "pre-wrap" | "break-spaces") => (true, true),
+            Some("pre-line") => (false, true),
+            Some("normal" | "nowrap") => (false, false),
+            Some(value) => return Err(format!("Unsupported SVG white-space: {value}")),
+            None => {
+                let space = node
+                    .ancestors()
+                    .find_map(|a| a.attribute(("http://www.w3.org/XML/1998/namespace", "space")));
+                (space == Some("preserve"), false)
+            }
+        };
         for child in node.children() {
             if child.has_tag_name((NAMESPACE, "tspan"))
                 || child.has_tag_name((NAMESPACE, "textPath"))
@@ -293,8 +318,28 @@ impl<'a, 'input: 'a> Layout<'a, 'input> {
             } else if child.is_text()
                 && let Some(text) = child.text()
             {
-                let text = self.whitespace(text, preserve);
-                self.run(&text, &font, &options, alignment)?;
+                let text = self.whitespace(text, preserve_spaces, preserve_breaks);
+                if text.len() > MAX_TEXT_BYTES {
+                    return Err("SVG text run exceeds its byte budget".into());
+                }
+                let step = if text.contains('\n') {
+                    line_height(node, &font, &options)?
+                } else {
+                    0.
+                };
+                for (i, line) in text.split('\n').enumerate() {
+                    if i != 0 {
+                        // A preserved break can carry the initial x/y on an empty line.
+                        let pos = self.position(self.char_index);
+                        self.char_index += 1;
+                        let start = DVec2::new(
+                            pos.x.unwrap_or(self.anchor_start),
+                            pos.y.unwrap_or(self.cursor.y) + step,
+                        );
+                        self.chunk(start + pos.offset, alignment);
+                    }
+                    self.run(line, &font, &options, alignment)?;
+                }
             }
         }
         self.events.push(Event::Close);
@@ -315,9 +360,6 @@ impl<'a, 'input: 'a> Layout<'a, 'input> {
     ) -> Result<(), String> {
         if text.is_empty() {
             return Ok(());
-        }
-        if text.len() > MAX_TEXT_BYTES {
-            return Err("SVG text run exceeds its byte budget".into());
         }
         if !self.positions.iter().any(|s| {
             !s.rotation.is_empty() || s.coords.iter().any(|c| self.char_index - s.start < c.len())
@@ -457,10 +499,16 @@ impl<'a, 'input: 'a> Layout<'a, 'input> {
         }
     }
 
-    fn whitespace(&mut self, text: &str, preserve: bool) -> String {
+    fn whitespace(&mut self, text: &str, preserve_spaces: bool, preserve_breaks: bool) -> String {
         let mut result = String::with_capacity(text.len());
         for ch in text.chars() {
-            if ch.is_ascii_whitespace() && !preserve {
+            if preserve_breaks && matches!(ch, '\r' | '\n') {
+                self.pending_space = false;
+                self.have_text = false;
+                result.push('\n');
+                continue;
+            }
+            if ch.is_ascii_whitespace() && !preserve_spaces {
                 self.pending_space = self.have_text;
                 continue;
             }
@@ -479,7 +527,7 @@ impl<'a, 'input: 'a> Layout<'a, 'input> {
 }
 
 impl PlacedOutline {
-    fn write(self, out: &mut String) {
+    fn write_geometry(self, out: &mut String) {
         let (pos, path_angle) = match self.text_path {
             Some(path) => match path.sample(self.position, self.advance) {
                 Some(sample) => sample,
@@ -494,9 +542,7 @@ impl PlacedOutline {
             Some(xform) => xform.transform_point2(DVec2::from_array(pt)).to_array(),
             None => [pt[0] + pos.x, pt[1] + pos.y],
         };
-        out.push_str("<path d=\"");
         crate::fonts::write_svg_path(out, &self.segments, at);
-        out.push_str("\"/>");
     }
 }
 
@@ -513,6 +559,35 @@ fn inherited_font_size(node: Node<'_, '_>) -> Result<f64, String> {
     }
 }
 
+fn line_height(node: Node<'_, '_>, font: &Font, options: &Options) -> Result<f64, String> {
+    let size = options.size;
+    let height = match property(node, "line-height") {
+        Some("normal") | None => {
+            // Keep fractional font metrics in SVG user units, before the viewport transform.
+            let layout = paragraph(font, " ", options)?;
+            let run = layout
+                .lines()
+                .flat_map(|l| l.runs())
+                .next()
+                .ok_or("SVG text has no font metrics")?;
+            let m = run.font_metrics();
+            f64::from(m.ascent + m.descent + m.leading)
+        }
+        Some(value) => {
+            let len = parse_length(value)?;
+            if len.unit == svgtypes::LengthUnit::None {
+                len.number * size
+            } else {
+                length(len, size, size)?
+            }
+        }
+    };
+    if !height.is_finite() || height < 0. {
+        return Err("Invalid SVG line height".into());
+    }
+    Ok(height)
+}
+
 fn typography(node: Node<'_, '_>) -> Result<(Font, Options), String> {
     let size = inherited_font_size(node)?;
     if size <= 0. {
@@ -522,10 +597,12 @@ fn typography(node: Node<'_, '_>) -> Result<(Font, Options), String> {
         Font::family(f, Font::DEFAULT_FAMILY)
     })?;
     let mut options = Options::new(size);
-    options.tracking = match property(node, "letter-spacing") {
-        Some("normal") | None => 0.,
-        Some(v) => length(parse_length(v)?, size, size)?,
+    let spacing = |name| match property(node, name) {
+        Some("normal") | None => Ok(0.),
+        Some(v) => length(parse_length(v)?, size, size),
     };
+    options.tracking = spacing("letter-spacing")?;
+    options.word_spacing = spacing("word-spacing")?;
     options.weight = match property(node, "font-weight") {
         Some("bold" | "bolder") => 700,
         Some("normal") | None => 400,

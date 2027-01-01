@@ -8,6 +8,8 @@
 $ shrimply ebi check scene.ebi
 $ shrimply ebi watch scene.ebi --output preview.png
 $ shrimply ebi render scene.ebi --time 500ms --output frame.png
+$ shrimply ebi render deck.ebi --page 2 --output slide-02.png
+$ shrimply ebi pages deck.ebi --output slides/
 $ shrimply ebi video scene.ebi --output animation.mp4
 ```
 
@@ -61,10 +63,7 @@ từ thư mục hiện tại đối với stdin và REPL, và từ thư mục ch
 * `inspect`: xuất các tệp nguồn phụ thuộc, đầu vào phản chiếu, kiểu và ký hiệu
   đã phân giải, bố cục thời gian, bằng chứng xác minh và chẩn đoán dưới dạng
   JSON.
-* `render` / `video` / `watch`: kết xuất một khung hình đơn (`--time` hoặc
-  `--frame`), xuất video H.264 MP4, hoặc theo dõi thay đổi hệ thống tệp để tự
-  động kết xuất lại. Việc xuất video yêu cầu `--duration` hữu hạn đối với các
-  cảnh vô hạn.
+* `render` / `pages` / `video` / `watch`: kết xuất một khung hình đơn lẻ (`--time`, `--frame`, hoặc `--page` tính từ 1), kết xuất mọi trang trình bày vào thư mục đầu ra (`pages --output DIR`), xuất video H.264 MP4, hoặc theo dõi thay đổi hệ thống tệp và tự động kết xuất lại. Xuất video yêu cầu `--duration` hữu hạn cho các cảnh không xác định thời lượng.
 * `profile`: đo thời gian giai đoạn chuẩn bị và các lượt khung hình lạnh/ấm mà
   không raster hóa hay mã hóa PNG.
 

@@ -396,7 +396,7 @@ fn build_builtins() -> Vec<Builtin> {
             -> Element, native::element, "A rectangular element and layout container. Use children to compose horizontal, vertical, or overlaid layouts.";
         pure "TracedPath"("target": Element, ?"window": Type::duration(), ?"samples": num.clone(), ?"width": length.clone(), ?"fill": ebi_core::Paint::ty(), ?"opacity": num.clone(), ?"cap": LineCap::ty(), ?"join": LineJoin::ty(), ?"id": String)
             -> Element, native::element, "Draw the recent positions of a centered sibling over a sliding window of time.";
-        pure "Path"(..path_params) -> Element, native::element, "Draw a continuous stroke of connected straight and circular segments.";
+        pure "Path"(..path_params) -> Element, native::element, "Draw a continuous stroke of connected straight, circular, and Bézier curve segments.";
         pure "Outline"("path": Type::union_of([String, ebi_core::math::outline::part_type(), ebi_core::math::outline::glyph_type()]), ..common(), ?"cap": LineCap::ty(), ?"join": LineJoin::ty())
             -> Element, native::element, concat!(
                 "Draw a closed vector outline from an SVG path string or a shaped text part or glyph. ",
@@ -784,6 +784,7 @@ pub fn types() -> &'static std::collections::BTreeMap<&'static str, TypeDeclarat
             ("ShaderContext", Plain(crate::textures::context_type()), "The current texel's normalized coordinates u, v, and uv, the texture resolution in pixels, the width-to-height aspect ratio, and the Ebi viewport DPI."),
             ("ShapedText", Plain(ebi_core::math::outline::shaped_text_type()), "Shaped text layout metrics together with per-glyph and sub-character vector outlines."),
             ("ShapedGlyph", Plain(ebi_core::math::outline::glyph_type()), "One shaped glyph with its source cluster text, position, advance, SVG path, and sub-character parts."),
+            ("VolumeGrids3D", Plain(ebi_core::math::spatial::Op::StoreGrid.signature().1), "A collection of named scalar volume grids."),
             ("ShapedPart", Plain(ebi_core::math::outline::part_type()), "One sub-character vector part of a shaped glyph with centered SVG path data and bounds."),
         ] {
             out.insert(name, TypeDeclaration::new(definition, documentation));
@@ -803,6 +804,7 @@ pub fn types() -> &'static std::collections::BTreeMap<&'static str, TypeDeclarat
             ("Font", Plain(Type::Font)),
             ("Data", Plain(Type::Data)),
             ("Animation", Plain(Type::Animation)),
+            ("Audio", Plain(Type::Animation)),
             ("DataFrame", Container(|row| Type::DataFrame { row, groups: Vec::new() })),
             ("Curve", Container(Type::Curve)),
         ] {
@@ -811,7 +813,12 @@ pub fn types() -> &'static std::collections::BTreeMap<&'static str, TypeDeclarat
         }
         for builtin in builtins().iter().filter(|builtin| {
             builtin.result == Type::Element
-                || builtin.name.starts_with(char::is_uppercase) && matches!(builtin.result, Type::Record(_))
+                || builtin.name.starts_with(char::is_uppercase)
+                    && match &builtin.result {
+                        Type::Record(_) => true,
+                        Type::Union(types) => !types.is_empty() && types.iter().all(|ty| matches!(ty, Type::Record(_))),
+                        _ => false,
+                    }
         }) {
             out.insert(builtin.name, TypeDeclaration::new(Plain(builtin.result.clone()), builtin.documentation));
         }

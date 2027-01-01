@@ -15,8 +15,7 @@ modèles de génération vidéo et audio Google AI disponibles.
 
 ## Génération vidéo et audio
 
-Sur une piste vidéo ou audio, choisissez **Ajouter → Ajouter un plan… →
-Génération vidéo** ou **Génération audio**. Choisissez un modèle Google AI dans
+Sur une piste vidéo ou audio, choisissez **Ajouter → Ajouter un clip… → Génération vidéo** ou **Génération audio**. Choisissez un modèle Google AI dans
 l’onglet Effet de l’Inspecteur, saisissez votre prompt et les éventuels plans
 média de référence, puis cliquez sur **Générer** (**Régénérer** remplace le plan
 généré).

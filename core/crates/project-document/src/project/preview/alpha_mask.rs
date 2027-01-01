@@ -1,5 +1,5 @@
 use panko::{Mat3, Vec2};
-use shrimply_preview_provider_nori::{
+use shrimply_preview_provider::{
     Cursor, DragPreview, DragProvider, Modifiers, Paint, PointerDrag, PointerInput, PreviewBuilder,
     PreviewCanvas, PreviewContext, PreviewEditSink, PreviewFacetKey, PreviewItemGeometry,
     PreviewProvider, PreviewTarget, Rect, Stroke, draw_anchor, draw_control_line,
@@ -127,13 +127,13 @@ impl DragPreview for AlphaMaskHandler {
         }
         if self.shape == AlphaMaskShape::Ellipse {
             let radius = center.distance(map.transform_point2(Vec2::new(0.5, 0.0)));
-            shrimply_preview_provider_nori::drawing::circle(
+            shrimply_preview_provider::drawing::circle(
                 painter,
                 center,
                 radius,
                 Paint::stroke(Stroke::new(
                     color,
-                    shrimply_preview_provider_nori::CONTROL_LINE_WIDTH,
+                    shrimply_preview_provider::CONTROL_LINE_WIDTH,
                 )),
             );
         } else {

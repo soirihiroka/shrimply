@@ -112,7 +112,7 @@ function Use-PackagedRuntime {
 }
 
 function Assert-ArgumentFailures([string]$directory) {
-    $launcher = Join-Path $directory "shrimply.exe"
+    $launcher = Join-Path $directory "$packagePrefix.exe"
     $previousErrorActionPreference = $ErrorActionPreference
     $ErrorActionPreference = "Continue"
     try {
@@ -134,7 +134,7 @@ function Assert-ArgumentFailures([string]$directory) {
 function Assert-NoriStartup([string]$directory) {
     $stdout = Join-Path $env:RUNNER_TEMP "shrimply-windows-startup.stdout"
     $stderr = Join-Path $env:RUNNER_TEMP "shrimply-windows-startup.stderr"
-    $process = Start-Process (Join-Path $directory "shrimply.exe") `
+    $process = Start-Process (Join-Path $directory "$packagePrefix.exe") `
         -WorkingDirectory $directory -PassThru `
         -RedirectStandardOutput $stdout -RedirectStandardError $stderr
     Start-Sleep -Seconds 8

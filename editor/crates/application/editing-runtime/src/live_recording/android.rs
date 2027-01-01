@@ -139,7 +139,7 @@ impl LiveVideoSession {
         let Some(camera) = slot.as_mut().filter(|c| c.token == self.token) else {
             return;
         };
-        let result = shrimply_path_core::recording_directory().and_then(|dir| {
+        let result = shrimply_paths::recording_directory().and_then(|dir| {
             let path = dir.join(format!("video-{}.mp4", Uuid::new_v4()));
             command(self.token, "record", &path.to_string_lossy())?;
             camera.recording = Some(path);

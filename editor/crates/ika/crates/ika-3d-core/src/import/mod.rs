@@ -7,6 +7,8 @@ pub mod fbx;
 pub mod gltf;
 #[cfg(feature = "obj")]
 pub mod obj;
+#[cfg(feature = "obj")]
+mod stl;
 #[cfg(feature = "usd")]
 pub mod usd;
 
@@ -68,6 +70,7 @@ impl ImportOptions {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ModelFormat {
     Obj,
+    Stl,
     Gltf,
     Glb,
     Vrm,
@@ -79,6 +82,7 @@ impl ModelFormat {
     pub fn from_extension(ext: &str) -> Option<Self> {
         match ext.to_ascii_lowercase().as_str() {
             "obj" => Some(Self::Obj),
+            "stl" => Some(Self::Stl),
             "gltf" => Some(Self::Gltf),
             "glb" => Some(Self::Glb),
             "vrm" => Some(Self::Vrm),
@@ -118,6 +122,16 @@ pub fn load_bytes(
         .or_else(|| ModelFormat::sniff_bytes(bytes))
         .ok_or_else(|| Ika3dError::new(format!("unsupported 3D format for `{name}`")))?;
     match format {
+        ModelFormat::Stl => {
+            #[cfg(feature = "obj")]
+            {
+                stl::load(bytes, name, options)
+            }
+            #[cfg(not(feature = "obj"))]
+            {
+                Err(Ika3dError::new("STL import requires the obj feature"))
+            }
+        }
         ModelFormat::Obj => {
             #[cfg(feature = "obj")]
             {

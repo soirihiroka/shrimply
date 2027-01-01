@@ -2,9 +2,11 @@
 
 デスクトップ環境では、Shrimply はローカルの Blender インストールを使用して `.blend` ファイルをタイムライン上で直接検査・レンダリングします。Blender ソースの検査やレンダリングを行うには事前に承認が必要です。詳しくは[ソースの信頼](../integrations.md#source-trust)を参照してください。
 
+Blender シーンはローカルのデスクトッププロジェクトでのみ動作し、共有の [Project Server](../../servers/project-server.md) プロジェクトや [Web エディター](../web.md) には対応していません。Blender はローカルで実行され、`.blend` ファイルは外部テクスチャやリンクされたライブラリなど Project Server 外のファイルに依存する可能性があるため、共有プロジェクトに追加する前にメディアファイルへレンダリングしてください。
+
 ## セットアップ
 
-macOS では、Shrimply はデフォルトで `/Applications/Blender.app/Contents/MacOS/Blender` を確認します。別のインストール先を選ぶ場合（または Linux や Windows で Blender を設定する場合）は、**設定 → 連携機能** を開き、Blender の項目で **選択…** をクリックして Blender の実行ファイルを選択してください。選択した Blender のバージョンは、使用する `.blend` ファイル（圧縮された `.blend` ファイルを含む）に対応している必要があります。
+macOS では、Shrimply はデフォルトで `/Applications/Blender.app/Contents/MacOS/Blender` を確認します。別のインストール先を選ぶ場合（または Linux や Windows で Blender を設定する場合）は、**設定 → 連携** を開き、Blender の項目で **選択…** をクリックして Blender の実行ファイルを選択してください。選択した Blender のバージョンは、使用する `.blend` ファイル（圧縮された `.blend` ファイルを含む）に対応している必要があります。
 
 ## タイムライン上でシーンを使う
 

@@ -1,0 +1,15 @@
+[package]
+name = "shrimply-ora-parser"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+ika-compositing.workspace = true
+png.workspace = true
+roxmltree.workspace = true
+shrimply-asset.workspace = true
+shrimply-layered-image-common.workspace = true
+zip.workspace = true
+
+[dev-dependencies]
+moxcms.workspace = true

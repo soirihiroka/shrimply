@@ -53,7 +53,7 @@ $ shrimply render --project project.shrimplydb -o video.mp4
 $ shrimply render --help
 ```
 
-Import [external timelines](import.md) and save them as `.shrimplydb` in the editor first. Blender and Manim sources must already be approved in **Settings → Trusted Sources**.
+Import [external timelines](interchange.md) and save them as `.shrimplydb` in the editor first. Blender and Manim sources must already be approved in **Settings → Trusted Sources**.
 
 ## Benchmark playback
 

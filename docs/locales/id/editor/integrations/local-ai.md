@@ -16,9 +16,9 @@ Inferensi**, kemudian pilih perangkat aktif di bawah **Komputasi**.
 
 | Alat | Cara menggunakannya | Backend |
 | --- | --- | --- |
-| Transkripsi | Klik kanan klip audio atau trek audio di linimasa lalu pilih **Transkripsi** untuk membuat [takarir](../media.md#captions) berwaktu. | Server Inferensi (CUDA atau CPU) |
-| Teks ke Ucapan | Pada trek audio, pilih **Tambah → Tambah klip… → Teks ke Ucapan**, pilih model dan klip referensi opsional di Efek, lalu klik **Buat**. | Server Inferensi (CUDA atau CPU) |
-| Buat Ucapan | Pilih klip takarir (atau klik kanan trek takarir) lalu pilih **Buat Ucapan** untuk menyintesis audio yang sesuai dengan durasi setiap takarir. | Server Inferensi (CUDA atau CPU) |
+| Transkripsi | Klik kanan klip audio atau trek audio di linimasa lalu pilih **Transkripsikan** untuk membuat [takarir](../media.md#captions) berwaktu. | Server Inferensi (CUDA atau CPU) |
+| Teks ke Ucapan | Pada trek audio, pilih **Tambah → Tambah klip… → Teks ke Suara**, pilih model dan klip referensi opsional di Efek, lalu klik **Buat**. | Server Inferensi (CUDA atau CPU) |
+| Buat Ucapan | Pilih klip takarir (atau klik kanan trek takarir) lalu pilih **Hasilkan Ucapan** untuk menyintesis audio yang sesuai dengan durasi setiap takarir. | Server Inferensi (CUDA atau CPU) |
 | Ubah Suara | Tambahkan [modifier](../effects.md#modifier-catalog) audio Ubah Suara ke klip audio lalu pilih model suara Pneuma. | Server Inferensi (CUDA atau CPU) |
 
 ## Pembuatan video dan audio
@@ -26,7 +26,7 @@ Inferensi**, kemudian pilih perangkat aktif di bawah **Komputasi**.
 Pada trek video atau audio, pilih **Tambah → Tambah klip… → Pembuatan Video**
 atau **Pembuatan Audio**. Pilih model Server Inferensi (CUDA) di tab Efek pada
 Inspektor, masukkan prompt Anda beserta klip media referensi apa pun, lalu klik
-**Buat** (**Buat Ulang** menggantikan klip yang dihasilkan).
+**Buat** (**Hasilkan Ulang** menggantikan klip yang dihasilkan).
 
 ## Segmentasi, pelacakan, dan OCR
 

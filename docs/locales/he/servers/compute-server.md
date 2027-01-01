@@ -46,7 +46,7 @@ $ docker compose up -d
 
 ### תמונות GPU ו-CPU
 
-- CUDA 12.6 היא תמונת ברירת המחדל (`tumbleweed`).
+- - CUDA 12.6 היא תמונת ברירת המחדל (`tumbleweed`, או `dev` עבור ערוץ Dev).
 - CUDA 13.0 (עבור כרטיסי NVIDIA GPU מדור Turing ומעלה עם מנהל התקן תואם):
 
 ```console

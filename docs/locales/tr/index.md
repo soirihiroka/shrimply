@@ -9,7 +9,7 @@
 - <span id="build-a-timeline"></span>[Zaman Çizelgesi](editor/timeline.md): izler, araç çubuğu, sürükleme modları, ritme yaslama, kayıt ve kısayol ön ayarları.
 - [Geçişler](editor/transitions.md): üst şerit tutamaçları, kesim yerleri, bağlantısız hareket kesimleri ve Kaynak A/B önizlemeleri.
 - [Değiştiriciler](editor/effects.md): vektör ve raster aşamaları, maskeleme, Önbellek pişirme, anahtar kareler ve Boyama araçları.
-- <span id="save-and-export"></span>[Dışa Aktar](editor/export.md), [İçe Aktar](editor/import.md), [Entegrasyonlar](editor/integrations.md) ([Yerel Yapay Zeka](editor/integrations/local-ai.md) ve [Google AI](editor/integrations/google-ai.md) dahil) ve [CLI](editor/cli.md).
+- <span id="save-and-export"></span>[Dışa Aktar](editor/export.md), [Zaman Çizelgesi Değişimi](editor/interchange.md), [Entegrasyonlar](editor/integrations.md) ([Yerel Yapay Zeka](editor/integrations/local-ai.md) ve [Google AI](editor/integrations/google-ai.md) dahil) ve [CLI](editor/cli.md).
 
 ## Ebi
 

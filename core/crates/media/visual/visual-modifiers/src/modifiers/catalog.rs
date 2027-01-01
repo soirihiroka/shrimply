@@ -4,9 +4,9 @@ macro_rules! preview_impl {
         impl $ty {
             pub(crate) fn preview_provider(
                 &$this,
-                $target: shrimply_preview_provider_nori::PreviewTarget,
-                $builder: &impl shrimply_preview_provider_nori::PreviewBuilder,
-            ) -> Option<Box<dyn shrimply_preview_provider_nori::PreviewProvider>> {
+                $target: shrimply_preview_provider::PreviewTarget,
+                $builder: &impl shrimply_preview_provider::PreviewBuilder,
+            ) -> Option<Box<dyn shrimply_preview_provider::PreviewProvider>> {
                 $body
             }
         }
@@ -73,7 +73,7 @@ macro_rules! scalar_handle {
     ($ty:ty, ($f:ident, $c:ident, $cur:ident, $off:expr, $delta:expr)) => {
         crate::modifiers::preview::ScalarHandle {
             color: crate::modifiers::preview::$c,
-            cursor: shrimply_preview_provider_nori::Cursor::$cur,
+            cursor: shrimply_preview_provider::Cursor::$cur,
             get: |m: &$ty| &m.$f,
             get_mut: |m: &mut $ty| &mut m.$f,
             offset: $off,

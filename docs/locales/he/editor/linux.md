@@ -9,21 +9,27 @@
 
 ## התקנה באמצעות Flatpak
 
-התקינו את Shrimply Dev עבור חשבון המשתמש שלכם:
+התקינו את Shrimply Tumbleweed (גרסאות מתגלגלות מתוך `main`) עבור חשבון המשתמש שלכם:
 
 ```console
 $ flatpak install --user https://soirihiroka.github.io/shrimply/shrimply-tumbleweed.flatpakref
 ```
 
-לעדכון לגרסת הבנייה האחרונה:
+כדי להתקין את Shrimply Dev (גרסאות פיתוח פעילות מתוך `dev`) לצד Tumbleweed:
 
 ```console
-$ flatpak update dev.shrimply.Shrimply
+$ flatpak install --user https://soirihiroka.github.io/shrimply/shrimply-dev.flatpakref
+```
+
+כדי לעדכן לגרסאות העדכניות ביותר:
+
+```console
+$ flatpak update dev.shrimply.Shrimply dev.shrimply.Shrimply.Dev
 ```
 
 ### חבילה ידנית
 
-חבילות עצמאיות `shrimply-x86_64.flatpak` זמינות גם ב-[GitHub Releases](https://github.com/soirihiroka/shrimply/releases).
+חבילות עצמאיות `shrimply-x86_64.flatpak` (Tumbleweed) ו-`shrimply-dev-x86_64.flatpak` (Dev) זמינות גם ב-[GitHub Releases](https://github.com/soirihiroka/shrimply/releases).
 
 ## בחירת GPU
 

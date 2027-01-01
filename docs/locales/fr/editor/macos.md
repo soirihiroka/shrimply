@@ -2,30 +2,35 @@
 
 ## Configuration requise
 
-- **Système d’exploitation :** macOS 15 ou ultérieur.
-- **Matériel :** Mac Apple Silicon ou Intel.
+- **Système d'exploitation :** macOS 15 ou ultérieur.
+- **Matériel :** Mac Apple Silicon ou Intel avec Metal et VideoToolbox.
 
 ## Installer sur un Mac Intel
 
-Téléchargez le fichier `macos-x86_64.zip` depuis les [versions](https://github.com/soirihiroka/shrimply/releases), décompressez-le et déplacez l’application dans Applications.
+Téléchargez l'archive `macos-x86_64.zip` correspondant à votre canal depuis [Releases](https://github.com/soirihiroka/shrimply/releases), décompressez-la et déplacez l'application dans Applications. Ces versions utilisent une signature ad hoc. Les téléchargements facultatifs RED et Blackmagic RAW sont uniquement disponibles pour Apple Silicon sur macOS.
 
 ## Installer avec Homebrew (Apple Silicon)
 
-Installez le cask Shrimply :
+Installez Shrimply Tumbleweed (versions en continu depuis `main`) :
 
 ```console
 $ brew install --cask soirihiroka/tap/shrimply
 ```
 
-Pour mettre à jour vers la dernière version :
+Pour installer Shrimply Dev (versions de développement actif depuis `dev`) aux côtés de Tumbleweed en tant que `Shrimply Dev.app` :
+
+```console
+$ brew install --cask soirihiroka/tap/shrimply-dev
+```
+
+Pour mettre à jour vers les dernières versions :
 
 ```console
 $ brew upgrade --cask soirihiroka/tap/shrimply
+$ brew upgrade --cask soirihiroka/tap/shrimply-dev
 ```
 
 ## Notes spécifiques à la plateforme
 
-- Le cask supprime automatiquement les attributs de quarantaine de macOS lors de
-  l’installation et de la mise à jour (Shrimply dispose d’une signature ad-hoc).
-- Shrimply utilise par défaut le style de fenêtre Liquid Glass sur macOS ;
-  modifiez les styles dans **Paramètres → Apparence**.
+- Les deux casks suppriment automatiquement les attributs de quarantaine macOS lors de l'installation et de la mise à niveau (Shrimply utilise une signature ad hoc).
+- Shrimply utilise par défaut le style de fenêtre Liquid Glass sur macOS ; modifiez le style dans **Paramètres → Apparence**.

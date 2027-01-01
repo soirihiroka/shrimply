@@ -46,7 +46,7 @@ atau `.pth`) di `.docker/pneuma/models`.
 
 ### Image GPU dan CPU
 
-- CUDA 12.6 adalah image default (`tumbleweed`).
+- - CUDA 12.6 adalah image default (`tumbleweed`, atau `dev` untuk kanal Dev).
 - CUDA 13.0 (untuk GPU NVIDIA Turing atau lebih baru dengan driver yang kompatibel):
 
 ```console

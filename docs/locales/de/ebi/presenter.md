@@ -12,3 +12,5 @@ Platziere `page()` in der äußeren Animationssequenz überall dort, wo die Wied
 ```ebi-scene
 scenes/presenter.ebi
 ```
+
+Rendere über die CLI eine einzelne Folie mit `ebi render deck.ebi --page 1 --output slide.png` oder exportiere alle Seiten in einem Durchgang mit `ebi pages deck.ebi --output slides/`.

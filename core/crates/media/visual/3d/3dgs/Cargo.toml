@@ -1,0 +1,13 @@
+[package]
+name = "shrimply-3dgs"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+panko.workspace = true
+rayon.workspace = true
+serde = { workspace = true, features = ["derive"] }
+shrimply-asset = { workspace = true }
+shrimply-3d-control = { workspace = true }
+shrimply-property-model = { workspace = true }
+shrimply-transform-3d = { workspace = true }

@@ -47,7 +47,7 @@ junto a `compose.yaml`. Coloca los pesos locales de conversión de voz de Pneuma
 
 ### Imágenes de GPU y CPU
 
-- CUDA 12.6 es la imagen predeterminada (`tumbleweed`).
+- - CUDA 12.6 es la imagen predeterminada (`tumbleweed`, o `dev` para el canal Dev).
 - CUDA 13.0 (para GPU NVIDIA Turing o posteriores con un controlador compatible):
 
 ```console

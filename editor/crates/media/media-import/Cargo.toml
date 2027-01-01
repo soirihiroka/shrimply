@@ -4,6 +4,7 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
+shrimply-asset.workspace = true
 panko.workspace = true
 shrimply-property-model = { workspace = true }
 panko-core = { workspace = true }
@@ -15,15 +16,16 @@ uuid = { workspace = true, features = ["v4"] }
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 shrimply-project-document = { workspace = true, features = ["preview"] }
 shrimply-visual-modifiers = { workspace = true, features = ["preview", "text-mesh"] }
+shrimply-audio-modifiers = { workspace = true }
 ika = { workspace = true, features = ["compositing", "media", "video", "asciinema-render"] }
 shrimply-video-decoder.workspace = true
 shrimply-media-info.workspace = true
 ebi-lang = { workspace = true, features = ["native-text", "media"] }
-shrimply-trust-core.workspace = true
+shrimply-trust.workspace = true
 ffmpeg-next.workspace = true
 hashbrown.workspace = true
-shrimply-3dgs-core = { workspace = true }
-shrimply-blender-core.workspace = true
+shrimply-3dgs = { workspace = true }
+shrimply-blender.workspace = true
 percent-encoding = "2"
 roxmltree.workspace = true
 serde_json.workspace = true
@@ -31,7 +33,7 @@ shrimply-pdf.workspace = true
 shrimply-dependency-queue.workspace = true
 shrimply-resource-pipeline = { workspace = true }
 ika-3d.workspace = true
-shrimply-layered-image-loader.workspace = true
+shrimply-layered-image-parser.workspace = true
 url.workspace = true
 tracing.workspace = true
 

@@ -24,6 +24,7 @@ macro_rules! catalog {
 
 pub const COMMANDS: &[Command] = catalog!(commands:
     "run"      => "Evaluate an Ebi script and print its final expression or return value",
+    "bake"     => "Write the final typed data value or geometry snapshot to JSON or scalar volume grids to OpenVDB",
     "repl"     => "Start an interactive Ebi session with Tab completion and input history",
     "fmt"      => "Format Ebi source with the canonical parser; check or atomically write on request",
     "lint"     => "Lint Ebi source and imports for type errors and performance warnings without evaluating data",
@@ -33,6 +34,7 @@ pub const COMMANDS: &[Command] = catalog!(commands:
     "profile"  => "Profile editor performance, preparation, and cold/warm frame caches without rasterization",
     "render"   => "Render a requested Ebi frame or presentation page to PNG with WebGPU",
     "pages"    => "Render every Ebi presentation page to PNGs in an output directory",
+    "audio"    => "Synthesize a bounded Ebi timeline to stereo WAV",
     "video"    => "Render a bounded Ebi timeline to H.264 MP4 through FFmpeg",
     "watch"    => "Watch Ebi source and data changes using native events and render updated PNGs",
 );
@@ -48,8 +50,16 @@ pub const OPTIONS: &[OptionDefinition] = catalog!(options:
     "progress"        : "boolean" => "Emit observed preparation events on stderr",
     "deny-warnings"   : "boolean" => "Return a failing status when lint or performance warnings are present",
     "set"             : "string"  => "Reflected override name=JSON (repeatable)",
-    "output"          : "string"  => "PNG, MP4, or directory destination (required for render/pages/video/watch)",
+    "output"          : "string"  => "PNG, WAV, MP4, or directory destination (required for render/pages/audio/video/watch)",
     "duration"        : "string"  => "External time viewport, e.g. 10s (required for indefinite video)",
+    "sample-rate"     : "integer" => "Output rate in Hz (44100, 48000, 88200, 96000 or 192000)",
+    "bits"            : "integer" => "PCM depth, 16 or 24",
+    "dither"          : "boolean" => "Apply triangular dither to PCM",
+    "unlimited"       : "boolean" => "Bypass final soft limiter (requires --float)",
+    "stem"            : "string"  => "Tap a named post-effects bus with sidechains active",
+    "meter"           : "boolean" => "Report integrated LUFS, sample and estimated 4x true peak",
+    "float"           : "boolean" => "Write a 32-bit float WAV instead of 16-bit PCM",
+    "encoder"         : "string"  => "Standalone H.264 encoder (h264_nvenc, h264_videotoolbox, h264_vaapi or libx264). Defaults to hardware.",
     "ffmpeg"          : "string"  => "Override the standalone ebi FFmpeg executable for video",
     "frame"           : "integer" => "Exact zero-based frame index (default 0)",
     "time"            : "string"  => "Exact presentation duration, e.g. 125ms or 4m1s",
@@ -66,13 +76,17 @@ pub const OPTIONS: &[OptionDefinition] = catalog!(options:
 );
 
 pub(crate) fn needs_output(command: &str) -> bool {
-    matches!(command, "render" | "pages" | "video" | "watch")
+    matches!(
+        command,
+        "bake" | "render" | "pages" | "video" | "audio" | "watch"
+    )
 }
 
 pub(crate) fn options_for(command: &str) -> impl Iterator<Item = &'static OptionDefinition> {
     OPTIONS.iter().filter(move |o| match (command, o.name) {
         ("repl", _) => false,
-        ("run", n) => matches!(
+        ("bake", "output") => true,
+        ("run" | "bake", n) => matches!(
             n,
             "json"
                 | "progress"
@@ -88,7 +102,10 @@ pub(crate) fn options_for(command: &str) -> impl Iterator<Item = &'static Option
         (_, "check-format") => matches!(command, "lint" | "check"),
         (_, "indent-width" | "line-width" | "tabs") => matches!(command, "fmt" | "lint" | "check"),
         (_, "output") => needs_output(command),
-        (_, "ffmpeg") => command == "video",
+        (_, "float" | "sample-rate" | "bits" | "dither" | "unlimited" | "stem" | "meter") => {
+            command == "audio"
+        }
+        (_, "ffmpeg" | "encoder") => command == "video",
         (_, "frame" | "time" | "page") => matches!(command, "render" | "watch"),
         (_, "cycles") => command == "watch",
         (_, "samples") => command == "profile",
@@ -132,7 +149,7 @@ pub fn schema(command: &str) -> Result<Value, String> {
         "output_required": output_required,
         "diagnostics": "code, severity, source, span, message; exit 1 on errors or denied warnings, exit 2 on invalid arguments",
         "evaluation": match command {
-            "run" => "result", "repl" => "interactive",
+            "run"|"bake" => "result", "repl" => "interactive",
             "check" | "inspect" => "full", "lint" | "fmt" => "static", _ => "demand",
         }
     }))

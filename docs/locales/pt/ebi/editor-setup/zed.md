@@ -15,7 +15,7 @@ Instale a [CLI do Shrimply](../../editor/cli.md) ou coloque o executável autôn
 
 ## Configuração
 
-Para apontar para um executável personalizado ou fixar um contexto de projeto `.shrimp`, adicione ao `settings.json` do Zed:
+Para apontar para um executável personalizado ou fixar um contexto de projeto `.shrimplydb`, adicione ao `settings.json` do Zed:
 
 ```json
 {
@@ -30,7 +30,7 @@ Para apontar para um executável personalizado ou fixar um contexto de projeto `
     "ebi-lsp": {
       "binary": {
         "path": "/absolute/path/to/shrimply",
-        "arguments": ["ebi", "lsp", "--project", "/path/to/project.shrimp"]
+        "arguments": ["ebi", "lsp", "--project", "/path/to/project.shrimplydb"]
       }
     }
   }

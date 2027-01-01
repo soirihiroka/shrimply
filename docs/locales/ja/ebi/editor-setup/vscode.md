@@ -17,4 +17,4 @@ $ code --install-extension ebi-0.1.0.vsix
 ## 設定と編集
 
 - 推論された型のインレイヒントをダブルクリックすると、明示的な `: Type` アノテーションを挿入できます。
-- 実行ファイルのパスを上書きするには `ebi.server.path` を、プロジェクトコンテキストを固定するには `ebi.server.arguments`（例: `["ebi", "lsp", "--project", "/path/to/project.shrimp"]`）を設定し、VS Code ウィンドウを再読み込みしてください。
+- 実行ファイルのパスを上書きするには `ebi.server.path` を、プロジェクトコンテキストを固定するには `ebi.server.arguments`（例: `["ebi", "lsp", "--project", "/path/to/project.shrimplydb"]`）を設定し、VS Code ウィンドウを再読み込みしてください。

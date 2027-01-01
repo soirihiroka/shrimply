@@ -12,3 +12,5 @@ Ebi のウェブプレビューでは、再生時間が有限で `page()` によ
 ```ebi-scene
 scenes/presenter.ebi
 ```
+
+CLI から単一のストップをレンダリングするには `ebi render deck.ebi --page 1 --output slide.png` を、すべてのページを 1 回のパスで書き出すには `ebi pages deck.ebi --output slides/` を実行します。

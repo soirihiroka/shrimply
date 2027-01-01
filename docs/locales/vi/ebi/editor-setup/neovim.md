@@ -26,7 +26,7 @@ chạy `:checkhealth vim.lsp` để kiểm tra xem máy chủ đã gắn kết h
 
 ```lua
 vim.lsp.config('ebi', {
-  cmd = { '/path/to/shrimply', 'ebi', 'lsp', '--project', '/path/to/project.shrimp' },
+  cmd = { '/path/to/shrimply', 'ebi', 'lsp', '--project', '/path/to/project.shrimplydb' },
 })
 ```
 

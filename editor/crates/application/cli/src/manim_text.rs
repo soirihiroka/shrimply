@@ -1,14 +1,19 @@
 //! Manim consumes an SVG path per glyph so it can animate and recolor individual letters.
 use ika_fonts::{
     Font,
+    TextSegment::{self, Close, Line, Move},
     portable::{self, LayoutOptions, PositionedGlyph, shaping::MAX_TEXT_BYTES},
 };
 use parley::{
     Alignment, FontFamily, FontFeatures, FontStyle, FontWeight, LayoutContext, LineHeight,
     StyleProperty as Style, style::VerticalAlign,
 };
+use quick_xml::{
+    Writer,
+    events::{BytesStart, Event},
+};
 use serde::Deserialize;
-use std::{fmt::Write, io};
+use std::io::{self, Write};
 
 #[derive(Deserialize)]
 struct Request {
@@ -108,27 +113,31 @@ pub(super) fn render() -> Result<(), String> {
             .width
             .unwrap_or_else(|| layout.full_width() + request.indent.abs()),
     ));
-    let mut svg = String::from(r#"<svg xmlns="http://www.w3.org/2000/svg">"#);
+    let mut svg = Writer::new(Vec::new());
+    let root = BytesStart::new("svg").with_attributes([("xmlns", "http://www.w3.org/2000/svg")]);
+    svg.write_event(Event::Start(root.borrow()))
+        .map_err(super::err_str)?;
+    let mut data = String::new();
+    let mut path = |segments: &[TextSegment], [x, y]: [f32; 2], [r, g, b, a]: [u8; 4]| {
+        if segments.is_empty() {
+            return;
+        }
+        data.clear();
+        ika_fonts::write_svg_path(&mut data, segments, |p| {
+            [p[0] + f64::from(x), p[1] + f64::from(y)]
+        });
+        svg.create_element("path")
+            .with_attribute(("fill", format!("#{r:02x}{g:02x}{b:02x}").as_str()))
+            .with_attribute(("fill-opacity", (f32::from(a) / 255.).to_string().as_str()))
+            .with_attribute(("d", data.as_str()))
+            .write_empty()
+            .expect("write SVG path to Vec");
+    };
     for run in portable::glyph_runs(&layout, None) {
         let span = &request.spans[run.style().brush];
         let panko::Color { r, g, b, a } = panko::parse_css_color(&span.color)
             .ok_or_else(|| format!("invalid text color {}", span.color))?;
         let ink = [r, g, b, a];
-        let mut path =
-            |segments: &[ika_fonts::TextSegment], [x, y]: [f32; 2], [r, g, b, a]: [u8; 4]| {
-                if !segments.is_empty() {
-                    write!(
-                        svg,
-                        r##"<path fill="#{r:02x}{g:02x}{b:02x}" fill-opacity="{}" d=""##,
-                        f32::from(a) / 255.
-                    )
-                    .unwrap();
-                    ika_fonts::write_svg_path(&mut svg, segments, |p| {
-                        [p[0] + f64::from(x), p[1] + f64::from(y)]
-                    });
-                    svg.push_str("\"/>");
-                }
-            };
         portable::visit_glyphs(&run, |glyph| {
             match glyph {
                 PositionedGlyph::Outline(g) => path(&g.outline()?, g.position, ink),
@@ -160,17 +169,26 @@ pub(super) fn render() -> Result<(), String> {
             ),
         ] {
             if enabled {
-                let x = run.offset();
-                let y = run.baseline() - offset;
-                let w = run.advance();
-                write!(
-                    svg,
-                    r##"<path fill="#{r:02x}{g:02x}{b:02x}" d="M{x},{y}h{w}v{thickness}h-{w}Z"/>"##
-                )
-                .unwrap();
+                let (w, h) = (f64::from(run.advance()), f64::from(thickness));
+                let rect = [
+                    Move([0., 0.]),
+                    Line([w, 0.]),
+                    Line([w, h]),
+                    Line([0., h]),
+                    Close,
+                ];
+                path(
+                    &rect,
+                    [run.offset(), run.baseline() - offset],
+                    [r, g, b, u8::MAX],
+                );
             }
         }
     }
-    println!("{svg}</svg>");
-    Ok(())
+    svg.write_event(Event::End(root.to_end()))
+        .map_err(super::err_str)?;
+    svg.get_mut().push(b'\n');
+    io::stdout()
+        .write_all(svg.get_ref())
+        .map_err(super::err_str)
 }

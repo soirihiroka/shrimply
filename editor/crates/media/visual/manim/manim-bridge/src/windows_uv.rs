@@ -15,9 +15,7 @@ pub(super) fn executable() -> Result<PathBuf, Box<dyn std::error::Error>> {
         return Ok(uv);
     }
 
-    let directory = shrimply_path_core::cache_directory()?
-        .join("uv")
-        .join(VERSION);
+    let directory = shrimply_paths::cache_directory()?.join("uv").join(VERSION);
     fs::create_dir_all(&directory)?;
     let lock = fs::File::create(directory.join("install.lock"))?;
     lock.lock()?;

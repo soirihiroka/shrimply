@@ -1,5 +1,5 @@
 use panko::Vec2;
-use shrimply_preview_provider_nori::{
+use shrimply_preview_provider::{
     Cursor, DragPreview, DragProvider, Modifiers, PointerDrag, PointerInput, PreviewBuilder,
     PreviewCanvas, PreviewContext, PreviewEditSink, PreviewFacetKey, PreviewItemGeometry,
     PreviewProvider, PreviewTarget, Rect, hit_keypoint, target_mut,

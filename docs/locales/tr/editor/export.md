@@ -2,18 +2,8 @@
 
 Zaman çizelgesini video, animasyon, ses veya altyazı dosyalarına işlemek için
 üst çubukta **Dışa Aktar** (<kbd>Ctrl+E</kbd> / <kbd>⌘E</kbd>) düğmesine
-tıklayın.
-
-## Düzenlenebilir zaman çizelgeleri
-
-Masaüstünde **Dışa aktar → Dosya türü** altında bir zaman çizelgesi biçimi seçin. Kaynak dosyaları zaman çizelgesiyle birlikte saklayın ve taşırsanız yeniden bağlayın.
-
-Kesimleri ve yerel medya bağlantılarını dışa aktarır. Efektler, başlıklar, altyazılar ve iç içe sekanslar dahil edilmez.
-
-- **Final Cut Pro 7 XML** (`.xml`) — Adobe Premiere Pro, DaVinci Resolve
-- **Final Cut Pro XML** (`.fcpxml`) — Final Cut Pro
-- **OpenTimelineIO** (`.otio`) — DaVinci Resolve, Kdenlive
-- **CMX 3600 EDL** (`.edl`) — Yalnızca görüntü kesimleri. Tek bir video kanalını etkinleştirin. Ses ve efektler dahil edilmez.
+tıklayın. Başka bir video düzenleyicisi için düzenlenebilir bir zaman çizelgesi
+dışa aktarmak üzere [Zaman Çizelgesi Değişimi](interchange.md) bölümüne bakın.
 
 <span id="export-types"></span>
 
@@ -25,8 +15,8 @@ gerektirir.
 
 | Video kodeki | Kapsayıcılar | Donanım kodlayıcıları | Şeffaflık |
 | --- | --- | --- | --- |
-| H.264, H.265 | MP4, MOV, MKV, AVI | NVIDIA NVENC (Linux ve Windows), VA-API (Linux'ta AMD ve Intel), VideoToolbox (macOS), MediaCodec (Android), WebCodecs (Web) | Hayır |
-| AV1 | MP4, MKV, WebM, AVI | NVIDIA NVENC (Linux ve Windows), WebCodecs (Web) | Hayır |
+| H.264, H.265 | MP4, MOV, MKV, AVI | NVIDIA NVENC (Linux ve Windows), Intel Quick Sync ve AMD AMF (Windows), VA-API (Linux'ta AMD ve Intel), VideoToolbox (macOS), MediaCodec (Android), WebCodecs (Web) | Hayır |
+| AV1 | MP4, MKV, WebM, AVI | NVIDIA NVENC (Linux ve Windows), Intel Quick Sync ve AMD AMF (Windows), WebCodecs (Web) | Hayır |
 | VP8 | MKV, WebM, AVI | CPU (desteklenen yerlerde WebCodecs ile birlikte) | MKV ve WebM (masaüstü) |
 | VP9 | MP4, MKV, WebM, AVI | CPU (desteklenen yerlerde WebCodecs ile birlikte) | MKV ve WebM (masaüstü) |
 | ProRes | MOV, MKV, AVI | Yalnızca CPU | 4444 ve 4444 XQ profilleri |

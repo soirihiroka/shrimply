@@ -47,7 +47,7 @@ cạnh `compose.yaml`. Đặt các trọng số chuyển đổi giọng nói c�
 
 ### Ảnh GPU và CPU
 
-- CUDA 12.6 là ảnh mặc định (`tumbleweed`).
+- - CUDA 12.6 là image mặc định (`tumbleweed`, hoặc `dev` cho kênh Dev).
 - CUDA 13.0 (dành cho GPU NVIDIA Turing trở lên với trình điều khiển tương thích):
 
 ```console

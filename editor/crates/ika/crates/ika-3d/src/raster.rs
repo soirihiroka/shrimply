@@ -115,6 +115,8 @@ impl PreparedFrame {
                         indices: (0..u32::try_from(n).map_err(|_| "Too many raster vertices")?)
                             .collect(),
                         camera: [x, y, z],
+                        instances: Vec::new(),
+                        tints: Vec::new(),
                         material: Surface {
                             colors,
                             uvs,
@@ -128,6 +130,7 @@ impl PreparedFrame {
                                 1 => Some(cutoff),
                                 _ => None,
                             },
+                            ..Surface::default()
                         },
                     })?;
                     start = end;

@@ -1,0 +1,513 @@
+use panko_core::fit_nonnegative_fraction_pair;
+use shrimply_project_document::project::{
+    AudioItem, AudioTrack, CaptionTrack, CommentTrack, ItemAddress, ItemKind, Project, ProjectItem,
+    SequenceScopeId, Time, TrackAddress, TrackMut, VideoItem, VisualTrack,
+};
+use uuid::Uuid;
+
+#[derive(
+    Clone,
+    Copy,
+    Debug,
+    Default,
+    Eq,
+    PartialEq,
+    serde::Serialize,
+    serde::Deserialize,
+    schemars::JsonSchema,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum CollisionBehavior {
+    #[default]
+    Reject,
+    NewTrack,
+    Overwrite,
+}
+
+pub const CREATE_TRACK_EDIT: &str = "create-timeline-track";
+
+#[derive(Clone, Copy)]
+pub enum TrackPlacement {
+    Append,
+    Top,
+    Bottom,
+}
+
+pub fn create_track(
+    project: &mut Project,
+    scope: &SequenceScopeId,
+    kind: ItemKind,
+    enabled: bool,
+) -> Result<Uuid, String> {
+    create_track_at(project, scope, kind, enabled, TrackPlacement::Append)
+}
+
+pub fn create_track_at(
+    project: &mut Project,
+    scope: &SequenceScopeId,
+    kind: ItemKind,
+    enabled: bool,
+    placement: TrackPlacement,
+) -> Result<Uuid, String> {
+    fn insert<T>(tracks: &mut Vec<T>, track: T, at_start: bool) {
+        tracks.insert(if at_start { 0 } else { tracks.len() }, track);
+    }
+
+    let at_start = match placement {
+        TrackPlacement::Append => false,
+        TrackPlacement::Top => kind == ItemKind::Audio,
+        TrackPlacement::Bottom => kind != ItemKind::Audio,
+    };
+    if kind == ItemKind::Caption && (!scope.is_root() || project.active_sequence().is_some()) {
+        return Err("Caption tracks belong to the main sequence".to_string());
+    }
+    if kind == ItemKind::Comment && !scope.is_root() {
+        return Err("Comment tracks belong to the active sequence".to_string());
+    }
+    let sequence_id = project
+        .sequence_id_for_scope(scope)
+        .ok_or_else(|| "track scope does not resolve in the project".to_string())?;
+    macro_rules! push_track {
+        ($tracks:expr, $Track:ident) => {{
+            let track = $Track {
+                enabled,
+                ..Default::default()
+            };
+            let id = track.id;
+            insert($tracks, track, at_start);
+            Ok(id)
+        }};
+    }
+    match (kind, sequence_id) {
+        (ItemKind::Comment, None) => push_track!(&mut project.comment_tracks, CommentTrack),
+        (ItemKind::Caption, None) => push_track!(&mut project.caption_tracks, CaptionTrack),
+        (ItemKind::Video, Some(id)) => push_track!(
+            &mut project
+                .folded_sequence_mut(id)
+                .expect("resolved sequence must exist")
+                .video_tracks,
+            VisualTrack
+        ),
+        (ItemKind::Video, None) => push_track!(&mut project.video_tracks, VisualTrack),
+        (ItemKind::Audio, Some(id)) => push_track!(
+            &mut project
+                .folded_sequence_mut(id)
+                .expect("resolved sequence must exist")
+                .audio_tracks,
+            AudioTrack
+        ),
+        (ItemKind::Audio, None) => push_track!(&mut project.audio_tracks, AudioTrack),
+        (ItemKind::Comment | ItemKind::Caption, Some(_)) => unreachable!(),
+    }
+}
+
+pub fn move_item(
+    project: &mut Project,
+    address: &ItemAddress,
+    destination: Option<&TrackAddress>,
+    start: Time,
+    collision: CollisionBehavior,
+) -> Result<ItemAddress, String> {
+    let (old_start, old_end) = project
+        .item(address)
+        .map(|item| item.times())
+        .ok_or_else(|| "clip was not found".to_string())?;
+    let duration = old_end.saturating_sub(old_start);
+    let end = start.saturating_add(duration);
+    let destination = destination.cloned().unwrap_or_else(|| address.track());
+    if destination.kind() != address.kind() {
+        return Err("destination track kind is incompatible with the clip".to_string());
+    }
+    if !project.can_move_item_to_sequence_path(address, destination.sequence_path()) {
+        return Err("moving this folded sequence would create a recursive sequence".to_string());
+    }
+    let mut item = project
+        .take_item(address)
+        .ok_or_else(|| "clip was not found".to_string())?;
+    item.set_times(start, end);
+    let inserted = insert_with_collision(project, &destination, item, collision)?;
+    project.normalize_clip_transitions();
+    Ok(inserted)
+}
+
+pub fn trim_item(
+    project: &mut Project,
+    address: &ItemAddress,
+    start: Option<Time>,
+    end: Option<Time>,
+    collision: CollisionBehavior,
+) -> Result<ItemAddress, String> {
+    let (old_start, old_end) = project
+        .item(address)
+        .map(|item| item.times())
+        .ok_or_else(|| "clip was not found".to_string())?;
+    let start = start.unwrap_or(old_start);
+    let end = end.unwrap_or(old_end);
+    if end <= start {
+        return Err("trim end must be after trim start".to_string());
+    }
+    let mut item = project
+        .take_item(address)
+        .ok_or_else(|| "clip was not found".to_string())?;
+    match &mut item {
+        ProjectItem::Video(item) => resize_video(item, start, end, ResizeMode::Trim),
+        ProjectItem::Audio(item) => resize_audio(item, start, end, ResizeMode::Trim),
+        ProjectItem::Comment(_) | ProjectItem::Caption(_) => item.set_times(start, end),
+    }
+    let inserted = insert_with_collision(project, &address.track(), item, collision)?;
+    project.normalize_clip_transitions();
+    Ok(inserted)
+}
+
+pub fn delete_items(project: &mut Project, addresses: &[ItemAddress]) -> Result<(), String> {
+    for address in addresses {
+        project
+            .take_item(address)
+            .ok_or_else(|| format!("clip {} was not found", address.item_id()))?;
+    }
+    project.normalize_clip_transitions();
+    Ok(())
+}
+
+pub fn set_track_enabled(
+    project: &mut Project,
+    address: &TrackAddress,
+    enabled: bool,
+) -> Option<bool> {
+    let current = project.track_mut(address)?.enabled_mut();
+    Some(std::mem::replace(current, enabled) != enabled)
+}
+
+pub fn set_caption_track_language(
+    project: &mut Project,
+    address: &TrackAddress,
+    language: Option<&str>,
+) -> Result<bool, String> {
+    if let Some(language) = language
+        && !shrimply_project_document::project::caption_languages().contains(language)
+    {
+        return Err(format!("unsupported caption language: {language}"));
+    }
+    match project
+        .track_mut(address)
+        .ok_or_else(|| "track was not found".to_string())?
+    {
+        TrackMut::Caption(track) => {
+            if track.language.as_deref() == language {
+                return Ok(false);
+            }
+            track.language = language.map(str::to_owned);
+            Ok(true)
+        }
+        TrackMut::Comment(_) | TrackMut::Video(_) | TrackMut::Audio(_) => {
+            Err("language applies only to caption tracks".to_string())
+        }
+    }
+}
+
+pub fn delete_track(project: &mut Project, address: &TrackAddress) -> Result<(), String> {
+    if !project.remove_track(address) {
+        return Err("track was not found".to_string());
+    }
+    project.normalize_clip_transitions();
+    Ok(())
+}
+
+fn insert_with_collision(
+    project: &mut Project,
+    track: &TrackAddress,
+    item: ProjectItem,
+    collision: CollisionBehavior,
+) -> Result<ItemAddress, String> {
+    let (start, end) = item.times();
+    let collisions = collision_addresses(project, track, start, end)?;
+    match collision {
+        CollisionBehavior::Reject if !collisions.is_empty() => {
+            return Err("edit collides with an existing clip".to_string());
+        }
+        CollisionBehavior::Overwrite => {
+            for address in collisions {
+                project
+                    .take_item(&address)
+                    .expect("collision address must exist");
+            }
+        }
+        CollisionBehavior::NewTrack if !collisions.is_empty() => {
+            return project
+                .insert_item_on_new_track(track.sequence_path(), item)
+                .ok_or_else(|| "could not create a compatible destination track".to_string());
+        }
+        CollisionBehavior::Reject | CollisionBehavior::NewTrack => {}
+    }
+    project
+        .insert_item(track, item)
+        .ok_or_else(|| "destination track was not found".to_string())
+}
+
+pub fn collision_addresses(
+    project: &Project,
+    track: &TrackAddress,
+    start: Time,
+    end: Time,
+) -> Result<Vec<ItemAddress>, String> {
+    let destination = project
+        .track(track)
+        .ok_or("destination track was not found")?;
+    Ok(destination
+        .items()
+        .filter(|item| {
+            let (item_start, item_end) = item.times();
+            time_ranges_collide(start, end, item_start, item_end)
+        })
+        .map(|item| track.item(item.id()))
+        .collect())
+}
+
+pub fn time_ranges_collide<T: Ord>(start: T, end: T, other_start: T, other_end: T) -> bool {
+    start < other_end && end > other_start
+}
+
+pub fn track_collides(
+    project: &Project,
+    track: &TrackAddress,
+    start: Time,
+    end: Time,
+) -> Result<bool, String> {
+    Ok(!collision_addresses(project, track, start, end)?.is_empty())
+}
+
+pub fn overwrite_interval(
+    project: &mut Project,
+    track: &TrackAddress,
+    start: Time,
+    end: Time,
+) -> Result<(), String> {
+    for address in collision_addresses(project, track, start, end)? {
+        project
+            .take_item(&address)
+            .expect("collision address must exist");
+    }
+    project.normalize_clip_transitions();
+    Ok(())
+}
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub enum ResizeMode {
+    PreserveTransitions,
+    Trim,
+}
+
+pub fn resize_video(item: &mut VideoItem, start: Time, end: Time, mode: ResizeMode) {
+    if start != item.start {
+        if mode == ResizeMode::Trim {
+            item.transitions.intro = None;
+        }
+        if mode == ResizeMode::PreserveTransitions || !item.repeats_keyframes() {
+            item.time_offset = shifted_media_source_offset(
+                item.time_offset,
+                item.start,
+                start,
+                item.animation_time_offset,
+                &item.playback_speed,
+            );
+            item.animation_time_offset.seconds += start.signed_sub(item.start).seconds;
+        }
+    }
+    if end != item.end && mode == ResizeMode::Trim {
+        item.transitions.outro = None;
+        item.transitions.to_next = None;
+    }
+    item.start = start;
+    item.end = end;
+    fit_visual_transitions(item);
+}
+
+pub fn resize_audio(item: &mut AudioItem, start: Time, end: Time, mode: ResizeMode) {
+    if start != item.start {
+        item.time_offset = shifted_media_source_offset(
+            item.time_offset,
+            item.start,
+            start,
+            Time::ZERO,
+            &item.playback_speed,
+        );
+        shrimply_project_document::project::shift_playback_speed_keyframes(
+            &mut item.playback_speed,
+            item.start.signed_sub(start),
+        );
+        if mode == ResizeMode::Trim {
+            item.transitions.intro = None;
+        }
+    }
+    if end != item.end && mode == ResizeMode::Trim {
+        item.transitions.outro = None;
+        item.transitions.to_next = None;
+    }
+    item.start = start;
+    item.end = end;
+    fit_audio_transitions(item);
+}
+
+pub fn shifted_media_source_offset(
+    offset: Time,
+    old_start: Time,
+    new_start: Time,
+    keyframe_origin: Time,
+    playback_speed: &shrimply_project_document::project::PlaybackSpeed,
+) -> Time {
+    let k1 = shrimply_project_document::project::safe_add_time(
+        keyframe_origin,
+        new_start.signed_sub(old_start),
+    );
+    shrimply_project_document::project::safe_add_time(
+        offset,
+        shrimply_project_document::project::integrate_playback_speed(
+            playback_speed,
+            keyframe_origin,
+            k1,
+        ),
+    )
+}
+
+macro_rules! fit_item_transitions {
+    ($item:expr) => {{
+        let (intro, outro) = fitted_transition_durations(
+            $item.end.saturating_sub($item.start),
+            $item.transitions.intro.as_ref().map(|value| value.duration),
+            $item.transitions.outro.as_ref().map(|value| value.duration),
+        );
+        if let (Some(transition), Some(duration)) = ($item.transitions.intro.as_mut(), intro) {
+            transition.duration = duration;
+        }
+        if let (Some(transition), Some(duration)) = ($item.transitions.outro.as_mut(), outro) {
+            transition.duration = duration;
+        }
+    }};
+}
+
+pub fn fit_visual_transitions(item: &mut VideoItem) {
+    fit_item_transitions!(item);
+}
+
+pub fn fit_audio_transitions(item: &mut AudioItem) {
+    fit_item_transitions!(item);
+}
+
+pub fn fitted_transition_durations(
+    item_duration: Time,
+    intro: Option<Time>,
+    outro: Option<Time>,
+) -> (Option<Time>, Option<Time>) {
+    let intro_seconds = intro.unwrap_or(Time::ZERO).seconds;
+    let outro_seconds = outro.unwrap_or(Time::ZERO).seconds;
+    if intro_seconds + outro_seconds <= item_duration.seconds {
+        return (intro, outro);
+    }
+    let (fitted_intro, fitted_outro) =
+        fit_nonnegative_fraction_pair(item_duration.seconds, intro_seconds, outro_seconds);
+    (
+        intro.map(|_| Time {
+            seconds: fitted_intro,
+        }),
+        outro.map(|_| Time {
+            seconds: fitted_outro,
+        }),
+    )
+}
+
+pub fn split_item_address(
+    project: &mut Project,
+    address: &ItemAddress,
+    timeline_cut: Time,
+) -> Option<(ItemAddress, ItemAddress)> {
+    use shrimply_project_document::project::ItemRef;
+
+    let track = address.track();
+    let cut = project
+        .timeline_time_to_sequence(&track, timeline_cut)?
+        .snapped(project.frame_step());
+    let source = match project.item(address)? {
+        ItemRef::Comment(item) => ProjectItem::Comment(item.clone()),
+        ItemRef::Caption(item) => ProjectItem::Caption(item.clone()),
+        ItemRef::Video(item) => ProjectItem::Video(Box::new(item.clone())),
+        ItemRef::Audio(item) => ProjectItem::Audio(Box::new(item.clone())),
+    };
+    let (start, end) = source.times();
+    if !(start < cut && cut < end) {
+        return None;
+    }
+
+    let mut left = source.clone();
+    let mut right = source;
+    macro_rules! split_timed {
+        ($left:expr, $right:expr) => {{
+            $left.end = cut;
+            $right.start = cut;
+            $right.id = Uuid::new_v4();
+        }};
+    }
+    macro_rules! split_media {
+        ($left:expr, $right:expr, $kf_origin:expr, $regen:path, $fit:path) => {{
+            let source_start = $right.start;
+            let source_offset = $right.time_offset;
+            split_timed!($left, $right);
+            $left.transitions.outro = None;
+            $left.transitions.to_next = None;
+            $right.transitions.intro = None;
+            $regen($right);
+            $right.time_offset = shifted_media_source_offset(
+                source_offset,
+                source_start,
+                cut,
+                $kf_origin,
+                &$right.playback_speed,
+            );
+            $fit($left);
+            $fit($right);
+        }};
+    }
+    match (&mut left, &mut right) {
+        (ProjectItem::Comment(l), ProjectItem::Comment(r)) => split_timed!(l, r),
+        (ProjectItem::Caption(l), ProjectItem::Caption(r)) => split_timed!(l, r),
+        (ProjectItem::Video(l), ProjectItem::Video(r)) => {
+            let source_start = r.start;
+            let kf_origin = r.animation_time_offset;
+            split_media!(
+                l,
+                r,
+                kf_origin,
+                Project::regenerate_video_property_ids,
+                fit_visual_transitions
+            );
+            r.animation_time_offset = r
+                .animation_time_offset
+                .saturating_add(cut.saturating_sub(source_start));
+        }
+        (ProjectItem::Audio(l), ProjectItem::Audio(r)) => {
+            let source_start = r.start;
+            split_media!(
+                l,
+                r,
+                Time::ZERO,
+                Project::regenerate_audio_property_ids,
+                fit_audio_transitions
+            );
+            shrimply_project_document::project::shift_playback_speed_keyframes(
+                &mut r.playback_speed,
+                source_start.signed_sub(cut),
+            );
+        }
+        _ => unreachable!("cloned timeline item kinds must match"),
+    }
+
+    project
+        .take_item(address)
+        .expect("validated timeline item must still exist");
+    let left = project
+        .insert_item(&track, left)
+        .expect("split item must return to its source track");
+    let right = project
+        .insert_item(&track, right)
+        .expect("split item must return to its source track");
+    Some((left, right))
+}

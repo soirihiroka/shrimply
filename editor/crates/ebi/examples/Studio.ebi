@@ -1,0 +1,65 @@
+# Little Steps. Original eight-bar study in E minor, all synthesized.
+# Render a stem with --stem drums --float --unlimited.
+let tempo = [Tempo(0, 104), Tempo(16, 108), Tempo(31, 96)]
+let drum_bus = Bus("drums", [
+  Equalizer("low_shelf", 90, 1.5, 0.7),
+  Compressor(-13, 2, 14ms, 120ms, 1),
+])
+let kick_bus = Bus("kick", [Equalizer("bell", 260, -3, 1)], output="drums")
+let room = Bus("room", [Echo(149ms, 0.24, 1), AudioFilter("lowpass", 3900, 0.7)])
+let backbeat = Bus("backbeat", [Equalizer("bell", 2200, 2, 0.8)], output="drums", aux="room", send=0.14)
+let bass = Bus("bass", [Compressor(-22, 4, 3ms, 100ms, 0)], sidechain="kick")
+let key_bus = Bus("keys", [Chorus(0.41, 1.8, 0.16), Fader(0.84, 0.14)], aux="room", send=0.16)
+
+fn at(b: Number, sound: Audio): Audio {
+  return Audio(flow="sequence",children=[wait(beat_time(b, tempo, swing=0.55)),sound])
+}
+fn hat(b: Number, strength: Number): Audio {
+  return at(b,Drum(42,velocity=strength,seed=100+b*4,position=0.63,gain=0.32,pan=-0.28,route=[drum_bus]))
+}
+fn kick(b: Number): Audio {
+  return at(b,Drum(36,tension=0.95,radius=1.04,hardness=0.4,velocity=0.97,seed=3+b*4,route=[kick_bus,drum_bus]))
+}
+fn snare(b: Number, strength: Number): Audio {
+  return at(b,Drum(38,velocity=strength,position=0.43,tension=1.18,wires=1.12,seed=5+b*4,pan=0.08,route=[backbeat,drum_bus,room]))
+}
+fn groove(b: Number): Audio {
+  return Audio(children=[
+    kick(b), kick(b+1.5), kick(b+2.75),
+    snare(b+1,0.94), snare(b+2.25,0.31), snare(b+3,1),
+    hat(b,0.76),hat(b+0.5,0.48),hat(b+1,0.65),hat(b+1.5,0.5),
+    hat(b+2,0.83),hat(b+2.5,0.46),hat(b+3,0.61),
+    at(b+3.5,Drum(46,velocity=0.55,pan=-0.28,seed=42+b,route=[drum_bus])),
+  ])
+}
+fn low(b: Number, n: Number): Audio {
+  return at(b, StringVoice(n, 430ms, driver="pick", position=0.24,
+    hardness=0.34, loss=2.9, cutoff=1150, gain=0.28, release=110ms, route=[bass]))
+}
+fn chord(b: Number, notes: List<Number>): Audio {
+  return at(b, Audio(stagger=11ms, children=notes.map(fn(n: Number): Audio {
+    return StringVoice(n, 1150ms, driver="hammer", contact_ms=0.43,
+      hardness=0.31, position=0.15, coupling=0.24, unison_cents=3.7,
+      loss=1.7, release=200ms, gain=0.125, route=[key_bus,room])
+  })))
+}
+fn bar(b: Number, root: Number, notes: List<Number>): Audio {
+  return Audio(children=[
+    groove(b), low(b,root), low(b+1.5,root+7), low(b+2.75,root+12),
+    low(b+3.5,root+7), chord(b+0.5,notes), chord(b+2,notes),
+  ])
+}
+fn phrase(b: Number): Audio {
+  return Audio(children=[
+    bar(b,40,[55,59,62,66]), bar(b+4,33,[55,60,64,71]),
+    bar(b+8,38,[54,60,64,69]), bar(b+12,35,[54,57,63,66]),
+    at(b+14.5,Drum(50,velocity=0.63,pan=-0.28,route=[drum_bus])),
+    at(b+15.25,Drum(47,velocity=0.79,route=[drum_bus])),
+    at(b+15.5,Drum(43,velocity=0.84,pan=0.29,route=[drum_bus])),
+  ])
+}
+Audio(children=[
+  phrase(0),phrase(16),kick(32),low(32,40),chord(32,[55,59,62,66]),
+  at(16,Drum(49,velocity=0.72,route=[drum_bus])),
+  at(32,Drum(51,velocity=0.82,route=[drum_bus])),
+])

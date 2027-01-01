@@ -1,5 +1,5 @@
 #[cfg(feature = "preview")]
-use shrimply_preview_provider_nori::{PreviewBuilder, PreviewProvider, PreviewTarget};
+use shrimply_preview_provider::{PreviewBuilder, PreviewProvider, PreviewTarget};
 use shrimply_property_model::timeline_value::deserialize_timeline_value;
 use uuid::Uuid;
 

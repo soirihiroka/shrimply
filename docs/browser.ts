@@ -1,8 +1,10 @@
+import type { SearchEntry } from "./page";
 import { createRouter, intentPreload, query, useLocation, useNavigate } from "@solidjs/router";
 import { createComponent, createMemo, createRenderEffect } from "solid-js";
 import { render } from "@solidjs/web";
 import { addCodeBlockCopy } from "../editor/crates/ebi/web/code-copy";
 import { mountPlaygrounds } from "../editor/crates/ebi/web/playground";
+import { initLanguagePicker } from "./language-picker";
 import { closeHeaderControls, searchForm, searchInput } from "./header";
 
 const script = document.currentScript as HTMLScriptElement | null;
@@ -163,6 +165,7 @@ if (root.protocol === "http:" || root.protocol === "https:") {
         prepareLinks(replacement, new URL(next.id + ".html", root));
         content.replaceWith(replacement);
         content = replacement;
+        initLanguagePicker(content);
         document.title = next.title;
         activate(search);
         content.querySelector("main")!.focus({ preventScroll: true });
@@ -179,10 +182,9 @@ if (root.protocol === "http:" || root.protocol === "https:") {
 }
 
 function renderSearchResults(query: string, results: HTMLOListElement, status: HTMLElement) {
-  type Entry = { id: string; title: string; text: string };
   const terms = query.toLowerCase().split(/\s+/);
   try {
-    const index: Entry[] = JSON.parse(document.querySelector("#search-index")!.textContent!);
+    const index: SearchEntry[] = JSON.parse(document.querySelector("#search-index")!.textContent!);
     const matches = index.flatMap(({ id, title, text }) => {
       const haystack = text.toLowerCase();
       if (!terms.every((term) => haystack.includes(term))) return [];

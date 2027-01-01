@@ -18,4 +18,4 @@ video dan audio Google AI yang tersedia.
 Pada trek video atau audio, pilih **Tambah → Tambah klip… → Pembuatan Video**
 atau **Pembuatan Audio**. Pilih model Google AI di tab Efek pada Inspektor,
 masukkan prompt Anda beserta klip media referensi apa pun, lalu klik **Buat**
-(**Buat Ulang** menggantikan klip yang dihasilkan).
+(**Hasilkan Ulang** menggantikan klip yang dihasilkan).

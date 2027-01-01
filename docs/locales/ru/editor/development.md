@@ -69,12 +69,16 @@ $ docker buildx build --target export --output type=local,dest=dist/stage .
 сопоставлением по `id`:
 
 ```json
-{"id":0,"method":"wait_for","selector":"button.project-menu","timeout_ms":15000}
+{"id":0,"method":"wait_for","selector":"preview","timeout_ms":15000}
 {"id":1,"method":"snapshot"}
-{"id":2,"method":"click","target":"button.project-menu"}
-{"id":3,"method":"screenshot","path":"/tmp/nori-editor.png"}
-{"id":4,"method":"close"}
+{"id":2,"method":"screenshot","path":"/tmp/nori-editor.png"}
+{"id":3,"method":"screenshot","crop":"preview","path":"/tmp/nori-preview.png"}
+{"id":4,"method":"screenshot","crop":[16,48,280,120],"path":"/tmp/nori-detail.png"}
+{"id":5,"method":"click","target":"button.project-menu"}
+{"id":6,"method":"close"}
 ```
+
+Дождитесь ответа `wait_for`, прежде чем отправлять команды, требующие готовности редактора. Не указывайте `crop`, чтобы захватить весь кадр. Чтобы захватить его часть, используйте ID узла из `snapshot` (например, `preview`, `inspector` или `timeline`) или его границы `[x, y, width, height]` в логических координатах окна. Ika захватывает скомпонованные пиксели, включая любой перекрывающийся интерфейс. Nori учитывает отступы окна и масштаб дисплея, округляет наружу до целых пикселей и обрезает по кадру. Ответ содержит физические пиксели `origin`, `width` и `height`. Пустая или полностью находящаяся за пределами экрана область обрезки возвращает ошибку без записи файла.
 
 | Переменная окружения | Пример | Эффект |
 | --- | --- | --- |

@@ -88,15 +88,7 @@ struct AudioRuntime {
 
 impl AudioRuntime {
     fn new(project: &Project, levels: SharedAudioLevels) -> Result<Self, String> {
-        let host = connect_host()?;
-        let device = host
-            .default_output_device()
-            .ok_or_else(|| "No default audio output device".to_string())?;
-        let default_config = device.default_output_config().map_err(|e| e.to_string())?;
-        let supported = device
-            .supported_output_configs()
-            .map_err(|e| e.to_string())?;
-        let output_config = select_rate_config(default_config, supported, 48_000);
+        let (host, device, output_config) = default_output()?;
         let config = output_config.config();
         let sample_rate = config.sample_rate;
         tracing::info!(
@@ -210,18 +202,18 @@ impl Drop for AudioRuntime {
 }
 
 pub struct AudioPlayer {
-    state: RefCell<PlayerState>,
+    state: RefCell<PlaybackState>,
     levels: SharedAudioLevels,
 }
 
-struct PlayerState {
+struct PlaybackState {
     project: Project,
     runtime: Option<AudioRuntime>,
     failure: Option<String>,
     stopped: bool,
 }
 
-impl PlayerState {
+impl PlaybackState {
     fn collect_failure(&mut self, report_render_error: bool) {
         if let Some(failure) = self
             .runtime
@@ -267,7 +259,7 @@ impl PlayerState {
 impl AudioPlayer {
     pub fn new(project: &Project, levels: SharedAudioLevels) -> Result<Self, String> {
         Ok(Self {
-            state: RefCell::new(PlayerState {
+            state: RefCell::new(PlaybackState {
                 project: project.clone(),
                 runtime: None,
                 failure: None,
@@ -332,4 +324,18 @@ impl AudioPlayer {
         state.collect_failure(true);
         state.failure.take()
     }
+}
+
+pub(super) fn default_output()
+-> Result<(cpal::Host, cpal::Device, cpal::SupportedStreamConfig), String> {
+    let host = connect_host()?;
+    let device = host
+        .default_output_device()
+        .ok_or_else(|| "No default audio output device".to_string())?;
+    let default_config = device.default_output_config().map_err(|e| e.to_string())?;
+    let supported = device
+        .supported_output_configs()
+        .map_err(|e| e.to_string())?;
+    let output_config = select_rate_config(default_config, supported, 48_000);
+    Ok((host, device, output_config))
 }

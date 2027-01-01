@@ -1,17 +1,6 @@
 # 导出
 
-点击顶栏中的**导出**（<kbd>Ctrl+E</kbd> / <kbd>⌘E</kbd>），可将时间轴渲染为视频、动画、音频或字幕文件。
-
-## 可编辑的时间线
-
-在桌面版中，从**导出 → 文件类型**选择时间线格式。请将源文件与时间线一起保存，移动后需重新链接。
-
-导出剪辑和本地媒体链接。不含效果、标题、字幕和嵌套序列。
-
-- **Final Cut Pro 7 XML** (`.xml`) — Adobe Premiere Pro, DaVinci Resolve
-- **Final Cut Pro XML** (`.fcpxml`) — Final Cut Pro
-- **OpenTimelineIO** (`.otio`) — DaVinci Resolve, Kdenlive
-- **CMX 3600 EDL** (`.edl`) — 仅导出画面剪辑。请只启用一条视频轨道。不含音频和效果。
+点击顶栏中的**导出**（<kbd>Ctrl+E</kbd> / <kbd>⌘E</kbd>），可将时间轴渲染为视频、动画、音频或字幕文件。如需导出供其他视频编辑器使用的可编辑时间轴，请参阅[时间轴交换](interchange.md)。
 
 <span id="export-types"></span>
 
@@ -21,8 +10,8 @@
 
 | 视频编解码器 | 容器 | 硬件编码器 | 透明通道 |
 | --- | --- | --- | --- |
-| H.264, H.265 | MP4, MOV, MKV, AVI | NVIDIA NVENC（Linux 和 Windows）、VA-API（Linux 上的 AMD 和 Intel）、VideoToolbox（macOS）、MediaCodec（Android）、WebCodecs（Web） | 无 |
-| AV1 | MP4, MKV, WebM, AVI | NVIDIA NVENC（Linux 和 Windows）、WebCodecs（Web） | 无 |
+| H.264, H.265 | MP4, MOV, MKV, AVI | NVIDIA NVENC（Linux 和 Windows）、Intel Quick Sync 与 AMD AMF（Windows）、VA-API（Linux 上的 AMD 和 Intel）、VideoToolbox（macOS）、MediaCodec（Android）、WebCodecs（Web） | 无 |
+| AV1 | MP4, MKV, WebM, AVI | NVIDIA NVENC（Linux 和 Windows）、Intel Quick Sync 与 AMD AMF（Windows）、WebCodecs（Web） | 无 |
 | VP8 | MKV, WebM, AVI | CPU（以及受支持环境下的 WebCodecs） | MKV 和 WebM（桌面端） |
 | VP9 | MP4, MKV, WebM, AVI | CPU（以及受支持环境下的 WebCodecs） | MKV 和 WebM（桌面端） |
 | ProRes | MOV, MKV, AVI | 仅 CPU | 4444 和 4444 XQ 配置文件 |

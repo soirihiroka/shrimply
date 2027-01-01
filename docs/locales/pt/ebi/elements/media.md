@@ -83,6 +83,28 @@ Uma camada `<Video>` começa a reproduzir quando é montada na linha do tempo:
 wait(4s)
 ```
 
+**Inochi2D**
+
+Coloque um `.inp` ou `.inx` local ao lado do arquivo Ebi. Use os nomes exatos de parâmetro e nó de física do seu rig. O exemplo a seguir gira a cabeça, libera todos os controladores de física e depois os reinicia.
+
+```ebi
+let avatar = <Inochi2D src="Aka.inx" width={480pt} height={480pt}
+    keys={[
+        {at: 0s, name: "Head:: Yaw-Pitch", x: -0.7, y: 0},
+        {at: 1s, name: "Head:: Yaw-Pitch", x: 0.7, y: 0}
+    ]}
+    switches={[
+        {at: 800ms, node: "*", enabled: false},
+        {at: 1500ms, node: "*", enabled: true}
+    ]} />
+Animation(children=[avatar])
+wait(2s)
+```
+
+Os tempos seguem o relógio de reprodução do elemento. Os valores usam os intervalos de parâmetros do rig. Defina `y` como zero para um parâmetro unidimensional. Cada faixa interpola linearmente a partir do padrão e mantém sua última chave. A física começa ativada, a menos que você defina `physics={false}`. Substitua `*` por um nome de controlador para controlar apenas esse controlador. A última alternância aplicável prevalece. Enquanto desativado, um controlador deixa seu parâmetro de destino disponível para animação direta.
+
+O renderizador oferece suporte a texturas PNG e TGA, partes, compostos, grupos de malha e física de pêndulo simples. Ele redesenha a malha deformada no tamanho de saída. Animações incorporadas ao modelo e texturas BC7 não são suportadas.
+
 ## Código QR
 
 Use `<QrCode>` para posicionar um código QR ISO/IEC 18004 nítido e escaneável diretamente em uma cena, ou [`Texture.qr_code`](../graphics/textures.md#creating-and-loading-textures) para gerá-lo como uma `Texture` para composição, filtros ou materiais 3D.

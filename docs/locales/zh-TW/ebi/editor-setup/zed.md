@@ -15,7 +15,7 @@ $ make -C editor/crates/ebi/editors/zed install
 
 ## 設定
 
-若要指定自訂執行檔或固定 `.shrimp` 專案內容，請將以下設定加入 Zed 的 `settings.json`：
+若要指定自訂執行檔或固定 `.shrimplydb` 專案內容，請將以下設定加入 Zed 的 `settings.json`：
 
 ```json
 {
@@ -30,7 +30,7 @@ $ make -C editor/crates/ebi/editors/zed install
     "ebi-lsp": {
       "binary": {
         "path": "/absolute/path/to/shrimply",
-        "arguments": ["ebi", "lsp", "--project", "/path/to/project.shrimp"]
+        "arguments": ["ebi", "lsp", "--project", "/path/to/project.shrimplydb"]
       }
     }
   }

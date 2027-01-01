@@ -8,7 +8,7 @@ import re
 from pathlib import Path
 import subprocess
 import tomllib
-from native_sources import EXTERNAL, build_ogg, encoder_identity, ffmpeg_source, source, lame_source
+from native_sources import EXTERNAL, ANDROID_PATCHES, build_ogg, encoder_identity, ffmpeg_source, source, lame_source
 
 ANDROID_API = 33
 ABIS = {
@@ -69,11 +69,7 @@ def build_media(args, sources, root, compiler):
     prefix = root / "install"
     package_directory = prefix / "lib/pkgconfig"
     stamp = root / "build.sha256"
-    hardware_patch = Path(__file__).resolve().with_name("ffmpeg-android-hardware.patch")
-    encoder_patch = Path(__file__).resolve().with_name("ffmpeg-android-encoder.patch")
-    qp_patch = Path(__file__).resolve().with_name("ffmpeg-android-qp.patch")
-    capture_patch = Path(__file__).resolve().with_name("ffmpeg-android-capture.patch")
-    ffmpeg = ffmpeg_source(sources, hardware_patch, encoder_patch, qp_patch, capture_patch)
+    ffmpeg = ffmpeg_source(sources, *ANDROID_PATCHES)
     identity = hashlib.sha256(encoder_identity(__file__) + ffmpeg.name.encode()
                               + (ndk / "source.properties").read_bytes()).hexdigest()
     if stamp.exists() and stamp.read_text() == identity and all(

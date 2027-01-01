@@ -212,6 +212,28 @@ pub fn parse_obj_bytes(
         }
     }
 
+    finish(name, options, buckets, materials, textures)
+}
+
+pub(super) fn indexed(
+    name: &str,
+    options: ImportOptions,
+    positions: Vec<Vec3>,
+    indices: Vec<u32>,
+) -> Result<SceneAsset, Ika3dError> {
+    let mut bucket = GroupBucket::new(name.to_owned(), None);
+    bucket.positions = positions;
+    bucket.indices = indices;
+    finish(name, options, vec![bucket], Vec::new(), Vec::new())
+}
+
+fn finish(
+    name: &str,
+    options: ImportOptions,
+    buckets: Vec<GroupBucket>,
+    mut materials: Vec<Material3d>,
+    textures: Vec<Texture3d>,
+) -> Result<SceneAsset, Ika3dError> {
     let mut grouped = Vec::<(String, Primitive3d)>::new();
     for mut bucket in buckets {
         if bucket.indices.is_empty() {
@@ -253,7 +275,7 @@ pub fn parse_obj_bytes(
     }
 
     if grouped.is_empty() {
-        return Err(Ika3dError::new("OBJ contains no triangles"));
+        return Err(Ika3dError::new("model contains no triangles"));
     }
 
     if options.normalize_unit_sphere {

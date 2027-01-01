@@ -4,6 +4,8 @@ Shrimply 可以将 [3b1b Manim](https://github.com/3b1b/manim) 场景放到时�
 
 Manim 文件在运行前需要获得批准。请参阅[来源信任](../integrations.md#source-trust)。
 
+Manim 场景仅适用于本地桌面项目，不兼容共享的 [Project Server](../../servers/project-server.md) 项目或[网页版编辑器](../web.md)。由于 Manim 直接针对本地文件执行 Python 代码，且可能导入同级模块或外部资产，请先将 Manim 场景渲染为媒体文件，再添加到共享项目中。
+
 ## 创建场景
 
 Shrimply 使用固定版本的 ManimGL。在 Windows 和 Flatpak 上，首次打开 Manim 场景时，Shrimply 会下载 Manim 环境并将其缓存以供离线使用。Windows 在可用时会使用 `UV` 环境变量或 `PATH` 中的 `uv`。否则，Shrimply 会下载并校验 `uv.exe`，并将其保存在 `%LOCALAPPDATA%\Shrimply\uv` 中。

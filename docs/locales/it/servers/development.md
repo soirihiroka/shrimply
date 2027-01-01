@@ -48,7 +48,7 @@ $ make compute-server-check
 ### Compilazione dell’immagine Docker
 
 ```console
-$ docker build -t shrimply-compute:local compute-server
+$ docker build --build-context shrimply=. -t shrimply-compute:local compute-server
 ```
 
 Passa `--build-arg CUDA_VERSION=13.0` per la variante CUDA 13.0.

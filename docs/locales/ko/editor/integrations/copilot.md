@@ -4,7 +4,7 @@ Shrimply는 클립 인스펙터의 **소스** 탭에서 [속성 표현식](../..
 
 ## 설정
 
-1. **설정 → 통합 → GitHub Copilot**을 엽니다.
+1. **설정 → 연동 → GitHub Copilot**을 엽니다.
 2. **설치** 버튼이 보이면 선택하여 npm에서 독립 실행형 [GitHub Copilot 언어 서버](https://github.com/github/copilot-language-server-release#readme)를 다운로드합니다. Shrimply가 다운로드를 검증하고 사용자 계정에 설치합니다. Shrimply가 이미 `PATH`에서 `copilot-language-server`를 찾을 수 있다면 이 단계를 건너뛸 수 있습니다.
 3. **로그인**을 선택하고 열리는 GitHub 페이지에 Shrimply에 표시된 디바이스 코드를 입력하세요.
 

@@ -68,12 +68,16 @@ stdin (`wait_for`, `snapshot`, `click`, `move`, `drag`, `scroll`, `press`,
 berdasarkan `id`:
 
 ```json
-{"id":0,"method":"wait_for","selector":"button.project-menu","timeout_ms":15000}
+{"id":0,"method":"wait_for","selector":"preview","timeout_ms":15000}
 {"id":1,"method":"snapshot"}
-{"id":2,"method":"click","target":"button.project-menu"}
-{"id":3,"method":"screenshot","path":"/tmp/nori-editor.png"}
-{"id":4,"method":"close"}
+{"id":2,"method":"screenshot","path":"/tmp/nori-editor.png"}
+{"id":3,"method":"screenshot","crop":"preview","path":"/tmp/nori-preview.png"}
+{"id":4,"method":"screenshot","crop":[16,48,280,120],"path":"/tmp/nori-detail.png"}
+{"id":5,"method":"click","target":"button.project-menu"}
+{"id":6,"method":"close"}
 ```
+
+Tunggu balasan `wait_for` sebelum mengeluarkan perintah yang bergantung pada kesiapan editor. Hilangkan `crop` untuk menangkap seluruh frame. Untuk menangkap sebagiannya, gunakan ID node dari `snapshot` (seperti `preview`, `inspector`, atau `timeline`) atau batas `[x, y, width, height]` dalam koordinat jendela logis. Ika menangkap piksel yang dikomposisikan, termasuk UI yang tumpang tindih. Nori memperhitungkan inset jendela dan skala layar, membulatkan ke luar ke piksel utuh, dan memotong ke frame. Balasan menyertakan piksel fisik `origin`, `width`, dan `height`. Pemotongan yang kosong atau sepenuhnya di luar layar akan mengembalikan kesalahan tanpa menulis file.
 
 | Variabel lingkungan | Contoh | Efek |
 | --- | --- | --- |

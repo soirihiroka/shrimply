@@ -1,17 +1,6 @@
 # 匯出
 
-點選標題列中的**匯出**（<kbd>Ctrl+E</kbd> / <kbd>⌘E</kbd>），即可將時間軸算圖為影片、動畫、音訊或字幕檔案。
-
-## 可編輯的時間軸
-
-在桌面版的**匯出 → 檔案類型**選擇時間軸格式。請將來源檔案與時間軸一起保存，移動後需重新連結。
-
-匯出剪輯與本機媒體連結。不含效果、標題、字幕和巢狀序列。
-
-- **Final Cut Pro 7 XML** (`.xml`) — Adobe Premiere Pro, DaVinci Resolve
-- **Final Cut Pro XML** (`.fcpxml`) — Final Cut Pro
-- **OpenTimelineIO** (`.otio`) — DaVinci Resolve, Kdenlive
-- **CMX 3600 EDL** (`.edl`) — 僅匯出畫面剪輯。請只啟用一條視訊軌。不含音訊和效果。
+點選標題列中的**匯出**（<kbd>Ctrl+E</kbd> / <kbd>⌘E</kbd>），即可將時間軸算圖為影片、動畫、音訊或字幕檔案。若要匯出可供其他影片剪輯軟體使用的可編輯時間軸，請參閱[時間軸交換](interchange.md)。
 
 <span id="export-types"></span>
 
@@ -21,8 +10,8 @@
 
 | 影片編解碼器 | 容器 | 硬體編碼器 | 透明通道 |
 | --- | --- | --- | --- |
-| H.264, H.265 | MP4, MOV, MKV, AVI | NVIDIA NVENC（Linux 與 Windows）、VA-API（Linux 上的 AMD 與 Intel）、VideoToolbox（macOS）、MediaCodec（Android）、WebCodecs（網頁） | 無 |
-| AV1 | MP4, MKV, WebM, AVI | NVIDIA NVENC（Linux 與 Windows）、WebCodecs（網頁） | 無 |
+| H.264, H.265 | MP4, MOV, MKV, AVI | NVIDIA NVENC（Linux 與 Windows）、Intel Quick Sync 與 AMD AMF（Windows）、VA-API（Linux 上的 AMD 與 Intel）、VideoToolbox（macOS）、MediaCodec（Android）、WebCodecs（網頁） | 無 |
+| AV1 | MP4, MKV, WebM, AVI | NVIDIA NVENC（Linux 與 Windows）、Intel Quick Sync 與 AMD AMF（Windows）、WebCodecs（網頁） | 無 |
 | VP8 | MKV, WebM, AVI | CPU（以及支援環境中的 WebCodecs） | MKV 與 WebM（桌面版） |
 | VP9 | MP4, MKV, WebM, AVI | CPU（以及支援環境中的 WebCodecs） | MKV 與 WebM（桌面版） |
 | ProRes | MOV, MKV, AVI | 僅限 CPU | 4444 與 4444 XQ 設定檔 |

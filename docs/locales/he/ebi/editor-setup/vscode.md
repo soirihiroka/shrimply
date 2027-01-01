@@ -17,4 +17,4 @@ $ code --install-extension ebi-0.1.0.vsix
 ## תצורה ועריכה
 
 - לחצו לחיצה כפולה על רמז טיפוס מוטבע מוסק כדי להוסיף את ציון הטיפוס המפורש `: Type`.
-- הגדירו את `ebi.server.path` כדי לעקוף את נתיב קובץ ההרצה, או את `ebi.server.arguments` (כגון `["ebi", "lsp", "--project", "/path/to/project.shrimp"]`) כדי להצמיד הקשר של פרויקט, ולאחר מכן טענו מחדש את חלון VS Code.
+- הגדירו את `ebi.server.path` כדי לעקוף את נתיב קובץ ההרצה, או את `ebi.server.arguments` (כגון `["ebi", "lsp", "--project", "/path/to/project.shrimplydb"]`) כדי להצמיד הקשר של פרויקט, ולאחר מכן טענו מחדש את חלון VS Code.

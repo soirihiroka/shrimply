@@ -51,14 +51,26 @@ type InputDefinition = Annotated[TextInput | SelectInput | AudioInput | ToggleIn
 type InputValue = Annotated[TextValue | SelectValue | AudioValue | ToggleValue | NumberValue | TableValue, Field(discriminator="kind")]
 
 
+class InputGroup(ProtocolModel):
+    """A contiguous set of keys in the model’s ordered input list."""
+
+    key: str = Field(min_length=1)
+    label: str = Field(min_length=1)
+    inputs: list[str] = Field(min_length=1)
+    default_expanded: bool = False
+
+
 class ModelInfo(ProtocolModel):
     id: ModelId
     label: str = Field(min_length=1)
     inputs: list[InputDefinition]
+    groups: list[InputGroup] = Field(default_factory=list)
 
     @model_validator(mode="after")
     def validate_input_keys(self) -> Self:
         validate_model_inputs(self.id, self.inputs, check_purposes=True)
+        if len({group.key for group in self.groups}) != len(self.groups):
+            raise ValueError(f"Model {self.id} has duplicate input group keys")
         return self
 
 

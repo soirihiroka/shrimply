@@ -41,7 +41,8 @@ pub fn chunks_per_second(fps: Fraction) -> u32 {
 }
 
 pub fn supports(item: &AudioItem) -> bool {
-    matches!(item.source, AudioSource::FoldedSequence(_)) || supports_source(item)
+    (item.needs_project_mix() && !matches!(item.source, AudioSource::Keyboard(_)))
+        || supports_source(item)
 }
 
 pub(crate) fn supports_source(item: &AudioItem) -> bool {
@@ -82,7 +83,8 @@ impl Clip {
         Self {
             item: item.clone(),
             density: chunks_per_second(project.fps),
-            sequence: matches!(item.source, AudioSource::FoldedSequence(_))
+            sequence: item
+                .needs_project_mix()
                 .then(|| Box::new(sequence_project(project, item))),
         }
     }
@@ -143,6 +145,19 @@ impl Clip {
                 serde_json::to_writer(&mut writer, input.file.path())
                     .expect("sequence source path must serialize");
             }
+        }
+        if let Some(mix) = &self.sequence {
+            serde_json::to_writer(
+                &mut writer,
+                &(
+                    &item.source,
+                    mix.fps,
+                    mix.canvas_size,
+                    mix.text_files.snapshot(),
+                    mix.asset_source_revision,
+                ),
+            )
+            .expect("project sound must serialize");
         }
         writer.finish()
     }
@@ -209,7 +224,7 @@ impl Clip {
                     key = fingerprint::digest(format!("{key}:{}", source.cache_key()).as_bytes());
                 }
             }
-            shrimply_path_core::project_cache_directory()
+            shrimply_paths::project_cache_directory()
                 .join("waveforms")
                 .join(key)
         })

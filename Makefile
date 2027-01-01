@@ -52,7 +52,7 @@ DEV_BUILD_ENV = $(BUILD_ENV) RUSTFLAGS="$(strip $(FFMPEG_LINK_FLAG) $(DEV_RUSTFL
 
 APP_NAME := Shrimply
 BIN_NAME := shrimply
-NORI_PACKAGE := shrimply-editor-nori
+NORI_PACKAGE := shrimply-editor
 NORI_BIN := shrimply-nori
 BINARY_PACKAGES := $(NORI_PACKAGE)
 RUST_LOG ?= info,shrimply=debug,shrimply_editor=debug,shrimply_launcher=debug,shrimply_nori=debug
@@ -69,10 +69,11 @@ APPLICATIONSDIR ?= $(DATADIR)/applications
 ICONDIR ?= $(DATADIR)/icons/hicolor/scalable/apps
 MIMEDIR ?= $(DATADIR)/mime
 MIME_ICONDIR ?= $(DATADIR)/icons/hicolor/scalable/mimetypes
-PROJECT_MIME := assets/dev.shrimply.Shrimply-mime.xml
+LINUX_ASSETS := $(CARGO_TARGET_DIR)/linux-assets
+PROJECT_MIME := $(LINUX_ASSETS)/dev.shrimply.Shrimply-mime.xml
 PROJECT_ICON := assets/icons/dev.shrimply.Shrimply-project.svg
 APP_ID := dev.shrimply.Shrimply
-DESKTOP_FILE := assets/dev.shrimply.Shrimply.desktop
+DESKTOP_FILE := $(LINUX_ASSETS)/dev.shrimply.Shrimply.desktop
 ifneq ($(PREFIX),/app)
 DESKTOP_PATHS = -e 's|^Exec=.*|Exec="$(BINDIR)/$(BIN_NAME)" %f|' -e 's|^TryExec=.*|TryExec=$(BINDIR)/$(BIN_NAME)|'
 endif
@@ -126,7 +127,7 @@ else
 	@test -f "$(FFMPEG_PREFIX)/include/libavcodec/avcodec.h" && test -f "$(FFMPEG_PREFIX)/lib/libavcodec.so" || { echo "Missing packaged FFmpeg under $(FFMPEG_PREFIX)" >&2; exit 1; }
 	@$(HOST_MEDIA_ENV) "$(FFMPEG_PREFIX)/bin/ffmpeg" -version | awk -v required="$$(cat external/ffmpeg/RELEASE)" 'NR == 1 { actual = $$3; sub(/^n/, "", actual) } END { if (actual != required || !required) { print "Expected project FFmpeg " required ", found " actual > "/dev/stderr"; exit 1 } }'
 endif
-native-deps ebi-check: linux-ffmpeg
+native-deps ebi-check ebi-audio: linux-ffmpeg
 endif
 native-deps:
 	@$(PKG_CONFIG) --exists libpipewire-0.3 || { echo "Missing PipeWire development files (pkg-config: libpipewire-0.3)" >&2; exit 1; }
@@ -214,8 +215,11 @@ nori-build nori-release: $(NORI_DEPS)
 ifeq ($(HOST_OS),Linux)
 # Match GNOME Shell's app id without replacing the installed editor or
 # registering the build tree as a handler for project documents.
-.PHONY: nori-dev-entry
-nori-dev-entry:
+.PHONY: linux-assets nori-dev-entry
+linux-assets:
+	$(PYTHON) packaging/linux/localize.py "$(LINUX_ASSETS)"
+
+nori-dev-entry: linux-assets
 	@dir="$(or $(XDG_DATA_HOME),$(HOME)/.local/share)/applications"; \
 	entry="$$dir/$(APP_ID).Devel.desktop"; \
 	mkdir -p "$$dir" && sed \
@@ -223,7 +227,7 @@ nori-dev-entry:
 		-e 's|^Exec=.*|Exec=/usr/bin/env "LD_LIBRARY_PATH=$(FFMPEG_PREFIX)/lib" "$(abspath $(CARGO_TARGET_DIR))/debug/$(NORI_BIN)" %f|' \
 		-e 's|^TryExec=.*|TryExec=$(abspath $(CARGO_TARGET_DIR))/debug/$(NORI_BIN)|' \
 		-e 's|^Icon=.*|Icon=$(abspath $(APP_ICON))|' \
-		-e 's|^MimeType=.*|NoDisplay=true|' $(DESKTOP_FILE) > "$$entry"
+		-e 's|^MimeType=.*|NoDisplay=true|' "$(DESKTOP_FILE)" > "$$entry"
 dev-nori: nori-dev-entry
 endif
 
@@ -236,7 +240,7 @@ nori-dev: dev-nori
 # make nori-slice ARGS="search adwaita dark focus 232x34 target/search.png"
 SLICE ?= slice
 .PHONY: nori-slice nori-demo
-nori-slice: prepare-winit
+nori-slice: prepare-rust-sources
 	@$(NORI_ENV) $(CARGO) run --locked -p nori-components --example $(SLICE) -- $(ARGS)
 
 # CODE=0 omits the Ebi-backed code editor and its native media dependencies.
@@ -244,7 +248,7 @@ ifneq ($(CODE),0)
 nori-demo: $(if $(filter Linux,$(HOST_OS)),linux-ffmpeg,$(NORI_DEPS))
 nori-demo: DEMO_FEATURES := --features lsp
 endif
-nori-demo: prepare-winit
+nori-demo: prepare-rust-sources
 	@$(NORI_ENV) $(CARGO) build --locked -p nori-components $(DEMO_FEATURES) --example demo $(ARGS)
 
 -include editor/crates/ebi/web/wasm.mk
@@ -256,15 +260,15 @@ NORI_BINDGEN_VERSION = $(shell awk '/^name = "wasm-bindgen"$$/{getline; gsub(/"/
 WASM_BINDGEN ?= $(or $(wildcard editor/crates/ebi/target/web-tools/$(NORI_BINDGEN_VERSION)/wasm-bindgen),wasm-bindgen)
 NORI_WEB_ARGS = --locked -p $(NORI_PACKAGE) --target-dir "$(NORI_WEB_DIR)"
 
-NORI_BROWSER := editor/crates/binaries/editor-nori/web
+NORI_BROWSER := editor/crates/binaries/editor/web
 .PHONY: nori-web nori-web-check nori-browser-check dev-nori-web
 nori-browser-check:
 	cd $(NORI_BROWSER) && bun install --frozen-lockfile && bun run check
 
-nori-web-check: nori-browser-check | prepare-winit
+nori-web-check: nori-browser-check | prepare-rust-sources
 	$(call wasm_cargo,check $(NORI_WEB_ARGS))
 
-nori-web: | prepare-winit
+nori-web: | prepare-rust-sources
 	$(call wasm_cargo,build $(NORI_WEB_ARGS) --config profile.dev.debug=0 --profile "$(WEB_PROFILE)")
 	"$(WASM_BINDGEN)" --target web --remove-name-section --out-dir "$(NORI_WEB_OUT)" "$(NORI_WEB_DIR)/$(NORI_WEB_TARGET)/$(if $(filter dev,$(WEB_PROFILE)),debug,$(WEB_PROFILE))/$(NORI_BIN).wasm"
 	$(MAKE) -C editor/crates/ika/crates/ika-video web BUILD="$(abspath $(NORI_WEB_DIR))/decode" OUTPUT="$(abspath $(NORI_WEB_OUT))"
@@ -339,6 +343,9 @@ windows-package:
 
 	powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File packaging/windows/package.ps1
 
+ebi-audio:
+	$(HOST_MEDIA_ENV) $(CARGO) run --release --locked --manifest-path editor/crates/ebi/Cargo.toml -p ebi-cli -- audio $(ARGS)
+
 ebi-check:
 	$(HOST_MEDIA_ENV) $(MAKE) -C editor/crates/ebi check CARGO="$(CARGO)"
 
@@ -379,7 +386,7 @@ manim:
 	uv run --directory editor/crates/media/visual/manim/manim-bridge/python --python 3.14 python -m shrimply_manim $(ARGS)
 
 manim-python-check:
-	uv run --python 3.14 --project editor/crates/media/visual/manim/manim-bridge/python ruff check editor/crates/media/visual/manim/manim-bridge/python/shrimply_manim packaging editor/crates/media/visual/blender/blender-core/src/worker.py editor/crates/ebi/editors/zed editor/crates/ika-icons/catalogs/import.py
+	uv run --python 3.14 --project editor/crates/media/visual/manim/manim-bridge/python ruff check editor/crates/media/visual/manim/manim-bridge/python/shrimply_manim packaging editor/crates/media/visual/blender/src/worker.py editor/crates/ebi/editors/zed editor/crates/ika-icons/catalogs/import.py
 	uv run --python 3.14 --project editor/crates/media/visual/manim/manim-bridge/python pyrefly check --python-version 3.14 --search-path external/manim editor/crates/media/visual/manim/manim-bridge/python/shrimply_manim
 
 fmt fmt-check:
@@ -413,16 +420,15 @@ deps-fedora:
 
 ifeq ($(HOST_OS),Linux)
 .PHONY: flatpak-fetch
-flatpak-fetch:
-	python3 packaging/winit.py winit wgpu
+flatpak-fetch: | prepare-rust-sources
 	$(CARGO) fetch --locked --target "$(WORKER_PLATFORM)"
 	$(MAKE) -C vendor/nonfree-codec fetch
 
-install: release
+install: release linux-assets
 	sh packaging/linux/install-manim-worker.sh "$(DESTDIR)$(PREFIX)"
 	$(INSTALL) -Dm644 $(APP_ICON) "$(DESTDIR)$(ICONDIR)/$(APP_ID).svg"
 	$(INSTALL) -Dm644 $(PROJECT_ICON) "$(DESTDIR)$(MIME_ICONDIR)/$(APP_ID)-project.svg"
-	sed 's|dev\.shrimply\.Shrimply-project|$(APP_ID)-project|' $(PROJECT_MIME) | $(INSTALL) -Dm644 /dev/stdin "$(DESTDIR)$(MIMEDIR)/packages/$(APP_ID)-mime.xml"
+	sed 's|dev\.shrimply\.Shrimply-project|$(APP_ID)-project|' "$(PROJECT_MIME)" | $(INSTALL) -Dm644 /dev/stdin "$(DESTDIR)$(MIMEDIR)/packages/$(APP_ID)-mime.xml"
 	$(INSTALL) -Dm755 $(CARGO_TARGET_DIR)/release/$(NORI_BIN) "$(DESTDIR)$(BINDIR)/$(BIN_NAME)"
 	@test "$$(readlink "$(DESTDIR)$(BINDIR)/ebi" 2>/dev/null)" = "$(BIN_NAME)" || ln -sT "$(BIN_NAME)" "$(DESTDIR)$(BINDIR)/ebi"
 ifneq ($(FFMPEG_PREFIX),$(abspath $(DESTDIR)$(PREFIX)))
@@ -439,7 +445,7 @@ endif
 	$(INSTALL) -Dm644 core/crates/panko/src/perceptual/material-LICENSE "$(DESTDIR)$(LIP_SYNC_LICENSE_DIR)/Material-Color-Utilities.txt"
 	$(INSTALL) -Dm644 core/crates/panko/crates/panko-media/LICENSE-FunDSP "$(DESTDIR)$(LIP_SYNC_LICENSE_DIR)/FunDSP.txt"
 	$(INSTALL) -m644 $(ICON_LICENSES) "$(DESTDIR)$(LIP_SYNC_LICENSE_DIR)/"
-	sed $(DESKTOP_PATHS) -e 's|^Name=.*|Name=$(APP_NAME)|' -e 's|^Icon=.*|Icon=$(APP_ID)|' $(DESKTOP_FILE) | $(INSTALL) -Dm644 /dev/stdin "$(DESTDIR)$(APPLICATIONSDIR)/$(APP_ID).desktop"
+	sed $(DESKTOP_PATHS) -e 's|^Name=.*|Name=$(APP_NAME)|' -e 's|^Icon=.*|Icon=$(APP_ID)|' "$(DESKTOP_FILE)" | $(INSTALL) -Dm644 /dev/stdin "$(DESTDIR)$(APPLICATIONSDIR)/$(APP_ID).desktop"
 	@if test -z "$(DESTDIR)"; then \
 		update-mime-database "$(MIMEDIR)"; \
 		command -v gtk-update-icon-cache >/dev/null 2>&1 && gtk-update-icon-cache -f -t "$(DATADIR)/icons/hicolor" >/dev/null || true; \
@@ -500,7 +506,7 @@ android-deps: android-toolchain
 # Additional Android demo kernels beyond the workspace dev overrides.
 NORI_DEMO_KERNELS := ika ika-fonts fontique ab_glyph_rasterizer
 .PHONY: nori-demo-android nori-demo-install
-nori-demo-android: android-toolchain prepare-winit
+nori-demo-android: android-toolchain prepare-rust-sources
 	$(ANDROID_ENV) $(CARGO) build --locked -p nori-components --example nori_demo --target $(ANDROID_TARGET) $(if $(filter release,$(ANDROID_PROFILE)),--release,$(foreach pkg,$(NORI_DEMO_KERNELS),--config profile.dev.package.$(pkg).opt-level=2))
 	install -Dm755 $(CARGO_TARGET_DIR)/$(ANDROID_TARGET)/$(ANDROID_PROFILE)/examples/libnori_demo.so packaging/android/nori-demo/build/native/$(ANDROID_ABI)/libnori_demo.so
 	ANDROID_HOME="$(ANDROID_SDK_ROOT)" "$(ANDROID_GRADLE)" -p packaging/android -PnativeAbi=$(ANDROID_ABI) :nori-demo:assembleDebug
@@ -508,7 +514,7 @@ nori-demo-android: android-toolchain prepare-winit
 nori-demo-install: android-device-check nori-demo-android
 	$(ANDROID_ADB) install -r packaging/android/nori-demo/build/outputs/apk/debug/nori-demo-debug.apk
 
-android-native: android-deps | prepare-winit
+android-native: android-deps | prepare-rust-sources
 	$(ANDROID_ENV) $(ANDROID_MEDIA_ENV) PKG_CONFIG_ALL_STATIC=1 $(CARGO) build -p shrimply-editor-android --target $(ANDROID_TARGET) $(if $(filter release,$(ANDROID_PROFILE)),--release)
 	mkdir -p packaging/android/app/src/main/jniLibs/$(ANDROID_ABI)
 	cp $(CARGO_TARGET_DIR)/$(ANDROID_TARGET)/$(ANDROID_PROFILE)/libshrimply_android.so packaging/android/app/src/main/jniLibs/$(ANDROID_ABI)/
@@ -546,16 +552,16 @@ ANDROID_MEDIA_ENV = SYSTEM_DEPS_LINK=static PKG_CONFIG_ALLOW_CROSS=1 PKG_CONFIG_
 .PHONY: windows-native-deps windows-build windows-dev windows-check windows-package
 .PHONY: android-deps android-native android-build android-check android-install android-device-check android-dependency-check
 .PHONY: check lint test fmt fmt-check docs docs-check dev-compute-server compute-server-check manim manim-python-check
-.PHONY: ebi-check dev-project-server project-server project-server-release project-server-check project-server-smoke
+.PHONY: ebi-check ebi-audio dev-project-server project-server project-server-release project-server-check project-server-smoke
 
 .PHONY: nori-build nori-release nori-check dev-nori nori-dev
 
-# The root workspace resolves the patched dependency even for metadata and fmt.
-.PHONY: prepare-winit
-prepare-winit:
-	@$(PYTHON) packaging/winit.py winit wgpu
+# The root workspace resolves patched manifests even for metadata and fmt.
+.PHONY: prepare-rust-sources
+prepare-rust-sources:
+	@$(PYTHON) packaging/native_sources.py winit wgpu
 
-build release fmt fmt-check lint test clean macos-release windows-package nori-check nori-build nori-release ebi-check android-check android-dependency-check: | prepare-winit
+build release fmt fmt-check lint test clean macos-release windows-package nori-check nori-build nori-release ebi-check ebi-audio android-check android-dependency-check: | prepare-rust-sources
 
 .PHONY: project-server-verify
 VERUS ?= verus

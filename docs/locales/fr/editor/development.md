@@ -71,12 +71,16 @@ JSON délimitées par des sauts de ligne sur stdin (`wait_for`, `snapshot`,
 réponses arrivent sur stdout associées par `id` :
 
 ```json
-{"id":0,"method":"wait_for","selector":"button.project-menu","timeout_ms":15000}
+{"id":0,"method":"wait_for","selector":"preview","timeout_ms":15000}
 {"id":1,"method":"snapshot"}
-{"id":2,"method":"click","target":"button.project-menu"}
-{"id":3,"method":"screenshot","path":"/tmp/nori-editor.png"}
-{"id":4,"method":"close"}
+{"id":2,"method":"screenshot","path":"/tmp/nori-editor.png"}
+{"id":3,"method":"screenshot","crop":"preview","path":"/tmp/nori-preview.png"}
+{"id":4,"method":"screenshot","crop":[16,48,280,120],"path":"/tmp/nori-detail.png"}
+{"id":5,"method":"click","target":"button.project-menu"}
+{"id":6,"method":"close"}
 ```
+
+Attendez la réponse de `wait_for` avant d'exécuter des commandes qui dépendent de la disponibilité de l'éditeur. Omettez `crop` pour capturer l'image entière. Pour n'en capturer qu'une partie, utilisez un ID de nœud issu de `snapshot` (tel que `preview`, `inspector` ou `timeline`) ou ses limites `[x, y, width, height]` en coordonnées logiques de fenêtre. Ika capture les pixels composites, y compris tout élément d'interface superposé. Nori tient compte de la marge intérieure de la fenêtre et de l'échelle d'affichage, arrondit vers l'extérieur aux pixels entiers et découpe selon le cadre. La réponse inclut `origin`, `width` et `height` en pixels physiques. Un recadrage vide ou entièrement hors écran renvoie une erreur sans écrire de fichier.
 
 | Variable d’environnement | Exemple | Effet |
 | --- | --- | --- |

@@ -15,7 +15,7 @@ $ make -C editor/crates/ebi/editors/zed install
 
 ## Yapılandırma
 
-Özel bir yürütülebilir dosyayı işaret etmek veya bir `.shrimp` proje bağlamını sabitlemek için Zed'in `settings.json` dosyasına ekleyin:
+Özel bir yürütülebilir dosyayı işaret etmek veya bir `.shrimplydb` proje bağlamını sabitlemek için Zed'in `settings.json` dosyasına ekleyin:
 
 ```json
 {
@@ -30,7 +30,7 @@ $ make -C editor/crates/ebi/editors/zed install
     "ebi-lsp": {
       "binary": {
         "path": "/absolute/path/to/shrimply",
-        "arguments": ["ebi", "lsp", "--project", "/path/to/project.shrimp"]
+        "arguments": ["ebi", "lsp", "--project", "/path/to/project.shrimplydb"]
       }
     }
   }

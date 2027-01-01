@@ -6,6 +6,8 @@ của dự án, với nền trong suốt.
 
 Tệp Manim cần được phê duyệt trước khi chạy. Xem [Tin cậy nguồn](../integrations.md#source-trust).
 
+Các cảnh Manim chỉ hoạt động trong dự án cục bộ trên máy tính và không tương thích với dự án chia sẻ trên [Project Server](../../servers/project-server.md) hoặc [trình chỉnh sửa web](../web.md). Vì Manim thực thi Python trực tiếp với các tệp cục bộ và có thể nhập các mô-đun cùng cấp hoặc tài nguyên bên ngoài, hãy kết xuất cảnh Manim thành tệp phương tiện trước khi thêm vào dự án chia sẻ.
+
 ## Tạo một cảnh
 
 Shrimply sử dụng một phiên bản ManimGL được ghim cố định. Trên Windows và Flatpak,

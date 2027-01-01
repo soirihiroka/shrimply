@@ -1,0 +1,15 @@
+[package]
+name = "shrimply-xcf-parser"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+half.workspace = true
+ika-compositing.workspace = true
+panko.workspace = true
+shrimply-asset.workspace = true
+shrimply-layered-image-common.workspace = true
+
+[dev-dependencies]
+flate2.workspace = true
+moxcms.workspace = true

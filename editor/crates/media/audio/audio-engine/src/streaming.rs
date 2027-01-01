@@ -518,8 +518,8 @@ impl AudioRenderSession {
                     cancelled,
                 )?))
             }
-            AudioSource::FoldedSequence(_) => {
-                return Err("folded sequences are mixed recursively".to_string());
+            AudioSource::Keyboard(_) | AudioSource::Ebi(_) | AudioSource::FoldedSequence(_) => {
+                return Err("sequence and score audio needs the project mixer".to_string());
             }
         };
         Ok(Self {

@@ -598,7 +598,7 @@ pl = "Atak"
 ar = "زمن البدء"
 vi = "Khởi phát"
 hi = "अटैक"
-he = "תקיפה"
+he = "זמן כניסה"
 
 ["Audio Stream"]
 en = "Audio Stream"
@@ -844,41 +844,41 @@ he = "ריצוף רקע"
 en = "Bake"
 es = "Precalcular"
 fr = "Précalculer"
-de = "Backen"
+de = "Vorberechnen"
 ja = "ベイク"
 zh-CN = "烘焙"
 zh-TW = "烘焙"
 ko = "베이크"
 ru = "Запечь"
-pt = "Pré-computar"
-tr = "Pişir"
-it = "Pre-calcola"
-id = "Bake"
-pl = "Wypal"
-ar = "تثبيت"
-vi = "Ghi cố định"
+pt = "Pré-renderizar"
+tr = "Önceden işle"
+it = "Precalcola"
+id = "Prarender"
+pl = "Renderuj wstępnie"
+ar = "تصيير مسبق"
+vi = "Kết xuất trước"
 hi = "बेक करें"
-he = "אפייה"
+he = "רינדור מראש"
 
 ["Baking…"]
 en = "Baking…"
 es = "Precalculando…"
 fr = "Précalcul…"
-de = "Wird gebacken…"
+de = "Wird vorberechnet…"
 ja = "ベイク中…"
 zh-CN = "正在烘焙…"
 zh-TW = "正在烘焙…"
 ko = "베이크 중…"
 ru = "Запекание…"
-pt = "Pré-computando…"
-tr = "Pişiriliyor…"
-it = "Pre-calcolo…"
-id = "Melakukan baking…"
-pl = "Wypalanie…"
-ar = "جارٍ التثبيت…"
-vi = "Đang ghi cố định…"
+pt = "Pré-renderizando…"
+tr = "Önceden işleniyor…"
+it = "Precalcolo…"
+id = "Sedang melakukan prarender…"
+pl = "Renderowanie wstępne…"
+ar = "جارٍ التصيير المسبق…"
+vi = "Đang kết xuất trước…"
 hi = "बेक हो रहा है…"
-he = "אופה…"
+he = "מתבצע רינדור מראש…"
 
 ["Balanced"]
 en = "Balanced"
@@ -4458,6 +4458,7 @@ ar = "محاذاة أفقية"
 vi = "Căn ngang"
 hi = "क्षैतिज संरेखण"
 he = "יישור אופקי"
+tr = "Yatay hizalama"
 
 ["Hard shadow"]
 en = "Hard shadow"
@@ -4477,6 +4478,7 @@ ar = "ظل حاد"
 vi = "Bóng cứng"
 hi = "कठोर छाया"
 he = "צל חד"
+tr = "Sert gölge"
 
 ["Head length"]
 en = "Head length"
@@ -4496,6 +4498,7 @@ ar = "طول الرأس"
 vi = "Chiều dài đầu mũi tên"
 hi = "शीर्ष लंबाई"
 he = "אורך ראש"
+tr = "Baş uzunluğu"
 
 ["Heart"]
 en = "Heart"
@@ -4515,6 +4518,7 @@ ar = "قلب"
 vi = "Trái tim"
 hi = "हृदय"
 he = "לב"
+tr = "Kalp"
 
 ["Hexagon"]
 en = "Hexagon"
@@ -4554,6 +4558,7 @@ ar = "التسلسل الهرمي"
 vi = "Phân cấp"
 hi = "पदानुक्रम"
 he = "היררכיה"
+tr = "Hiyerarşi"
 
 ["High"]
 en = "High"
@@ -4573,6 +4578,7 @@ ar = "مرتفع"
 vi = "Cao"
 hi = "उच्च"
 he = "גבוה"
+tr = "Yüksek"
 
 ["High color"]
 en = "High color"
@@ -4592,6 +4598,7 @@ ar = "لون المرتفعات"
 vi = "Màu mức cao"
 hi = "उच्च रंग"
 he = "צבע גבוה"
+tr = "Yüksek renk"
 
 ["High-pass"]
 en = "High-pass"
@@ -4611,6 +4618,7 @@ ar = "تمرير عالي"
 vi = "Thông cao"
 hi = "हाई-पास"
 he = "מעביר גבוהים"
+tr = "Yüksek geçiren"
 
 ["Highlight color"]
 en = "Highlight color"
@@ -4630,6 +4638,7 @@ ar = "لون الإبراز"
 vi = "Màu vùng sáng"
 hi = "हाइलाइट रंग"
 he = "צבע הדגשה"
+tr = "Vurgu rengi"
 
 ["Horizontal"]
 en = "Horizontal"
@@ -4649,6 +4658,7 @@ ar = "أفقي"
 vi = "Ngang"
 hi = "क्षैतिज"
 he = "אופקי"
+tr = "Yatay"
 
 ["Horizontal alignment"]
 en = "Horizontal alignment"
@@ -4668,6 +4678,7 @@ ar = "محاذاة أفقية"
 vi = "Căn chỉnh ngang"
 hi = "क्षैतिज संरेखण"
 he = "יישור אופקי"
+tr = "Yatay hizalama"
 
 ["Hue position"]
 en = "Hue position"
@@ -4687,6 +4698,7 @@ ar = "موضع تدرج اللون"
 vi = "Vị trí sắc độ"
 hi = "ह्यू स्थिति"
 he = "מיקום גוון"
+tr = "Ton konumu"
 
 ["Image"]
 en = "Image"
@@ -4706,6 +4718,7 @@ ar = "صورة"
 vi = "Hình ảnh"
 hi = "छवि"
 he = "תמונה"
+tr = "Görüntü"
 
 ["Images"]
 en = "Images"
@@ -4725,6 +4738,7 @@ ar = "صور"
 vi = "Hình ảnh"
 hi = "छवियाँ"
 he = "תמונות"
+tr = "Görüntüler"
 
 ["Include this track in playback and export"]
 en = "Include this track in playback and export"
@@ -4744,6 +4758,7 @@ ar = "تضمين هذا المسار في التشغيل والتصدير"
 vi = "Bao gồm rãnh này khi phát lại và xuất"
 hi = "प्लेबैक और निर्यात में इस ट्रैक को शामिल करें"
 he = "כלול רצועה זו בניגון ובייצוא"
+tr = "Bu izi oynatma ve dışa aktarmaya dahil et"
 
 ["Index of refraction"]
 en = "Index of refraction"
@@ -4763,6 +4778,7 @@ ar = "معامل الانكسار"
 vi = "Chiết suất"
 hi = "अपवर्तनांक"
 he = "מקדם שבירה"
+tr = "Kırılma indisi"
 
 ["Infinite"]
 en = "Infinite"
@@ -4782,6 +4798,7 @@ ar = "لانهائي"
 vi = "Vô hạn"
 hi = "अनंत"
 he = "אינסופי"
+tr = "Sonsuz"
 
 ["Inner radius"]
 en = "Inner radius"
@@ -4801,6 +4818,7 @@ ar = "نصف القطر الداخلي"
 vi = "Bán kính trong"
 hi = "आंतरिक त्रिज्या"
 he = "רדיוס פנימי"
+tr = "İç yarıçap"
 
 ["Intensity"]
 en = "Intensity"
@@ -4820,6 +4838,7 @@ ar = "الشدة"
 vi = "Cường độ"
 hi = "तीव्रता"
 he = "עוצמה"
+tr = "Yoğunluk"
 
 ["Intro"]
 en = "Intro"
@@ -4839,6 +4858,7 @@ ar = "مقدمة"
 vi = "Mở đầu"
 hi = "इंट्रो"
 he = "פתיח"
+tr = "Giriş"
 
 ["Invert"]
 en = "Invert"
@@ -4858,6 +4878,7 @@ ar = "عكس"
 vi = "Đảo ngược"
 hi = "उलटें"
 he = "היפוך"
+tr = "Ters çevir"
 
 ["Iris"]
 en = "Iris"
@@ -4877,6 +4898,7 @@ ar = "حدقة"
 vi = "Khẩu độ"
 hi = "आइरिस"
 he = "צמצם"
+tr = "İris"
 
 ["Italic"]
 en = "Italic"
@@ -4896,6 +4918,7 @@ ar = "مائل"
 vi = "In nghiêng"
 hi = "इटैलिक"
 he = "נטוי"
+tr = "İtalik"
 
 ["Items"]
 en = "Items"
@@ -4915,6 +4938,7 @@ ar = "العناصر"
 vi = "Các mục"
 hi = "आइटम"
 he = "פריטים"
+tr = "Öğeler"
 
 ["Jitter"]
 en = "Jitter"
@@ -4934,6 +4958,7 @@ ar = "الارتعاش"
 vi = "Độ rung nhiễu"
 hi = "जिटर"
 he = "רעד"
+tr = "Titreme"
 
 ["Key color"]
 en = "Key color"
@@ -4953,6 +4978,7 @@ ar = "لون المفتاح"
 vi = "Màu khóa"
 hi = "की रंग"
 he = "צבע מפתח"
+tr = "Anahtar rengi"
 
 ["Keyframes"]
 en = "Keyframes"
@@ -4972,6 +4998,7 @@ ar = "الإطارات الرئيسية"
 vi = "Khung hình chính"
 hi = "कीफ़्रेम"
 he = "פריימי מפתח"
+tr = "Anahtar kareler"
 
 ["Kind"]
 en = "Kind"
@@ -5011,6 +5038,7 @@ ar = "نصف قطر كواهارا"
 vi = "Bán kính Kuwahara"
 hi = "कुवाहारा त्रिज्या"
 he = "רדיוס קווהארה"
+tr = "Kuwahara yarıçapı"
 
 ["Kuwahara strength"]
 en = "Kuwahara strength"
@@ -5030,6 +5058,7 @@ ar = "قوة كواهارا"
 vi = "Cường độ Kuwahara"
 hi = "कुवाहारा प्रबलता"
 he = "עוצמת קווהארה"
+tr = "Kuwahara gücü"
 
 ["Lacunarity"]
 en = "Lacunarity"
@@ -5049,6 +5078,7 @@ ar = "الفجوية"
 vi = "Độ thưa tần số"
 hi = "लैकुनेरिटी"
 he = "לקונריות"
+tr = "Boşlukluluk"
 
 ["Layered Image"]
 en = "Layered Image"
@@ -5068,6 +5098,7 @@ ar = "صورة متعددة الطبقات"
 vi = "Ảnh nhiều lớp"
 hi = "परतदार छवि"
 he = "תמונה בשכבות"
+tr = "Katmanlı Görüntü"
 
 ["Layers"]
 en = "Layers"
@@ -5087,6 +5118,7 @@ ar = "الطبقات"
 vi = "Các lớp"
 hi = "परतें"
 he = "שכבות"
+tr = "Katmanlar"
 
 ["Layout"]
 en = "Layout"
@@ -5106,25 +5138,7 @@ ar = "التخطيط"
 vi = "Bố cục"
 hi = "लेआउट"
 he = "פריסה"
-
-["Language"]
-en = "Language"
-es = "Idioma"
-fr = "Langue"
-de = "Sprache"
-ja = "言語"
-zh-CN = "语言"
-zh-TW = "語言"
-ko = "언어"
-ru = "Язык"
-pt = "Idioma"
-it = "Lingua"
-id = "Bahasa"
-pl = "Język"
-ar = "اللغة"
-vi = "Ngôn ngữ"
-hi = "भाषा"
-he = "שפה"
+tr = "Düzen"
 
 ["Left"]
 en = "Left"
@@ -5144,6 +5158,7 @@ ar = "يسار"
 vi = "Trái"
 hi = "बाएँ"
 he = "שמאל"
+tr = "Sol"
 
 ["Length randomness"]
 en = "Length randomness"
@@ -5163,6 +5178,7 @@ ar = "عشوائية الطول"
 vi = "Độ ngẫu nhiên chiều dài"
 hi = "लंबाई यादृच्छिकता"
 he = "אקראיות אורך"
+tr = "Uzunluk rastgeleliği"
 
 ["Length timing"]
 en = "Length timing"
@@ -5182,6 +5198,7 @@ ar = "توقيت الطول"
 vi = "Nhịp độ chiều dài"
 hi = "लंबाई टाइमिंग"
 he = "תזמון אורך"
+tr = "Uzunluk zamanlaması"
 
 ["Letter"]
 en = "Letter"
@@ -5201,6 +5218,7 @@ ar = "حرف"
 vi = "Chữ cái"
 hi = "अक्षर"
 he = "אות"
+tr = "Harf"
 
 ["Level"]
 en = "Level"
@@ -5220,6 +5238,7 @@ ar = "المستوى"
 vi = "Mức độ"
 hi = "स्तर"
 he = "רמה"
+tr = "Seviye"
 
 ["Levels"]
 en = "Levels"
@@ -5239,6 +5258,7 @@ ar = "المستويات"
 vi = "Các mức"
 hi = "स्तर"
 he = "רמות"
+tr = "Seviyeler"
 
 ["Light bands"]
 en = "Light bands"
@@ -5258,6 +5278,7 @@ ar = "نطاقات الضوء"
 vi = "Dải sáng"
 hi = "प्रकाश पट्टियाँ"
 he = "פסי אור"
+tr = "Işık bantları"
 
 ["Line count"]
 en = "Line count"
@@ -5277,6 +5298,7 @@ ar = "عدد الخطوط"
 vi = "Số đường"
 hi = "रेखा संख्या"
 he = "מספר קווים"
+tr = "Çizgi sayısı"
 
 ["Line density"]
 en = "Line density"
@@ -5296,6 +5318,7 @@ ar = "كثافة الخطوط"
 vi = "Mật độ đường"
 hi = "रेखा घनत्व"
 he = "צפיפות קווים"
+tr = "Çizgi yoğunluğu"
 
 ["Line direction"]
 en = "Line direction"
@@ -5315,6 +5338,7 @@ ar = "اتجاه الخط"
 vi = "Hướng đường"
 hi = "रेखा दिशा"
 he = "כיוון קווים"
+tr = "Çizgi yönü"
 
 ["Line height"]
 en = "Line height"
@@ -5334,6 +5358,7 @@ ar = "ارتفاع السطر"
 vi = "Chiều cao dòng"
 hi = "पंक्ति ऊँचाई"
 he = "גובה שורה"
+tr = "Satır yüksekliği"
 
 ["Line length"]
 en = "Line length"
@@ -5353,6 +5378,7 @@ ar = "طول الخط"
 vi = "Chiều dài đường"
 hi = "रेखा लंबाई"
 he = "אורך קו"
+tr = "Çizgi uzunluğu"
 
 ["Line offset"]
 en = "Line offset"
@@ -5372,6 +5398,7 @@ ar = "إزاحة الخط"
 vi = "Độ lệch đường"
 hi = "रेखा ऑफ़सेट"
 he = "היסט קו"
+tr = "Çizgi kaydırması"
 
 ["Line style"]
 en = "Line style"
@@ -5391,6 +5418,7 @@ ar = "نمط الخط"
 vi = "Kiểu đường"
 hi = "रेखा शैली"
 he = "סגנון קו"
+tr = "Çizgi stili"
 
 ["Line width"]
 en = "Line width"
@@ -5410,6 +5438,7 @@ ar = "عرض الخط"
 vi = "Độ rộng đường"
 hi = "रेखा चौड़ाई"
 he = "עובי קו"
+tr = "Çizgi genişliği"
 
 ["Linear"]
 en = "Linear"
@@ -5429,6 +5458,7 @@ ar = "خطي"
 vi = "Tuyến tính"
 hi = "रैखिक"
 he = "ליניארי"
+tr = "Doğrusal"
 
 ["Lines"]
 en = "Lines"
@@ -5448,6 +5478,7 @@ ar = "خطوط"
 vi = "Các đường"
 hi = "रेखाएँ"
 he = "קווים"
+tr = "Çizgiler"
 
 ["Link stereo channels"]
 en = "Link stereo channels"
@@ -5467,6 +5498,7 @@ ar = "ربط القناتين الستريو"
 vi = "Liên kết hai kênh stereo"
 hi = "स्टीरियो चैनल लिंक करें"
 he = "קשר ערוצי סטריאו"
+tr = "Stereo kanalları bağla"
 
 ["Loading cached font…"]
 en = "Loading cached font…"
@@ -5486,6 +5518,7 @@ ar = "جارٍ تحميل الخط المخزن مؤقتاً…"
 vi = "Đang tải phông chữ đã lưu đệm…"
 hi = "कैश किया गया फ़ॉन्ट लोड हो रहा है…"
 he = "טוען גופן מהמטמון…"
+tr = "Önbelleğe alınmış yazı tipi yükleniyor…"
 
 ["Loading cameras…"]
 en = "Loading cameras…"
@@ -5505,6 +5538,7 @@ ar = "جارٍ تحميل الكاميرات…"
 vi = "Đang tải máy quay…"
 hi = "कैमरे लोड हो रहे हैं…"
 he = "טוען מצלמות…"
+tr = "Kameralar yükleniyor…"
 
 ["Loading installed fonts…"]
 en = "Loading installed fonts…"
@@ -5524,6 +5558,7 @@ ar = "جارٍ تحميل الخطوط المثبتة…"
 vi = "Đang tải phông chữ đã cài đặt…"
 hi = "इंस्टॉल किए गए फ़ॉन्ट लोड हो रहे हैं…"
 he = "טוען גופנים מותקנים…"
+tr = "Yüklü yazı tipleri yükleniyor…"
 
 ["Loading scenes..."]
 en = "Loading scenes..."
@@ -5543,6 +5578,7 @@ ar = "جارٍ تحميل المشاهد..."
 vi = "Đang tải cảnh..."
 hi = "दृश्य लोड हो रहे हैं..."
 he = "טוען סצנות..."
+tr = "Sahneler yükleniyor..."
 
 ["Loading scenes…"]
 en = "Loading scenes…"
@@ -5562,6 +5598,7 @@ ar = "جارٍ تحميل المشاهد…"
 vi = "Đang tải cảnh…"
 hi = "दृश्य लोड हो रहे हैं…"
 he = "טוען סצנות…"
+tr = "Sahneler yükleniyor…"
 
 ["Loading tracking model"]
 en = "Loading tracking model"
@@ -5581,6 +5618,7 @@ ar = "جارٍ تحميل نموذج التتبع"
 vi = "Đang tải mô hình theo dõi"
 hi = "ट्रैकिंग मॉडल लोड हो रहा है"
 he = "טוען מודל מעקב"
+tr = "İzleme modeli yükleniyor"
 
 ["Loading view layers…"]
 en = "Loading view layers…"
@@ -5600,6 +5638,7 @@ ar = "جارٍ تحميل طبقات العرض…"
 vi = "Đang tải lớp hiển thị…"
 hi = "व्यू लेयर लोड हो रही हैं…"
 he = "טוען שכבות תצוגה…"
+tr = "Görünüm katmanları yükleniyor…"
 
 ["Low"]
 en = "Low"
@@ -5619,6 +5658,7 @@ ar = "منخفض"
 vi = "Thấp"
 hi = "निम्न"
 he = "נמוך"
+tr = "Düşük"
 
 ["Low color"]
 en = "Low color"
@@ -5638,6 +5678,7 @@ ar = "لون المنخفضات"
 vi = "Màu mức thấp"
 hi = "निम्न रंग"
 he = "צבע נמוך"
+tr = "Düşük renk"
 
 ["Low latency"]
 en = "Low latency"
@@ -5657,6 +5698,7 @@ ar = "زمن انتقال منخفض"
 vi = "Độ trễ thấp"
 hi = "कम विलंबता"
 he = "השהיה נמוכה"
+tr = "Düşük gecikme"
 
 ["Low-pass"]
 en = "Low-pass"
@@ -5676,6 +5718,7 @@ ar = "تمرير منخفض"
 vi = "Thông thấp"
 hi = "लो-पास"
 he = "מעביר נמוכים"
+tr = "Düşük geçiren"
 
 ["Maintain pitch while changing speed"]
 en = "Maintain pitch while changing speed"
@@ -5695,6 +5738,7 @@ ar = "الحفاظ على طبقة الصوت أثناء تغيير السرعة
 vi = "Giữ nguyên cao độ khi thay đổi tốc độ"
 hi = "गति बदलते समय पिच बनाए रखें"
 he = "שמור על גובה הצליל בעת שינוי מהירות"
+tr = "Hız değişirken perdeyi koru"
 
 ["Makeup"]
 en = "Makeup"
@@ -5714,6 +5758,7 @@ ar = "التعويض"
 vi = "Khuếch đại bù"
 hi = "मेकअप"
 he = "פיצוי עוצמה"
+tr = "Telafi kazancı"
 
 ["Mask"]
 en = "Mask"
@@ -5733,6 +5778,7 @@ ar = "قناع"
 vi = "Mặt nạ"
 hi = "मास्क"
 he = "מסכה"
+tr = "Maske"
 
 ["Mask strength"]
 en = "Mask strength"
@@ -5752,6 +5798,7 @@ ar = "قوة القناع"
 vi = "Cường độ mặt nạ"
 hi = "मास्क प्रबलता"
 he = "עוצמת מסכה"
+tr = "Maske gücü"
 
 ["Material Preview"]
 en = "Material Preview"
@@ -5771,6 +5818,7 @@ ar = "معاينة المادة"
 vi = "Xem trước vật liệu"
 hi = "मटीरियल पूर्वावलोकन"
 he = "תצוגה מקדימה של חומרים"
+tr = "Malzeme Önizlemesi"
 
 ["Max iterations"]
 en = "Max iterations"
@@ -5790,6 +5838,7 @@ ar = "الحد الأقصى للتكرارات"
 vi = "Số vòng lặp tối đa"
 hi = "अधिकतम पुनरावृत्तियाँ"
 he = "מספר איטרציות מרבי"
+tr = "Maksimum yineleme"
 
 ["Maximum block size"]
 en = "Maximum block size"
@@ -5809,6 +5858,7 @@ ar = "أقصى حجم للكتلة"
 vi = "Kích thước khối tối đa"
 hi = "अधिकतम ब्लॉक आकार"
 he = "גודל בלוק מרבי"
+tr = "Maksimum blok boyutu"
 
 ["Maximum directions"]
 en = "Maximum directions"
@@ -5828,6 +5878,7 @@ ar = "أقصى عدد للاتجاهات"
 vi = "Số hướng tối đa"
 hi = "अधिकतम दिशाएँ"
 he = "מספר כיוונים מרבי"
+tr = "Maksimum yön sayısı"
 
 ["Maximum gap"]
 en = "Maximum gap"
@@ -5847,6 +5898,7 @@ ar = "أقصى فجوة"
 vi = "Khoảng trống tối đa"
 hi = "अधिकतम अंतराल"
 he = "מרווח מרבי"
+tr = "Maksimum boşluk"
 
 ["Maximum radius"]
 en = "Maximum radius"
@@ -5866,6 +5918,7 @@ ar = "أقصى نصف قطر"
 vi = "Bán kính tối đa"
 hi = "अधिकतम त्रिज्या"
 he = "רדיוס מרבי"
+tr = "Maksimum yarıçap"
 
 ["Mesh columns"]
 en = "Mesh columns"
@@ -5885,6 +5938,7 @@ ar = "أعمدة الشبكة"
 vi = "Số cột lưới"
 hi = "मेश स्तंभ"
 he = "עמודות רשת"
+tr = "Ağ sütunları"
 
 ["Mesh rows"]
 en = "Mesh rows"
@@ -5904,6 +5958,7 @@ ar = "صفوف الشبكة"
 vi = "Số hàng lưới"
 hi = "मेश पंक्तियाँ"
 he = "שורות רשת"
+tr = "Ağ satırları"
 
 ["Metallic"]
 en = "Metallic"
@@ -5923,6 +5978,7 @@ ar = "معدني"
 vi = "Ánh kim"
 hi = "धात्विक"
 he = "מתכתיות"
+tr = "Metalik"
 
 ["Method"]
 en = "Method"
@@ -5942,6 +5998,7 @@ ar = "الطريقة"
 vi = "Phương pháp"
 hi = "विधि"
 he = "שיטה"
+tr = "Yöntem"
 
 ["Metric"]
 en = "Metric"
@@ -5961,6 +6018,7 @@ ar = "المقياس"
 vi = "Thước đo"
 hi = "मापदंड"
 he = "מדד"
+tr = "Metrik"
 
 ["Mid"]
 en = "Mid"
@@ -5980,6 +6038,7 @@ ar = "المتوسط"
 vi = "Trung"
 hi = "मध्य"
 he = "בינוני"
+tr = "Orta"
 
 ["Midpoint radius"]
 en = "Midpoint radius"
@@ -6019,6 +6078,7 @@ ar = "الوسط"
 vi = "Giữa"
 hi = "मध्य"
 he = "אמצע"
+tr = "Orta"
 
 ["Middle padding"]
 en = "Middle padding"
@@ -6038,6 +6098,7 @@ ar = "الهامش الداخلي الأوسط"
 vi = "Khoảng đệm giữa"
 hi = "मध्य पैडिंग"
 he = "ריפוד אמצעי"
+tr = "Orta dolgu"
 
 ["Midpoint"]
 en = "Midpoint"
@@ -6057,6 +6118,7 @@ ar = "نقطة المنتصف"
 vi = "Trung điểm"
 hi = "मध्यबिंदु"
 he = "נקודת אמצע"
+tr = "Orta nokta"
 
 ["Mirror"]
 en = "Mirror"
@@ -6076,6 +6138,7 @@ ar = "مرآة"
 vi = "Phản chiếu"
 hi = "दर्पण"
 he = "מראה"
+tr = "Aynala"
 
 ["Mix"]
 en = "Mix"
@@ -6095,6 +6158,7 @@ ar = "مزج"
 vi = "Hòa trộn"
 hi = "मिश्रण"
 he = "ערבוב"
+tr = "Karışım"
 
 ["Mode"]
 en = "Mode"
@@ -6114,6 +6178,7 @@ ar = "الوضع"
 vi = "Chế độ"
 hi = "मोड"
 he = "מצב"
+tr = "Mod"
 
 ["Morph"]
 en = "Morph"
@@ -6133,6 +6198,7 @@ ar = "تحول"
 vi = "Biến hình"
 hi = "मॉर्फ़"
 he = "שינוי צורה"
+tr = "Biçim değiştir"
 
 ["Morph by"]
 en = "Morph by"
@@ -6152,6 +6218,7 @@ ar = "تحول بواسطة"
 vi = "Biến hình theo"
 hi = "मॉर्फ़ आधार"
 he = "שינוי צורה לפי"
+tr = "Biçim değiştirme ölçütü"
 
 ["Motion amount"]
 en = "Motion amount"
@@ -6171,6 +6238,7 @@ ar = "مقدار الحركة"
 vi = "Mức độ chuyển động"
 hi = "गति मात्रा"
 he = "עוצמת תנועה"
+tr = "Hareket miktarı"
 
 ["Motion blur"]
 en = "Motion blur"
@@ -6190,6 +6258,7 @@ ar = "ضبابية الحركة"
 vi = "Nhòe chuyển động"
 hi = "मोशन ब्लर"
 he = "טשטוש תנועה"
+tr = "Hareket bulanıklığı"
 
 ["Motion position"]
 en = "Motion position"
@@ -6209,6 +6278,7 @@ ar = "موضع الحركة"
 vi = "Vị trí chuyển động"
 hi = "गति स्थिति"
 he = "מיקום תנועה"
+tr = "Hareket konumu"
 
 ["Motion-dependent temporal smoothing model"]
 en = "Motion-dependent temporal smoothing model"
@@ -6228,6 +6298,7 @@ ar = "نموذج تنعيم زمني يعتمد على الحركة"
 vi = "Mô hình làm mượt theo thời gian phụ thuộc chuyển động"
 hi = "गति-आधारित कालिक स्मूदिंग मॉडल"
 he = "מודל החלקה זמנית תלוי-תנועה"
+tr = "Harekete bağlı zamansal yumuşatma modeli"
 
 ["Move down"]
 en = "Move down"
@@ -6247,6 +6318,7 @@ ar = "تحريك لأسفل"
 vi = "Di chuyển xuống"
 hi = "नीचे ले जाएँ"
 he = "הזז למטה"
+tr = "Aşağı taşı"
 
 ["Move up"]
 en = "Move up"
@@ -6266,6 +6338,7 @@ ar = "تحريك لأعلى"
 vi = "Di chuyển lên"
 hi = "ऊपर ले जाएँ"
 he = "הזז למעלה"
+tr = "Yukarı taşı"
 
 ["Name"]
 en = "Name"
@@ -6285,25 +6358,27 @@ ar = "الاسم"
 vi = "Tên"
 hi = "नाम"
 he = "שם"
+tr = "Ad"
 
 ["Natural Duration"]
 en = "Natural Duration"
-es = "Duración natural"
+es = "Duración original"
 fr = "Durée naturelle"
-de = "Natürliche Dauer"
+de = "Originaldauer"
 ja = "元の長さ"
 zh-CN = "原始时长"
 zh-TW = "原始長度"
 ko = "원본 길이"
-ru = "Естественная длительность"
-pt = "Duração natural"
+ru = "Исходная длительность"
+pt = "Duração original"
 it = "Durata naturale"
-id = "Durasi Alami"
+id = "Durasi asli"
 pl = "Czas trwania naturalny"
 ar = "المدة الطبيعية"
 vi = "Thời lượng gốc"
-hi = "प्राकृतिक अवधि"
+hi = "मूल अवधि"
 he = "משך טבעי"
+tr = "Doğal Süre"
 
 ["Neighboring frames considered on each side"]
 en = "Neighboring frames considered on each side"
@@ -6323,6 +6398,7 @@ ar = "الإطارات المجاورة المأخوذة في الاعتبار �
 vi = "Số khung hình lân cận được xét ở mỗi bên"
 hi = "प्रत्येक ओर विचार किए गए निकटवर्ती फ़्रेम"
 he = "פריימים סמוכים הנלקחים בחשבון מכל צד"
+tr = "Her iki tarafta dikkate alınan komşu kareler"
 
 ["Next keyframe"]
 en = "Next keyframe"
@@ -6342,6 +6418,7 @@ ar = "الإطار الرئيسي التالي"
 vi = "Khung hình chính tiếp theo"
 hi = "अगला कीफ़्रेम"
 he = "פריים המפתח הבא"
+tr = "Sonraki anahtar kare"
 
 ["Noise evolution"]
 en = "Noise evolution"
@@ -6361,6 +6438,7 @@ ar = "تطور الضوضاء"
 vi = "Biến thiên nhiễu"
 hi = "नॉइज़ विकास"
 he = "התפתחות רעש"
+tr = "Gürültü evrimi"
 
 ["Noise seed"]
 en = "Noise seed"
@@ -6380,6 +6458,7 @@ ar = "بذرة الضوضاء"
 vi = "Hạt giống nhiễu"
 hi = "नॉइज़ सीड"
 he = "זרע רעש"
+tr = "Gürültü tohumu"
 
 ["Normal"]
 en = "Normal"
@@ -6399,6 +6478,7 @@ ar = "عادي"
 vi = "Bình thường"
 hi = "सामान्य"
 he = "רגיל"
+tr = "Normal"
 
 ["Normal angle"]
 en = "Normal angle"
@@ -6418,6 +6498,7 @@ ar = "الزاوية العمودية"
 vi = "Góc pháp tuyến"
 hi = "नॉर्मल कोण"
 he = "זווית נורמל"
+tr = "Normal açısı"
 
 ["Normals"]
 en = "Normals"
@@ -6437,6 +6518,7 @@ ar = "المتجهات العمودية"
 vi = "Pháp tuyến"
 hi = "नॉर्मल्स"
 he = "נורמלים"
+tr = "Normaller"
 
 ["Not analyzed"]
 en = "Not analyzed"
@@ -6456,6 +6538,7 @@ ar = "لم يتم التحليل"
 vi = "Chưa phân tích"
 hi = "विश्लेषित नहीं"
 he = "לא נותח"
+tr = "Analiz edilmedi"
 
 ["Number of independently moving cell columns"]
 en = "Number of independently moving cell columns"
@@ -6475,6 +6558,7 @@ ar = "عدد أعمدة الخلايا التي تتحرك بشكل مستقل"
 vi = "Số cột ô chuyển động độc lập"
 hi = "स्वतंत्र रूप से चलने वाले सेल स्तंभों की संख्या"
 he = "מספר עמודות תאים הנעות באופן עצמאי"
+tr = "Bağımsız hareket eden hücre sütunu sayısı"
 
 ["Number of independently moving cell rows"]
 en = "Number of independently moving cell rows"
@@ -6494,6 +6578,7 @@ ar = "عدد صفوف الخلايا التي تتحرك بشكل مستقل"
 vi = "Số hàng ô chuyển động độc lập"
 hi = "स्वतंत्र रूप से चलने वाली सेल पंक्तियों की संख्या"
 he = "מספר שורות תאים הנעות באופן עצמאי"
+tr = "Bağımsız hareket eden hücre satırı sayısı"
 
 ["Octagon"]
 en = "Octagon"
@@ -6513,6 +6598,7 @@ ar = "مثمن"
 vi = "Bát giác"
 hi = "अष्टभुज"
 he = "מתומן"
+tr = "Sekizgen"
 
 ["Octaves"]
 en = "Octaves"
@@ -6532,6 +6618,7 @@ ar = "الطبقات التوافقية (Octaves)"
 vi = "Quãng tám"
 hi = "ऑक्टेव्स"
 he = "אוקטבות"
+tr = "Oktavlar"
 
 ["Off"]
 en = "Off"
@@ -6551,6 +6638,7 @@ ar = "معطل"
 vi = "Tắt"
 hi = "बंद"
 he = "כבוי"
+tr = "Kapalı"
 
 ["Offset"]
 en = "Offset"
@@ -6570,6 +6658,7 @@ ar = "الإزاحة"
 vi = "Độ lệch"
 hi = "ऑफ़सेट"
 he = "היסט"
+tr = "Kaydırma"
 
 ["Offset axis"]
 en = "Offset axis"
@@ -6589,6 +6678,7 @@ ar = "محور الإزاحة"
 vi = "Trục lệch"
 hi = "ऑफ़सेट अक्ष"
 he = "ציר היסט"
+tr = "Kaydırma ekseni"
 
 ["Offset frequency"]
 en = "Offset frequency"
@@ -6608,6 +6698,7 @@ ar = "تردد الإزاحة"
 vi = "Tần số lệch"
 hi = "ऑफ़सेट आवृत्ति"
 he = "תדירות היסט"
+tr = "Kaydırma frekansı"
 
 ["Offset randomness"]
 en = "Offset randomness"
@@ -6627,6 +6718,7 @@ ar = "عشوائية الإزاحة"
 vi = "Độ ngẫu nhiên độ lệch"
 hi = "ऑफ़सेट यादृच्छिकता"
 he = "אקראיות היסט"
+tr = "Kaydırma rastgeleliği"
 
 ["Offset variation"]
 en = "Offset variation"
@@ -6646,6 +6738,7 @@ ar = "تباين الإزاحة"
 vi = "Biến thiên độ lệch"
 hi = "ऑफ़सेट विविधता"
 he = "שונות היסט"
+tr = "Kaydırma varyasyonu"
 
 ["On"]
 en = "On"
@@ -6665,6 +6758,7 @@ ar = "مُمكّن"
 vi = "Bật"
 hi = "चालू"
 he = "פועל"
+tr = "Açık"
 
 ["Opacity"]
 en = "Opacity"
@@ -6684,6 +6778,7 @@ ar = "العتامة"
 vi = "Độ mờ đục"
 hi = "अपारदर्शिता"
 he = "אטימות"
+tr = "Opaklık"
 
 ["Open larger editor"]
 en = "Open larger editor"
@@ -6703,6 +6798,7 @@ ar = "فتح محرر أكبر"
 vi = "Mở trình chỉnh sửa lớn hơn"
 hi = "बड़ा संपादक खोलें"
 he = "פתח עורך מורחב"
+tr = "Daha büyük düzenleyiciyi aç"
 
 ["Operation"]
 en = "Operation"
@@ -6722,6 +6818,7 @@ ar = "العملية"
 vi = "Phép toán"
 hi = "क्रिया"
 he = "פעולה"
+tr = "İşlem"
 
 ["Optimization iterations"]
 en = "Optimization iterations"
@@ -6741,6 +6838,7 @@ ar = "تكرارات التحسين"
 vi = "Số lần lặp tối ưu hóa"
 hi = "अनुकूलन पुनरावृत्तियाँ"
 he = "איטרציות אופטימיזציה"
+tr = "Optimizasyon yinelemeleri"
 
 ["Options"]
 en = "Options"
@@ -6780,6 +6878,7 @@ ar = "الترتيب"
 vi = "Thứ tự"
 hi = "क्रम"
 he = "סדר"
+tr = "Sıralama"
 
 ["Original"]
 en = "Original"
@@ -6799,6 +6898,7 @@ ar = "الأصلي"
 vi = "Gốc"
 hi = "मूल"
 he = "מקורי"
+tr = "Orijinal"
 
 ["Orthographic height"]
 en = "Orthographic height"
@@ -6818,6 +6918,7 @@ ar = "الارتفاع الإسقاطي"
 vi = "Chiều cao trực giao"
 hi = "ऑर्थोग्राफ़िक ऊँचाई"
 he = "גובה אורתוגרפי"
+tr = "Ortografik yükseklik"
 
 ["Out of date"]
 en = "Out of date"
@@ -6837,6 +6938,7 @@ ar = "غير محدث"
 vi = "Đã lỗi thời"
 hi = "अद्यतन नहीं"
 he = "לא מעודכן"
+tr = "Güncel değil"
 
 ["Outline"]
 en = "Outline"
@@ -6856,6 +6958,7 @@ ar = "المخطط التفصيلي"
 vi = "Viền"
 hi = "रूपरेखा"
 he = "קו מתאר"
+tr = "Dış çizgi"
 
 ["Outline method"]
 en = "Outline method"
@@ -6875,6 +6978,7 @@ ar = "طريقة المخطط التفصيلي"
 vi = "Phương pháp vẽ viền"
 hi = "रूपरेखा विधि"
 he = "שיטת קו מתאר"
+tr = "Dış çizgi yöntemi"
 
 ["Outline opacity"]
 en = "Outline opacity"
@@ -6894,6 +6998,7 @@ ar = "شفافية المخطط التفصيلي"
 vi = "Độ mờ đục viền"
 hi = "रूपरेखा अपारदर्शिता"
 he = "אטימות קו מתאר"
+tr = "Dış çizgi opaklığı"
 
 ["Outline quality"]
 en = "Outline quality"
@@ -6913,6 +7018,7 @@ ar = "جودة المخطط التفصيلي"
 vi = "Chất lượng viền"
 hi = "रूपरेखा गुणवत्ता"
 he = "איכות קו מתאר"
+tr = "Dış çizgi kalitesi"
 
 ["Outline width"]
 en = "Outline width"
@@ -6932,6 +7038,7 @@ ar = "عرض المخطط التفصيلي"
 vi = "Độ dày viền"
 hi = "रूपरेखा चौड़ाई"
 he = "עובי קו מתאר"
+tr = "Dış çizgi genişliği"
 
 ["Outro"]
 en = "Outro"
@@ -6951,6 +7058,7 @@ ar = "خاتمة"
 vi = "Kết thúc"
 hi = "आउट्रो"
 he = "סיומת"
+tr = "Bitiş"
 
 ["Padding randomness"]
 en = "Padding randomness"
@@ -6970,6 +7078,7 @@ ar = "عشوائية الهامش الداخلي"
 vi = "Độ ngẫu nhiên khoảng đệm"
 hi = "पैडिंग यादृच्छिकता"
 he = "אקראיות ריפוד"
+tr = "Dolgu rastgeleliği"
 
 ["Page"]
 en = "Page"
@@ -6989,6 +7098,7 @@ ar = "صفحة"
 vi = "Trang"
 hi = "पृष्ठ"
 he = "עמוד"
+tr = "Sayfa"
 
 ["Palette levels"]
 en = "Palette levels"
@@ -7008,6 +7118,7 @@ ar = "مستويات لوحة الألوان"
 vi = "Số mức bảng màu"
 hi = "पैलेट स्तर"
 he = "רמות פלטה"
+tr = "Palet seviyeleri"
 
 ["Parameters"]
 en = "Parameters"
@@ -7027,6 +7138,7 @@ ar = "المعلمات"
 vi = "Tham số"
 hi = "पैरामीटर"
 he = "פרמטרים"
+tr = "Parametreler"
 
 ["Partial mode"]
 en = "Partial mode"
@@ -7046,6 +7158,7 @@ ar = "الوضع الجزئي"
 vi = "Chế độ từng phần"
 hi = "आंशिक मोड"
 he = "מצב חלקי"
+tr = "Kısmi mod"
 
 ["Paste Modifier"]
 en = "Paste Modifier"
@@ -7065,6 +7178,7 @@ ar = "لصق المعدِّل"
 vi = "Dán bộ biến đổi"
 hi = "मॉडिफ़ायर पेस्ट करें"
 he = "הדבק מודיפייר"
+tr = "Değiştiriciyi Yapıştır"
 
 ["Path mode"]
 en = "Path mode"
@@ -7084,6 +7198,7 @@ ar = "وضع المسار"
 vi = "Chế độ đường vẽ"
 hi = "पथ मोड"
 he = "מצב נתיב"
+tr = "Yol modu"
 
 ["Path precision"]
 en = "Path precision"
@@ -7103,6 +7218,7 @@ ar = "دقة المسار"
 vi = "Độ chính xác đường vẽ"
 hi = "पथ सटीकता"
 he = "דיוק נתיב"
+tr = "Yol hassasiyeti"
 
 ["Pattern"]
 en = "Pattern"
@@ -7122,6 +7238,7 @@ ar = "النمط"
 vi = "Họa tiết"
 hi = "पैटर्न"
 he = "תבנית"
+tr = "Desen"
 
 ["Pattern softness"]
 en = "Pattern softness"
@@ -7141,6 +7258,7 @@ ar = "نعومة النمط"
 vi = "Độ mềm họa tiết"
 hi = "पैटर्न कोमलता"
 he = "רכות תבנית"
+tr = "Desen yumuşaklığı"
 
 ["Pentagon"]
 en = "Pentagon"
@@ -7160,6 +7278,7 @@ ar = "مخمس"
 vi = "Ngũ giác"
 hi = "पंचभुज"
 he = "מחומש"
+tr = "Beşgen"
 
 ["Percentage"]
 en = "Percentage"
@@ -7179,6 +7298,7 @@ ar = "النسبة المئوية"
 vi = "Phần trăm"
 hi = "प्रतिशत"
 he = "אחוז"
+tr = "Yüzde"
 
 ["Persistence"]
 en = "Persistence"
@@ -7198,6 +7318,7 @@ ar = "الاستمرارية"
 vi = "Độ duy trì"
 hi = "स्थायित्व"
 he = "התמדה"
+tr = "Kalıcılık"
 
 ["Perspective"]
 en = "Perspective"
@@ -7217,6 +7338,7 @@ ar = "منظور"
 vi = "Phối cảnh"
 hi = "परिप्रेक्ष्य"
 he = "פרספקטיבה"
+tr = "Perspektif"
 
 ["Phase"]
 en = "Phase"
@@ -7236,6 +7358,7 @@ ar = "الطور"
 vi = "Pha"
 hi = "फ़ेज़"
 he = "פאזה"
+tr = "Faz"
 
 ["Ping-pong"]
 en = "Ping-pong"
@@ -7255,6 +7378,7 @@ ar = "ذهاب وإياب"
 vi = "Qua lại"
 hi = "पिंग-पोंग"
 he = "פינג-פונג"
+tr = "Pinpon"
 
 ["Pitch"]
 en = "Pitch"
@@ -7274,6 +7398,7 @@ ar = "طبقة الصوت"
 vi = "Cao độ"
 hi = "पिच"
 he = "גובה צליל"
+tr = "Perde"
 
 ["Pitch offset"]
 en = "Pitch offset"
@@ -7293,6 +7418,7 @@ ar = "إزاحة طبقة الصوت"
 vi = "Độ lệch cao độ"
 hi = "पिच ऑफ़सेट"
 he = "היסט גובה צליל"
+tr = "Perde kaydırması"
 
 ["Pixel size"]
 en = "Pixel size"
@@ -7312,6 +7438,7 @@ ar = "حجم البكسل"
 vi = "Kích thước điểm ảnh"
 hi = "पिक्सेल आकार"
 he = "גודל פיקסל"
+tr = "Piksel boyutu"
 
 ["Pixelate"]
 en = "Pixelate"
@@ -7331,6 +7458,7 @@ ar = "بكسلة"
 vi = "Điểm ảnh hóa"
 hi = "पिक्सेलेट"
 he = "פיקסול"
+tr = "Pikselleştir"
 
 ["Pixels"]
 en = "Pixels"
@@ -7350,6 +7478,7 @@ ar = "بكسلات"
 vi = "Điểm ảnh"
 hi = "पिक्सेल"
 he = "פיקסלים"
+tr = "Piksel"
 
 ["Playback"]
 en = "Playback"
@@ -7389,6 +7518,7 @@ ar = "نوع النقطة"
 vi = "Loại điểm"
 hi = "बिंदु प्रकार"
 he = "סוג נקודה"
+tr = "Nokta türü"
 
 ["Point %{number}"]
 en = "Point %{number}"
@@ -7408,6 +7538,7 @@ ar = "النقطة %{number}"
 vi = "Điểm %{number}"
 hi = "बिंदु %{number}"
 he = "נקודה %{number}"
+tr = "Nokta %{number}"
 
 ["Points"]
 en = "Points"
@@ -7427,6 +7558,7 @@ ar = "نقاط"
 vi = "Các điểm"
 hi = "बिंदु"
 he = "נקודות"
+tr = "Noktalar"
 
 ["Polygon"]
 en = "Polygon"
@@ -7446,6 +7578,7 @@ ar = "مضلع"
 vi = "Đa giác"
 hi = "बहुभुज"
 he = "מצולע"
+tr = "Çokgen"
 
 ["Position"]
 en = "Position"
@@ -7465,6 +7598,7 @@ ar = "الموضع"
 vi = "Vị trí"
 hi = "स्थिति"
 he = "מיקום"
+tr = "Konum"
 
 ["Position X"]
 en = "Position X"
@@ -7484,6 +7618,7 @@ ar = "الموضع X"
 vi = "Vị trí X"
 hi = "स्थिति X"
 he = "מיקום X"
+tr = "Konum X"
 
 ["Position Y"]
 en = "Position Y"
@@ -7503,6 +7638,7 @@ ar = "الموضع Y"
 vi = "Vị trí Y"
 hi = "स्थिति Y"
 he = "מיקום Y"
+tr = "Konum Y"
 
 ["Pre-delay"]
 en = "Pre-delay"
@@ -7522,6 +7658,7 @@ ar = "تأخير مسبق"
 vi = "Độ trễ trước"
 hi = "प्री-डिले"
 he = "השהיה מוקדמת"
+tr = "Ön gecikme"
 
 ["Precompute compact CPU mask frames so normal playback does not run SAM2"]
 en = "Precompute compact CPU mask frames so normal playback does not run SAM2"
@@ -7541,6 +7678,7 @@ ar = "حساب إطارات قناع وحدة المعالجة المركزية 
 vi = "Tính toán trước các khung mặt nạ CPU gọn nhẹ để khi phát bình thường không cần chạy SAM2"
 hi = "कॉम्पैक्ट CPU मास्क फ़्रेम पहले से गणना करें ताकि सामान्य प्लेबैक में SAM2 न चले"
 he = "חשב מראש פריימי מסכת CPU קומפקטיים כדי שניגון רגיל לא יריץ את SAM2"
+tr = "Normal oynatmada SAM2 çalıştırmamak için sıkıştırılmış CPU maske karelerini önceden hesapla"
 
 ["Precompute exact one-bit transparency masks for every frame"]
 en = "Precompute exact one-bit transparency masks for every frame"
@@ -7560,6 +7698,7 @@ ar = "حساب أقنعة شفافية دقيقة بدقة بت واحد مسب�
 vi = "Tính toán trước mặt nạ trong suốt 1 bit chính xác cho mọi khung hình"
 hi = "प्रत्येक फ़्रेम के लिए सटीक एक-बिट पारदर्शिता मास्क पहले से गणना करें"
 he = "חשב מראש מסכות שקיפות מדויקות של ביט אחד לכל פריים"
+tr = "Her kare için tam tek bitlik saydamlık maskelerini önceden hesapla"
 
 ["Preference for a steady camera velocity"]
 en = "Preference for a steady camera velocity"
@@ -7579,6 +7718,7 @@ ar = "تفضيل سرعة كاميرا ثابتة"
 vi = "Ưu tiên vận tốc máy quay ổn định"
 hi = "स्थिर कैमरा वेग को प्राथमिकता"
 he = "העדפה למהירות מצלמה קבועה"
+tr = "Sabit kamera hızı tercihi"
 
 ["Preference for frames with no camera motion"]
 en = "Preference for frames with no camera motion"
@@ -7598,6 +7738,7 @@ ar = "تفضيل الإطارات الخالية من حركة الكاميرا"
 vi = "Ưu tiên khung hình không có chuyển động máy quay"
 hi = "बिना कैमरा गति वाले फ़्रेम को प्राथमिकता"
 he = "העדפה לפריימים ללא תנועת מצלמה"
+tr = "Kamera hareketi olmayan kareler tercihi"
 
 ["Preference for smoothly changing camera motion"]
 en = "Preference for smoothly changing camera motion"
@@ -7617,6 +7758,7 @@ ar = "تفضيل حركة كاميرا تتغير بسلاسة"
 vi = "Ưu tiên chuyển động máy quay thay đổi mượt mà"
 hi = "सुचारू रूप से बदलती कैमरा गति को प्राथमिकता"
 he = "העדפה לשינוי חלק בתנועת המצלמה"
+tr = "Yumuşak değişen kamera hareketi tercihi"
 
 ["Preserve formants"]
 en = "Preserve formants"
@@ -7636,6 +7778,7 @@ ar = "الحفاظ على النغمات التشكيلية"
 vi = "Giữ nguyên formant"
 hi = "फ़ॉर्मेंट सुरक्षित रखें"
 he = "שמור על פורמנטים"
+tr = "Formantları koru"
 
 ["Preserve pitch"]
 en = "Preserve pitch"
@@ -7655,6 +7798,7 @@ ar = "الحفاظ على طبقة الصوت"
 vi = "Giữ nguyên cao độ"
 hi = "पिच सुरक्षित रखें"
 he = "שמור על גובה צליל"
+tr = "Perdeyi koru"
 
 ["Preview / Frame render"]
 en = "Preview / Frame render"
@@ -7674,6 +7818,7 @@ ar = "المعاينة / تصيير الإطار"
 vi = "Xem trước / Kết xuất khung hình"
 hi = "पूर्वावलोकन / फ़्रेम रेंडर"
 he = "תצוגה מקדימה / רינדור פריים"
+tr = "Önizleme / Kare oluşturma"
 
 ["Preview Downsampling"]
 en = "Preview Downsampling"
@@ -7693,6 +7838,7 @@ ar = "تقليل دقة المعاينة"
 vi = "Giảm lấy mẫu xem trước"
 hi = "पूर्वावलोकन डाउनसैंपलिंग"
 he = "דגימת הפחתה לתצוגה מקדימה"
+tr = "Önizleme Alt Örneklemesi"
 
 ["Preview Render Method"]
 en = "Preview Render Method"
@@ -7712,6 +7858,7 @@ ar = "طريقة تصيير المعاينة"
 vi = "Phương pháp kết xuất xem trước"
 hi = "पूर्वावलोकन रेंडर विधि"
 he = "שיטת רינדור לתצוגה מקדימה"
+tr = "Önizleme Oluşturma Yöntemi"
 
 ["Previous keyframe"]
 en = "Previous keyframe"
@@ -7731,25 +7878,7 @@ ar = "الإطار الرئيسي السابق"
 vi = "Khung hình chính trước đó"
 hi = "पिछला कीफ़्रेम"
 he = "פריים המפתח הקודם"
-
-["Project"]
-en = "Project"
-es = "Proyecto"
-fr = "Projet"
-de = "Projekt"
-ja = "プロジェクト"
-zh-CN = "项目"
-zh-TW = "專案"
-ko = "프로젝트"
-ru = "Проект"
-pt = "Projeto"
-it = "Progetto"
-id = "Proyek"
-pl = "Projekt"
-ar = "المشروع"
-vi = "Dự án"
-hi = "प्रोजेक्ट"
-he = "פרויקט"
+tr = "Önceki anahtar kare"
 
 ["Project File"]
 en = "Project File"
@@ -7769,6 +7898,7 @@ ar = "ملف المشروع"
 vi = "Tệp dự án"
 hi = "प्रोजेक्ट फ़ाइल"
 he = "קובץ פרויקט"
+tr = "Proje Dosyası"
 
 ["Projection"]
 en = "Projection"
@@ -7788,6 +7918,7 @@ ar = "الإسقاط"
 vi = "Phép chiếu"
 hi = "प्रक्षेपण"
 he = "הטלה"
+tr = "Projeksiyon"
 
 ["Pulse width"]
 en = "Pulse width"
@@ -7807,6 +7938,7 @@ ar = "عرض النبضة"
 vi = "Độ rộng xung"
 hi = "पल्स चौड़ाई"
 he = "רוחב פולס"
+tr = "Darbe genişliği"
 
 ["Quality"]
 en = "Quality"
@@ -7826,6 +7958,7 @@ ar = "الجودة"
 vi = "Chất lượng"
 hi = "गुणवत्ता"
 he = "איכות"
+tr = "Kalite"
 
 ["Queued"]
 en = "Queued"
@@ -7845,6 +7978,7 @@ ar = "في قائمة الانتظار"
 vi = "Trong hàng đợi"
 hi = "कतार में"
 he = "בתור"
+tr = "Kuyrukta"
 
 ["Radius"]
 en = "Radius"
@@ -7864,6 +7998,7 @@ ar = "نصف القطر"
 vi = "Bán kính"
 hi = "त्रिज्या"
 he = "רדיוס"
+tr = "Yarıçap"
 
 ["Range"]
 en = "Range"
@@ -7883,6 +8018,7 @@ ar = "النطاق"
 vi = "Phạm vi"
 hi = "सीमा"
 he = "טווח"
+tr = "Aralık"
 
 ["Rate"]
 en = "Rate"
@@ -7902,6 +8038,7 @@ ar = "المعدل"
 vi = "Tốc độ"
 hi = "दर"
 he = "קצב"
+tr = "Hız"
 
 ["Ratio"]
 en = "Ratio"
@@ -7921,6 +8058,7 @@ ar = "النسبة"
 vi = "Tỷ lệ"
 hi = "अनुपात"
 he = "יחס"
+tr = "Oran"
 
 ["Ready (%{sample_count} samples)"]
 en = "Ready (%{sample_count} samples)"
@@ -7940,6 +8078,7 @@ ar = "جاهز (%{sample_count} عينة)"
 vi = "Sẵn sàng (%{sample_count} mẫu)"
 hi = "तैयार (%{sample_count} सैंपल)"
 he = "מוכן (%{sample_count} דגימות)"
+tr = "Hazır (%{sample_count} örnek)"
 
 ["Reanalyze"]
 en = "Reanalyze"
@@ -7959,25 +8098,27 @@ ar = "إعادة التحليل"
 vi = "Phân tích lại"
 hi = "पुनः विश्लेषण करें"
 he = "נתח מחדש"
+tr = "Yeniden analiz et"
 
 ["Rebake"]
 en = "Rebake"
 es = "Recalcular"
 fr = "Recalculer"
-de = "Neu backen"
+de = "Neu berechnen"
 ja = "再ベイク"
-zh-CN = "重新烘烤"
-zh-TW = "重新烘烤"
+zh-CN = "重新烘焙"
+zh-TW = "重新烘焙"
 ko = "리베이크"
 ru = "Перезапечь"
-pt = "Pré-computar novamente"
+pt = "Renderizar novamente"
 it = "Ricalcola"
-id = "Bake ulang"
-pl = "Wypal ponownie"
-ar = "إعادة التثبيت"
-vi = "Nướng lại"
+id = "Render ulang"
+pl = "Renderuj ponownie"
+ar = "إعادة التصيير"
+vi = "Kết xuất lại"
 hi = "पुनः बेक करें"
-he = "אפה מחדש"
+he = "רינדור מחדש"
+tr = "Yeniden işle"
 
 ["Rebuild"]
 en = "Rebuild"
@@ -7997,6 +8138,7 @@ ar = "إعادة البناء"
 vi = "Dựng lại"
 hi = "पुनर्निर्माण करें"
 he = "בנה מחדש"
+tr = "Yeniden oluştur"
 
 ["Rectangle"]
 en = "Rectangle"
@@ -8016,6 +8158,7 @@ ar = "مستطيل"
 vi = "Hình chữ nhật"
 hi = "आयत"
 he = "מלבן"
+tr = "Dikdörtgen"
 
 ["Reduction"]
 en = "Reduction"
@@ -8035,6 +8178,7 @@ ar = "التقليل"
 vi = "Mức giảm"
 hi = "कमी"
 he = "הפחתה"
+tr = "Azaltma"
 
 ["Reflection opacity"]
 en = "Reflection opacity"
@@ -8054,6 +8198,7 @@ ar = "شفافية الانعكاس"
 vi = "Độ mờ đục phản chiếu"
 hi = "परावर्तन अपारदर्शिता"
 he = "אטימות השתקפות"
+tr = "Yansıma opaklığı"
 
 ["Refresh interval"]
 en = "Refresh interval"
@@ -8073,6 +8218,7 @@ ar = "فترة التحديث"
 vi = "Chu kỳ làm mới"
 hi = "रिफ़्रेश अंतराल"
 he = "מרווח רענון"
+tr = "Yenileme aralığı"
 
 ["Release"]
 en = "Release"
@@ -8087,11 +8233,12 @@ ru = "Релиз"
 pt = "Liberação"
 it = "Rilascio"
 id = "Release"
-pl = "Publikacja"
+pl = "Czas powrotu"
 ar = "زمن التلاشي"
 vi = "Nhả"
 hi = "रिलीज़"
 he = "שחרור"
+tr = "Bırakma"
 
 ["Reload Blender file and scene metadata"]
 en = "Reload Blender file and scene metadata"
@@ -8111,6 +8258,7 @@ ar = "إعادة تحميل ملف Blender والبيانات الوصفية ل�
 vi = "Tải lại tệp Blender và siêu dữ liệu cảnh"
 hi = "Blender फ़ाइल और दृश्य मेटाडेटा पुनः लोड करें"
 he = "טען מחדש קובץ Blender ומטא-נתוני סצנה"
+tr = "Blender dosyasını ve sahne meta verilerini yeniden yükle"
 
 ["Reload Python source and rebuild Manim scene states"]
 en = "Reload Python source and rebuild Manim scene states"
@@ -8130,6 +8278,7 @@ ar = "إعادة تحميل كود Python المصدري وإعادة بناء �
 vi = "Tải lại mã nguồn Python và dựng lại trạng thái cảnh Manim"
 hi = "Python स्रोत पुनः लोड करें और Manim दृश्य स्थितियाँ पुनर्निर्मित करें"
 he = "טען מחדש קוד Python ובנה מחדש את מצבי סצנת Manim"
+tr = "Python kaynağını yeniden yükle ve Manim sahne durumlarını yeniden oluştur"
 
 ["Remove"]
 en = "Remove"
@@ -8149,6 +8298,7 @@ ar = "إزالة"
 vi = "Xóa"
 hi = "हटाएँ"
 he = "הסר"
+tr = "Kaldır"
 
 ["Remove box"]
 en = "Remove box"
@@ -8168,6 +8318,7 @@ ar = "إزالة الصندوق"
 vi = "Xóa khung"
 hi = "बॉक्स हटाएँ"
 he = "הסר תיבה"
+tr = "Kutuyu kaldır"
 
 ["Remove color"]
 en = "Remove color"
@@ -8187,6 +8338,7 @@ ar = "إزالة اللون"
 vi = "Xóa màu"
 hi = "रंग हटाएँ"
 he = "הסר צבע"
+tr = "Rengi kaldır"
 
 ["Remove point"]
 en = "Remove point"
@@ -8206,6 +8358,7 @@ ar = "إزالة النقطة"
 vi = "Xóa điểm"
 hi = "बिंदु हटाएँ"
 he = "הסר נקודה"
+tr = "Noktayı kaldır"
 
 ["Replace"]
 en = "Replace"
@@ -8225,6 +8378,7 @@ ar = "استبدال"
 vi = "Thay thế"
 hi = "बदलें"
 he = "החלף"
+tr = "Değiştir"
 
 ["Replace image"]
 en = "Replace image"
@@ -8244,6 +8398,7 @@ ar = "استبدال الصورة"
 vi = "Thay thế hình ảnh"
 hi = "छवि बदलें"
 he = "החלף תמונה"
+tr = "Görseli değiştir"
 
 ["Replace model"]
 en = "Replace model"
@@ -8263,25 +8418,7 @@ ar = "استبدال النموذج"
 vi = "Thay thế mô hình"
 hi = "मॉडल बदलें"
 he = "החלף מודל"
-
-["Reset"]
-en = "Reset"
-es = "Restablecer"
-fr = "Réinitialiser"
-de = "Zurücksetzen"
-ja = "リセット"
-zh-CN = "重置"
-zh-TW = "重設"
-ko = "초기화"
-ru = "Сбросить"
-pt = "Redefinir"
-it = "Reimposta"
-id = "Atur ulang"
-pl = "Zresetuj"
-ar = "إعادة ضبط"
-vi = "Đặt lại"
-hi = "रीसेट करें"
-he = "אפס"
+tr = "Modeli değiştir"
 
 ["Resolution"]
 en = "Resolution"
@@ -8301,6 +8438,7 @@ ar = "الدقة"
 vi = "Độ phân giải"
 hi = "रिज़ॉल्यूशन"
 he = "רזולוציה"
+tr = "Çözünürlük"
 
 ["Resonance"]
 en = "Resonance"
@@ -8320,6 +8458,7 @@ ar = "الرنين"
 vi = "Cộng hưởng"
 hi = "रेज़ोनेंस"
 he = "תהודה"
+tr = "Rezonans"
 
 ["Right"]
 en = "Right"
@@ -8334,11 +8473,12 @@ ru = "Справа"
 pt = "Direita"
 it = "Destra"
 id = "Kanan"
-pl = "Prawe"
+pl = "Prawo"
 ar = "يمين"
 vi = "Phải"
 hi = "दाएँ"
 he = "ימין"
+tr = "Sağ"
 
 ["Rim power"]
 en = "Rim power"
@@ -8358,6 +8498,7 @@ ar = "قوة الحافة المضيئة"
 vi = "Hệ số viền sáng"
 hi = "रिम पावर"
 he = "חזקת שוליים"
+tr = "Kenar ışığı gücü"
 
 ["Rim strength"]
 en = "Rim strength"
@@ -8377,6 +8518,7 @@ ar = "شدة الحافة المضيئة"
 vi = "Cường độ viền sáng"
 hi = "रिम प्रबलता"
 he = "עוצמת שוליים"
+tr = "Kenar ışığı şiddeti"
 
 ["Rim tint"]
 en = "Rim tint"
@@ -8396,6 +8538,7 @@ ar = "لون الحافة المضيئة"
 vi = "Ám màu viền sáng"
 hi = "रिम टिंट"
 he = "גוון שוליים"
+tr = "Kenar ışığı tonu"
 
 ["Room capture"]
 en = "Room capture"
@@ -8415,6 +8558,7 @@ ar = "التقاط الغرفة"
 vi = "Thu không gian phòng"
 hi = "रूम कैप्चर"
 he = "לכידת חדר"
+tr = "Oda yakalama"
 
 ["Room scale"]
 en = "Room scale"
@@ -8434,6 +8578,7 @@ ar = "مقياس الغرفة"
 vi = "Tỷ lệ phòng"
 hi = "रूम स्केल"
 he = "קנה מידה של חדר"
+tr = "Oda ölçeği"
 
 ["Rotation"]
 en = "Rotation"
@@ -8453,6 +8598,7 @@ ar = "التدوير"
 vi = "Xoay"
 hi = "घूर्णन"
 he = "סיבוב"
+tr = "Döndürme"
 
 ["Rotation order"]
 en = "Rotation order"
@@ -8472,6 +8618,7 @@ ar = "ترتيب التدوير"
 vi = "Thứ tự xoay"
 hi = "घूर्णन क्रम"
 he = "סדר סיבוב"
+tr = "Döndürme sırası"
 
 ["Roughness"]
 en = "Roughness"
@@ -8491,6 +8638,7 @@ ar = "الخشونة"
 vi = "Độ nhám"
 hi = "खुरदरापन"
 he = "חספוס"
+tr = "Pürüzlülük"
 
 ["Rounded"]
 en = "Rounded"
@@ -8510,6 +8658,7 @@ ar = "مستدير"
 vi = "Bo tròn"
 hi = "गोलाकार"
 he = "מעוגל"
+tr = "Yuvarlatılmış"
 
 ["Rounding"]
 en = "Rounding"
@@ -8529,6 +8678,7 @@ ar = "الاستدارة"
 vi = "Độ bo góc"
 hi = "गोलाई"
 he = "עיגול"
+tr = "Yuvarlatma"
 
 ["Roundness"]
 en = "Roundness"
@@ -8548,6 +8698,7 @@ ar = "الاستدارة"
 vi = "Độ tròn"
 hi = "गोलाई"
 he = "עגלגלות"
+tr = "Yuvarlaklık"
 
 ["Row offset"]
 en = "Row offset"
@@ -8587,6 +8738,7 @@ ar = "معدل العينات"
 vi = "Tần số lấy mẫu"
 hi = "सैंपल दर"
 he = "קצב דגימה"
+tr = "Örnekleme Hızı"
 
 ["Sample rate"]
 en = "Sample rate"
@@ -8606,6 +8758,7 @@ ar = "معدل العينات"
 vi = "Tần số lấy mẫu"
 hi = "सैंपल दर"
 he = "קצב דגימה"
+tr = "Örnekleme hızı"
 
 ["Samples"]
 en = "Samples"
@@ -8625,6 +8778,7 @@ ar = "العينات"
 vi = "Số mẫu"
 hi = "सैंपल"
 he = "דגימות"
+tr = "Örnekler"
 
 ["Saturation"]
 en = "Saturation"
@@ -8644,6 +8798,7 @@ ar = "التشبع"
 vi = "Độ bão hòa"
 hi = "संतृप्ति"
 he = "רוויה"
+tr = "Doygunluk"
 
 ["Scale"]
 en = "Scale"
@@ -8663,6 +8818,7 @@ ar = "المقياس"
 vi = "Tỷ lệ"
 hi = "स्केल"
 he = "קנה מידה"
+tr = "Ölçek"
 
 ["Scene"]
 en = "Scene"
@@ -8682,6 +8838,7 @@ ar = "المشهد"
 vi = "Cảnh"
 hi = "दृश्य"
 he = "סצנה"
+tr = "Sahne"
 
 ["Ray tracing"]
 en = "Ray tracing"
@@ -8701,6 +8858,7 @@ ar = "تتبع الأشعة"
 vi = "Dò tia"
 hi = "रे ट्रेसिंग"
 he = "מעקב קרניים"
+tr = "Işın izleme"
 
 ["Rasterization"]
 en = "Rasterization"
@@ -8720,6 +8878,7 @@ ar = "التنقيط"
 vi = "Tạo ảnh raster"
 hi = "रास्टराइज़ेशन"
 he = "רסטריזציה"
+tr = "Rasterleştirme"
 
 ["Scene Renderer"]
 en = "Scene Renderer"
@@ -8739,6 +8898,7 @@ ar = "مصير المشهد"
 vi = "Trình kết xuất cảnh"
 hi = "दृश्य रेंडरर"
 he = "מנוע רינדור סצנה"
+tr = "Sahne Oluşturucu"
 
 ["Scramble, resize, then reveal the new text"]
 en = "Scramble, resize, then reveal the new text"
@@ -8758,6 +8918,7 @@ ar = "خلط الحروف، تغيير الحجم، ثم إظهار النص ا�
 vi = "Xáo trộn, đổi kích thước rồi hiển thị văn bản mới"
 hi = "अस्त-व्यस्त करें, आकार बदलें, फिर नया टेक्स्ट प्रकट करें"
 he = "ערבל, שנה גודל ולאחר מכן חשוף את הטקסט החדש"
+tr = "Yeni metni karıştır, yeniden boyutlandır ve ardından ortaya çıkar"
 
 ["Search fonts or paste a Google Fonts specimen URL"]
 en = "Search fonts or paste a Google Fonts specimen URL"
@@ -8777,6 +8938,7 @@ ar = "ابحث عن الخطوط أو الصق عنوان URL لخطوط Google"
 vi = "Tìm phông chữ hoặc dán URL mẫu từ Google Fonts"
 hi = "फ़ॉन्ट खोजें या Google Fonts नमूना URL पेस्ट करें"
 he = "חפש גופנים או הדבק כתובת URL של דוגמת Google Fonts"
+tr = "Yazı tiplerinde ara veya bir Google Fonts örnek URL'si yapıştır"
 
 ["Search interpolations"]
 en = "Search interpolations"
@@ -8796,6 +8958,7 @@ ar = "البحث في الاستيفاءات"
 vi = "Tìm phép nội suy"
 hi = "इंटरपोलेशन खोजें"
 he = "חפש אינטרפולציות"
+tr = "İnterpolasyonlarda ara"
 
 ["Search modifiers"]
 en = "Search modifiers"
@@ -8815,6 +8978,7 @@ ar = "البحث في المعدِّلات"
 vi = "Tìm bộ biến đổi"
 hi = "मॉडिफ़ायर खोजें"
 he = "חפש מודיפיירים"
+tr = "Değiştiricilerde ara"
 
 ["Searching Google Fonts…"]
 en = "Searching Google Fonts…"
@@ -8834,6 +8998,7 @@ ar = "جارٍ البحث في خطوط Google…"
 vi = "Đang tìm trên Google Fonts…"
 hi = "Google Fonts में खोज रहे हैं…"
 he = "מחפש ב-Google Fonts…"
+tr = "Google Fonts aranıyor…"
 
 ["Seed"]
 en = "Seed"
@@ -8853,6 +9018,7 @@ ar = "البذرة"
 vi = "Hạt giống"
 hi = "सीड"
 he = "זרע"
+tr = "Tohum"
 
 ["Seed frequency"]
 en = "Seed frequency"
@@ -8872,6 +9038,7 @@ ar = "تردد البذرة"
 vi = "Tần số hạt giống"
 hi = "सीड आवृत्ति"
 he = "תדירות זרע"
+tr = "Tohum frekansı"
 
 ["Segment length"]
 en = "Segment length"
@@ -8891,6 +9058,7 @@ ar = "طول القطعة"
 vi = "Chiều dài đoạn"
 hi = "खंड लंबाई"
 he = "אורך מקטע"
+tr = "Segment uzunluğu"
 
 ["Segments"]
 en = "Segments"
@@ -8903,6 +9071,7 @@ zh-TW = "段"
 ko = "세그먼트"
 ru = "Сегменты"
 pt = "Segmentos"
+tr = "Bölümler"
 it = "Segmenti"
 id = "Segmen"
 pl = "Segmenty"
@@ -8929,6 +9098,7 @@ ar = "تحديد"
 vi = "Chọn"
 hi = "चुनें"
 he = "בחר"
+tr = "Seç"
 
 ["Select 3D model"]
 en = "Select 3D model"
@@ -8948,6 +9118,7 @@ ar = "تحديد نموذج ثلاثي الأبعاد"
 vi = "Chọn mô hình 3D"
 hi = "3D मॉडल चुनें"
 he = "בחר מודל תלת-ממדי"
+tr = "3B model seç"
 
 ["Select environment image"]
 en = "Select environment image"
@@ -8967,6 +9138,7 @@ ar = "تحديد صورة البيئة"
 vi = "Chọn ảnh môi trường"
 hi = "पर्यावरण छवि चुनें"
 he = "בחר תמונת סביבה"
+tr = "Ortam görseli seç"
 
 ["Select image"]
 en = "Select image"
@@ -8986,6 +9158,7 @@ ar = "تحديد صورة"
 vi = "Chọn hình ảnh"
 hi = "छवि चुनें"
 he = "בחר תמונה"
+tr = "Görsel seç"
 
 ["Select model"]
 en = "Select model"
@@ -9005,6 +9178,7 @@ ar = "تحديد نموذج"
 vi = "Chọn mô hình"
 hi = "मॉडल चुनें"
 he = "בחר מודל"
+tr = "Model seç"
 
 ["Select paint texture"]
 en = "Select paint texture"
@@ -9024,6 +9198,7 @@ ar = "تحديد ملمس الرسم"
 vi = "Chọn kết cấu sơn"
 hi = "पेंट टेक्सचर चुनें"
 he = "בחר טקסטורת צבע"
+tr = "Boya dokusu seç"
 
 ["Semitones"]
 en = "Semitones"
@@ -9043,6 +9218,7 @@ ar = "أنصاف النغمات"
 vi = "Nửa cung"
 hi = "सेमीटोन"
 he = "חצאי טונים"
+tr = "Yarım ton"
 
 ["Sensitivity"]
 en = "Sensitivity"
@@ -9062,6 +9238,7 @@ ar = "الحساسية"
 vi = "Độ nhạy"
 hi = "संवेदनशीलता"
 he = "רגישות"
+tr = "Hassasiyet"
 
 ["Sequential"]
 en = "Sequential"
@@ -9081,6 +9258,7 @@ ar = "متتالي"
 vi = "Tuần tự"
 hi = "क्रमिक"
 he = "עוקב"
+tr = "Sıralı"
 
 ["Shader"]
 en = "Shader"
@@ -9100,6 +9278,7 @@ ar = "المظلل"
 vi = "Bộ tô bóng"
 hi = "शेडर"
 he = "שיידר"
+tr = "Gölgelendirici"
 
 ["Shadow blur"]
 en = "Shadow blur"
@@ -9119,6 +9298,7 @@ ar = "تمويه الظل"
 vi = "Độ nhòe bóng"
 hi = "छाया ब्लर"
 he = "טשטוש צל"
+tr = "Gölge bulanıklığı"
 
 ["Shadow color"]
 en = "Shadow color"
@@ -9138,6 +9318,7 @@ ar = "لون الظل"
 vi = "Màu bóng"
 hi = "छाया रंग"
 he = "צבע צל"
+tr = "Gölge rengi"
 
 ["Shadow direction"]
 en = "Shadow direction"
@@ -9157,6 +9338,7 @@ ar = "اتجاه الظل"
 vi = "Hướng bóng"
 hi = "छाया दिशा"
 he = "כיוון צל"
+tr = "Gölge yönü"
 
 ["Shadow distance"]
 en = "Shadow distance"
@@ -9176,6 +9358,7 @@ ar = "مسافة الظل"
 vi = "Khoảng cách bóng"
 hi = "छाया दूरी"
 he = "מרחק צל"
+tr = "Gölge mesafesi"
 
 ["Shadow kind"]
 en = "Shadow kind"
@@ -9195,6 +9378,7 @@ ar = "نوع الظل"
 vi = "Loại bóng"
 hi = "छाया प्रकार"
 he = "סוג צל"
+tr = "Gölge türü"
 
 ["Shadow quality"]
 en = "Shadow quality"
@@ -9214,6 +9398,7 @@ ar = "جودة الظل"
 vi = "Chất lượng bóng"
 hi = "छाया गुणवत्ता"
 he = "איכות צל"
+tr = "Gölge kalitesi"
 
 ["Shadow strength"]
 en = "Shadow strength"
@@ -9233,6 +9418,7 @@ ar = "قوة الظل"
 vi = "Cường độ bóng"
 hi = "छाया प्रबलता"
 he = "עוצמת צל"
+tr = "Gölge şiddeti"
 
 ["Shadow width"]
 en = "Shadow width"
@@ -9252,6 +9438,7 @@ ar = "عرض الظل"
 vi = "Độ rộng bóng"
 hi = "छाया चौड़ाई"
 he = "רוחב צל"
+tr = "Gölge genişliği"
 
 ["Shaft width"]
 en = "Shaft width"
@@ -9271,6 +9458,7 @@ ar = "عرض الساق"
 vi = "Độ rộng thân mũi tên"
 hi = "शाफ़्ट चौड़ाई"
 he = "רוחב קנה"
+tr = "Gövde genişliği"
 
 ["Sharpness"]
 en = "Sharpness"
@@ -9290,6 +9478,7 @@ ar = "الحدة"
 vi = "Độ sắc nét"
 hi = "तीक्ष्णता"
 he = "חדות"
+tr = "Keskinlik"
 
 ["Shear"]
 en = "Shear"
@@ -9309,6 +9498,7 @@ ar = "إمالة"
 vi = "Kéo nghiêng"
 hi = "शियर"
 he = "הטיה"
+tr = "Eğme"
 
 ["Sheen"]
 en = "Sheen"
@@ -9328,6 +9518,7 @@ ar = "اللمعان"
 vi = "Độ bóng mịn"
 hi = "शीन"
 he = "ברק משי"
+tr = "Parlaklık"
 
 ["Show in folder"]
 en = "Show in folder"
@@ -9347,6 +9538,7 @@ ar = "عرض في المجلد"
 vi = "Hiển thị trong thư mục"
 hi = "फ़ोल्डर में दिखाएँ"
 he = "הצג בתיקייה"
+tr = "Klasörde göster"
 
 ["Show project file in folder"]
 en = "Show project file in folder"
@@ -9366,6 +9558,7 @@ ar = "عرض ملف المشروع في المجلد"
 vi = "Hiển thị tệp dự án trong thư mục"
 hi = "प्रोजेक्ट फ़ाइल फ़ोल्डर में दिखाएँ"
 he = "הצג קובץ פרויקט בתיקייה"
+tr = "Proje dosyasını klasörde göster"
 
 ["Sigma"]
 en = "Sigma"
@@ -9385,6 +9578,7 @@ ar = "سيغما"
 vi = "Sigma"
 hi = "सिग्मा"
 he = "סיגמא"
+tr = "Sigma"
 
 ["Sigma ratio"]
 en = "Sigma ratio"
@@ -9404,6 +9598,7 @@ ar = "نسبة سيغما"
 vi = "Tỷ lệ Sigma"
 hi = "सिग्मा अनुपात"
 he = "יחס סיגמא"
+tr = "Sigma oranı"
 
 ["Similarity"]
 en = "Similarity"
@@ -9423,6 +9618,7 @@ ar = "التشابه"
 vi = "Độ tương đồng"
 hi = "समानता"
 he = "דמיון"
+tr = "Benzerlik"
 
 ["Simplify tolerance"]
 en = "Simplify tolerance"
@@ -9442,6 +9638,7 @@ ar = "تسامح التبسيط"
 vi = "Dung sai đơn giản hóa"
 hi = "सरलीकरण सहनशीलता"
 he = "סבילות פישוט"
+tr = "Basitleştirme toleransı"
 
 ["Simultaneous"]
 en = "Simultaneous"
@@ -9461,6 +9658,7 @@ ar = "متزامن"
 vi = "Đồng thời"
 hi = "एक साथ"
 he = "בו-זמני"
+tr = "Eşzamanlı"
 
 ["Single Frame"]
 en = "Single Frame"
@@ -9500,6 +9698,7 @@ ar = "الحجم"
 vi = "Kích thước"
 hi = "आकार"
 he = "גודל"
+tr = "Boyut"
 
 ["Size randomness"]
 en = "Size randomness"
@@ -9519,6 +9718,7 @@ ar = "عشوائية الحجم"
 vi = "Độ ngẫu nhiên kích thước"
 hi = "आकार यादृच्छिकता"
 he = "אקראיות גודל"
+tr = "Boyut rastgeleliği"
 
 ["Smoothing"]
 en = "Smoothing"
@@ -9538,6 +9738,7 @@ ar = "التنعيم"
 vi = "Làm mượt"
 hi = "स्मूदिंग"
 he = "החלקה"
+tr = "Yumuşatma"
 
 ["Smoothing radius"]
 en = "Smoothing radius"
@@ -9557,6 +9758,7 @@ ar = "نصف قطر التنعيم"
 vi = "Bán kính làm mượt"
 hi = "स्मूदिंग त्रिज्या"
 he = "רדיוס החלקה"
+tr = "Yumuşatma yarıçapı"
 
 ["Smoothness"]
 en = "Smoothness"
@@ -9576,6 +9778,7 @@ ar = "السلاسة"
 vi = "Độ mượt"
 hi = "चिकनाई"
 he = "חלקות"
+tr = "Yumuşaklık"
 
 ["Soft shadow"]
 en = "Soft shadow"
@@ -9595,6 +9798,7 @@ ar = "ظل ناعم"
 vi = "Bóng mềm"
 hi = "कोमल छाया"
 he = "צל רך"
+tr = "Yumuşak gölge"
 
 ["Softness"]
 en = "Softness"
@@ -9614,6 +9818,7 @@ ar = "النعومة"
 vi = "Độ mềm"
 hi = "कोमलता"
 he = "רכות"
+tr = "Yumuşaklık"
 
 ["Solid"]
 en = "Solid"
@@ -9633,6 +9838,7 @@ ar = "مصمت"
 vi = "Đặc"
 hi = "ठोस"
 he = "מלא"
+tr = "Düz"
 
 ["Solid color"]
 en = "Solid color"
@@ -9652,25 +9858,7 @@ ar = "لون خالص"
 vi = "Màu đơn sắc"
 hi = "ठोस रंग"
 he = "צבע אחיד"
-
-["Source"]
-en = "Source"
-es = "Fuente"
-fr = "Source"
-de = "Quelle"
-ja = "ソース"
-zh-CN = "源"
-zh-TW = "來源"
-ko = "소스"
-ru = "Источник"
-pt = "Origem"
-it = "Sorgente"
-id = "Sumber"
-pl = "Źródło"
-ar = "المصدر"
-vi = "Nguồn"
-hi = "स्रोत"
-he = "מקור"
+tr = "Düz renk"
 
 ["Spacing"]
 en = "Spacing"
@@ -9690,6 +9878,7 @@ ar = "التباعد"
 vi = "Khoảng cách"
 hi = "अंतराल"
 he = "ריווח"
+tr = "Aralık"
 
 ["Speckle size"]
 en = "Speckle size"
@@ -9709,6 +9898,7 @@ ar = "حجم التبقع"
 vi = "Kích thước đốm nhiễu"
 hi = "धब्बा आकार"
 he = "גודל כתמים"
+tr = "Benek boyutu"
 
 ["Specular size"]
 en = "Specular size"
@@ -9728,6 +9918,7 @@ ar = "حجم اللمعان المرآوي"
 vi = "Kích thước phản xạ gương"
 hi = "स्पेक्युलर आकार"
 he = "גודל ברק"
+tr = "Parlama boyutu"
 
 ["Specular strength"]
 en = "Specular strength"
@@ -9747,6 +9938,7 @@ ar = "شدة اللمعان المرآوي"
 vi = "Cường độ phản xạ gương"
 hi = "स्पेक्युलर प्रबलता"
 he = "עוצמת ברק"
+tr = "Parlama şiddeti"
 
 ["Speed method"]
 en = "Speed method"
@@ -9766,6 +9958,7 @@ ar = "طريقة السرعة"
 vi = "Phương pháp chỉnh tốc độ"
 hi = "गति विधि"
 he = "שיטת מהירות"
+tr = "Hız yöntemi"
 
 ["Spill"]
 en = "Spill"
@@ -9785,6 +9978,7 @@ ar = "الفيض"
 vi = "Ám màu"
 hi = "स्पिल"
 he = "זליגת צבע"
+tr = "Taşma"
 
 ["Spin"]
 en = "Spin"
@@ -9804,6 +9998,7 @@ ar = "دوران"
 vi = "Xoay vòng"
 hi = "घुमाव"
 he = "סחרור"
+tr = "Dönüş"
 
 ["Splice threshold"]
 en = "Splice threshold"
@@ -9823,6 +10018,7 @@ ar = "عتبة الربط"
 vi = "Ngưỡng ghép nối"
 hi = "स्प्लाइस थ्रेशोल्ड"
 he = "סף חיבור"
+tr = "Birleştirme eşiği"
 
 ["Square"]
 en = "Square"
@@ -9862,6 +10058,7 @@ ar = "التثبيت"
 vi = "Ổn định hình ảnh"
 hi = "स्थिरीकरण"
 he = "ייצוב"
+tr = "Sabitleme"
 
 ["Stabilization cache"]
 en = "Stabilization cache"
@@ -9881,6 +10078,7 @@ ar = "ذاكرة التخزين المؤقت للتثبيت"
 vi = "Bộ nhớ đệm ổn định"
 hi = "स्थिरीकरण कैश"
 he = "מטמון ייצוב"
+tr = "Sabitleme önbelleği"
 
 ["Start cap"]
 en = "Start cap"
@@ -9900,6 +10098,7 @@ ar = "بداية الطرف"
 vi = "Đầu mút bắt đầu"
 hi = "प्रारंभ कैप"
 he = "קצה התחלה"
+tr = "Başlangıç ucu"
 
 ["Start taper"]
 en = "Start taper"
@@ -9919,6 +10118,7 @@ ar = "تضييق البداية"
 vi = "Độ thon bắt đầu"
 hi = "प्रारंभ टेपर"
 he = "התחדדות התחלה"
+tr = "Başlangıç incelmesi"
 
 ["Start taper distance"]
 en = "Start taper distance"
@@ -9938,6 +10138,7 @@ ar = "مسافة تضييق البداية"
 vi = "Khoảng cách thon bắt đầu"
 hi = "प्रारंभ टेपर दूरी"
 he = "מרחק התחדדות התחלה"
+tr = "Başlangıç incelme mesafesi"
 
 ["Starting angle"]
 en = "Starting angle"
@@ -9957,6 +10158,7 @@ ar = "زاوية البداية"
 vi = "Góc bắt đầu"
 hi = "प्रारंभिक कोण"
 he = "זווית התחלה"
+tr = "Başlangıç açısı"
 
 ["Starting scale"]
 en = "Starting scale"
@@ -9976,6 +10178,7 @@ ar = "المقياس الابتدائي"
 vi = "Tỷ lệ bắt đầu"
 hi = "प्रारंभिक स्केल"
 he = "קנה מידה התחלתי"
+tr = "Başlangıç ölçeği"
 
 ["Static-camera weight"]
 en = "Static-camera weight"
@@ -9995,6 +10198,7 @@ ar = "وزن الكاميرا الثابتة"
 vi = "Trọng số máy quay tĩnh"
 hi = "स्थिर-कैमरा भार"
 he = "משקל מצלמה סטטית"
+tr = "Sabit kamera ağırlığı"
 
 ["Step"]
 en = "Step"
@@ -10014,6 +10218,7 @@ ar = "خطوة"
 vi = "Bước"
 hi = "चरण"
 he = "צעד"
+tr = "Adım"
 
 ["Step size"]
 en = "Step size"
@@ -10033,6 +10238,7 @@ ar = "حجم الخطوة"
 vi = "Kích thước bước"
 hi = "चरण आकार"
 he = "גודל צעד"
+tr = "Adım boyutu"
 
 ["Strategy"]
 en = "Strategy"
@@ -10052,6 +10258,7 @@ ar = "الاستراتيجية"
 vi = "Chiến lược"
 hi = "रणनीति"
 he = "אסטרטגיה"
+tr = "Strateji"
 
 ["Strength"]
 en = "Strength"
@@ -10071,6 +10278,7 @@ ar = "القوة"
 vi = "Cường độ"
 hi = "प्रबलता"
 he = "עוצמה"
+tr = "Şiddet"
 
 ["Stroke color %{number}"]
 en = "Stroke color %{number}"
@@ -10090,6 +10298,7 @@ ar = "لون الخط الخارجي %{number}"
 vi = "Màu nét vẽ %{number}"
 hi = "स्ट्रोक रंग %{number}"
 he = "צבע משיכה %{number}"
+tr = "Kontur rengi %{number}"
 
 ["Stroke overlap"]
 en = "Stroke overlap"
@@ -10109,6 +10318,7 @@ ar = "تداخل الخطوط الخارجية"
 vi = "Độ chồng nét vẽ"
 hi = "स्ट्रोक ओवरलैप"
 he = "חפיפת משיכות"
+tr = "Kontur çakışması"
 
 ["Strokes"]
 en = "Strokes"
@@ -10128,6 +10338,7 @@ ar = "الخطوط الخارجية"
 vi = "Nét vẽ"
 hi = "स्ट्रोक"
 he = "משיכות"
+tr = "Konturlar"
 
 ["Style"]
 en = "Style"
@@ -10147,6 +10358,7 @@ ar = "النمط"
 vi = "Kiểu"
 hi = "शैली"
 he = "סגנון"
+tr = "Stil"
 
 ["Subdivision spacing"]
 en = "Subdivision spacing"
@@ -10166,6 +10378,7 @@ ar = "تباعد التقسيمات الفرعية"
 vi = "Khoảng cách chia nhỏ"
 hi = "उपविभाजन अंतराल"
 he = "ריווח חלוקת משנה"
+tr = "Alt bölüm aralığı"
 
 ["Subsurface"]
 en = "Subsurface"
@@ -10185,6 +10398,7 @@ ar = "تحت السطح"
 vi = "Dưới bề mặt"
 hi = "उपसतह"
 he = "תת-משטחי"
+tr = "Yüzey altı"
 
 ["Temperature"]
 en = "Temperature"
@@ -10192,9 +10406,9 @@ es = "Temperatura"
 fr = "Température"
 de = "Temperatur"
 ja = "色温度"
-zh-CN = "温度"
-zh-TW = "溫度"
-ko = "온도"
+zh-CN = "色温"
+zh-TW = "色溫"
+ko = "색온도"
 ru = "Температура"
 pt = "Temperatura"
 it = "Temperatura"
@@ -10204,6 +10418,7 @@ ar = "درجة الحرارة"
 vi = "Nhiệt độ màu"
 hi = "तापमान"
 he = "טמפרטורה"
+tr = "Sıcaklık"
 
 ["Text color"]
 en = "Text color"
@@ -10223,6 +10438,7 @@ ar = "لون النص"
 vi = "Màu chữ"
 hi = "टेक्स्ट रंग"
 he = "צבע טקסט"
+tr = "Metin rengi"
 
 ["Texture"]
 en = "Texture"
@@ -10242,6 +10458,7 @@ ar = "الملمس"
 vi = "Kết cấu"
 hi = "टेक्सचर"
 he = "טקסטורה"
+tr = "Doku"
 
 ["Texture filter"]
 en = "Texture filter"
@@ -10261,6 +10478,7 @@ ar = "مرشح الملمس"
 vi = "Bộ lọc kết cấu"
 hi = "टेक्सचर फ़िल्टर"
 he = "מסנן טקסטורה"
+tr = "Doku filtresi"
 
 ["Texture rotation"]
 en = "Texture rotation"
@@ -10280,6 +10498,7 @@ ar = "تدوير الملمس"
 vi = "Xoay kết cấu"
 hi = "टेक्सचर घूर्णन"
 he = "סיבוב טקסטורה"
+tr = "Doku döndürme"
 
 ["Texture scale"]
 en = "Texture scale"
@@ -10299,6 +10518,7 @@ ar = "مقياس الملمس"
 vi = "Tỷ lệ kết cấu"
 hi = "टेक्सचर स्केल"
 he = "קנה מידה של טקסטורה"
+tr = "Doku ölçeği"
 
 ["Textures"]
 en = "Textures"
@@ -10318,6 +10538,7 @@ ar = "الملامس"
 vi = "Kết cấu"
 hi = "टेक्सचर"
 he = "טקסטורות"
+tr = "Dokular"
 
 ["Threshold"]
 en = "Threshold"
@@ -10337,6 +10558,7 @@ ar = "العتبة"
 vi = "Ngưỡng"
 hi = "थ्रेशोल्ड"
 he = "סף"
+tr = "Eşik"
 
 ["Timeline Duration"]
 en = "Timeline Duration"
@@ -10356,11 +10578,12 @@ ar = "مدة الخط الزمني"
 vi = "Thời lượng dòng thời gian"
 hi = "टाइमलाइन अवधि"
 he = "משך בציר הזמן"
+tr = "Zaman Çizelgesi Süresi"
 
 ["Tint"]
 en = "Tint"
 es = "Tinte"
-fr = "Teinte"
+fr = "Nuance"
 de = "Färbung"
 ja = "色合い"
 zh-CN = "色调"
@@ -10374,7 +10597,8 @@ pl = "Barwa"
 ar = "صبغة"
 vi = "Ám sắc"
 hi = "टिंट"
-he = "גוון"
+he = "טינט"
+tr = "Renklendirme"
 
 ["Tolerance"]
 en = "Tolerance"
@@ -10394,6 +10618,7 @@ ar = "التسامح"
 vi = "Dung sai"
 hi = "सहनशीलता"
 he = "סבילות"
+tr = "Tolerans"
 
 ["Tone"]
 en = "Tone"
@@ -10413,6 +10638,7 @@ ar = "النغمة"
 vi = "Tông màu"
 hi = "टोन"
 he = "טון"
+tr = "Ton"
 
 ["Top"]
 en = "Top"
@@ -10432,6 +10658,7 @@ ar = "أعلى"
 vi = "Trên"
 hi = "शीर्ष"
 he = "למעלה"
+tr = "Üst"
 
 ["Top left"]
 en = "Top left"
@@ -10451,6 +10678,7 @@ ar = "أعلى اليسار"
 vi = "Trên bên trái"
 hi = "ऊपरी बायाँ"
 he = "שמאל למעלה"
+tr = "Sol üst"
 
 ["Top right"]
 en = "Top right"
@@ -10470,6 +10698,7 @@ ar = "أعلى اليمين"
 vi = "Trên bên phải"
 hi = "ऊपरी दायाँ"
 he = "ימין למעלה"
+tr = "Sağ üst"
 
 ["Track"]
 en = "Track"
@@ -10483,12 +10712,13 @@ ko = "트랙"
 ru = "Дорожка"
 pt = "Faixa"
 it = "Traccia"
-id = "Track"
+id = "Trek"
 pl = "Ścieżka"
 ar = "المسار"
 vi = "Rãnh"
 hi = "ट्रैक"
 he = "רצועה"
+tr = "İz"
 
 ["Tracking"]
 en = "Tracking"
@@ -10508,6 +10738,7 @@ ar = "التتبع"
 vi = "Theo dõi"
 hi = "ट्रैकिंग"
 he = "מעקב"
+tr = "Takip"
 
 ["Tracking method"]
 en = "Tracking method"
@@ -10527,6 +10758,7 @@ ar = "طريقة التتبع"
 vi = "Phương pháp theo dõi"
 hi = "ट्रैकिंग विधि"
 he = "שיטת מעקב"
+tr = "Takip yöntemi"
 
 ["Tracks"]
 en = "Tracks"
@@ -10540,12 +10772,13 @@ ko = "트랙"
 ru = "Дорожки"
 pt = "Faixas"
 it = "Tracce"
-id = "Tracks"
+id = "Trek"
 pl = "Ścieżki"
 ar = "المسارات"
 vi = "Các rãnh"
 hi = "ट्रैक"
 he = "רצועות"
+tr = "İzler"
 
 ["Trail length"]
 en = "Trail length"
@@ -10565,6 +10798,7 @@ ar = "طول الأثر"
 vi = "Độ dài vệt đuôi"
 hi = "ट्रेल लंबाई"
 he = "אורך שובל"
+tr = "İz uzunluğu"
 
 ["Transform"]
 en = "Transform"
@@ -10584,6 +10818,7 @@ ar = "التحويل"
 vi = "Biến đổi"
 hi = "रूपांतरण"
 he = "טרנספורמציה"
+tr = "Dönüştür"
 
 ["Transition"]
 en = "Transition"
@@ -10603,6 +10838,7 @@ ar = "الانتقال"
 vi = "Chuyển cảnh"
 hi = "ट्रांज़िशन"
 he = "מעבר"
+tr = "Geçiş"
 
 ["Transmission"]
 en = "Transmission"
@@ -10622,6 +10858,7 @@ ar = "النفاذية"
 vi = "Độ truyền sáng"
 hi = "पारगमन"
 he = "העברת אור"
+tr = "İletim"
 
 ["Triangle"]
 en = "Triangle"
@@ -10641,6 +10878,7 @@ ar = "مثلث"
 vi = "Tam giác"
 hi = "त्रिभुज"
 he = "משולש"
+tr = "Üçgen"
 
 ["Type"]
 en = "Type"
@@ -10660,6 +10898,7 @@ ar = "النوع"
 vi = "Loại"
 hi = "प्रकार"
 he = "סוג"
+tr = "Tür"
 
 ["Unavailable (%{id})"]
 en = "Unavailable (%{id})"
@@ -10679,6 +10918,7 @@ ar = "غير متاح (%{id})"
 vi = "Không khả dụng (%{id})"
 hi = "अनुपलब्ध (%{id})"
 he = "לא זמין (%{id})"
+tr = "Kullanılamıyor (%{id})"
 
 ["Unavailable while an alpha-mask stream is selected"]
 en = "Unavailable while an alpha-mask stream is selected"
@@ -10698,6 +10938,7 @@ ar = "غير متاح أثناء تحديد تدفق قناع ألفا"
 vi = "Không khả dụng khi đang chọn luồng mặt nạ Alpha"
 hi = "अल्फ़ा-मास्क स्ट्रीम चुने जाने पर अनुपलब्ध"
 he = "לא זמין כאשר נבחר זרם מסכת Alpha"
+tr = "Alfa maske akışı seçiliyken kullanılamaz"
 
 ["Pixel aspect ratio"]
 en = "Pixel aspect ratio"
@@ -10717,6 +10958,7 @@ ar = "نسبة أبعاد البكسل"
 vi = "Tỷ lệ khung hình pixel"
 hi = "पिक्सेल आस्पेक्ट रेशियो"
 he = "יחס ממדי פיקסל"
+tr = "Piksel en-boy oranı"
 
 ["Upsampling"]
 en = "Upsampling"
@@ -10736,6 +10978,7 @@ ar = "رفع الدقة"
 vi = "Tăng lấy mẫu"
 hi = "अपसैंपलिंग"
 he = "דגימת הגדלה"
+tr = "Üst örnekleme"
 
 ["Using the reusable chunked analysis cache"]
 en = "Using the reusable chunked analysis cache"
@@ -10755,6 +10998,7 @@ ar = "استخدام ذاكرة التخزين المؤقت للتحليل ال�
 vi = "Đang dùng bộ nhớ đệm phân tích theo đoạn có thể tái sử dụng"
 hi = "पुनः उपयोग योग्य खंडित विश्लेषण कैश का उपयोग हो रहा है"
 he = "נעשה שימוש במטמון הניתוח המחולק לשימוש חוזר"
+tr = "Yeniden kullanılabilir parçalı analiz önbelleği kullanılıyor"
 
 ["V align"]
 en = "V align"
@@ -10774,6 +11018,7 @@ ar = "محاذاة عمودية"
 vi = "Căn dọc"
 hi = "ऊर्ध्वाधर संरेखण"
 he = "יישור אנכי"
+tr = "Dikey hizalama"
 
 ["Value"]
 en = "Value"
@@ -10793,6 +11038,7 @@ ar = "القيمة"
 vi = "Giá trị"
 hi = "मान"
 he = "ערך"
+tr = "Değer"
 
 ["Variation"]
 en = "Variation"
@@ -10812,6 +11058,7 @@ ar = "التباين"
 vi = "Biến thiên"
 hi = "विविधता"
 he = "שונות"
+tr = "Varyasyon"
 
 ["Vertical"]
 en = "Vertical"
@@ -10831,6 +11078,7 @@ ar = "عمودي"
 vi = "Dọc"
 hi = "ऊर्ध्वाधर"
 he = "אנכי"
+tr = "Dikey"
 
 ["Vertical FOV"]
 en = "Vertical FOV"
@@ -10850,6 +11098,7 @@ ar = "مجال الرؤية العمودي"
 vi = "FOV dọc"
 hi = "ऊर्ध्वाधर FOV"
 he = "שדה ראייה אנכי"
+tr = "Dikey görüş alanı"
 
 ["Vertical alignment"]
 en = "Vertical alignment"
@@ -10869,6 +11118,7 @@ ar = "محاذاة عمودية"
 vi = "Căn chỉnh dọc"
 hi = "ऊर्ध्वाधर संरेखण"
 he = "יישור אנכי"
+tr = "Dikey hizalama"
 
 ["Video Stream"]
 en = "Video Stream"
@@ -10888,6 +11138,7 @@ ar = "تدفق الفيديو"
 vi = "Luồng video"
 hi = "वीडियो स्ट्रीम"
 he = "זרם וידאו"
+tr = "Video Akışı"
 
 ["Video stream %{number}"]
 en = "Video stream %{number}"
@@ -10907,6 +11158,7 @@ ar = "تدفق الفيديو %{number}"
 vi = "Luồng video %{number}"
 hi = "वीडियो स्ट्रीम %{number}"
 he = "זרם וידאו %{number}"
+tr = "Video akışı %{number}"
 
 ["View Layer"]
 en = "View Layer"
@@ -10926,6 +11178,7 @@ ar = "طبقة العرض"
 vi = "Lớp hiển thị"
 hi = "व्यू लेयर"
 he = "שכבת תצוגה"
+tr = "Görünüm Katmanı"
 
 ["Visible"]
 en = "Visible"
@@ -10945,6 +11198,7 @@ ar = "مرئي"
 vi = "Hiển thị"
 hi = "दृश्यमान"
 he = "גלוי"
+tr = "Görünür"
 
 ["Visible source area after stabilization"]
 en = "Visible source area after stabilization"
@@ -10964,6 +11218,7 @@ ar = "منطقة المصدر المرئية بعد التثبيت"
 vi = "Vùng nguồn hiển thị sau khi ổn định"
 hi = "स्थिरीकरण के बाद दृश्यमान स्रोत क्षेत्र"
 he = "אזור המקור הגלוי לאחר הייצוב"
+tr = "Sabitleme sonrası görünür kaynak alanı"
 
 ["Visual"]
 en = "Visual"
@@ -10983,6 +11238,7 @@ ar = "مرئي"
 vi = "Hình ảnh"
 hi = "विज़ुअल"
 he = "חזותי"
+tr = "Görsel"
 
 ["Visual track %{index}"]
 en = "Visual track %{index}"
@@ -11002,6 +11258,7 @@ ar = "المسار المرئي %{index}"
 vi = "Rãnh hình ảnh %{index}"
 hi = "विज़ुअल ट्रैक %{index}"
 he = "רצועה חזותית %{index}"
+tr = "Görsel iz %{index}"
 
 ["Warp amount"]
 en = "Warp amount"
@@ -11021,6 +11278,7 @@ ar = "مقدار الالتواء"
 vi = "Mức độ uốn cong"
 hi = "वार्प मात्रा"
 he = "עוצמת עיוות"
+tr = "Bükme miktarı"
 
 ["Warp scale"]
 en = "Warp scale"
@@ -11040,6 +11298,7 @@ ar = "مقياس الالتواء"
 vi = "Tỷ lệ uốn cong"
 hi = "वार्प स्केल"
 he = "קנה מידה של עיוות"
+tr = "Bükme ölçeği"
 
 ["Waveform"]
 en = "Waveform"
@@ -11059,6 +11318,7 @@ ar = "الشكل الموجي"
 vi = "Dạng sóng"
 hi = "वेवफ़ॉर्म"
 he = "צורת גל"
+tr = "Dalga formu"
 
 ["Wavelength"]
 en = "Wavelength"
@@ -11078,6 +11338,7 @@ ar = "الطول الموجي"
 vi = "Bước sóng"
 hi = "तरंगदैर्घ्य"
 he = "אורך גל"
+tr = "Dalga boyu"
 
 ["Width frequency"]
 en = "Width frequency"
@@ -11097,6 +11358,7 @@ ar = "تردد العرض"
 vi = "Tần số độ rộng"
 hi = "चौड़ाई आवृत्ति"
 he = "תדירות רוחב"
+tr = "Genişlik frekansı"
 
 ["Width randomness"]
 en = "Width randomness"
@@ -11116,6 +11378,7 @@ ar = "عشوائية العرض"
 vi = "Độ ngẫu nhiên độ rộng"
 hi = "चौड़ाई यादृच्छिकता"
 he = "אקראיות רוחב"
+tr = "Genişlik rastgeleliği"
 
 ["Width variation"]
 en = "Width variation"
@@ -11135,6 +11398,7 @@ ar = "تباين العرض"
 vi = "Biến thiên độ rộng"
 hi = "चौड़ाई विविधता"
 he = "שונות רוחב"
+tr = "Genişlik varyasyonu"
 
 ["Wipe"]
 en = "Wipe"
@@ -11154,6 +11418,7 @@ ar = "مسح"
 vi = "Quét"
 hi = "वाइप"
 he = "ניגוב"
+tr = "Silme"
 
 ["Wobble"]
 en = "Wobble"
@@ -11173,6 +11438,7 @@ ar = "تذبذب"
 vi = "Lắc lư"
 hi = "वॉबल"
 he = "התנדנדות"
+tr = "Salınım"
 
 ["Wobble position"]
 en = "Wobble position"
@@ -11192,6 +11458,7 @@ ar = "موضع التذبذب"
 vi = "Vị trí lắc lư"
 hi = "वॉबल स्थिति"
 he = "מיקום התנדנדות"
+tr = "Salınım konumu"
 
 ["Wobble scale"]
 en = "Wobble scale"
@@ -11211,6 +11478,7 @@ ar = "مقياس التذبذب"
 vi = "Tỷ lệ lắc lư"
 hi = "वॉबल स्केल"
 he = "קנה מידה של התנדנדות"
+tr = "Salınım ölçeği"
 
 ["Word"]
 en = "Word"
@@ -11230,6 +11498,7 @@ ar = "كلمة"
 vi = "Từ"
 hi = "शब्द"
 he = "מילה"
+tr = "Kelime"
 
 ["Zoom"]
 en = "Zoom"
@@ -11249,6 +11518,7 @@ ar = "تكبير/تصغير"
 vi = "Thu phóng"
 hi = "ज़ूम"
 he = "זום"
+tr = "Yakınlaştır"
 
 ["Arrow"]
 en = "Arrow"
@@ -11268,6 +11538,7 @@ ar = "سهم"
 vi = "Mũi tên"
 hi = "तीर"
 he = "חץ"
+tr = "Ok"
 
 ["Blue X"]
 en = "Blue X"
@@ -11287,6 +11558,7 @@ ar = "أزرق X"
 vi = "Xanh dương X"
 hi = "नीला X"
 he = "כחול X"
+tr = "Mavi X"
 
 ["Blue Y"]
 en = "Blue Y"
@@ -11306,6 +11578,7 @@ ar = "أزرق Y"
 vi = "Xanh dương Y"
 hi = "नीला Y"
 he = "כחול Y"
+tr = "Mavi Y"
 
 ["Blue ← blue"]
 en = "Blue ← blue"
@@ -11325,6 +11598,7 @@ ar = "أزرق ← أزرق"
 vi = "Xanh dương ← xanh dương"
 hi = "नीला ← नीला"
 he = "כחול → כחול"
+tr = "Mavi ← mavi"
 
 ["Blue ← green"]
 en = "Blue ← green"
@@ -11344,6 +11618,7 @@ ar = "أزرق ← أخضر"
 vi = "Xanh dương ← xanh lá"
 hi = "नीला ← हरा"
 he = "כחול → ירוק"
+tr = "Mavi ← yeşil"
 
 ["Blue ← red"]
 en = "Blue ← red"
@@ -11363,6 +11638,7 @@ ar = "أزرق ← أحمر"
 vi = "Xanh dương ← đỏ"
 hi = "नीला ← लाल"
 he = "כחול → אדום"
+tr = "Mavi ← kırmızı"
 
 ["Capsule"]
 en = "Capsule"
@@ -11382,6 +11658,7 @@ ar = "كبسولة"
 vi = "Viên nang"
 hi = "कैप्सूल"
 he = "קפסולה"
+tr = "Kapsül"
 
 ["Casual"]
 en = "Casual"
@@ -11401,6 +11678,7 @@ ar = "غير رسمي"
 vi = "Tự nhiên"
 hi = "कैज़ुअल"
 he = "יומיומי"
+tr = "Gündelik"
 
 ["Clock Wipe"]
 en = "Clock Wipe"
@@ -11420,6 +11698,7 @@ ar = "مسح ساعي"
 vi = "Quét đồng hồ"
 hi = "क्लॉक वाइप"
 he = "ניגוב שעון"
+tr = "Saat Silmesi"
 
 ["Cone"]
 en = "Cone"
@@ -11439,6 +11718,7 @@ ar = "مخروط"
 vi = "Hình nón"
 hi = "शंकु"
 he = "חרוט"
+tr = "Koni"
 
 ["Contour Current"]
 en = "Contour Current"
@@ -11458,6 +11738,7 @@ ar = "التيار الكنتوري"
 vi = "Dòng chảy đường viền"
 hi = "कंटूर धारा"
 he = "זרם קווי מתאר"
+tr = "Kontur Akımı"
 
 ["Cross Fade"]
 en = "Cross Fade"
@@ -11477,6 +11758,7 @@ ar = "تلاشي متقاطع"
 vi = "Chuyển mờ chéo"
 hi = "क्रॉस फ़ेड"
 he = "עמעום מוצלב"
+tr = "Çapraz Geçiş"
 
 ["Cursive"]
 en = "Cursive"
@@ -11496,6 +11778,7 @@ ar = "متصل"
 vi = "Chữ thảo"
 hi = "कर्सिव"
 he = "כתב מחובר"
+tr = "El Yazısı"
 
 ["Direct"]
 en = "Direct"
@@ -11515,6 +11798,7 @@ ar = "مباشر"
 vi = "Trực tiếp"
 hi = "प्रत्यक्ष"
 he = "ישיר"
+tr = "Doğrudan"
 
 ["Disk / cylinder"]
 en = "Disk / cylinder"
@@ -11534,6 +11818,7 @@ ar = "قرص / أسطوانة"
 vi = "Đĩa / hình trụ"
 hi = "डिस्क / बेलन"
 he = "דיסק / גליל"
+tr = "Disk / silindir"
 
 ["Dissolve"]
 en = "Dissolve"
@@ -11553,6 +11838,7 @@ ar = "ذوبان"
 vi = "Hòa tan"
 hi = "डिज़ॉल्व"
 he = "התמוססות"
+tr = "Erime"
 
 ["Equal Power"]
 en = "Equal Power"
@@ -11572,6 +11858,7 @@ ar = "طاقة متساوية"
 vi = "Đẳng công suất"
 hi = "समान शक्ति"
 he = "הספק שווה"
+tr = "Eşit Güç"
 
 ["F0 method"]
 en = "F0 method"
@@ -11591,6 +11878,7 @@ ar = "طريقة F0"
 vi = "Phương pháp F0"
 hi = "F0 विधि"
 he = "שיטת F0"
+tr = "F0 yöntemi"
 
 ["Facet Assembly"]
 en = "Facet Assembly"
@@ -11610,6 +11898,7 @@ ar = "تجميع الأوجه"
 vi = "Lắp ghép mặt cắt"
 hi = "फ़ैसेट संयोजन"
 he = "הרכבת פאות"
+tr = "Faset Birleşimi"
 
 ["Fade Through Color"]
 en = "Fade Through Color"
@@ -11629,6 +11918,7 @@ ar = "تلاشي عبر اللون"
 vi = "Mờ dần qua màu"
 hi = "रंग के माध्यम से फ़ेड"
 he = "עמעום דרך צבע"
+tr = "Renk Üzerinden Geçiş"
 
 ["Feature contours · multipass"]
 en = "Feature contours · multipass"
@@ -11648,6 +11938,7 @@ ar = "كنتورات الميزات · متعدد التمريرات"
 vi = "Đường viền đặc trưng · đa lượt"
 hi = "फ़ीचर कंटूर · मल्टीपास"
 he = "קווי מתאר מאפיינים · רב-מעברי"
+tr = "Özellik konturları · çok geçişli"
 
 ["Google"]
 en = "Google"
@@ -11667,6 +11958,7 @@ ar = "Google"
 vi = "Google"
 hi = "Google"
 he = "Google"
+tr = "Google"
 
 ["Green ← blue"]
 en = "Green ← blue"
@@ -11686,6 +11978,7 @@ ar = "أخضر ← أزرق"
 vi = "Xanh lá ← xanh dương"
 hi = "हरा ← नीला"
 he = "ירוק → כחול"
+tr = "Yeşil ← mavi"
 
 ["Green ← green"]
 en = "Green ← green"
@@ -11705,6 +11998,7 @@ ar = "أخضر ← أخضر"
 vi = "Xanh lá ← xanh lá"
 hi = "हरा ← हरा"
 he = "ירוק → ירוק"
+tr = "Yeşil ← yeşil"
 
 ["Green ← red"]
 en = "Green ← red"
@@ -11724,6 +12018,7 @@ ar = "أخضر ← أحمر"
 vi = "Xanh lá ← đỏ"
 hi = "हरा ← लाल"
 he = "ירוק → אדום"
+tr = "Yeşil ← kırmızı"
 
 ["High · 24 samples"]
 en = "High · 24 samples"
@@ -11743,6 +12038,7 @@ ar = "عالي · 24 عينة"
 vi = "Cao · 24 mẫu"
 hi = "उच्च · 24 सैंपल"
 he = "גבוהה · 24 דגימות"
+tr = "Yüksek · 24 örnek"
 
 ["High · 8 probes"]
 en = "High · 8 probes"
@@ -11762,6 +12058,7 @@ ar = "عالي · 8 مجسات"
 vi = "Cao · 8 điểm dò"
 hi = "उच्च · 8 प्रोब"
 he = "גבוהה · 8 גשושים"
+tr = "Yüksek · 8 prob"
 
 ["Kuwahara · painterly"]
 en = "Kuwahara · painterly"
@@ -11781,6 +12078,7 @@ ar = "كواهارا · تصويري"
 vi = "Kuwahara · hội họa"
 hi = "कुवाहारा · चित्रकला शैली"
 he = "קווהארה · ציורי"
+tr = "Kuwahara · ressamsı"
 
 ["Avg %{average} · P95 %{p95} · P99 %{p99} · %{samples}/%{window} samples"]
 en = "Avg %{average} · P95 %{p95} · P99 %{p99} · %{samples}/%{window} samples"
@@ -11800,6 +12098,7 @@ ar = "المتوسط %{average} · P95 %{p95} · P99 %{p99} · %{samples}/%{wind
 vi = "TB %{average} · P95 %{p95} · P99 %{p99} · %{samples}/%{window} mẫu"
 hi = "औसत %{average} · P95 %{p95} · P99 %{p99} · %{samples}/%{window} सैंपल"
 he = "ממוצע %{average} · P95 %{p95} · P99 %{p99} · %{samples}/%{window} דגימות"
+tr = "Ort %{average} · P95 %{p95} · P99 %{p99} · %{samples}/%{window} örnek"
 
 ["Living Fill"]
 en = "Living Fill"
@@ -11819,6 +12118,7 @@ ar = "تعبئة حية"
 vi = "Tô màu sống động"
 hi = "जीवंत भराव"
 he = "מילוי חי"
+tr = "Canlı Dolgu"
 
 ["Caption markup: **bold**, *italic*, __underline__, {milliseconds} karaoke, [base/ruby]"]
 en = "Caption markup: **bold**, *italic*, __underline__, {milliseconds} karaoke, [base/ruby]"
@@ -11838,6 +12138,7 @@ ar = "تنسيق التسميات التوضيحية: **غامق**، *مائل*�
 vi = "Đánh dấu phụ đề: **đậm**, *nghiêng*, __gạch chân__, {milliseconds} karaoke, [base/ruby]"
 hi = "कैप्शन मार्कअप: **बोल्ड**, *इटैलिक*, __अंडरलाइन__, {milliseconds} कराओके, [आधार/रूबी]"
 he = "סימון כתוביות: **מודגש**, *נטוי*, __קו תחתון__, {milliseconds} קריוקי, [בסיס/רובי]"
+tr = "Altyazı işaretlemesi: **kalın**, *italik*, __altı çizili__, {milliseconds} karaoke, [taban/ruby]"
 
 ["Missing item"]
 en = "Missing item"
@@ -11857,6 +12158,7 @@ ar = "عنصر مفقود"
 vi = "Mục bị thiếu"
 hi = "अनुपलब्ध आइटम"
 he = "פריט חסר"
+tr = "Eksik öğe"
 
 ["Morphological Resolve"]
 en = "Morphological Resolve"
@@ -11876,6 +12178,7 @@ ar = "حل صرفي"
 vi = "Giải hình thái"
 hi = "मॉर्फोलॉजिकल रिज़ॉल्व"
 he = "התגבשות מורפולוגית"
+tr = "Morfolojik Çözümleme"
 
 ["Naive"]
 en = "Naive"
@@ -11895,6 +12198,7 @@ ar = "بسيط"
 vi = "Cơ bản"
 hi = "साधारण"
 he = "נאיבי"
+tr = "Basit"
 
 ["Native"]
 en = "Native"
@@ -11914,6 +12218,7 @@ ar = "أصلي"
 vi = "Nguyên bản"
 hi = "नेटिव"
 he = "מקורי"
+tr = "Yerel"
 
 ["Oblique"]
 en = "Oblique"
@@ -11933,6 +12238,7 @@ ar = "مائل"
 vi = "Nghiêng xiên"
 hi = "ओब्लिक"
 he = "אלכסוני"
+tr = "Eğik"
 
 ["Off (Full Resolution)"]
 en = "Off (Full Resolution)"
@@ -11952,6 +12258,7 @@ ar = "معطل (دقة كاملة)"
 vi = "Tắt (Độ phân giải đầy đủ)"
 hi = "बंद (पूर्ण रिज़ॉल्यूशन)"
 he = "כבוי (רזולוציה מלאה)"
+tr = "Kapalı (Tam Çözünürlük)"
 
 ["Origami"]
 en = "Origami"
@@ -11971,6 +12278,7 @@ ar = "أوريغامي"
 vi = "Gấp giấy Origami"
 hi = "ओरिगामी"
 he = "אוריגמי"
+tr = "Origami"
 
 ["Path tracing"]
 en = "Path tracing"
@@ -11990,6 +12298,7 @@ ar = "تتبع المسار"
 vi = "Dò đường tia"
 hi = "पाथ ट्रेसिंग"
 he = "מעקב נתיבים"
+tr = "Yol izleme"
 
 ["Pools"]
 en = "Pools"
@@ -12009,6 +12318,7 @@ ar = "المجمعات"
 vi = "Vũng"
 hi = "पूल्स"
 he = "שלוליות"
+tr = "Havuzlar"
 
 ["Push"]
 en = "Push"
@@ -12028,6 +12338,7 @@ ar = "دفع"
 vi = "Đẩy"
 hi = "पुश"
 he = "דחיפה"
+tr = "İtme"
 
 ["Radial + Fresnel"]
 en = "Radial + Fresnel"
@@ -12047,6 +12358,7 @@ ar = "شعاعي + فرينل"
 vi = "Tỏa tròn + Fresnel"
 hi = "रेडियल + फ़्रेनेल"
 he = "רדיאלי + פרנל"
+tr = "Radyal + Fresnel"
 
 ["Radial probes"]
 en = "Radial probes"
@@ -12066,6 +12378,7 @@ ar = "مجسات شعاعية"
 vi = "Đầu dò tỏa tròn"
 hi = "रेडियल प्रोब्स"
 he = "גששים רדיאליים"
+tr = "Radyal problar"
 
 ["Red X"]
 en = "Red X"
@@ -12085,6 +12398,7 @@ ar = "أحمر X"
 vi = "Đỏ X"
 hi = "लाल X"
 he = "אדום X"
+tr = "Kırmızı X"
 
 ["Red Y"]
 en = "Red Y"
@@ -12104,6 +12418,7 @@ ar = "أحمر Y"
 vi = "Đỏ Y"
 hi = "लाल Y"
 he = "אדום Y"
+tr = "Kırmızı Y"
 
 ["Red ← blue"]
 en = "Red ← blue"
@@ -12123,6 +12438,7 @@ ar = "أحمر ← أزرق"
 vi = "Đỏ ← lam"
 hi = "लाल ← नीला"
 he = "אדום → כחול"
+tr = "Kırmızı ← mavi"
 
 ["Red ← green"]
 en = "Red ← green"
@@ -12142,6 +12458,7 @@ ar = "أحمر ← أخضر"
 vi = "Đỏ ← lục"
 hi = "लाल ← हरा"
 he = "אדום → ירוק"
+tr = "Kırmızı ← yeşil"
 
 ["Red ← red"]
 en = "Red ← red"
@@ -12161,6 +12478,7 @@ ar = "أحمر ← أحمر"
 vi = "Đỏ ← đỏ"
 hi = "लाल ← लाल"
 he = "אדום → אדום"
+tr = "Kırmızı ← kırmızı"
 
 ["Render Style"]
 en = "Render Style"
@@ -12180,6 +12498,7 @@ ar = "نمط التصيير"
 vi = "Kiểu kết xuất"
 hi = "रेंडर शैली"
 he = "סגנון רינדור"
+tr = "Oluşturma Stili"
 
 ["Repeat"]
 en = "Repeat"
@@ -12199,6 +12518,7 @@ ar = "تكرار"
 vi = "Lặp lại"
 hi = "दोहराएँ"
 he = "חזרה"
+tr = "Yinele"
 
 ["Reverse Diffusion"]
 en = "Reverse Diffusion"
@@ -12218,6 +12538,7 @@ ar = "انتشار عكسي"
 vi = "Khuếch tán ngược"
 hi = "रिवर्स डिफ़्यूज़न"
 he = "דיפוזיה הפוכה"
+tr = "Ters Difüzyon"
 
 ["Rotated LTR"]
 en = "Rotated LTR"
@@ -12237,6 +12558,7 @@ ar = "مدور من اليسار إلى اليمين"
 vi = "Xoay trái sang phải"
 hi = "घुमाया हुआ LTR"
 he = "מסובב משמאל לימין"
+tr = "Döndürülmüş LTR"
 
 ["Rotated RTL"]
 en = "Rotated RTL"
@@ -12256,6 +12578,7 @@ ar = "مدور من اليمين إلى اليسار"
 vi = "Xoay phải sang trái"
 hi = "घुमाया हुआ RTL"
 he = "מסובב מימין לשמאל"
+tr = "Döndürülmüş RTL"
 
 ["SVG Colors"]
 en = "SVG Colors"
@@ -12275,6 +12598,7 @@ ar = "ألوان SVG"
 vi = "Màu SVG"
 hi = "SVG रंग"
 he = "צבעי SVG"
+tr = "SVG Renkleri"
 
 ["SVG color"]
 en = "SVG color"
@@ -12294,6 +12618,7 @@ ar = "لون SVG"
 vi = "Màu SVG"
 hi = "SVG रंग"
 he = "צבע SVG"
+tr = "SVG rengi"
 
 ["Serif"]
 en = "Serif"
@@ -12313,6 +12638,7 @@ ar = "مذيل (Serif)"
 vi = "Có chân (Serif)"
 hi = "सेरिफ़"
 he = "סריף"
+tr = "Serif"
 
 ["Silhouette"]
 en = "Silhouette"
@@ -12332,6 +12658,7 @@ ar = "صورة ظلية"
 vi = "Hình bóng"
 hi = "सिलुएट"
 he = "צללית"
+tr = "Silüet"
 
 ["Silhouette + creases"]
 en = "Silhouette + creases"
@@ -12351,6 +12678,7 @@ ar = "صورة ظلية + ثنيات"
 vi = "Hình bóng + nếp gấp"
 hi = "सिलुएट + क्रीज़"
 he = "צללית + קפלים"
+tr = "Silüet + kırışıklıklar"
 
 ["Slide"]
 en = "Slide"
@@ -12370,6 +12698,7 @@ ar = "انزلاق"
 vi = "Trượt"
 hi = "स्लाइड"
 he = "החלקה"
+tr = "Kaydırma"
 
 ["Slide + Fade"]
 en = "Slide + Fade"
@@ -12389,6 +12718,7 @@ ar = "انزلاق + تلاشي"
 vi = "Trượt + mờ dần"
 hi = "स्लाइड + फ़ेड"
 he = "החלקה + עמעום"
+tr = "Kaydırma + Solma"
 
 ["Small Capitals"]
 en = "Small Capitals"
@@ -12408,6 +12738,7 @@ ar = "أحرف استهلالية صغيرة"
 vi = "Chữ hoa nhỏ"
 hi = "स्मॉल कैप्स"
 he = "אותיות רישיות קטנות"
+tr = "Küçük Büyük Harfler"
 
 ["Soft Refraction"]
 en = "Soft Refraction"
@@ -12427,6 +12758,7 @@ ar = "انكسار ناعم"
 vi = "Khúc xạ mềm"
 hi = "सॉफ़्ट रिफ़्रैक्शन"
 he = "שבירה רכה"
+tr = "Yumuşak Kırılma"
 
 ["Sphere"]
 en = "Sphere"
@@ -12446,6 +12778,7 @@ ar = "كرة"
 vi = "Hình cầu"
 hi = "गोला"
 he = "כדור"
+tr = "Küre"
 
 ["Standard · 12 samples"]
 en = "Standard · 12 samples"
@@ -12465,6 +12798,7 @@ ar = "قياسي · 12 عينة"
 vi = "Tiêu chuẩn · 12 mẫu"
 hi = "मानक · 12 सैंपल"
 he = "רגיל · 12 דגימות"
+tr = "Standart · 12 örnek"
 
 ["Standard · 4 probes"]
 en = "Standard · 4 probes"
@@ -12484,6 +12818,7 @@ ar = "قياسي · 4 مجسات"
 vi = "Tiêu chuẩn · 4 đầu dò"
 hi = "मानक · 4 प्रोब्स"
 he = "רגיל · 4 גששים"
+tr = "Standart · 4 prob"
 
 ["Star"]
 en = "Star"
@@ -12503,6 +12838,7 @@ ar = "نجمة"
 vi = "Ngôi sao"
 hi = "तारा"
 he = "כוכב"
+tr = "Yıldız"
 
 ["Streak Wipe"]
 en = "Streak Wipe"
@@ -12522,6 +12858,7 @@ ar = "مسح تخطيطي"
 vi = "Quét vệt"
 hi = "स्ट्रीक वाइप"
 he = "מחיקת פסים"
+tr = "Çizgi Silmesi"
 
 ["Streamline"]
 en = "Streamline"
@@ -12541,6 +12878,7 @@ ar = "انسيابي"
 vi = "Ổn định nét"
 hi = "स्ट्रीमलाइन"
 he = "החלקת זרימה"
+tr = "Akış Çizgisi"
 
 ["Stroke Transform"]
 en = "Stroke Transform"
@@ -12560,25 +12898,7 @@ ar = "تحويل الخط الخارجي"
 vi = "Biến đổi nét"
 hi = "स्ट्रोक रूपांतरण"
 he = "טרנספורמציית קו"
-
-["System default"]
-en = "System default"
-es = "Predeterminado del sistema"
-fr = "Valeur système par défaut"
-de = "Systemstandard"
-ja = "システム既定"
-zh-CN = "系统默认"
-zh-TW = "系統預設"
-ko = "시스템 기본값"
-ru = "По умолчанию (система)"
-pt = "Padrão do sistema"
-it = "Predefinito di sistema"
-id = "Bawaan sistem"
-pl = "Domyślne systemowe"
-ar = "افتراضي النظام"
-vi = "Mặc định hệ thống"
-hi = "सिस्टम डिफ़ॉल्ट"
-he = "ברירת מחדל של המערכת"
+tr = "Kontur Dönüşümü"
 
 ["Thinning"]
 en = "Thinning"
@@ -12598,6 +12918,7 @@ ar = "ترقيق"
 vi = "Làm mảnh nét"
 hi = "पतलापन"
 he = "הצרה"
+tr = "İnceltme"
 
 ["Torus"]
 en = "Torus"
@@ -12617,6 +12938,7 @@ ar = "طارة"
 vi = "Hình xuyến"
 hi = "टोरस"
 he = "טורוס"
+tr = "Torus"
 
 ["Track %{track} · Item %{item}"]
 en = "Track %{track} · Item %{item}"
@@ -12636,6 +12958,7 @@ ar = "المسار %{track} · العنصر %{item}"
 vi = "Rãnh %{track} · Mục %{item}"
 hi = "ट्रैक %{track} · आइटम %{item}"
 he = "רצועה %{track} · פריט %{item}"
+tr = "İz %{track} · Öğe %{item}"
 
 ["Triangular Fold"]
 en = "Triangular Fold"
@@ -12655,6 +12978,7 @@ ar = "طي مثلث"
 vi = "Gấp tam giác"
 hi = "त्रिकोणीय मोड़"
 he = "קיפול משולש"
+tr = "Üçgen Katlama"
 
 ["Ultra · 16 probes"]
 en = "Ultra · 16 probes"
@@ -12674,6 +12998,7 @@ ar = "فائق · 16 مجس"
 vi = "Siêu cao · 16 đầu dò"
 hi = "अल्ट्रा · 16 प्रोब्स"
 he = "אולטרה · 16 גששים"
+tr = "Ultra · 16 prob"
 
 ["Ultra · 48 samples"]
 en = "Ultra · 48 samples"
@@ -12693,6 +13018,7 @@ ar = "فائق · 48 عينة"
 vi = "Siêu cao · 48 mẫu"
 hi = "अल्ट्रा · 48 सैंपल"
 he = "אולטרה · 48 דגימות"
+tr = "Ultra · 48 örnek"
 
 ["Unwrite"]
 en = "Unwrite"
@@ -12712,6 +13038,7 @@ ar = "عكس الكتابة"
 vi = "Xóa nét viết"
 hi = "मिटाना"
 he = "מחיקת כתיבה"
+tr = "Silerek Yazma"
 
 ["Vertical LTR"]
 en = "Vertical LTR"
@@ -12731,6 +13058,7 @@ ar = "عمودي من اليسار إلى اليمين"
 vi = "Dọc trái sang phải"
 hi = "ऊर्ध्वाधर LTR"
 he = "אנכי משמאל לימין"
+tr = "Dikey LTR"
 
 ["Vertical RTL"]
 en = "Vertical RTL"
@@ -12750,6 +13078,7 @@ ar = "عمودي من اليمين إلى اليسار"
 vi = "Dọc phải sang trái"
 hi = "ऊर्ध्वाधर RTL"
 he = "אנכי מימין לשמאל"
+tr = "Dikey RTL"
 
 ["Visual track %{number}"]
 en = "Visual track %{number}"
@@ -12769,6 +13098,7 @@ ar = "المسار المرئي %{number}"
 vi = "Rãnh hình ảnh %{number}"
 hi = "विज़ुअल ट्रैक %{number}"
 he = "רצועה חזותית %{number}"
+tr = "Görsel iz %{number}"
 
 ["Write"]
 en = "Write"
@@ -12788,6 +13118,7 @@ ar = "كتابة"
 vi = "Viết"
 hi = "लिखना"
 he = "כתיבה"
+tr = "Yaz"
 
 ["Writing"]
 en = "Writing"
@@ -12807,6 +13138,7 @@ ar = "جارٍ الكتابة"
 vi = "Hướng viết"
 hi = "लेखन"
 he = "כתיבה"
+tr = "Yazılıyor"
 
 ["%{axis} variation axis"]
 en = "%{axis} variation axis"
@@ -12826,6 +13158,7 @@ ar = "محور التباين %{axis}"
 vi = "Trục biến thể %{axis}"
 hi = "%{axis} वेरिएशन अक्ष"
 he = "ציר וריאציה %{axis}"
+tr = "%{axis} varyasyon ekseni"
 
 ["%{name} copied"]
 en = "%{name} copied"
@@ -12845,6 +13178,7 @@ ar = "تم نسخ %{name}"
 vi = "Đã sao chép %{name}"
 hi = "%{name} कॉपी किया गया"
 he = "%{name} הועתק"
+tr = "%{name} kopyalandı"
 
 ["%{label} (Unavailable)"]
 en = "%{label} (Unavailable)"
@@ -12864,6 +13198,7 @@ ar = "%{label} (غير متاح)"
 vi = "%{label} (Không khả dụng)"
 hi = "%{label} (अनुपलब्ध)"
 he = "%{label} (לא זמין)"
+tr = "%{label} (Kullanılamıyor)"
 
 ["%{message} %{completed}/%{total}"]
 en = "%{message} %{completed}/%{total}"
@@ -12883,6 +13218,7 @@ ar = "%{message} %{completed}/%{total}"
 vi = "%{message} %{completed}/%{total}"
 hi = "%{message} %{completed}/%{total}"
 he = "%{message} %{completed}/%{total}"
+tr = "%{message} %{completed}/%{total}"
 
 ["Output: %{output}"]
 en = "Output: %{output}"
@@ -12902,6 +13238,7 @@ ar = "المخرجات: %{output}"
 vi = "Đầu ra: %{output}"
 hi = "आउटपुट: %{output}"
 he = "פלט: %{output}"
+tr = "Çıktı: %{output}"
 
 ["%{strokes} strokes, %{fills} fills"]
 en = "Strokes %{strokes} · Fills %{fills}"
@@ -12921,6 +13258,7 @@ ar = "%{strokes} خطوط خارجية، %{fills} تعبئات"
 vi = "Nét %{strokes} · Tô %{fills}"
 hi = "स्ट्रोक %{strokes} · फ़िल %{fills}"
 he = "קווים %{strokes} · מילויים %{fills}"
+tr = "%{strokes} kontur, %{fills} dolgu"
 
 ["1 keyframe copied"]
 en = "1 keyframe copied"
@@ -12940,6 +13278,7 @@ ar = "تم نسخ إطار رئيسي واحد"
 vi = "Đã sao chép 1 khung hình chính"
 hi = "1 कीफ़्रेम कॉपी किया गया"
 he = "פריים מפתח אחד הועתק"
+tr = "1 anahtar kare kopyalandı"
 
 ["1 keyframe pasted"]
 en = "1 keyframe pasted"
@@ -12959,6 +13298,7 @@ ar = "تم لصق إطار رئيسي واحد"
 vi = "Đã dán 1 khung hình chính"
 hi = "1 कीफ़्रेम पेस्ट किया गया"
 he = "פריים מפתח אחד הודבק"
+tr = "1 anahtar kare yapıştırıldı"
 
 ["%{count} keyframes copied"]
 en = "%{count} keyframes copied"
@@ -12973,11 +13313,12 @@ ru = "Скопировано ключевых кадров: %{count}"
 pt = "%{count} quadros-chave copiados"
 it = "%{count} keyframes copiati"
 id = "%{count} keyframe disalin"
-pl = "Skopiowano klatek kluczowych: %{count}"
-ar = "تم نسخ %{count} من الإطارات الرئيسية"
+pl = "Skopiowane klatki kluczowe: %{count}"
+ar = "الإطارات المفتاحية المنسوخة: %{count}"
 vi = "Đã sao chép %{count} khung hình chính"
 hi = "%{count} कीफ़्रेम कॉपी किए गए"
-he = "%{count} פריימי מפתח הועתקו"
+he = "פריימי מפתח שהועתקו: %{count}"
+tr = "%{count} anahtar kare kopyalandı"
 
 ["%{count} keyframes pasted"]
 en = "%{count} keyframes pasted"
@@ -12992,11 +13333,12 @@ ru = "Вставлено ключевых кадров: %{count}"
 pt = "%{count} quadros-chave colados"
 it = "%{count} keyframes incollati"
 id = "%{count} keyframe ditempel"
-pl = "Wklejono klatek kluczowych: %{count}"
-ar = "تم لصق %{count} من الإطارات الرئيسية"
+pl = "Wklejone klatki kluczowe: %{count}"
+ar = "الإطارات المفتاحية الملصقة: %{count}"
 vi = "Đã dán %{count} khung hình chính"
 hi = "%{count} कीफ़्रेम पेस्ट किए गए"
-he = "%{count} פריימי מפתח הודבקו"
+he = "פריימי מפתח שהודבקו: %{count}"
+tr = "%{count} anahtar kare yapıştırıldı"
 
 ["Analysis starts as source-time chunks are viewed"]
 en = "Analysis starts as source-time chunks are viewed"
@@ -13016,6 +13358,7 @@ ar = "يبدأ التحليل عند عرض مقاطع الوقت المصدري
 vi = "Quá trình phân tích bắt đầu khi các đoạn thời gian nguồn được xem"
 hi = "स्रोत-समय खंड देखे जाने पर विश्लेषण शुरू होता है"
 he = "הניתוח מתחיל בעת צפייה במקטעי זמן המקור"
+tr = "Analiz, kaynak zaman parçaları görüntülendikçe başlar"
 
 ["Benchmark report copied"]
 en = "Benchmark report copied"
@@ -13126,16 +13469,16 @@ ja = "準備完了（%{count}サンプル）"
 zh-CN = "就绪（%{count} 个样本）"
 zh-TW = "就緒（%{count} 個樣本）"
 ko = "준비됨(%{count}개 샘플)"
-ru = "Готово (%{count} сэмплов)"
+ru = "Готово · Сэмплов: %{count}"
 pt = "Pronto (%{count} amostras)"
 tr = "Hazır (%{count} örnek)"
 it = "Pronto (%{count} campioni)"
 id = "Siap (%{count} sampel)"
-pl = "Gotowe (%{count} próbek)"
-ar = "جاهز (%{count} عينة)"
+pl = "Gotowe · Próbki: %{count}"
+ar = "جاهز · العينات: %{count}"
 vi = "Sẵn sàng (%{count} mẫu)"
 hi = "तैयार (%{count} सैंपल)"
-he = "מוכן (%{count} דגימות)"
+he = "מוכן · דגימות: %{count}"
 
 ["Selected tracking method is unavailable"]
 en = "Selected tracking method is unavailable"
@@ -13547,12 +13890,12 @@ zh-CN = "裁剪"
 zh-TW = "裁切"
 ko = "자르기"
 ru = "Кадрирование"
-pt = "Recortar"
+pt = "Corte de imagem"
 tr = "Kırpma"
 it = "Ritaglio"
 id = "Pangkas"
 pl = "Przycinanie"
-ar = "قص"
+ar = "اقتصاص"
 vi = "Cắt khung"
 hi = "क्रॉप"
 he = "חיתוך"
@@ -14139,7 +14482,7 @@ he = "שער רעש"
 
 ["Pan"]
 en = "Pan"
-es = "Panorámica"
+es = "Panorama"
 fr = "Panoramique"
 de = "Panorama"
 ja = "パン"
@@ -14148,7 +14491,7 @@ zh-TW = "平移"
 ko = "팬"
 ru = "Панорамирование"
 pt = "Panorâmica"
-tr = "Panoramik"
+tr = "Pan"
 it = "Panoramica"
 id = "Pan"
 pl = "Panoramowanie"
@@ -15966,16 +16309,16 @@ ja = "ビデオトラック%{count}本"
 zh-CN = "%{count} 条视频轨道"
 zh-TW = "%{count} 條影片軌道"
 ko = "비디오 트랙 %{count}개"
-ru = "Видеодорожек: %{count}"
+ru = "Видеодорожки: %{count}"
 pt = "%{count} faixas de vídeo"
 tr = "%{count} video parçası"
 it = "%{count} tracce video"
 id = "%{count} trek video"
-pl = "%{count} ścieżek wideo"
-ar = "%{count} مسارات فيديو"
+pl = "Ścieżki wideo: %{count}"
+ar = "مسارات الفيديو: %{count}"
 vi = "%{count} rãnh video"
 hi = "%{count} वीडियो ट्रैक"
-he = "%{count} רצועות וידאו"
+he = "ערוצי וידאו: %{count}"
 
 ["1 audio track"]
 en = "1 audio track"
@@ -16006,16 +16349,16 @@ ja = "オーディオトラック%{count}本"
 zh-CN = "%{count} 条音轨"
 zh-TW = "%{count} 條音軌"
 ko = "오디오 트랙 %{count}개"
-ru = "Аудиодорожек: %{count}"
+ru = "Аудиодорожки: %{count}"
 pt = "%{count} faixas de áudio"
 tr = "%{count} ses parçası"
 it = "%{count} tracce audio"
 id = "%{count} trek audio"
-pl = "%{count} ścieżek dźwiękowych"
-ar = "%{count} مسارات صوت"
+pl = "Ścieżki audio: %{count}"
+ar = "مسارات الصوت: %{count}"
 vi = "%{count} rãnh âm thanh"
 hi = "%{count} ऑडियो ट्रैक"
-he = "%{count} רצועות שמע"
+he = "ערוצי שמע: %{count}"
 
 ["1 caption track"]
 en = "1 caption track"
@@ -16046,16 +16389,16 @@ ja = "字幕トラック%{count}本"
 zh-CN = "%{count} 条字幕轨道"
 zh-TW = "%{count} 條字幕軌道"
 ko = "자막 트랙 %{count}개"
-ru = "Дорожек субтитров: %{count}"
+ru = "Дорожки субтитров: %{count}"
 pt = "%{count} faixas de legendas"
 tr = "%{count} altyazı parçası"
 it = "%{count} tracce sottotitoli"
 id = "%{count} track subtitel"
-pl = "%{count} ścieżek napisów"
-ar = "%{count} مسارات تسميات توضيحية"
+pl = "Ścieżki napisów: %{count}"
+ar = "مسارات الترجمة: %{count}"
 vi = "%{count} rãnh phụ đề"
 hi = "%{count} कैप्शन ट्रैक"
-he = "%{count} רצועות כתוביות"
+he = "ערוצי כתוביות: %{count}"
 
 ["1 page"]
 en = "1 page"
@@ -16086,16 +16429,16 @@ ja = "%{count}ページ"
 zh-CN = "%{count} 页"
 zh-TW = "%{count} 頁"
 ko = "%{count} 페이지"
-ru = "Страниц: %{count}"
+ru = "Количество страниц: %{count}"
 pt = "%{count} páginas"
 tr = "%{count} sayfa"
 it = "%{count} pagine"
 id = "%{count} halaman"
-pl = "%{count} stron"
-ar = "%{count} صفحات"
+pl = "Liczba stron: %{count}"
+ar = "عدد الصفحات: %{count}"
 vi = "%{count} trang"
 hi = "%{count} पृष्ठ"
-he = "%{count} עמודים"
+he = "מספר עמודים: %{count}"
 
 ["3D models"]
 en = "3D models"
@@ -16819,6 +17162,23 @@ he = "למטה"
 
 ["Asciinema"]
 en = "Asciinema"
+es = "Asciinema"
+fr = "Asciinema"
+de = "Asciinema"
+ja = "Asciinema"
+zh-CN = "Asciinema"
+zh-TW = "Asciinema"
+ko = "Asciinema"
+pt = "Asciinema"
+ru = "Asciinema"
+tr = "Asciinema"
+it = "Asciinema"
+id = "Asciinema"
+pl = "Asciinema"
+ar = "Asciinema"
+vi = "Asciinema"
+hi = "Asciinema"
+he = "Asciinema"
 
 ["Color scheme"]
 en = "Color scheme"
@@ -16831,6 +17191,14 @@ zh-TW = "配色方案"
 ko = "색상 테마"
 ru = "Цветовая схема"
 pt = "Esquema de cores"
+tr = "Renk şeması"
+it = "Schema colori"
+id = "Skema warna"
+pl = "Schemat kolorów"
+ar = "نظام الألوان"
+vi = "Bảng màu"
+hi = "रंग योजना"
+he = "ערכת צבעים"
 
 ["Show cursor"]
 en = "Show cursor"
@@ -16843,6 +17211,14 @@ zh-TW = "顯示游標"
 ko = "커서 표시"
 ru = "Показать курсор"
 pt = "Mostrar cursor"
+tr = "İmleci göster"
+it = "Mostra cursore"
+id = "Tampilkan kursor"
+pl = "Pokaż kursor"
+ar = "إظهار المؤشر"
+vi = "Hiện con trỏ"
+hi = "कर्सर दिखाएँ"
+he = "הצג סמן"
 
 ["Cursor style"]
 en = "Cursor style"
@@ -16855,6 +17231,14 @@ zh-TW = "游標樣式"
 ko = "커서 스타일"
 ru = "Стиль курсора"
 pt = "Estilo do cursor"
+tr = "İmleç stili"
+it = "Stile cursore"
+id = "Gaya kursor"
+pl = "Styl kursora"
+ar = "نمط المؤشر"
+vi = "Kiểu con trỏ"
+hi = "कर्सर शैली"
+he = "סגנון סמן"
 
 ["Cursor blink"]
 en = "Cursor blink"
@@ -16867,6 +17251,14 @@ zh-TW = "游標閃爍"
 ko = "커서 깜박임"
 ru = "Мигание курсора"
 pt = "Piscar cursor"
+tr = "İmleç yanıp sönmesi"
+it = "Lampeggio cursore"
+id = "Kedip kursor"
+pl = "Miganie kursora"
+ar = "وميض المؤشر"
+vi = "Nhấp nháy con trỏ"
+hi = "कर्सर ब्लिंक"
+he = "הבהוב סמן"
 
 ["Bar"]
 en = "Bar"
@@ -16879,6 +17271,14 @@ zh-TW = "直線"
 ko = "막대"
 ru = "Полоса"
 pt = "Barra"
+tr = "Çubuk"
+it = "Barra"
+id = "Batang"
+pl = "Pasek"
+ar = "شريط"
+vi = "Thanh dọc"
+hi = "बार"
+he = "קו אנכי"
 
 ["Underline"]
 en = "Underline"
@@ -16891,6 +17291,14 @@ zh-TW = "底線"
 ko = "밑줄"
 ru = "Подчёркивание"
 pt = "Sublinhado"
+tr = "Alt çizgi"
+it = "Sottolineato"
+id = "Garis bawah"
+pl = "Podkreślenie"
+ar = "تسطير"
+vi = "Gạch dưới"
+hi = "अंडरलाइन"
+he = "קו תחתון"
 
 ["Auto (Recording)"]
 en = "Auto (Recording)"
@@ -16903,3 +17311,71 @@ zh-TW = "自動（錄製）"
 ko = "자동 (녹화)"
 ru = "Авто (Запись)"
 pt = "Automático (Gravação)"
+tr = "Otomatik (Kayıt)"
+it = "Auto (Registrazione)"
+id = "Otomatis (Rekaman)"
+pl = "Auto (Nagrywanie)"
+ar = "تلقائي (التسجيل)"
+vi = "Tự động (Đang ghi)"
+hi = "स्वचालित (रिकॉर्डिंग)"
+he = "אוטומטי (הקלטה)"
+
+["Emotion"]
+en = "Emotion"
+es = "Emoción"
+fr = "Émotion"
+de = "Emotion"
+ja = "感情"
+zh-CN = "情感"
+zh-TW = "情感"
+ko = "감정"
+ru = "Эмоция"
+pt = "Emoção"
+tr = "Duygu"
+it = "Emozione"
+id = "Emosi"
+pl = "Emocje"
+ar = "العاطفة"
+vi = "Cảm xúc"
+hi = "भावना"
+he = "רגש"
+
+["Timing"]
+en = "Timing"
+es = "Temporización"
+fr = "Minutage"
+de = "Zeitsteuerung"
+ja = "タイミング"
+zh-CN = "时间控制"
+zh-TW = "時間控制"
+ko = "타이밍"
+ru = "Настройка времени"
+pt = "Temporização"
+tr = "Zamanlama"
+it = "Temporizzazione"
+id = "Pengaturan waktu"
+pl = "Ustawienia czasu"
+ar = "التوقيت"
+vi = "Thời gian"
+hi = "समय निर्धारण"
+he = "תזמון"
+
+["Voice tone"]
+en = "Voice tone"
+es = "Tono de voz"
+fr = "Ton de la voix"
+de = "Stimmklang"
+ja = "声の調子"
+zh-CN = "音色"
+zh-TW = "音色"
+ko = "목소리 톤"
+ru = "Тон голоса"
+pt = "Tom de voz"
+tr = "Ses tonu"
+it = "Tono della voce"
+id = "Nada suara"
+pl = "Ton głosu"
+ar = "نبرة الصوت"
+vi = "Giọng điệu"
+hi = "आवाज़ का लहजा"
+he = "גוון הקול"

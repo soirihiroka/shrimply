@@ -29,21 +29,18 @@ Shrimply starts the installed yt-dlp for each YouTube or X media paste. If a sit
 you used to install it, or run `yt-dlp -U` for an official standalone binary.
 You can keep using the same Shrimply version.
 
-### MKV and WebM remuxing
+### MKV and WebM
 
-Opening an `.mkv` or `.webm` file prompts before losslessly copying its streams
-into a new `.mp4` in the same folder (existing `.mp4` files are never
-overwritten). After insertion, a dialog offers to keep or delete the original
-file; keeping it is the default, and cancelling or failing never deletes it.
-Files with incompatible codecs, attachments, or VP9 alpha packets cannot be
-remuxed.
+You can add MKV and WebM files directly to the timeline. When you
+[import a timeline](interchange.md) from another editor, Shrimply copies the streams
+to a compatible MP4 or MKV file. The original stays in place. If a copy would
+lose a track, alpha channel, or supplemental packet data, the import stops.
 
 ### Supported formats
 
 | Category | Formats |
 | --- | --- |
-| Timeline video containers | MP4 and MOV |
-| Remuxed video inputs | MKV and WebM (copied losslessly into MP4 on import) |
+| Timeline video containers | MP4, MOV, MKV, and WebM |
 | Video codecs | H.264/AVC, H.265/HEVC, AV1, VP8, VP9, and codecs supported by your GPU backend's FFmpeg hardware decoder |
 | Camera RAW (desktop add-on) | RED R3D (`.r3d`) and Blackmagic RAW (`.braw`) via [Nonfree Codecs](integrations/nonfree-codecs.md) |
 | Images and documents | JPEG, JPEG XL, PNG, WebP, HEIC/HEIF, AVIF, TIFF, BMP, GIF, SVG, and PDF |
@@ -53,7 +50,7 @@ remuxed.
 | 3D content | OBJ, GLB, PLY, and 3D Gaussian Splatting |
 | Procedural and external scenes | [Ebi](#ebi-clips) (`.ebi` / `.sanim`), [Blender](integrations/blender.md) (`.blend`), and [Manim](integrations/manim.md) (`.py`) |
 
-To convert projects from other video editors, see [Import](import.md). For
+To convert projects from other video editors, see [Import](interchange.md). For
 generated speech, video, and audio clips, see [Local AI](integrations/local-ai.md) and [Google AI](integrations/google-ai.md).
 
 ## Krita and layered images

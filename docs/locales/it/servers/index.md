@@ -17,7 +17,7 @@ l’editing condiviso e l’inferenza GPU remota.
   di progetto dalla [CLI](../editor/cli.md).
 - Esegui un [Server di calcolo](compute-server.md) su una macchina Linux x86-64
   (con una GPU NVIDIA per i modelli CUDA, o solo CPU per i modelli supportati) e
-  aggiungilo in **Impostazioni → Server → Server di inferenza**. Per generare
+  aggiungilo in **Impostazioni → Server → Server d’inferenza**. Per generare
   video e audio nel cloud senza ospitare un server, usa una
   [chiave API di Google AI](../editor/integrations/google-ai.md).
 

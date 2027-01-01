@@ -1,0 +1,448 @@
+# Physical kit calibrated to DrumGizmo CrocellKit 1.1, recorded at JBOSound.
+# Change seed for a different stick contact. Pad 40 is the rimshot.
+# All sounds use the Ebi physical model. No recorded audio is loaded.
+fn tom_eq(
+  attack: Number,
+  mids: Number,
+  body: Number,
+): List<AudioFilter | Equalizer> {
+  return [
+    AudioFilter("highpass", 30, 0.71),
+    Equalizer("high_shelf", 1800, attack, 0.71),
+    Equalizer("bell", 270, mids, 0.8),
+    Equalizer("bell", 117, body, 1.4),
+  ]
+}
+
+fn hit(pad: Number, velocity: Number, pan: Number, seed: Number): Audio {
+  # Switch to "realtime" to audition with fewer modes at 48 kHz.
+  let quality = "studio"
+  let v = min(1, max(0, velocity))
+  let delta = v - 0.68
+  let contact = ((seed % 31) - 15) / 850
+  # Kick. Keep the sub bass and bring out the head modes around 80 Hz.
+  if pad == 36 {
+    return Drum(
+      pad,
+      quality = quality,
+      overhead = 0.16,
+      air_load = 0.34,
+      port_hz = 66,
+      velocity = v,
+      pan = pan,
+      seed = seed,
+      position = 0.459 + contact,
+      pitch = -10.2 + 1.7 * delta,
+      ring = 1.18,
+      tone = 0.613,
+      damping = 0.4,
+      hardness = 0.324,
+      wires = 1.228,
+      shell_ratio = 1.468,
+      coupling = 0.73,
+      sustain = 0.659,
+      decay = 120ms,
+      gain = 0.5 * (1 - 0.545 * delta),
+      send = 0.16,
+      effects = [
+        Equalizer("bell", 80, 3.4, 1.1),
+        AudioFilter("highpass", 24, 0.71),
+        Equalizer("high_shelf", 1350, 4.2, 0.71),
+        Equalizer("bell", 175, -4.5, 0.8),
+        Equalizer("bell", 340, -5.5, 1.06),
+      ],
+    )
+  }
+  # Snare. Ease the first millisecond of wire and cymbal attacks.
+  if pad == 38 {
+    return Drum(
+      pad,
+      quality = quality,
+      overhead = 0.28,
+      air_load = 0.16,
+      port_hz = 140,
+      velocity = v,
+      attack = 1ms,
+      pan = pan,
+      seed = seed,
+      position = 0.045 + contact,
+      pitch = -0.6 - 0.7 * delta,
+      ring = 1.1,
+      tone = 0.116,
+      damping = 0.65,
+      hardness = 0.316,
+      wires = 0.617,
+      shell_ratio = 2.176,
+      coupling = 0.9,
+      sustain = 0.735,
+      wire_gap = 0.375,
+      wire_tension = 1.308,
+      rim = 0.016,
+      decay = 96ms,
+      gain = 0.83 * (1 + 0.391 * delta),
+      send = 0.32,
+      effects = [
+        Equalizer("bell", 5700, 3.5, 1.15),
+        Equalizer("bell", 2400, -4.8, 1.28),
+        AudioFilter("highpass", 114, 0.71),
+        Equalizer("high_shelf", 4700, 11.9, 0.71),
+        Equalizer("bell", 565, -4.79, 0.8),
+        Equalizer("bell", 193, 0.8, 1.2),
+      ],
+    )
+  }
+  # Rimshot
+  if pad == 40 {
+    return Drum(
+      pad,
+      quality = quality,
+      overhead = 0.27,
+      air_load = 0.38,
+      port_hz = 156,
+      velocity = v,
+      attack = 1ms,
+      pan = pan,
+      seed = seed,
+      position = 0.494 + contact,
+      pitch = -3.27,
+      ring = 1.312,
+      tone = 0.080,
+      damping = 0.454,
+      hardness = 0.45,
+      wires = 1.722,
+      shell_ratio = 2.322,
+      coupling = 0.227,
+      sustain = 0.570,
+      wire_gap = 0.264,
+      wire_tension = 1.723,
+      rim = 0.130,
+      decay = 68ms,
+      gain = 0.502 * (1 - 0.44 * delta),
+      send = 0.32,
+      effects = [
+        Equalizer("bell", 2380, -4.7, 0.96),
+        AudioFilter("highpass", 115, 0.71),
+        Equalizer("high_shelf", 4800, 11.4, 0.71),
+        Equalizer("bell", 555, 3.19, 0.8),
+        Equalizer("bell", 206, 1.7, 1.1),
+      ],
+    )
+  }
+  # Closed hi-hat
+  if pad == 42 {
+    return Drum(
+      pad,
+      quality = quality,
+      overhead = 0.34,
+      velocity = v,
+      attack = 1ms,
+      pan = pan,
+      seed = seed,
+      position = 0.436 + contact,
+      pitch = 9.32 + 0.2 * delta,
+      ring = 0.475,
+      tone = 0.468,
+      damping = 0.636,
+      hardness = 0.74,
+      wires = 0.608,
+      shell_ratio = 1.742,
+      coupling = 0.060,
+      sustain = 0.506,
+      flex = 0.366,
+      decay = 25ms,
+      gain = 1.180 * (1 + 0.521 * delta),
+      send = 0.22,
+      effects = [
+        Equalizer("high_shelf", 8400, -4.8, 0.71),
+        Equalizer("bell", 3900, -8.95, 0.8),
+      ],
+    )
+  }
+  # Low floor tom
+  if pad == 43 {
+    return Drum(
+      pad,
+      quality = quality,
+      overhead = 0.18,
+      air_load = 0.25,
+      port_hz = 104,
+      velocity = v,
+      pan = pan,
+      seed = seed,
+      position = 0.348 + contact,
+      pitch = -9.29 + 2.1 * delta,
+      ring = 3.250,
+      tone = 0.236,
+      damping = 0.449,
+      hardness = 0.357,
+      wires = 0.960,
+      shell_ratio = 1.095,
+      coupling = 0.100,
+      sustain = 0.970,
+      decay = 69ms,
+      gain = 0.092 * (1 + 1.09 * delta),
+      send = 0.22,
+      effects = tom_eq(2.1, 0.29, 1.8),
+    )
+  }
+  # Pedal
+  if pad == 44 {
+    return Drum(
+      pad,
+      quality = quality,
+      overhead = 0.32,
+      velocity = v,
+      attack = 1ms,
+      pan = pan,
+      seed = seed,
+      position = 0.483 + contact,
+      pitch = -3.81,
+      ring = 0.901,
+      tone = 0.828,
+      damping = 0.284,
+      hardness = 0.714,
+      wires = 0.433,
+      shell_ratio = 1.607,
+      coupling = 0.617,
+      sustain = 0.719,
+      flex = 0.382,
+      decay = 79ms,
+      gain = 0.399 * (1 + 1.09 * delta),
+      send = 0.22,
+      effects = [
+        Equalizer("bell", 5600, -3, 1.1),
+        Equalizer("high_shelf", 7200, 1.6, 0.71),
+        Equalizer("bell", 3700, -14.00, 0.8),
+      ],
+    )
+  }
+  # Floor tom
+  if pad == 45 {
+    return Drum(
+      pad,
+      quality = quality,
+      overhead = 0.17,
+      air_load = 0.17,
+      port_hz = 133,
+      velocity = v,
+      pan = pan,
+      seed = seed,
+      position = 0.177 + contact,
+      pitch = -11.18 + 2.4 * delta,
+      ring = 3.277,
+      tone = 0.113,
+      damping = 0.531,
+      hardness = 0.613,
+      wires = 0.732,
+      shell_ratio = 2.109,
+      coupling = 0.252,
+      sustain = 0.946,
+      decay = 133ms,
+      gain = 0.091 * (1 + 1.09 * delta),
+      send = 0.22,
+      effects = tom_eq(5.6, 6.83, 2.3),
+    )
+  }
+  # Open hi-hat
+  if pad == 46 {
+    return Drum(
+      pad,
+      quality = quality,
+      overhead = 0.38,
+      velocity = v,
+      attack = 1ms,
+      pan = pan,
+      seed = seed,
+      position = 0.555 + contact,
+      pitch = -1.00,
+      ring = 1.600,
+      tone = 0.970,
+      damping = 0.661,
+      hardness = 0.706,
+      wires = 1.494,
+      shell_ratio = 1.767,
+      coupling = 0.265,
+      sustain = 0.360,
+      flex = 0.310,
+      decay = 84ms,
+      gain = 0.613 * (1 - 0.545 * delta),
+      send = 0.22,
+      effects = [
+        Equalizer("high_shelf", 8300, 0.4, 0.71),
+        Equalizer("bell", 4100, -14.00, 0.8),
+      ],
+    )
+  }
+  # Rack tom. Key 47 shares the same head and keeps its lower tuning.
+  if pad == 47 or pad == 48 {
+    return Drum(
+      pad,
+      quality = quality,
+      overhead = 0.15,
+      air_load = 0.17,
+      port_hz = 116,
+      velocity = v,
+      pan = pan,
+      seed = seed,
+      position = 0.046 + contact,
+      pitch = -11.34 + 2.2 * delta,
+      ring = 3.307,
+      tone = 0.554,
+      damping = 0.329,
+      hardness = 0.647,
+      wires = 0.519,
+      shell_ratio = 1.899,
+      coupling = 0.414,
+      sustain = 0.748,
+      decay = 83ms,
+      gain = 0.163 * (1 + 0.162 * delta),
+      send = 0.22,
+      effects = tom_eq(3.7, 6.34, 5.2),
+    )
+  }
+  # Crash
+  if pad == 49 {
+    return Drum(
+      pad,
+      quality = quality,
+      overhead = 0.46,
+      velocity = v,
+      attack = 1ms,
+      pan = pan,
+      seed = seed,
+      position = 0.244 + contact,
+      pitch = -3.55,
+      ring = 1.199,
+      tone = 0.340,
+      damping = 0.346,
+      hardness = 0.57,
+      wires = 0.849,
+      shell_ratio = 1.344,
+      coupling = 0.148,
+      sustain = 0.663,
+      flex = 0.829,
+      decay = 115ms,
+      gain = 0.245 * (1 + 0.46 * delta),
+      send = 0.22,
+      effects = [
+        Equalizer("bell", 3550, 1.7, 1.6),
+        Equalizer("bell", 2380, -3.2, 0.95),
+        AudioFilter("highpass", 153, 0.71),
+        Equalizer("high_shelf", 5800, 2.1, 0.71),
+        Equalizer("bell", 980, -4.07, 0.8),
+        Equalizer("bell", 525, 5.68, 1),
+      ],
+    )
+  }
+  # High rack tom
+  if pad == 50 {
+    return Drum(
+      pad,
+      quality = quality,
+      overhead = 0.23,
+      air_load = 0.16,
+      port_hz = 185,
+      velocity = v,
+      pan = pan,
+      seed = seed,
+      position = 0.045 + contact,
+      pitch = -10.88 + 1.2 * delta,
+      ring = 3.077,
+      tone = 0.738,
+      damping = 0.093,
+      hardness = 0.121,
+      wires = 0.209,
+      shell_ratio = 1.601,
+      coupling = 0.085,
+      sustain = 0.865,
+      decay = 175ms,
+      gain = 0.222 * (1 - 0.241 * delta),
+      send = 0.22,
+      effects = tom_eq(3.8, 0.37, 1.6),
+    )
+  }
+  # Ride
+  if pad == 51 {
+    return Drum(
+      pad,
+      quality = quality,
+      overhead = 0.39,
+      velocity = v,
+      attack = 1ms,
+      pan = pan,
+      seed = seed,
+      position = 0.310 + contact,
+      pitch = 8.41,
+      ring = 0.762,
+      tone = 0.761,
+      damping = 0.370,
+      hardness = 0.83,
+      wires = 0.446,
+      shell_ratio = 1.060,
+      coupling = 0.418,
+      sustain = 0.624,
+      flex = 0.656,
+      decay = 95ms,
+      gain = 0.638 * (1 + 1.09 * delta),
+      send = 0.22,
+      effects = [
+        Equalizer("bell", 1880, -3.4, 1),
+        AudioFilter("highpass", 235, 0.71),
+        Equalizer("high_shelf", 6800, -6.46, 0.71),
+        Equalizer("bell", 3300, -13.57, 0.8),
+        Equalizer("bell", 1110, -3.74, 1.31),
+      ],
+    )
+  }
+  # Ride bell
+  if pad == 53 {
+    return Drum(
+      pad,
+      quality = quality,
+      overhead = 0.33,
+      velocity = v,
+      attack = 1ms,
+      pan = pan,
+      seed = seed,
+      position = 0.577 + contact,
+      pitch = 12.16 + 0.1 * delta,
+      ring = 0.615,
+      tone = 0.375,
+      damping = 0.510,
+      hardness = 0.495,
+      wires = 1.747,
+      shell_ratio = 1.372,
+      coupling = 0.135,
+      sustain = 0.605,
+      flex = 0.280,
+      decay = 58ms,
+      gain = 0.300 * (1 + 0.981 * delta),
+      send = 0.22,
+      effects = [
+        Equalizer("bell", 1990, -2.6, 1.3),
+        AudioFilter("highpass", 250, 0.71),
+        Equalizer("high_shelf", 4500, 1.41, 0.71),
+        Equalizer("bell", 1500, -11.59, 0.8),
+        Equalizer("bell", 3020, -2.74, 2.6),
+      ],
+    )
+  }
+  return Drum(pad, quality = quality, velocity = v, pan = pan, seed = seed)
+}
+
+# Audition soft, medium and hard hits when running this file directly.
+Audio(
+  stagger = 2300ms,
+  children = [36, 38, 40, 50, 48, 45, 43, 42, 44, 46, 51, 53, 49].map(
+    fn (k: Number): Audio {
+      return Audio(
+        stagger = 540ms,
+        children = [
+          hit(k, 0.36, 0, 7712),
+          hit(k, 0.68, 0, 7713),
+          hit(k, 0.94, 0, 7714),
+        ],
+      )
+    },
+  ),
+)

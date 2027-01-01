@@ -17,4 +17,4 @@ Pasang [Shrimply CLI](../../editor/cli.md) atau letakkan `ebi-lsp` mandiri di `P
 ## Konfigurasi dan penyuntingan
 
 - Klik ganda petunjuk sisipan tipe yang disimpulkan untuk menyisipkan anotasi `: Type` eksplisitnya.
-- Atur `ebi.server.path` untuk menimpa jalur eksekusi, atau `ebi.server.arguments` (seperti `["ebi", "lsp", "--project", "/path/to/project.shrimp"]`) untuk menyematkan konteks proyek, lalu muat ulang jendela VS Code.
+- Atur `ebi.server.path` untuk menimpa jalur eksekusi, atau `ebi.server.arguments` (seperti `["ebi", "lsp", "--project", "/path/to/project.shrimplydb"]`) untuk menyematkan konteks proyek, lalu muat ulang jendela VS Code.

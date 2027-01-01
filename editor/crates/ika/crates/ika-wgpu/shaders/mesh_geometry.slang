@@ -1,4 +1,5 @@
 import mesh_material;
+import color;
 import material_noise;
 import scene_geometry;
 
@@ -48,6 +49,70 @@ float3 ika_simplex_noise(float2 position) {
     return simplex_noise_sample(position);
 }
 
+float3 cell_random(int2 cell) {
+    return float3(noise_hash(cell, 0u), noise_hash(cell, 1u), noise_hash(cell, 2u));
+}
+
+float3 cell_impulse(float2 p, int2 offset) {
+    int2 cell = int2(floor(p)) + offset;
+    float3 seed = cell_random(cell);
+    return float3(float2(cell) - p + seed.xy, seed.z);
+}
+
+[noinline]
+float3 ika_white_noise(float2 position) {
+    return cell_random(int2(floor(position)));
+}
+
+[noinline]
+float3 ika_voronoi_noise(float2 p) {
+    float3 f = float3(16., 16., 0.);
+    for (int y = -2; y <= 2; ++y) {
+        for (int x = -2; x <= 2; ++x) {
+            float3 impulse = cell_impulse(p, int2(x, y));
+            float2 delta = impulse.xy;
+            float d = dot(delta, delta);
+            if (d < f.x) {
+                f = float3(d, f.x, impulse.z);
+            } else {
+                f.y = min(f.y, d);
+            }
+        }
+    }
+    return float3(sqrt(f.xy), f.z);
+}
+
+[noinline]
+float3 ika_gabor_noise(float2 p) {
+    float2 sum = float2(0.);
+    for (int y = -2; y <= 2; ++y) {
+        for (int x = -2; x <= 2; ++x) {
+            float3 impulse = cell_impulse(p, int2(x, y));
+            float2 delta = impulse.xy;
+            float r = dot(delta, delta);
+            if (r < 4.) {
+                float phase = 6.28318530718 * (2. * delta.x + impulse.z);
+                sum += float2(cos(phase), sin(phase)) * exp(-3.14159265359 * r);
+            }
+        }
+    }
+    return float3(sum, length(sum));
+}
+
+// Floating remainder may lower to a reciprocal multiply, returning the
+// divisor at exact row boundaries. Keep mesh index arithmetic integral.
+[noinline]
+float ika_mesh_remainder(float a, float b) {
+    if (a >= 0.0 && b >= 1.0 && a <= 16777216.0 && b <= 16777216.0
+        && trunc(a) == a && trunc(b) == b)
+        return float(uint(a) % uint(b));
+    return fmod(a,b);
+}
+
+float3 all_noise(float2 p) {
+    return ika_mesh_remainder(p.x,p.y) + ika_perlin_noise(p) + ika_simplex_noise(p) + ika_gabor_noise(p) + ika_voronoi_noise(p) + ika_white_noise(p);
+}
+
 struct MeshInput {
     [[vk::location(0)]] float3 position : POSITION0;
     [[vk::location(1)]] float2 color_pairs : TEXCOORD1;
@@ -89,12 +154,19 @@ float4 ika_mesh_fragment(float3 position, float3 normal, bool front, float4 base
         + smooth0 + smooth1 + float4(flat0 + flat1)
         + ika_mesh_sample(flat0.x, position.xy, float2(0.0), float2(0.0), flat0.y, front)
         + ika_mesh_footprint(position)
-        + float4(ika_perlin_noise(position.xy) + ika_simplex_noise(position.xy), 0.0);
+        + float4(all_noise(position.xy), 0.0);
+}
+
+// Standalone export of the same Slang noise functions for procedural generators.
+[shader("fragment")]
+float4 mesh_noise(float2 p : TEXCOORD0) : SV_Target {
+    return float4(all_noise(p), 1.0);
 }
 
 [shader("vertex")]
-MeshVaryings mesh_vertex(MeshInput input) {
-    let paint = draws[input.draw];
+MeshVaryings mesh_vertex(MeshInput input, uint instance : SV_InstanceID) {
+    let draw = input.draw + instance;
+    let paint = draws[draw];
     IkaMeshOutput output = ika_mesh_vertex(input.position, input.normal.xyz);
     let v = float4(output.position, 1.0);
     // These three rows contain the object-to-camera transform for mesh draws.
@@ -106,7 +178,7 @@ MeshVaryings mesh_vertex(MeshInput input) {
         output.smooth0 = float4(pairs.x & 255u, pairs.x >> 8u, pairs.y & 255u, pairs.y >> 8u) / 255.0;
         output.smooth1.xy = input.uv;
     }
-    MeshVaryings result = {position, output.position, input.normal.xyz, input.draw, output.smooth0, output.smooth1, output.flat0, output.flat1};
+    MeshVaryings result = {position, output.position, input.normal.xyz, draw, output.smooth0, output.smooth1, output.flat0, output.flat1};
     return result;
 }
 
@@ -116,6 +188,8 @@ float4 mesh_color(MeshVaryings input, bool front) {
     let surface_uv_dy = ddy(input.smooth1.xy);
     let normal = dot(input.normal, input.normal) > 0.0 ? normalize(input.normal) : float3(0.0);
     let paint = draws[input.draw];
+    let packed_tint = uint(paint.axis_opacity.y);
+    let tint = float3(packed_tint & 255u, (packed_tint >> 8u) & 255u, packed_tint >> 16u) / 255.0;
     let base = stops[paint.stops.x].color;
     // Evaluate the programmable fragment hook unconditionally so its dpdx/dpdy calls remain uniform.
     let frag_color = saturate(ika_mesh_fragment(
@@ -159,7 +233,7 @@ float4 mesh_color(MeshVaryings input, bool front) {
         }
         if (paint.axis_opacity.x >= 0.0)
             surface.a = step(paint.axis_opacity.x, surface.a);
-        var rgb = linear_to_srgb_rgb(saturate(surface.rgb));
+        var rgb = linear_to_srgb_rgb(saturate(surface.rgb * tint));
         if (lit) {
             let r0 = paint.radial[0].xyz;
             let r1 = paint.radial[1].xyz;
@@ -181,7 +255,10 @@ float4 mesh_color(MeshVaryings input, bool front) {
         return float4(rgb * alpha, alpha);
     }
     let alpha = frag_color.a * geometry_opacity(input.position.xy, input.draw);
-    return float4(frag_color.rgb * alpha, alpha);
+    if (packed_tint == 0xffffffu)
+        return float4(frag_color.rgb * alpha, alpha);
+    let linear = float3(srgb_to_linear_channel(frag_color.r), srgb_to_linear_channel(frag_color.g), srgb_to_linear_channel(frag_color.b));
+    return float4(linear_to_srgb_rgb(linear * tint) * alpha, alpha);
 }
 
 [shader("fragment")]

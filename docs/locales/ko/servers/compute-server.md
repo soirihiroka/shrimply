@@ -47,7 +47,7 @@ $ docker compose up -d
 
 ### GPU 및 CPU 이미지
 
-- 기본 이미지(`tumbleweed`)는 CUDA 12.6입니다.
+- - CUDA 12.6이 기본 이미지입니다(`tumbleweed`, 또는 Dev 채널의 경우 `dev`).
 - CUDA 13.0(호환 드라이버가 설치된 Turing 이상 NVIDIA GPU용):
 
 ```console

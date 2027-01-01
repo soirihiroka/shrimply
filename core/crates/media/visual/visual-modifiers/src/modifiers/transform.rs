@@ -1,7 +1,7 @@
 use panko_geometry::{ResolvedTransform2D, Transform2D};
 use serde::{Deserialize, Serialize};
 #[cfg(feature = "preview")]
-use shrimply_preview_provider_nori::{
+use shrimply_preview_provider::{
     Cursor, DragPreview, DragProvider, Modifiers, PointerDrag, PointerInput, PreviewBuilder,
     PreviewCanvas, PreviewContext, PreviewEditSink, PreviewProvider, PreviewTarget, Rect,
     Resizable, TransformHandle,

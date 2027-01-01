@@ -8,6 +8,8 @@ Die eigenständige `ebi`-Programmdatei unterstützt diese Werkzeuge ebenfalls.
 $ shrimply ebi check scene.ebi
 $ shrimply ebi watch scene.ebi --output preview.png
 $ shrimply ebi render scene.ebi --time 500ms --output frame.png
+$ shrimply ebi render deck.ebi --page 2 --output slide-02.png
+$ shrimply ebi pages deck.ebi --output slides/
 $ shrimply ebi video scene.ebi --output animation.mp4
 ```
 
@@ -57,10 +59,7 @@ Unterbefehle funktionieren auch unter `shrimply ebi`.
   `forever` (samt endlichem Präfix) für explizit unbegrenzte Animationen.
 * `inspect`: exportiert Quellabhängigkeiten, reflektierte Eingaben, aufgelöste Typen
   und Symbole, das zeitliche Layout, Verifikationsnachweise sowie Diagnosen als JSON.
-* `render` / `video` / `watch`: rendert ein einzelnes Bild (`--time` oder
-  `--frame`), exportiert ein H.264-MP4-Video oder überwacht das Dateisystem auf
-  Änderungen und rendert automatisch neu. Der Videoexport erfordert für unbegrenzte Szenen
-  eine endliche `--duration`.
+* `render` / `pages` / `video` / `watch`: Rendere einen einzelnen Frame (`--time`, `--frame` oder 1-basiertes `--page`), rendere jede Präsentationsseite in ein Ausgabeverzeichnis (`pages --output DIR`), exportiere H.264-MP4-Video oder überwache Dateisystemänderungen für automatisches Neurendern. Der Videoexport erfordert für unbegrenzte Szenen eine endliche `--duration`.
 * `profile`: misst die Vorbereitung sowie kalte und warme Frame-Durchläufe ohne
   Rasterisierung oder PNG-Kodierung.
 

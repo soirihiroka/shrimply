@@ -9,23 +9,22 @@ para faixas de vídeo ou áudio; arquivos WebVTT vão para faixas de legendas.
 
 ### Colar links de mídia
 
-No computador, cole um link na linha do tempo e escolha **Colar texto** ou **Colar mídia**. A mídia importada mantém a URL de origem. YouTube e X usam o [yt-dlp](https://github.com/yt-dlp/yt-dlp#update) instalado localmente. Atualize-o com seu gerenciador de pacotes.
+No desktop, cole um link de vídeo do YouTube ou X (Twitter) ou um link direto de arquivo do Pixabay na linha do tempo. **Colar texto** insere o texto original no indicador de reprodução. **Colar mídia** importa um arquivo nessa posição e registra o link público em **URL da fonte** na Bandeja de mídia. Projetos compartilhados enviam o arquivo importado por meio da sincronização normal.
+
+- **YouTube e X** usam o [executável yt-dlp](https://github.com/yt-dlp/yt-dlp#installation) no seu PATH. Para usar uma instalação específica, insira seu caminho absoluto em **Configurações → Integrações → yt-dlp**. O Flatpak usa a instalação do host. Instale o FFmpeg para mesclar áudio e vídeo. Para suporte completo ao YouTube, instale [yt-dlp-ejs e um runtime compatível](https://github.com/yt-dlp/yt-dlp/wiki/EJS), como Deno ou Node.js. Os executáveis oficiais do yt-dlp incluem o yt-dlp-ejs. O Shrimply ignora arquivos de configuração pessoais do yt-dlp e importa um único vídeo gravado.
+- O **Pixabay** oferece suporte a arquivos de mídia diretos em `cdn.pixabay.com` e links de download em `pixabay.com/get/`. Páginas de itens do Pixabay não podem ser importadas como mídia.
+
+O Shrimply inicia o yt-dlp instalado a cada colagem de mídia do YouTube ou X. Se um site mudar, [atualize o yt-dlp](https://github.com/yt-dlp/yt-dlp#update) com o gerenciador de pacotes usado para instalá-lo ou execute `yt-dlp -U` para um binário oficial independente. Você pode continuar usando a mesma versão do Shrimply.
 
 ### Remuxagem de MKV e WebM
 
-Abrir um arquivo `.mkv` ou `.webm` solicita confirmação antes de copiar seus
-fluxos sem perdas para um novo `.mp4` na mesma pasta (arquivos `.mp4` existentes
-nunca são sobrescritos). Após a inserção, uma caixa de diálogo oferece manter ou
-excluir o arquivo original; manter é o padrão, e cancelar ou falhar nunca o
-exclui. Arquivos com codecs incompatíveis, anexos ou pacotes alfa VP9 não podem
-ser remuxados.
+Você pode adicionar arquivos MKV e WebM diretamente à linha do tempo. Ao [importar uma linha do tempo](interchange.md) de outro editor, o Shrimply copia os fluxos para um arquivo MP4 ou MKV compatível. O original permanece no lugar. Se uma cópia puder perder uma faixa, um canal alfa ou dados de pacotes suplementares, a importação é interrompida.
 
 ### Formatos compatíveis
 
 | Categoria | Formatos |
 | --- | --- |
-| Contêineres de vídeo da linha do tempo | MP4 e MOV |
-| Entradas de vídeo remuxadas | MKV e WebM (copiados sem perdas para MP4 na importação) |
+| Contêineres de vídeo da linha do tempo | MP4, MOV, MKV, WebM |
 | Codecs de vídeo | H.264/AVC, H.265/HEVC, AV1, VP8, VP9 e codecs compatíveis com o decodificador por hardware FFmpeg do seu backend de GPU |
 | RAW de câmera (complemento desktop) | RED R3D (`.r3d`) e Blackmagic RAW (`.braw`) via [Codecs não livres](integrations/nonfree-codecs.md) |
 | Imagens e documentos | JPEG, JPEG XL, PNG, WebP, HEIC/HEIF, AVIF, TIFF, BMP, GIF, SVG e PDF |
@@ -36,7 +35,7 @@ ser remuxados.
 | Cenas procedurais e externas | [Ebi](#ebi-clips) (`.ebi` / `.sanim`), [Blender](integrations/blender.md) (`.blend`) e [Manim](integrations/manim.md) (`.py`) |
 
 Para converter projetos de outros editores de vídeo, consulte
-[Importar](import.md). Para clipes gerados de fala, vídeo e áudio, consulte
+[Importar](interchange.md). Para clipes gerados de fala, vídeo e áudio, consulte
 [IA local](integrations/local-ai.md) e [Google AI](integrations/google-ai.md).
 
 ## Krita e imagens em camadas
@@ -76,12 +75,11 @@ recarrega o clipe automaticamente:
 
 ## Conteúdo 3D
 
-Importe arquivos `.obj`, `.glb`, `.ply` ou 3D Gaussian Splatting para uma faixa
-de vídeo, ou crie uma cena vazia com **Adicionar → Adicionar clipe… → Cena 3D**.
-Em cenas `.obj`, adicione luzes, planos de solo e primitivas 3D pelos
-[modificadores de Cena 3D](effects.md#modifier-catalog). Para alinhar a câmera
-3D a filmagens reais em outra faixa, consulte
-[rastreamento de câmera 3D](integrations/local-ai.md#segmentation-tracking-and-ocr).
+Importe arquivos `.obj`, `.glb`, `.ply` ou 3D Gaussian Splatting para uma faixa de vídeo, ou crie uma cena vazia com **Adicionar → Adicionar clipe… → Cena 3D**. Em cenas `.obj`, adicione luzes, planos de solo e primitivas 3D por meio dos [modificadores de Cena 3D](effects.md#modifier-catalog). Para alinhar a câmera 3D a filmagens reais em outra faixa, consulte [Rastreamento de câmera 3D](integrations/local-ai.md#segmentation-tracking-and-ocr).
+
+Selecione um clipe de Cena 3D e abra **Estilo de renderização → Renderizador de cena** para escolher como o Shrimply desenha a cena na pré-visualização e na exportação. **Traçado de raios** é o padrão. Ele oferece suporte a todos os tipos de câmera, iluminação de ambiente, planos de solo, sombras, reflexos e aos shaders PBR, Toon e Profundidade.
+
+Com uma câmera em perspectiva ou ortográfica, escolha **Rasterização** para malhas com teste de profundidade, formas 3D e texto 3D. Esse modo usa iluminação difusa, cores de vértice e texturas de cor base. Para uma câmera rastreada, a projeção deve permanecer em perspectiva durante todo o clipe. Volte para **Traçado de raios** para restaurar as configurações salvas de traçado de raios.
 
 ## Legendas
 

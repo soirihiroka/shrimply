@@ -4,7 +4,7 @@ use crate::{
     renderer::{BindGroupKey, MAX_CACHED_BIND_BUFFERS},
 };
 use ika_compositing::wgpu_util::{self, Stage};
-use shrimply_render_core::background_shader as bg;
+use shrimply_render::background_shader as bg;
 use std::{num::NonZeroU64, sync::Arc};
 
 impl Renderer {

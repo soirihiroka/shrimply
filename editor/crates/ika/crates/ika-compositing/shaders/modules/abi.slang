@@ -221,7 +221,7 @@ struct Nv12LayerParams {
   uint motion_transform_offset;
   uint motion_transform_count;
   uint motion_sample_count;
-  uint clipping_base; // One-based layer index, zero disables clipping.
+  uint clip_to_base; // Preserve the isolated clipping base alpha.
   uint noise_seed;
   float opacity;
   LayerBlendMode blend_mode;

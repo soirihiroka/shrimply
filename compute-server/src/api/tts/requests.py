@@ -4,7 +4,7 @@ from typing import Annotated, Literal, Self
 from pydantic import Field, TypeAdapter, ValidateAs, model_validator
 
 from api.protocol import (
-    ProtocolModel, TableValue, get_input, get_int, get_number, get_select, get_text, get_toggle,
+    ProtocolModel, get_input, get_int, get_number, get_select, get_table, get_text, get_toggle,
     validate_request_inputs,
 )
 from api.tts.catalog import INDEX_MAX_MEL_TOKENS, INDEX_MAX_TEXT_TOKENS, MODELS
@@ -265,7 +265,14 @@ def parse_request(request: SynthesisRequest) -> ModelRequest:
             ),
             max_text_tokens_per_segment=get_int(inp, "max_text_tokens_per_segment"),
             intersegment_silence=get_number(inp, "intersegment_silence"),
-            glossary=[GlossaryEntry(term=r["term"], chinese=r.get("chinese") or None, english=r.get("english") or None) for r in get_input(inp, "glossary", TableValue).rows],
+            glossary=[
+                GlossaryEntry(
+                    term=r["term"].strip(),
+                    chinese=r.get("chinese", "").strip() or None,
+                    english=r.get("english", "").strip() or None,
+                )
+                for r in get_table(inp, "glossary")
+            ],
         )
     language, text_val = QWEN_LANGUAGE_VALIDATOR.validate_python(get_select(inp, "language")), get_text(inp, "text")
     match request.model:

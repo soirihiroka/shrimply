@@ -1,0 +1,159 @@
+# Physical voices, six four-second phrases. No audio files.
+# 0s — The same soundboard settings on six picked strings.
+fn guitar(n: Number): Audio {
+  return StringVoice(
+    n,
+    3s,
+    driver = "pick",
+    position = 0.16,
+    pickup = 0.31,
+    stiffness = 0.00009,
+    loss = 1.78,
+    damping = 0.26,
+    hardness = 0.84,
+    attack = 1ms,
+    release = 310ms,
+    gain = 0.245,
+    pan = (n - 52) / 30,
+    send = 0.27,
+    bridge = 0.63,
+    body_decay = 1.22,
+    effects = [AudioFilter("highpass", 70, 0.69)],
+  )
+}
+Audio(stagger = 200ms, children = [40, 47, 52, 55, 59, 64].map(guitar))
+
+# 4s — A felt hammer excites three slightly detuned strings for each key.
+fn piano(n: Number): Audio {
+  return Audio(
+    children = [-0.035, 0, 0.043].map(
+      fn (offset: Number): Audio {
+        return StringVoice(
+          n,
+          2500ms,
+          driver = "hammer",
+          position = 0.125,
+          pickup = 0.068,
+          stiffness = 0.00033,
+          loss = 1.45,
+          hardness = 0.56,
+          damping = 0.19,
+          pitch = offset,
+          pan = offset * 11,
+          attack = 4ms,
+          release = 310ms,
+          gain = 0.116,
+          send = 0.23,
+        )
+      },
+    ),
+  )
+}
+Audio(stagger = 300ms, children = [48, 55, 60, 64, 67, 72].map(piano))
+
+# 8s — Vary the bow speed during a long note.
+let stroke = Curve(
+  keys = [
+    Keyframe(0ms, 0.12),
+    Keyframe(160ms, 0.88),
+    Keyframe(820ms, 1.2),
+    Keyframe(1s, 0.12),
+    Keyframe(1200ms, 1),
+    Keyframe(2s, 0.42),
+  ],
+)
+fn bowed(n: Number): Audio {
+  return StringVoice(
+    n,
+    2s,
+    driver = "bow",
+    position = 0.125,
+    pickup = 0.22,
+    loss = 3.7,
+    damping = 0.22,
+    hardness = 0.56,
+    stiffness = 0.00004,
+    motion = stroke,
+    attack = 69ms,
+    release = 185ms,
+    vibrato = 0.12,
+    rate = 5.7,
+    gain = 0.062,
+    effects = [AudioFilter("lowpass", 3100, 0.61)],
+    send = 0.25,
+  )
+}
+Audio(flow = "sequence", children = [55, 62].map(bowed))
+
+# 12s, 16s, 20s — One breath gesture through three different drivers and bores.
+let breath = Curve(
+  keys = [
+    Keyframe(0ms, 0.42),
+    Keyframe(95ms, 1),
+    Keyframe(620ms, 0.88),
+    Keyframe(1s, 0.6),
+  ],
+)
+fn flute(n: Number): Audio {
+  return WindVoice(
+    n,
+    1s,
+    driver = "jet",
+    pressure = 0.75,
+    embouchure = 0.22,
+    closure = 0.06,
+    air = 0.17,
+    resonance = 0.84,
+    flare = 0.1,
+    motion = breath,
+    attack = 35ms,
+    release = 105ms,
+    vibrato = 0.092,
+    rate = 5.2,
+    seed = n,
+    gain = 0.64,
+    send = 0.29,
+  )
+}
+fn clarinet(n: Number): Audio {
+  return WindVoice(
+    n,
+    1s,
+    driver = "reed",
+    pressure = 0.97,
+    embouchure = 0.51,
+    closure = 0.94,
+    air = 0.047,
+    resonance = 0.66,
+    flare = 0.28,
+    motion = breath,
+    attack = 22ms,
+    release = 78ms,
+    seed = n,
+    gain = 0.68,
+    effects = [AudioFilter("lowpass", 2350, 0.62)],
+    send = 0.21,
+  )
+}
+fn horn(n: Number): Audio {
+  return WindVoice(
+    n,
+    1s,
+    driver = "lip",
+    pressure = 0.82,
+    embouchure = 0.27,
+    closure = 0,
+    air = 0.044,
+    resonance = 0.49,
+    flare = 0.82,
+    motion = breath,
+    attack = 28ms,
+    release = 120ms,
+    seed = n,
+    gain = 0.245,
+    send = 0.23,
+  )
+}
+Audio(flow = "sequence", children = [72, 74, 76, 79].map(flute))
+Audio(flow = "sequence", children = [60, 62, 64, 67].map(clarinet))
+Audio(flow = "sequence", children = [55, 57, 59, 60].map(horn))

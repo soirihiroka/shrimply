@@ -30,7 +30,10 @@ mod surface;
 #[cfg(ika_webgl)]
 mod webgl;
 #[cfg(not(target_arch = "wasm32"))]
-pub use headless::{bake_shader, copy_headless_frame, headless_memory_usage, set_shared_device};
+pub use headless::{
+    BakedMesh, bake_mesh, bake_shader, copy_headless_frame, headless_memory_usage,
+    set_shared_device,
+};
 pub use surface::SurfacePresenter;
 
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -314,7 +317,7 @@ struct RaytraceJob {
     plan: Arc<crate::raytrace::Plan>,
     images: Vec<(Arc<CachedImage>, bool)>,
     layout: panko::math::atlas::Atlas,
-    target: wgpu::Texture,
+    target: wgpu::TextureView,
 }
 
 struct CachedImage {
@@ -378,7 +381,7 @@ pub struct GpuRenderer {
     transparency: std::cell::OnceCell<(wgpu::RenderPipeline, transparency::Composite)>,
     materials: materials::Renderer,
     #[cfg(not(target_arch = "wasm32"))]
-    raytrace: std::cell::OnceCell<crate::raytrace::RaytracePipelines>,
+    raytrace: crate::raytrace::RaytracePipelines,
     meshes: mesh::Renderer,
     compute_pipeline: std::cell::OnceCell<ika_compositing::compute::Pipeline>,
     pixel_pipeline: std::cell::OnceCell<ika_compositing::PixelPipeline>,
@@ -685,8 +688,7 @@ impl GpuRenderer {
             retained_layers,
             textures,
         ));
-        self.materials.discard_bindings();
-        self.meshes.discard_generated();
+        self.discard_pipeline_resources();
     }
 
     /// Encode and submit a scene to the caller’s render attachment.
@@ -793,6 +795,13 @@ impl GpuRenderer {
         result
     }
 
+    fn discard_pipeline_resources(&mut self) {
+        #[cfg(not(target_arch = "wasm32"))]
+        self.raytrace.discard_history();
+        self.materials.discard_bindings();
+        self.meshes.discard_generated();
+    }
+
     fn discard_encoded_resources(&mut self) {
         #[cfg(target_arch = "wasm32")]
         self.scratch.release_retired();
@@ -802,8 +811,7 @@ impl GpuRenderer {
         self.sampled_tiles.clear();
         self.retained_layers.clear();
         self.cache.textures.clear();
-        self.materials.discard_bindings();
-        self.meshes.discard_generated();
+        self.discard_pipeline_resources();
     }
 
     fn encode(
@@ -993,11 +1001,8 @@ impl GpuRenderer {
             #[cfg(not(target_arch = "wasm32"))]
             while let Some(job) = raytraces.next_if(|job| job.before_pass == index_pass) {
                 let atlas = self.meshes.atlas(&self.device, encoder, job);
-                let pipelines = self
-                    .raytrace
-                    .get_or_init(|| crate::raytrace::RaytracePipelines::new(&self.device));
-                pipelines.encode(
-                    &self.device,
+                self.raytrace.encode(
+                    (&self.device, &self.queue),
                     encoder,
                     &job.plan,
                     &atlas,
@@ -1270,14 +1275,13 @@ impl GpuRenderer {
                         }
                         let (image, bytes) = self.image_target(key, size, &frame.used_images);
                         target_view = image.view.clone();
-                        let target = target_view.texture().clone();
                         self.images.insert(key, image, bytes);
                         frame.raytraces.push(RaytraceJob {
                             before_pass: frame.passes.len(),
                             plan: plan.clone(),
                             images,
                             layout,
-                            target,
+                            target: target_view.clone(),
                         });
                     }
                     command = Command::Draw {
@@ -1709,6 +1713,20 @@ impl GpuRenderer {
                             paint.normal = surface.atlas;
                             paint.axis_opacity[0] = surface.alpha_cutoff.unwrap_or(-1.);
                         }
+                        // The vertex shader indexes consecutive paint rows using SV_InstanceID.
+                        // A packed RGB8 triplet fits exactly in an f32. The mesh
+                        // shader does not need this gradient direction component.
+                        let tint = |i: usize| {
+                            (mesh.tints.get(i).copied().unwrap_or(0xffffff) & 0xffffff) as f32
+                        };
+                        paint.axis_opacity[1] = tint(0);
+                        let template = *paint;
+                        for (i, &camera) in mesh.instances.iter().enumerate() {
+                            let mut instance = template;
+                            instance.axis_opacity[1] = tint(i + 1);
+                            [instance.radial[0], instance.radial[1], instance.depth] = camera;
+                            frame.paints.push(instance);
+                        }
                         let vertices = mesh
                             .projection
                             .positions
@@ -1747,12 +1765,15 @@ impl GpuRenderer {
                             &textures,
                             mesh.opaque && geometry.opacity >= 1. && !has_rounded_clip(geometry),
                         )?;
+                        program.instances = u32::try_from(mesh.instances.len() + 1)
+                            .map_err(|_| "too many mesh instances")?;
                         if let Some(generator) = mesh.generator {
                             program.generated = Some(self.meshes.generate(
                                 &self.device,
                                 encoder,
                                 generator,
                                 draw,
+                                program.instances,
                             )?);
                         }
                         draws.push(Draw {
@@ -2390,11 +2411,14 @@ impl GpuRenderer {
             ),
             ImageKind::MeshScene => ("Ika mesh scene texture", Usage::RENDER_ATTACHMENT),
             #[cfg(not(target_arch = "wasm32"))]
-            ImageKind::Raytrace => ("Ika RT result", Usage::COPY_DST),
+            ImageKind::Raytrace => ("Ika RT result", Usage::COPY_DST | Usage::RENDER_ATTACHMENT),
         };
         let mut desc =
             crate::texture_descriptor_2d(label, size, 1, 1, format, usage | Usage::TEXTURE_BINDING);
-        if usage.contains(Usage::RENDER_ATTACHMENT) {
+        if matches!(
+            kind,
+            ImageKind::MeshBitmap | ImageKind::MeshTexture | ImageKind::MeshScene
+        ) {
             desc.mip_level_count = desc.size.max_mips(desc.dimension);
         }
         let bytes = crate::memory::texture_bytes(&desc);
@@ -2936,7 +2960,7 @@ impl FrameBuffers<'_> {
                     pass.set_vertex_buffer(0, self.vertex.slice(..));
                     pass.set_index_buffer(self.index.slice(..), wgpu::IndexFormat::Uint32);
                 } else {
-                    pass.draw_indexed(draw.indices.clone(), 0, 0..1);
+                    pass.draw_indexed(draw.indices.clone(), 0, 0..mesh.instances);
                 }
             }
             _ => unreachable!("material must bind its own pipeline"),
@@ -3160,6 +3184,7 @@ impl FrameData {
             [2. * xx / w, 2. * yx / w, 2. * offset.x / w - 1., 0.],
             [-2. * xy / h, -2. * yy / h, 1. - 2. * offset.y / h, 0.],
         ];
+        paint.depth[..2].copy_from_slice(&stroke.gradient);
         paint.depth[3] = stroke.width * 0.5;
         Ok(draw)
     }
@@ -3557,7 +3582,7 @@ fn image_block_size(format: wgpu::TextureFormat) -> u32 {
         .expect("uncompressed image texture format")
 }
 
-fn write_image_pixels(queue: &wgpu::Queue, image: &wgpu::Texture, pixels: &[u8]) {
+pub(crate) fn write_image_pixels(queue: &wgpu::Queue, image: &wgpu::Texture, pixels: &[u8]) {
     queue.write_texture(
         image.as_image_copy(),
         pixels,

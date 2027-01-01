@@ -5,6 +5,8 @@ merender berkas `.blend` langsung di linimasa. Sumber Blender memerlukan
 persetujuan sebelum pemeriksaan atau rendering; lihat
 [Kepercayaan sumber](../integrations.md#source-trust).
 
+Adegan Blender hanya berfungsi di proyek desktop lokal dan tidak kompatibel dengan proyek bersama [Project Server](../../servers/project-server.md) atau [editor web](../web.md). Karena Blender berjalan secara lokal dan file `.blend` dapat bergantung pada tekstur eksternal, pustaka tertaut, dan file lain di luar server proyek, render adegan Blender ke file media sebelum menambahkannya ke proyek bersama.
+
 ## Penyiapan
 
 Di macOS, Shrimply memeriksa `/Applications/Blender.app/Contents/MacOS/Blender`

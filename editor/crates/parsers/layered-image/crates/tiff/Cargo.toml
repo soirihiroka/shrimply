@@ -1,0 +1,14 @@
+[package]
+name = "shrimply-tiff-parser"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+ika-compositing.workspace = true
+shrimply-asset.workspace = true
+shrimply-layered-image-common.workspace = true
+shrimply-psd-parser = { path = "../psd" }
+tiff.workspace = true
+
+[dev-dependencies]
+moxcms.workspace = true

@@ -49,29 +49,42 @@ volumes:
 
 ## 共享專案與版本歷程
 
-協作者各自維持獨立的播放頭與選取範圍。互不重疊的編輯會自動合併至最新修訂版本；
-進行即時編輯時需要保持伺服器連線。
+桌面資料庫與共享專案使用相同的歷史紀錄圖。請在編輯器中開啟 **專案設定 → 紀錄**，或在啟動器中開啟 **屬性 → 紀錄**。該圖會顯示所有分支，並以最新修訂版本為優先。每個圓點代表一個修訂版本。沿著彩色線條向下追蹤即可查看分支的起點。**HEAD** 標示目前開啟的分支，星號則標示預設分支。
 
-- 使用 **另存新檔** 可匯出獨立的 `.shrimp` 檔案與相鄰的 `.media` 資料夾
-  （請將兩者一併移動）。
-- 將 [Blender](../editor/integrations/blender.md) 與
-  [Manim](../editor/integrations/manim.md) 場景加入共享專案前，請先算繪成媒體檔案。
-- **設定 → 快取 → 清除** 會移除本機下載的媒體與釘選的遠端 Ebi 資源，不會影響伺服器儲存空間。
+選取修訂版本即可在圖表下方檢視其說明，以及相較於父版本的變更。每個已編輯的屬性都會同時顯示舊值與新值，例如 **畫布寬度** 1920 → 1080。在側邊欄選取分支或檢查點即可跳轉至該處。在列上按右鍵或開啟 **⋮** 選單以操作該修訂版本。**從此處比較** 會將所選修訂版本設為起點，直到您停止比較為止。
+
+使用箭頭展開或收合編輯紀錄。即使群組已收合，分岔點仍會保持可見。圖表只會在建立編輯的分支上顯示一次繼承的編輯。
+
+- **預覽** 會在獨立的桌面視窗中開啟一份唯讀複本。
+- **切換至此版本** 會開啟任意修訂版本的可編輯複本。您儲存的第一筆變更會在該修訂版本建立新分支。若未編輯即關閉，則不會留下新分支。
+- 選取修訂版本以開啟其分支、重新命名或 **設為預設**。變更預設值會影響未來的開啟行為。已在某分支上工作的協作者仍會留在該分支。
+- **建立檢查點…** 可為修訂版本設定標題與選用說明。檢查點會將自上一個檢查點以來的所有編輯（包含協作者的變更）歸為一組。後續編輯則會在分支頂端形成新群組。展開任意群組即可比較、簽出或在個別編輯上建立檢查點。展開狀態僅套用於您的本機檢視。
+- 檢查點會出現在所有包含該修訂版本的分支上。例如，在線性歷史紀錄中，於修訂版本 10 與 30 的檢查點之間，在修訂版本 20 新增檢查點會將群組拆分為 11–20 與 21–30。移除該檢查點則會重新合併群組。所有修訂版本都會保持可用。
+
+同一分支上的協作者保有各自獨立的播放頭與選取範圍。Shrimply 會自動將相容的編輯套用至最新修訂版本。若並行編輯發生衝突，**另存為新分支** 會將您的草稿保留在獨立分支上並開啟它。**重新載入分支** 在以共享版本取代您的草稿前會要求確認。進行作用中編輯需要連線至伺服器。每個修訂版本最多只有一個父版本，不支援跨分支合併。
+
+- **另存為…** 會將目前的共享修訂版本儲存為新的本機 `.shrimplydb` 專案或 `.shrimp` 快照。伺服器歷史紀錄會留在伺服器上。請將相鄰的 `.media` 資料夾與儲存的檔案一同保留。
+- [Blender](../editor/integrations/blender.md) 與 [Manim](../editor/integrations/manim.md) 場景僅支援本機桌面專案——它們會執行外部本機工具，並依賴未打包至伺服器的本機匯入項目或外部資產。請先將其算繪為媒體檔案，再加入共享專案。
+- **設定 → 快取 → 清除** 會移除本機下載的媒體與釘選的遠端 Ebi 資產，且不會影響伺服器儲存空間。
 
 ### CLI 版本歷程
 
-請同時升級 Shrimply 與專案伺服器。在 CLI 中以 `SERVER_URL#PROJECT_UUID` 指定共享專案：
+請將 Shrimply 與 Project Server 一同升級。在 CLI 中使用 `SERVER_URL#PROJECT_UUID` 指定共享專案，以跟隨其目前的預設分支。
 
 ```sh
 shared_project='https://project-server.example#00000000-0000-4000-8000-000000000001'
-shrimply --project "$shared_project" project history list
+shrimply --project "$shared_project" project history branches
+shrimply --project "$shared_project" project history list --grouped
+shrimply --project "$shared_project" project history checkout --revision 8
 shrimply --project "$shared_project" project history diff --from 8 --to 12
-shrimply --project "$shared_project" project history name --revision 12 --name 'Review cut'
+shrimply --project "$shared_project" project history checkpoint --revision 12 --name 'Review cut' --description 'Trimmed the opening scene'
+shrimply --project "$shared_project" --dry-run project history remove-checkpoint --revision 12
 shrimply --project "$shared_project" --dry-run project history restore --revision 8 --expected-head 12
 ```
 
-省略 `--dry-run` 即可將還原的修訂版本發佈為新的最新版本（若在此期間已有較新的編輯寫入，
-`--expected-head` 會中止作業）。
+將 `checkout` 或 `branches` 傳回的 `target` 作為下一個 `--project` 引數，即可停留在該分支上。每次簽出都會建立新的目標，請重複使用相同的目標以繼續編輯。使用來自 `branches` 的分支 ID 搭配 `project history rename-branch --branch UUID --name NAME` 與 `project history make-default --branch UUID`。省略 `--grouped` 即可列出每筆編輯。
+
+在 `restore` 中省略 `--dry-run`，即可將還原的修訂版本發佈為新的分支頂端（若期間已有較新編輯送入，`--expected-head` 會中止操作）。
 
 ### 內嵌專案文字檔案
 
@@ -89,10 +102,9 @@ shrimply --project "$shared_project" project files read --path scenes/title.ebi
 
 ## 儲存空間、設定與升級
 
-容器會一併儲存 `/data/projects.sqlite` 與 `/data/projects.sqlite.blobs/`。若要以
-bind-mount 掛載主機目錄取代具名磁碟區，請讓 UID/GID `10001` 具備寫入權限（例如執行
-`sudo install -d -o 10001 -g 10001 /srv/shrimply-projects`），並掛載至 `/data`。
-備份或一併搬移這兩個路徑前，請先停止伺服器。
+容器會將 `/data/projects.sqlite` 與 `/data/projects.sqlite.blobs/` 儲存在一起。若要掛載主機目錄而非命名磁碟區，請確保 UID/GID `10001` 具有寫入權限（例如 `sudo install -d -o 10001 -g 10001 /srv/shrimply-projects`）並掛載至 `/data`。備份或同時移動這兩個路徑前，請先停止伺服器。
+
+針對專案通訊協定 7，請將編輯器與伺服器一同升級。首次啟動前請先備份這兩個路徑。升級作業會將現有修訂版本置於 **Main**、保留其 ID，並將現有版本名稱轉換為檢查點。若要復原，請同時還原升級前的資料庫與 blobs。
 
 ### 環境變數與 CLI
 

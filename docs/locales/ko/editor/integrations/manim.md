@@ -4,6 +4,8 @@ Shrimply는 [3b1b Manim](https://github.com/3b1b/manim) 씬을 타임라인에 �
 
 Manim 파일은 실행 전에 승인이 필요합니다. [소스 신뢰](../integrations.md#source-trust)를 참조하세요.
 
+Manim 씬은 로컬 데스크톱 프로젝트에서만 작동하며 공유 [Project Server](../../servers/project-server.md) 프로젝트나 [웹 편집기](../web.md)와는 호환되지 않습니다. Manim은 로컬 파일에 대해 Python을 직접 실행하며 인접 모듈이나 외부 에셋을 가져올 수 있으므로 공유 프로젝트에 추가하기 전에 Manim 씬을 미디어 파일로 렌더링하세요.
+
 ## 씬 만들기
 
 Shrimply는 고정된 버전의 ManimGL을 사용합니다. Windows와 Flatpak에서는 처음으로 Manim 씬을 열 때 Shrimply가 Manim 환경을 다운로드하여 오프라인 사용을 위해 캐시합니다. Windows에서는 가능한 경우 `UV` 환경 변수 또는 `PATH`의 `uv`를 사용합니다. 그렇지 않으면 Shrimply가 `uv.exe`를 다운로드 및 검증하여 `%LOCALAPPDATA%\Shrimply\uv`에 보관합니다.
@@ -32,7 +34,7 @@ class HelloShrimply(Scene):
 
 **미디어 가져오기…**를 사용하여 `.py` 파일을 비디오 트랙으로 가져오거나 타임라인으로 드래그하세요. 항목을 선택하면 인스펙터에서 Manim 컨트롤을 열 수 있습니다.
 
-파일에 여러 씬 클래스가 정의되어 있는 경우 **Scene** 컨트롤에서 하나를 선택하세요. 씬을 변경하면 이전에 선택한 씬의 매개변수 값이 지워집니다. **Anti-aliasing**은 가장자리를 부드럽게 처리하지만 시간이 더 오래 걸립니다.
+파일에 여러 씬 클래스가 정의되어 있는 경우 **Scene** 컨트롤에서 하나를 선택하세요. 씬을 변경하면 이전에 선택한 씬의 매개변수 값이 지워집니다. **앤티앨리어싱**은 가장자리를 부드럽게 처리하지만 시간이 더 오래 걸립니다.
 
 Python 소스를 편집한 후 Manim 인스펙터에서 새로고침 버튼을 클릭하여 씬을 다시 빌드하고 씬 목록과 매개변수를 새로 고치세요. Python 오류는 동일한 인스펙터에 표시됩니다.
 

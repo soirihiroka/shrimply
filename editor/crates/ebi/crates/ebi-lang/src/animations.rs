@@ -59,7 +59,7 @@ animations! {
     Shift => "Element.shift", "Animate this element by a relative displacement.", Spring, to: Type::coordinates();
     RotateTo => "Element.rotate_to", "Animate this element to an absolute rotation.", Spring, to: Type::angle();
     ScaleTo => "Element.scale_to", "Animate this element to an absolute scale factor.", Spring, to: Type::number();
-    FillTo => "Element.fill_to", "Animate this element's fill to a new paint.", Smootherstep, to: Type::Color;
+    FillTo => "Element.fill_to", "Animate this element's fill to a new paint.", Smootherstep, to: Paint::ty();
     FadeIn => "Element.fade_in", "Bring this element into view by increasing its opacity.", Smootherstep;
     FadeOut => "Element.fade_out", "Hide this element by reducing its opacity.", Smootherstep;
     Create => "Element.create", "Reveal this element's outline or geometry over time.", Smootherstep;
@@ -281,13 +281,9 @@ fn motion(
             )
         }
         Kind::FillTo => {
-            if !matches!(
-                animation.sample_property(element, Property::Fill, cursor)?,
-                Value::Color(_)
-            ) {
-                return Err("fill_to currently interpolates solid Color fills; a LinearGradient can be set as a static fill, but its stops cannot be interpolated. Animate opacity or transform the gradient-filled element instead.".into());
-            }
-            (Property::Fill, a.req("to")?.clone(), None)
+            let to = a.req("to")?;
+            Paint::from_value(to)?;
+            (Property::Fill, to.clone(), None)
         }
     };
     Ok(Motion {

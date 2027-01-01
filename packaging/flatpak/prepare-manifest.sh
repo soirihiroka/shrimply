@@ -62,7 +62,7 @@ sed \
     -e "s|@SHRIMPLY_RELEASE_CHANNEL@|$channel|g" \
     -e "s|@SHRIMPLY_FLATPAK_APP_ID@|$flatpak_app_id|g" \
     -e "s|@SHRIMPLY_APP_NAME@|$app_name|g" \
-    -e "s|path: packaging/\(.*\)|path: '$source_root/packaging/\1'|" \
+    -e "s|path: \(patch/.*\)|path: '$source_root/\1'|" \
     -e "s|@SHRIMPLY_FFMPEG@|$ffmpeg_name|g" \
     "$template" > "$temporary"
 if grep -Eq '@SHRIMPLY_[A-Z_]+@' "$temporary"; then

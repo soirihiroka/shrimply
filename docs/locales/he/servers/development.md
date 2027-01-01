@@ -48,7 +48,7 @@ $ make compute-server-check
 ### בניית תמונת Docker
 
 ```console
-$ docker build -t shrimply-compute:local compute-server
+$ docker build --build-context shrimply=. -t shrimply-compute:local compute-server
 ```
 
 העבירו `--build-arg CUDA_VERSION=13.0` עבור גרסת CUDA 13.0.

@@ -155,7 +155,7 @@ runs:
       id: cache-keys
       shell: bash
       env:
-        NATIVE_INPUTS: ${{ hashFiles('packaging/flatpak/*.patch') }}
+        NATIVE_INPUTS: ${{ hashFiles('patch/ffmpeg/nvenc-alpha.patch') }}
         RUST_INPUTS: ${{ hashFiles('rust-toolchain.toml', '.cargo/config.toml') }}
         CARGO_SOURCES: ${{ hashFiles('Cargo.lock', 'vendor/nonfree-codec/worker/Cargo.lock', 'rust-toolchain.toml', '.cargo/config.toml') }}
         RELEASE_CHANNEL: ${{ inputs.release-channel }}

@@ -33,5 +33,5 @@ rồi nhấp **Tạo** (**Tạo lại** sẽ thay thế clip đã tạo).
 | Công cụ | Cách sử dụng | Hệ thống xử lý |
 | --- | --- | --- |
 | Segment Anything 2 | Thêm [bộ chỉnh sửa](../effects.md#three-ways-to-mask) raster Segment Anything 2 (hoặc Tô trong suốt), đặt các điểm tiền cảnh/hậu cảnh hoặc khung chọn trên khung xem trước rồi nhấp **Phân tích**. | Máy chủ suy luận (CUDA hoặc CPU) |
-| Theo dõi camera 3D | Trên một [Cảnh 3D, tệp `.obj` hoặc clip Gaussian Splatting](../media.md#3d-content), đổi **Nguồn camera** từ Tùy chỉnh sang một rãnh hình ảnh, chọn COLMAP hoặc VGGT-SLAM rồi nhấp **Phân tích**. | Máy chủ suy luận (COLMAP: CUDA/CPU; VGGT-SLAM: CUDA) |
+| Theo dõi camera 3D | Trên một [Cảnh 3D, tệp `.obj` hoặc clip Gaussian Splatting](../media.md#3d-content), đổi **Nguồn máy quay** từ Tùy chỉnh sang một rãnh hình ảnh, chọn COLMAP hoặc VGGT-SLAM rồi nhấp **Phân tích**. | Máy chủ suy luận (COLMAP: CUDA/CPU; VGGT-SLAM: CUDA) |
 | Chọn văn bản trên khung xem trước | Tạm dừng phát, nhấp Chọn văn bản trên [thanh công cụ bên trái khung xem trước](../index.md#preview-tool-rail) rồi kéo qua văn bản trong khung hình video để sao chép (<kbd>Ctrl+C</kbd> / <kbd>⌘C</kbd>). | Máy chủ suy luận (CUDA hoặc CPU) |

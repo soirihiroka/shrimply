@@ -1,18 +1,9 @@
 # निर्यात
 
-टाइमलाइन को वीडियो, एनीमेशन, ऑडियो या सबटाइटल फ़ाइलों में रेंडर करने के लिए हेडर
-बार में **निर्यात** (<kbd>Ctrl+E</kbd> / <kbd>⌘E</kbd>) पर क्लिक करें।
-
-## संपादन योग्य टाइमलाइन
-
-डेस्कटॉप पर **निर्यात → फ़ाइल प्रकार** में टाइमलाइन फ़ॉर्मैट चुनें। स्रोत फ़ाइलें टाइमलाइन के साथ रखें और उन्हें दूसरी जगह ले जाने पर फिर से लिंक करें।
-
-कट और स्थानीय मीडिया के लिंक निर्यात होते हैं। इफ़ेक्ट, शीर्षक, सबटाइटल और नेस्ट किए गए सीक्वेंस शामिल नहीं होते।
-
-- **Final Cut Pro 7 XML** (`.xml`) — Adobe Premiere Pro, DaVinci Resolve
-- **Final Cut Pro XML** (`.fcpxml`) — Final Cut Pro
-- **OpenTimelineIO** (`.otio`) — DaVinci Resolve, Kdenlive
-- **CMX 3600 EDL** (`.edl`) — केवल वीडियो कट। एक ही वीडियो ट्रैक चालू रखें। ऑडियो और इफ़ेक्ट शामिल नहीं होंगे।
+टाइमलाइन को वीडियो, एनीमेशन, ऑडियो या सबटाइटल फ़ाइलों में रेंडर करने के लिए
+हेडर बार में **निर्यात** (<kbd>Ctrl+E</kbd> / <kbd>⌘E</kbd>) पर क्लिक करें।
+किसी अन्य वीडियो एडिटर के लिए संपादन योग्य टाइमलाइन निर्यात करने हेतु,
+[टाइमलाइन इंटरचेंज](interchange.md) देखें।
 
 <span id="export-types"></span>
 
@@ -23,8 +14,8 @@ GIF, Animated PNG, PNG, QuickTime Animation और FFV1 को छोड़क�
 
 | वीडियो कोडेक | कंटेनर | हार्डवेयर एन्कोडर | पारदर्शिता |
 | --- | --- | --- | --- |
-| H.264, H.265 | MP4, MOV, MKV, AVI | NVIDIA NVENC (Linux और Windows), VA-API (Linux पर AMD और Intel), VideoToolbox (macOS), MediaCodec (Android), WebCodecs (वेब) | नहीं |
-| AV1 | MP4, MKV, WebM, AVI | NVIDIA NVENC (Linux और Windows), WebCodecs (वेब) | नहीं |
+| H.264, H.265 | MP4, MOV, MKV, AVI | NVIDIA NVENC (Linux और Windows), Intel Quick Sync और AMD AMF (Windows), VA-API (Linux पर AMD और Intel), VideoToolbox (macOS), MediaCodec (Android), WebCodecs (वेब) | नहीं |
+| AV1 | MP4, MKV, WebM, AVI | NVIDIA NVENC (Linux और Windows), Intel Quick Sync और AMD AMF (Windows), WebCodecs (वेब) | नहीं |
 | VP8 | MKV, WebM, AVI | CPU (और जहाँ समर्थित हो वहाँ WebCodecs) | MKV और WebM (डेस्कटॉप) |
 | VP9 | MP4, MKV, WebM, AVI | CPU (और जहाँ समर्थित हो वहाँ WebCodecs) | MKV और WebM (डेस्कटॉप) |
 | ProRes | MOV, MKV, AVI | केवल CPU | 4444 और 4444 XQ प्रोफ़ाइल |
@@ -48,7 +39,7 @@ WebCodecs क्षमताओं के विरुद्ध रिज़ॉ�
 ## ऑडियो
 
 चयनित ऑडियो क्लिप को सीधे निर्यात करने के लिए, टाइमलाइन पर उन पर राइट-क्लिक करें
-और **ऑडियो निर्यात करें…** चुनें, या मुख्य **निर्यात** संवाद में केवल-ऑडियो
+और **ऑडियो एक्सपोर्ट करें…** चुनें, या मुख्य **निर्यात** संवाद में केवल-ऑडियो
 प्रारूप चुनें:
 
 | ऑडियो कोडेक | स्टैंडअलोन ऑडियो फ़ाइलें | वीडियो कंटेनर |

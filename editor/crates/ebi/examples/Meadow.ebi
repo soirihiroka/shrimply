@@ -1,0 +1,66 @@
+let nursery = Grid3D(columns = 9, rows = 7, size = [224pt, 140pt])
+let roots = DistributeOnFaces3D(
+  mesh = nursery,
+  count = 48,
+  min_distance = 12pt,
+  seed = 117,
+)
+let blades = HairCurves3D(
+  roots = roots.points,
+  directions = roots.normals,
+  count = 9,
+  segments = 6,
+  length = 34pt,
+  clump_radius = 6pt,
+  spread = 0.27,
+  bend = 0.62,
+  curl = 0.17,
+  frizz = 0.05,
+  clump = 0.35,
+  variation = 0.38,
+  seed = 9,
+)
+let combed = GroomHair3D(
+  curves = blades,
+  displacement = [-9pt, 5pt, 0pt],
+  smooth = 0.35,
+  roll = 8deg,
+)
+let meadow = HairToMesh3D(
+  curves = combed,
+  width = 1.6pt,
+  taper = 0.95,
+  fill = Color("#99b34a"),
+)
+let stones = InstanceOnPoints3D(
+  object = Prism(size = [8pt, 6pt, 5pt], fill = Color("#ad8157")),
+  points = roots.points,
+  normals = roots.normals,
+)
+let varied = RandomizeTransforms3D(
+  object = stones,
+  rotation = [14deg, 18deg, 90deg],
+  translation = [7pt, 7pt, 0pt],
+  scale_range = [0.4, 1.3],
+  seed = 16,
+)
+let base = Extrude3D(
+  mesh = nursery,
+  offset = [0pt, 0pt, 10pt],
+  fill = Color("#643b2c"),
+)
+let box = Transform3D(object = base, translation = [0pt, 0pt, -10pt])
+<Scene3D
+  w-full
+  h-full
+  camera={Camera3D(
+    azimuth = 35deg,
+    elevation = 30deg,
+    target = [0pt, 0pt, 12pt],
+  )}
+>
+  {box}
+  {meadow}
+  {varied}
+</Scene3D>
+wait(1s)

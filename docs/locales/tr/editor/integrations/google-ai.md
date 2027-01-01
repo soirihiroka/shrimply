@@ -15,7 +15,7 @@ Google AI video ve ses oluşturma modellerini otomatik olarak sorgular.
 
 ## Video ve ses oluşturma
 
-Bir video veya ses izinde **Ekle → Klip ekle… → Video Oluşturma** veya **Ses
+Bir video veya ses izinde **Ekle → Klip ekle… → Video Üreteci** veya **Ses
 Oluşturma** seçeneğini seçin. Denetçinin Efekt sekmesinde bir Google AI modeli
 seçin, isteminizi ve varsa referans medya kliplerinizi girin ve **Oluştur**'a
-tıklayın (**Yeniden Oluştur** oluşturulan klibi değiştirir).
+tıklayın (**Yeniden oluştur** oluşturulan klibi değiştirir).

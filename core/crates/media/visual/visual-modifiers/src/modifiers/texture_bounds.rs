@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 #[cfg(feature = "preview")]
-use shrimply_preview_provider_nori::{PreviewBuilder, PreviewProvider, PreviewTarget, Rect};
+use shrimply_preview_provider::{PreviewBuilder, PreviewProvider, PreviewTarget, Rect};
 use shrimply_property_model::{TextureAddressMode, VisualEdges, timeline_value::*};
 
 #[cfg(feature = "preview")]

@@ -546,17 +546,59 @@ pub const IDENTITY: Model = panko::DMat4::IDENTITY;
 
 pub fn model(values: Option<&Value>) -> Result<Model, String> {
     values.map_or(Ok(IDENTITY), |v| {
-        let [x, y, z, origin]: [[f64; 3]; 4] =
-            super::projection::read_points::<3>(v, Unit::Number)?
-                .try_into()
-                .map_err(|_| "mesh model requires four vectors".to_owned())?;
-        Ok(panko::DMat4::from_cols(
-            panko::DVec3::from_array(x).extend(0.),
-            panko::DVec3::from_array(y).extend(0.),
-            panko::DVec3::from_array(z).extend(0.),
-            panko::DVec3::from_array(origin).extend(1.),
+        let columns = v.list()?;
+        if columns.len() != 4 {
+            return Err("mesh model requires four vectors".into());
+        }
+        let col = |i: usize| {
+            super::projection::read_vector(&columns[i], Unit::Number).map(panko::DVec3::from_array)
+        };
+        Ok(Model::from_cols(
+            col(0)?.extend(0.),
+            col(1)?.extend(0.),
+            col(2)?.extend(0.),
+            col(3)?.extend(1.),
         ))
     })
+}
+
+pub fn instance_models(fields: &imbl::OrdMap<String, Value>) -> Result<Vec<Model>, String> {
+    let Some(values) = fields.get("instance_models") else {
+        return Ok(Vec::new());
+    };
+    let items = values.list()?;
+    if items.len() >= super::chart::plot::MAX_POINTS {
+        return Err("too many instances".into());
+    }
+    items.iter().map(|v| model(Some(v))).collect()
+}
+
+pub fn models_value(matrices: &[Model]) -> Result<Value, String> {
+    // Translation-only arrays share their three immutable basis vectors.
+    let mut previous = None;
+    let mut axes = Vec::with_capacity(3);
+    let mut rows = Vec::with_capacity(matrices.len());
+    for m in matrices {
+        let basis = [m.x_axis, m.y_axis, m.z_axis];
+        if previous != Some(basis) {
+            axes.clear();
+            for axis in basis {
+                axes.push(super::projection::output_vector(
+                    axis.truncate().to_array(),
+                    Unit::Number,
+                )?);
+            }
+            previous = Some(basis);
+        }
+        let mut row = Vec::with_capacity(4);
+        row.extend_from_slice(&axes);
+        row.push(super::projection::output_vector(
+            m.w_axis.truncate().to_array(),
+            Unit::Number,
+        )?);
+        rows.push(Value::List(row.into()));
+    }
+    Ok(Value::List(rows.into()))
 }
 
 pub fn model_value(model: &Model) -> Result<Value, String> {
@@ -569,6 +611,12 @@ pub struct Material {
     pub vertex: Option<Arc<Program>>,
     pub fragment: Option<Arc<Program>>,
     pub fill: crate::Paint,
+    pub ray_triplanar: Option<[f32; 2]>,
+    pub ray_grain: Option<[f32; 2]>,
+    pub ray_pbr: bool,
+    pub ray_subsurface: f32,
+    pub ray_ior: f32,
+    pub ray_transmission: f32,
     pub lit: bool,
     pub opaque: bool,
     pub generator: Option<Arc<Generator>>,

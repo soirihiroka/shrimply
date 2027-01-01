@@ -83,6 +83,28 @@ Warstwa `<Video>` rozpoczyna odtwarzanie w momencie zamontowania na osi czasu:
 wait(4s)
 ```
 
+**Inochi2D**
+
+Umieść lokalny plik `.inp` lub `.inx` obok pliku Ebi. Użyj dokładnych nazw parametrów i węzłów fizyki ze swojego rigu. Poniższy przykład obraca głowę, zwalnia wszystkie sterowniki fizyki, a następnie je restartuje.
+
+```ebi
+let avatar = <Inochi2D src="Aka.inx" width={480pt} height={480pt}
+    keys={[
+        {at: 0s, name: "Head:: Yaw-Pitch", x: -0.7, y: 0},
+        {at: 1s, name: "Head:: Yaw-Pitch", x: 0.7, y: 0}
+    ]}
+    switches={[
+        {at: 800ms, node: "*", enabled: false},
+        {at: 1500ms, node: "*", enabled: true}
+    ]} />
+Animation(children=[avatar])
+wait(2s)
+```
+
+Czasy podążają za zegarem odtwarzania elementu. Wartości korzystają z zakresów parametrów rigu. Ustaw `y` na zero dla parametru jednowymiarowego. Każda ścieżka interpoluje liniowo od swojej wartości domyślnej i utrzymuje ostatnią klatkę kluczową. Fizyka jest domyślnie włączona, chyba że ustawisz `physics={false}`. Zastąp `*` nazwą sterownika, aby sterować wyłącznie tym sterownikiem. Wygrywa ostatni obowiązujący przełącznik. Gdy sterownik jest wyłączony, jego parametr docelowy pozostaje dostępny do bezpośredniej animacji.
+
+Renderer obsługuje tekstury PNG i TGA, części, kompozyty, grupy siatek oraz prostą fizykę wahadła. Przerysowuje zdeformowaną siatkę w rozmiarze wyjściowym. Wbudowane animacje modeli i tekstury BC7 nie są obsługiwane.
+
 ## Kod QR
 
 Użyj `<QrCode>`, aby umieścić ostry, skanowalny kod QR ISO/IEC 18004 bezpośrednio w scenie, lub [`Texture.qr_code`](../graphics/textures.md#creating-and-loading-textures), aby wygenerować go jako obiekt `Texture` do kompozytowania, filtrowania albo materiałów 3D.

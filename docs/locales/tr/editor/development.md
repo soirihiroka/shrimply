@@ -72,12 +72,16 @@ ayrılmış JSON komutları gönderin (`wait_for`, `snapshot`, `click`, `move`,
 üzerinde `id` ile eşleştirilmiş olarak gelir:
 
 ```json
-{"id":0,"method":"wait_for","selector":"button.project-menu","timeout_ms":15000}
+{"id":0,"method":"wait_for","selector":"preview","timeout_ms":15000}
 {"id":1,"method":"snapshot"}
-{"id":2,"method":"click","target":"button.project-menu"}
-{"id":3,"method":"screenshot","path":"/tmp/nori-editor.png"}
-{"id":4,"method":"close"}
+{"id":2,"method":"screenshot","path":"/tmp/nori-editor.png"}
+{"id":3,"method":"screenshot","crop":"preview","path":"/tmp/nori-preview.png"}
+{"id":4,"method":"screenshot","crop":[16,48,280,120],"path":"/tmp/nori-detail.png"}
+{"id":5,"method":"click","target":"button.project-menu"}
+{"id":6,"method":"close"}
 ```
+
+Düzenleyicinin hazır olmasına bağlı komutları vermeden önce `wait_for` yanıtını bekleyin. Tüm kareyi yakalamak için `crop` parametresini atlayın. Bir kısmını yakalamak için `snapshot` çıktısından bir düğüm kimliği (örneğin `preview`, `inspector` veya `timeline`) ya da mantıksal pencere koordinatlarındaki `[x, y, width, height]` sınırlarını kullanın. Ika, çakışan herhangi bir kullanıcı arayüzü de dâhil olmak üzere birleştirilmiş pikselleri yakalar. Nori, pencere iç boşluğunu ve ekran ölçeğini hesaba katar, dışa doğru tam piksellere yuvarlar ve kareye kırpar. Yanıt, fiziksel piksel cinsinden `origin`, `width` ve `height` değerlerini içerir. Boş veya tamamen ekran dışı bir kırpma, dosya yazmadan bir hata döndürür.
 
 | Ortam değişkeni | Örnek | Etki |
 | --- | --- | --- |

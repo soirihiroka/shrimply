@@ -50,6 +50,17 @@ pub struct TtsModel {
     pub id: String,
     pub label: String,
     pub inputs: Vec<InputDefinition>,
+    #[serde(default)]
+    pub groups: Box<[InputGroup]>,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct InputGroup {
+    pub key: Box<str>,
+    pub label: Box<str>,
+    pub inputs: Box<[Box<str>]>,
+    #[serde(default)]
+    pub default_expanded: bool,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]

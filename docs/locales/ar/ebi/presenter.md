@@ -12,3 +12,5 @@
 ```ebi-scene
 scenes/presenter.ebi
 ```
+
+من سطر الأوامر، صيّر شريحة واحدة عبر `ebi render deck.ebi --page 1 --output slide.png`، أو صدّر جميع الصفحات في تمريرة واحدة عبر `ebi pages deck.ebi --output slides/`.

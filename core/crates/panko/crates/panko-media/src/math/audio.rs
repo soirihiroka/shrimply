@@ -299,36 +299,74 @@ fn k_weighting_filters(sample_rate: u32) -> (Biquad, Biquad) {
 /// ITU-R BS.1770-4 / EBU R128 integrated loudness (LUFS) for interleaved stereo audio.
 /// Returns `None` when the signal contains no blocks above the -70 LUFS absolute gate.
 pub fn integrated_loudness_lufs(interleaved_stereo: &[f32], sample_rate: u32) -> Option<f32> {
-    let frames = interleaved_stereo.len() / 2;
-    if frames == 0 || sample_rate == 0 {
-        return None;
+    let mut meter = LoudnessMeter::new(sample_rate);
+    for &frame in interleaved_stereo.as_chunks::<2>().0 {
+        meter.push(frame);
     }
-    let (s1, s2) = k_weighting_filters(sample_rate);
-    let mut f1 = [s1; 2];
-    let mut f2 = [s2; 2];
+    meter.integrated()
+}
 
-    let hop = ((u64::from(sample_rate) / 10).max(1)) as usize; // 100 ms
-    let block_hops = 4_usize; // 400 ms gating block
-    let mut hop_energy = Vec::with_capacity(frames / hop + 1);
-    let mut acc = 0.0_f64;
-    let mut count = 0_usize;
-
-    for frame in interleaved_stereo.as_chunks::<2>().0 {
-        let l = f2[0].process(f1[0].process(f64::from(frame[0])));
-        let r = f2[1].process(f1[1].process(f64::from(frame[1])));
-        acc += l * l + r * r;
-        count += 1;
-        if count == hop {
-            hop_energy.push(acc / count as f64);
-            acc = 0.0;
-            count = 0;
+/// Streaming version of integrated_loudness_lufs. Retains one energy per 100 ms.
+pub struct LoudnessMeter {
+    first: [Biquad; 2],
+    second: [Biquad; 2],
+    hop: usize,
+    energies: Vec<f64>,
+    acc: f64,
+    count: usize,
+}
+impl LoudnessMeter {
+    pub fn new(sample_rate: u32) -> Self {
+        let (s1, s2) = k_weighting_filters(sample_rate);
+        Self {
+            first: [s1; 2],
+            second: [s2; 2],
+            hop: if sample_rate == 0 {
+                0
+            } else {
+                (sample_rate / 10).max(1) as usize
+            },
+            energies: Vec::new(),
+            acc: 0.,
+            count: 0,
         }
     }
-
-    let mut blocks = Vec::new();
-    if hop_energy.len() >= block_hops {
-        for window in hop_energy.windows(block_hops) {
-            let z: f64 = window.iter().sum::<f64>() / block_hops as f64;
+    pub fn push(&mut self, frame: [f32; 2]) {
+        for (i, x) in frame.into_iter().enumerate() {
+            let sample = self.second[i].process(self.first[i].process(f64::from(x)));
+            self.acc += sample * sample;
+        }
+        self.count += 1;
+        if self.count == self.hop {
+            self.energies.push(self.acc / self.count as f64);
+            self.acc = 0.;
+            self.count = 0;
+        }
+    }
+    pub fn integrated(&self) -> Option<f32> {
+        let hop = self.hop;
+        let hop_energy = &self.energies;
+        let frames = hop_energy.len() * hop + self.count;
+        if hop == 0 || frames == 0 {
+            return None;
+        }
+        let acc = self.acc;
+        let block_hops = 4;
+        let mut blocks = Vec::new();
+        if hop_energy.len() >= block_hops {
+            for window in hop_energy.windows(block_hops) {
+                let z: f64 = window.iter().sum::<f64>() / block_hops as f64;
+                if z > 0.0 {
+                    let lufs = -0.691 + 10.0 * libm::log10(z);
+                    if lufs > -70.0 {
+                        blocks.push((z, lufs));
+                    }
+                }
+            }
+        } else if frames > 0 {
+            // Short clip (< 400 ms): measure the whole clip as a single block.
+            let total_energy = hop_energy.iter().sum::<f64>() * hop as f64 + acc;
+            let z = total_energy / frames as f64;
             if z > 0.0 {
                 let lufs = -0.691 + 10.0 * libm::log10(z);
                 if lufs > -70.0 {
@@ -336,30 +374,20 @@ pub fn integrated_loudness_lufs(interleaved_stereo: &[f32], sample_rate: u32) ->
                 }
             }
         }
-    } else if frames > 0 {
-        // Short clip (< 400 ms): measure the whole clip as a single block.
-        let total_energy = hop_energy.iter().sum::<f64>() * hop as f64 + acc;
-        let z = total_energy / frames as f64;
-        if z > 0.0 {
-            let lufs = -0.691 + 10.0 * libm::log10(z);
-            if lufs > -70.0 {
-                blocks.push((z, lufs));
-            }
-        }
-    }
 
-    if blocks.is_empty() {
-        return None;
+        if blocks.is_empty() {
+            return None;
+        }
+        let abs_mean = blocks.iter().map(|&(z, _)| z).sum::<f64>() / blocks.len() as f64;
+        let rel_threshold = -0.691 + 10.0 * libm::log10(abs_mean) - 10.0;
+        let (sum, n) = blocks
+            .iter()
+            .filter(|&&(_, lufs)| lufs > rel_threshold)
+            .fold((0.0_f64, 0_usize), |(s, c), &(z, _)| (s + z, c + 1));
+        if n == 0 {
+            return None;
+        }
+        let integrated = -0.691 + 10.0 * libm::log10(sum / n as f64);
+        integrated.is_finite().then_some(integrated as f32)
     }
-    let abs_mean = blocks.iter().map(|&(z, _)| z).sum::<f64>() / blocks.len() as f64;
-    let rel_threshold = -0.691 + 10.0 * libm::log10(abs_mean) - 10.0;
-    let (sum, n) = blocks
-        .iter()
-        .filter(|&&(_, lufs)| lufs > rel_threshold)
-        .fold((0.0_f64, 0_usize), |(s, c), &(z, _)| (s + z, c + 1));
-    if n == 0 {
-        return None;
-    }
-    let integrated = -0.691 + 10.0 * libm::log10(sum / n as f64);
-    integrated.is_finite().then_some(integrated as f32)
 }

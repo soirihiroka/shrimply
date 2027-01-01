@@ -9,22 +9,27 @@
 
 ## Установка через Flatpak
 
-Установите Shrimply Dev для вашей учётной записи пользователя:
+Установите Shrimply Tumbleweed (непрерывно обновляемые сборки из ветки `main`) для вашей учётной записи:
 
 ```console
 $ flatpak install --user https://soirihiroka.github.io/shrimply/shrimply-tumbleweed.flatpakref
 ```
 
-Чтобы обновиться до последней сборки:
+Чтобы установить Shrimply Dev (актуальные сборки разработки из ветки `dev`) параллельно с Tumbleweed:
 
 ```console
-$ flatpak update dev.shrimply.Shrimply
+$ flatpak install --user https://soirihiroka.github.io/shrimply/shrimply-dev.flatpakref
+```
+
+Чтобы обновиться до последних сборок:
+
+```console
+$ flatpak update dev.shrimply.Shrimply dev.shrimply.Shrimply.Dev
 ```
 
 ### Автономный пакет
 
-Автономные пакеты `shrimply-x86_64.flatpak` также доступны на странице
-[GitHub Releases](https://github.com/soirihiroka/shrimply/releases).
+Автономные пакеты `shrimply-x86_64.flatpak` (Tumbleweed) и `shrimply-dev-x86_64.flatpak` (Dev) также доступны в разделе [GitHub Releases](https://github.com/soirihiroka/shrimply/releases).
 
 ## Выбор GPU
 

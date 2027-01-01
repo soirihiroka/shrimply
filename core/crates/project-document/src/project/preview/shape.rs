@@ -1,6 +1,6 @@
 use panko::Vec2;
 use panko_geometry::EllipseSegment;
-use shrimply_preview_provider_nori::{
+use shrimply_preview_provider::{
     Color, Cursor, DragPreview, DragProvider, Modifiers, Paint, PointerDrag, PointerInput,
     PreviewBuilder, PreviewCanvas, PreviewContext, PreviewEditSink, PreviewFacetKey,
     PreviewItemGeometry, PreviewProvider, PreviewTarget, Rect, Stroke, draw_control_line,
@@ -302,7 +302,7 @@ impl ShapeHandler {
                             )
                         })
                         .collect();
-                    shrimply_preview_provider_nori::drawing::polyline(
+                    shrimply_preview_provider::drawing::polyline(
                         painter,
                         &points,
                         ellipse.sweep_radians >= core::f32::consts::TAU - f32::EPSILON,
@@ -380,7 +380,7 @@ impl ShapeHandler {
     ) {
         let edge = self.local_to_screen(center + Vec2::X * radius, context);
         let center = self.local_to_screen(center, context);
-        shrimply_preview_provider_nori::drawing::circle(
+        shrimply_preview_provider::drawing::circle(
             painter,
             center,
             center.distance(edge),

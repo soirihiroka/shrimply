@@ -1,3 +1,4 @@
+import { tr } from "./messages";
 export type Evaluation = { readonly metadata: string; free(): void };
 export type Player = {
   resize(width: number, height: number): void;
@@ -107,8 +108,8 @@ export function mountPreview(
   };
   panel.removeAttribute("data-inactive");
   panel.removeAttribute("data-controls-visible");
-  playback.setAttribute("aria-label", "Pause");
-  playback.title = "Pause";
+  playback.setAttribute("aria-label", tr("Pause"));
+  playback.title = tr("Pause");
   playback.removeAttribute("data-paused");
   hidePlaybar();
   status.textContent = "";
@@ -165,7 +166,7 @@ export function mountPreview(
 
   function setPaused(next: boolean) {
     paused = next;
-    const action = paused ? "Play" : "Pause";
+    const action = paused ? tr("Play") : tr("Pause");
     playback.setAttribute("aria-label", action);
     playback.title = action;
     playback.toggleAttribute("data-paused", paused);
@@ -239,12 +240,12 @@ export function mountPreview(
     let renderer: Player | undefined;
     let seek: number | undefined;
     try {
-      if (!applied) setRenderStage("Starting graphics…");
+      if (!applied) setRenderStage(tr("Starting graphics…"));
       renderer = await preparePlayer();
       if (stale()) return;
       const firstFrame = applied !== evaluation;
       if (firstFrame) {
-        setRenderStage("Preparing graphics…");
+        setRenderStage(tr("Preparing graphics…"));
         const nextDuration = 1000 * renderer.show(evaluation);
         pageCount = renderer.page_count;
         target = page = pageCount ? { index: 0, moving: true } : undefined;
@@ -309,7 +310,7 @@ export function mountPreview(
         // Sample the center of each frame, including the final partial frame.
         time = start + (indefinite ? step : Math.min(step, duration - start)) / 2;
       }
-      if (firstFrame) setRenderStage("Drawing the first frame…");
+      if (firstFrame) setRenderStage(tr("Drawing the first frame…"));
       const redrawing = resizing && !firstFrame && seek === undefined && lastFrame >= 0;
       const frameIndex = redrawing ? BigInt(lastFrame) : playbackFrame === undefined ? undefined : BigInt(playbackFrame);
       let painted = await renderer.draw_async(time, playing && (firstFrame || advancing || redrawing), firstFrame, frameIndex);
@@ -365,7 +366,7 @@ export function mountPreview(
           observer.observe(canvas);
           visibility.observe(canvas);
           dirtySize = true;
-          setStage("Restarting graphics…");
+          setStage(tr("Restarting graphics…"));
           return;
         }
       }
@@ -421,7 +422,7 @@ export function mountPreview(
     previewBox.focus({ preventScroll: true });
   }, { signal: activeSignal });
   previewBox.addEventListener("fullscreenchange", () => {
-    fullscreen.ariaLabel = document.fullscreenElement === previewBox ? "Exit fullscreen" : "Fullscreen";
+    fullscreen.ariaLabel = document.fullscreenElement === previewBox ? tr("Exit fullscreen") : tr("Fullscreen");
     resize();
   }, { signal: activeSignal });
   previewBox.addEventListener("keydown", (event) => {
@@ -489,7 +490,7 @@ export function mountPreview(
     if (disposed) return disposed;
     signal.removeEventListener("abort", onOuterAbort);
     exitFullscreen();
-    fullscreen.ariaLabel = "Fullscreen";
+    fullscreen.ariaLabel = tr("Fullscreen");
     session.abort();
     observer.disconnect();
     visibility.disconnect();
@@ -522,13 +523,13 @@ export function mountPreview(
     failed = false;
     recovering = false;
     status.textContent = "";
-    setStage(applied ? "Preparing graphics…" : "Starting graphics…");
+    setStage(applied ? tr("Preparing graphics…") : tr("Starting graphics…"));
     schedule();
   }
 
   function prepareAnimation() {
     preparing = true;
-    setStage(panel.hasAttribute("data-preview-ready") ? "Updating animation…" : "Preparing animation…");
+    setStage(panel.hasAttribute("data-preview-ready") ? tr("Updating animation…") : tr("Preparing animation…"));
   }
 
   function setStage(message: string) {

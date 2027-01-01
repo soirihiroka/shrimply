@@ -1,18 +1,8 @@
 # ייצוא
 
 לחצו על **ייצוא** (<kbd>Ctrl+E</kbd> / <kbd>⌘E</kbd>) בסרגל הכותרת כדי לרנדר את
-ציר הזמן לקובצי וידאו, אנימציה, שמע או כתוביות.
-
-## צירי זמן הניתנים לעריכה
-
-במחשב, בחרו תבנית לציר הזמן תחת **ייצוא ← סוג קובץ**. שמרו את קובצי המקור עם ציר הזמן וקשרו אותם מחדש אם העברתם אותם.
-
-הייצוא כולל חיתוכים וקישורים למדיה מקומית. אפקטים, כותרות, כתוביות ורצפים מקוננים יושמטו.
-
-- **Final Cut Pro 7 XML** (`.xml`) — Adobe Premiere Pro, DaVinci Resolve
-- **Final Cut Pro XML** (`.fcpxml`) — Final Cut Pro
-- **OpenTimelineIO** (`.otio`) — DaVinci Resolve, Kdenlive
-- **CMX 3600 EDL** (`.edl`) — חיתוכי וידאו בלבד. יש להפעיל ערוץ וידאו אחד בלבד. השמע והאפקטים יושמטו.
+ציר הזמן לקובצי וידאו, אנימציה, שמע או כתוביות. כדי לייצא ציר זמן הניתן
+לעריכה עבור עורך וידאו אחר, ראו [החלפת צירי זמן](interchange.md).
 
 <span id="export-types"></span>
 
@@ -23,8 +13,8 @@
 
 | קודק וידאו | מכלים | מקודדי חומרה | שקיפות |
 | --- | --- | --- | --- |
-| H.264, H.265 | MP4, MOV, MKV, AVI | NVIDIA NVENC (Linux ו-Windows), VA-API (AMD ו-Intel ב-Linux), VideoToolbox (macOS), MediaCodec (Android), WebCodecs (דפדפן) | לא |
-| AV1 | MP4, MKV, WebM, AVI | NVIDIA NVENC (Linux ו-Windows), WebCodecs (דפדפן) | לא |
+| H.264, H.265 | MP4, MOV, MKV, AVI | NVIDIA NVENC (Linux ו-Windows), Intel Quick Sync ו-AMD AMF (Windows), VA-API (AMD ו-Intel ב-Linux), VideoToolbox (macOS), MediaCodec (Android), WebCodecs (דפדפן) | לא |
+| AV1 | MP4, MKV, WebM, AVI | NVIDIA NVENC (Linux ו-Windows), Intel Quick Sync ו-AMD AMF (Windows), WebCodecs (דפדפן) | לא |
 | VP8 | MKV, WebM, AVI | CPU (ועוד WebCodecs היכן שנתמך) | MKV ו-WebM (שולחן עבודה) |
 | VP9 | MP4, MKV, WebM, AVI | CPU (ועוד WebCodecs היכן שנתמך) | MKV ו-WebM (שולחן עבודה) |
 | ProRes | MOV, MKV, AVI | CPU בלבד | פרופילים 4444 ו-4444 XQ |

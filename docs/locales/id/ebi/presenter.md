@@ -17,3 +17,5 @@ animasikan keluar elemen-elemen sebelumnya saat maju.
 ```ebi-scene
 scenes/presenter.ebi
 ```
+
+Dari CLI, render satu pemberhentian dengan `ebi render deck.ebi --page 1 --output slide.png`, atau ekspor setiap halaman dalam satu kali jalan dengan `ebi pages deck.ebi --output slides/`.

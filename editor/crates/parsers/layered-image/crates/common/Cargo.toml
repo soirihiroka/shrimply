@@ -1,0 +1,15 @@
+[package]
+name = "shrimply-layered-image-common"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+flate2.workspace = true
+half.workspace = true
+ika-compositing.workspace = true
+moxcms.workspace = true
+panko.workspace = true
+panko-core.workspace = true
+roxmltree.workspace = true
+shrimply-asset.workspace = true
+zip.workspace = true

@@ -55,34 +55,42 @@ wobei ein eventuell vorhandenes URL-Pfadpräfix entfernt wird.
 
 ## Geteilte Projekte und Versionsverlauf
 
-Mitwirkende behalten unabhängige Abspielköpfe und Auswahlen. Nicht überlappende
-Bearbeitungen werden automatisch auf die neueste Revision zusammengeführt; für
-aktives Bearbeiten ist eine Serververbindung erforderlich.
+Desktop-Datenbanken und geteilte Projekte verwenden denselben Verlaufsgraphen. Öffne **Projekteinstellungen → Verlauf** im Editor oder **Eigenschaften → Verlauf** im Launcher. Der Graph zeigt alle Branches, die neueste Revision zuerst. Jeder Punkt ist eine Revision. Folge einer farbigen Linie nach unten, um zu sehen, wo ein Branch begann. **HEAD** markiert den geöffneten Branch und ein Stern markiert den Standard-Branch.
 
-- Verwenden Sie **Speichern unter**, um eine eigenständige `.shrimp`-Datei samt
-  zugehörigem `.media`-Ordner zu exportieren (beides zusammen verschieben).
-- Rendern Sie [Blender](../editor/integrations/blender.md)- und
-  [Manim](../editor/integrations/manim.md)-Szenen in Mediendateien, bevor Sie
-  sie zu einem geteilten Projekt hinzufügen.
-- **Einstellungen → Cache → Leeren** entfernt lokal heruntergeladene Medien und
-  fixierte entfernte Ebi-Assets, ohne den Serverspeicher zu beeinflussen.
+Wähle eine Revision aus, um unterhalb des Graphen ihre Beschreibung und die Änderungen seit dem Vorgänger anzuzeigen. Jede bearbeitete Eigenschaft zeigt den alten und neuen Wert nebeneinander an, zum Beispiel **Leinwandbreite** 1920 → 1080. Wähle einen Branch oder Checkpoint in der Seitenleiste, um dorthin zu springen. Klicke mit der rechten Maustaste auf eine Zeile oder öffne das **⋮**-Menü, um mit dieser Revision zu arbeiten. **Ab hier vergleichen** verwendet die ausgewählte Revision als Ausgangspunkt, bis du den Vergleich beendest.
+
+Verwende die Pfeile, um Bearbeitungen auf- oder zuzuklappen. Ein Verzweigungspunkt bleibt sichtbar, auch wenn seine Gruppe zugeklappt ist. Der Graph zeigt geerbte Bearbeitungen einmalig auf dem Branch an, auf dem sie vorgenommen wurden.
+
+- **Vorschau** öffnet eine schreibgeschützte Kopie in einem separaten Desktop-Fenster.
+- **Zu dieser Version wechseln** öffnet eine bearbeitbare Kopie einer beliebigen Revision. Die erste gespeicherte Änderung erstellt einen Branch an dieser Revision. Beim Schließen ohne Bearbeitung entsteht kein neuer Branch.
+- Wähle eine Revision aus, um ihren Branch zu öffnen, ihn umzubenennen oder **Als Standard festlegen** auszuführen. Das Ändern des Standards wirkt sich auf künftige Öffnungen aus. Editoren, die bereits an einem Branch arbeiten, bleiben dort.
+- **Checkpoint erstellen…** versieht eine Revision mit einem Titel und einer optionalen Beschreibung. Ein Checkpoint gruppiert alle Bearbeitungen seit dem vorherigen Checkpoint, einschließlich der Arbeit von Mitwirkenden. Spätere Bearbeitungen bilden eine Gruppe an der Branch-Spitze. Klappe eine beliebige Gruppe auf, um einzelne Bearbeitungen zu vergleichen, auszuchecken oder dort einen Checkpoint zu erstellen. Das Aufklappen gilt nur lokal für deine Ansicht.
+- Ein Checkpoint erscheint auf jedem Branch, der seine Revision enthält. Fügst du beispielsweise bei Revision 20 einen Checkpoint zwischen Checkpoints bei Revision 10 und 30 hinzu, teilt dies die Gruppe bei einem linearen Verlauf in 11–20 und 21–30. Durch Entfernen werden die Gruppen wieder vereint. Jede Revision bleibt verfügbar.
+
+Mitwirkende auf demselben Branch behalten unabhängige Abspielköpfe und Auswahlen. Shrimply wendet kompatible Bearbeitungen automatisch auf die neueste Revision an. Bei Konflikten zwischen gleichzeitigen Bearbeitungen sichert **Als neuen Branch speichern** deinen Entwurf auf einem separaten Branch und öffnet ihn. **Branch neu laden** bittet um Bestätigung, bevor dein Entwurf durch die geteilte Version ersetzt wird. Aktives Bearbeiten erfordert eine Serververbindung. Jede Revision hat höchstens einen Vorgänger. Ein Branch-übergreifendes Zusammenführen gibt es nicht.
+
+- **Speichern unter…** speichert die aktuelle geteilte Revision als neues lokales `.shrimplydb`-Projekt oder als `.shrimp`-Momentaufnahme. Der Serververlauf bleibt auf dem Server. Bewahre den benachbarten `.media`-Ordner zusammen mit der gespeicherten Datei auf.
+- [Blender](../editor/integrations/blender.md)- und [Manim](../editor/integrations/manim.md)-Szenen werden nur in lokalen Desktop-Projekten unterstützt – sie führen externe lokale Tools aus und greifen auf lokale Importe oder externe Assets zu, die nicht auf dem Server gebündelt sind. Rendere sie als Mediendateien, bevor du sie einem geteilten Projekt hinzufügst.
+- **Einstellungen → Cache → Leeren** entfernt lokal heruntergeladene Medien und angepinnte entfernte Ebi-Assets, ohne den Serverspeicher zu beeinflussen.
 
 ### Versionsverlauf per CLI
 
-Aktualisieren Sie Shrimply und den Projektserver immer gemeinsam. Adressieren
-Sie ein geteiltes Projekt in der CLI über `SERVER_URL#PROJECT_UUID`:
+Aktualisiere Shrimply und den Projektserver gemeinsam. Sprich ein geteiltes Projekt in der CLI mit `SERVER_URL#PROJECT_UUID` an, um seinem aktuellen Standard-Branch zu folgen.
 
 ```sh
 shared_project='https://project-server.example#00000000-0000-4000-8000-000000000001'
-shrimply --project "$shared_project" project history list
+shrimply --project "$shared_project" project history branches
+shrimply --project "$shared_project" project history list --grouped
+shrimply --project "$shared_project" project history checkout --revision 8
 shrimply --project "$shared_project" project history diff --from 8 --to 12
-shrimply --project "$shared_project" project history name --revision 12 --name 'Review cut'
+shrimply --project "$shared_project" project history checkpoint --revision 12 --name 'Review cut' --description 'Trimmed the opening scene'
+shrimply --project "$shared_project" --dry-run project history remove-checkpoint --revision 12
 shrimply --project "$shared_project" --dry-run project history restore --revision 8 --expected-head 12
 ```
 
-Lassen Sie `--dry-run` weg, um die wiederhergestellte Revision als neuen Stand
-zu veröffentlichen (`--expected-head` bricht ab, falls zwischenzeitlich neuere
-Änderungen eingegangen sind).
+Verwende das zurückgegebene `target` aus `checkout` oder `branches` als nächstes `--project`-Argument, um auf diesem Branch zu bleiben. Ein Checkout erstellt jedes Mal ein neues Ziel. Verwende dasselbe Ziel weiter, um es weiterzubearbeiten. Nutze `project history rename-branch --branch UUID --name NAME` und `project history make-default --branch UUID` mit der Branch-ID aus `branches`. Lasse `--grouped` weg, um jede einzelne Bearbeitung aufzulisten.
+
+Lasse `--dry-run` bei `restore` weg, um die wiederhergestellte Revision als neuen Head zu veröffentlichen (`--expected-head` bricht ab, falls in der Zwischenzeit neuere Bearbeitungen eingetroffen sind).
 
 ### Eingebettete Projekt-Textdateien
 
@@ -102,12 +110,9 @@ Ebi-Skript abgerufen werden, werden für alle Mitwirkenden auf dem Server fixier
 
 ## Speicher, Konfiguration und Upgrades
 
-Der Container speichert `/data/projects.sqlite` neben
-`/data/projects.sqlite.blobs/`. Um statt eines benannten Volumes
-Host-Verzeichnisse einzubinden, machen Sie diese für UID/GID `10001`
-beschreibbar (z. B. `sudo install -d -o 10001 -g 10001 /srv/shrimply-projects`)
-und binden Sie sie unter `/data` ein. Stoppen Sie den Server, bevor Sie beide
-Pfade gemeinsam sichern oder verschieben.
+Der Container speichert `/data/projects.sqlite` zusammen mit `/data/projects.sqlite.blobs/`. Wenn du Host-Verzeichnisse statt eines benannten Volumes per Bind-Mount einbindest, mache sie für UID/GID `10001` beschreibbar (zum Beispiel `sudo install -d -o 10001 -g 10001 /srv/shrimply-projects`) und binde sie unter `/data` ein. Stoppe den Server, bevor du beide Pfade gemeinsam sicherst oder verschiebst.
+
+Aktualisiere Editor und Server gemeinsam auf Projektprotokoll 7. Sichere beide Pfade vor dem ersten Start. Das Upgrade platziert bestehende Revisionen auf **Main**, behält ihre IDs bei und wandelt bestehende Versionsnamen in Checkpoints um. Für ein Rollback stelle die Datenbank und die Blobs von vor dem Upgrade gemeinsam wieder her.
 
 ### Umgebungsvariablen und CLI
 

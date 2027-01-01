@@ -1,0 +1,13 @@
+[package]
+name = "shrimply-ase-parser"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+ika-compositing.workspace = true
+panko-core.workspace = true
+shrimply-asset.workspace = true
+shrimply-layered-image-common.workspace = true
+
+[dev-dependencies]
+flate2.workspace = true

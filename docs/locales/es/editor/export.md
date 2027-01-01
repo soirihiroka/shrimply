@@ -2,18 +2,8 @@
 
 Haz clic en **Exportar** (<kbd>Ctrl+E</kbd> / <kbd>⌘E</kbd>) en la barra superior
 para renderizar la línea de tiempo a archivos de vídeo, animación, audio o
-subtítulos.
-
-## Líneas de tiempo editables
-
-En el escritorio, elige un formato de línea de tiempo en **Exportar → Tipo de archivo**. Conserva los archivos originales con la línea de tiempo y vuelve a vincularlos si los mueves.
-
-Se exportan los cortes y los enlaces a medios locales. Se omiten los efectos, títulos, subtítulos y secuencias anidadas.
-
-- **Final Cut Pro 7 XML** (`.xml`) — Adobe Premiere Pro, DaVinci Resolve
-- **Final Cut Pro XML** (`.fcpxml`) — Final Cut Pro
-- **OpenTimelineIO** (`.otio`) — DaVinci Resolve, Kdenlive
-- **CMX 3600 EDL** (`.edl`) — Solo cortes de imagen. Activa una sola pista de vídeo. Se omiten el audio y los efectos.
+subtítulos. Para exportar una línea de tiempo editable para otro editor de
+vídeo, consulta [Intercambio de líneas de tiempo](interchange.md).
 
 <span id="export-types"></span>
 
@@ -24,8 +14,8 @@ FFV1 requieren un ancho y alto de lienzo pares (divisibles por 2).
 
 | Códec de vídeo | Contenedores | Codificadores por hardware | Transparencia |
 | --- | --- | --- | --- |
-| H.264, H.265 | MP4, MOV, MKV, AVI | NVIDIA NVENC (Linux y Windows), VA-API (AMD e Intel en Linux), VideoToolbox (macOS), MediaCodec (Android), WebCodecs (Web) | No |
-| AV1 | MP4, MKV, WebM, AVI | NVIDIA NVENC (Linux y Windows), WebCodecs (Web) | No |
+| H.264, H.265 | MP4, MOV, MKV, AVI | NVIDIA NVENC (Linux y Windows), Intel Quick Sync y AMD AMF (Windows), VA-API (AMD e Intel en Linux), VideoToolbox (macOS), MediaCodec (Android), WebCodecs (Web) | No |
+| AV1 | MP4, MKV, WebM, AVI | NVIDIA NVENC (Linux y Windows), Intel Quick Sync y AMD AMF (Windows), WebCodecs (Web) | No |
 | VP8 | MKV, WebM, AVI | CPU (más WebCodecs donde sea compatible) | MKV y WebM (escritorio) |
 | VP9 | MP4, MKV, WebM, AVI | CPU (más WebCodecs donde sea compatible) | MKV y WebM (escritorio) |
 | ProRes | MOV, MKV, AVI | Solo CPU | Perfiles 4444 y 4444 XQ |

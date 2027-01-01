@@ -8,7 +8,7 @@ Trình chỉnh sửa web đang ở giai đoạn thử nghiệm và không đư�
 
 ## Mở trong trình duyệt
 
-Mở [shrimply.pages.dev/editor](https://shrimply.pages.dev/editor/) để sử dụng Shrimply mà không cần cài đặt gì.
+Mở [shrimply.pages.dev/editor](https://shrimply.pages.dev/editor/) (Tumbleweed) hoặc [dev.shrimply.pages.dev/editor](https://dev.shrimply.pages.dev/editor/) (Dev) để dùng thử Shrimply trên trình duyệt mà không cần cài đặt gì.
 
 Để ưu tiên GPU rời hoặc GPU tích hợp trên hệ thống nhiều GPU, mở **Cài đặt → Hiệu năng**, đổi tùy chọn mức tiêu thụ điện WebGPU (Hiệu năng cao, Mặc định của trình duyệt hoặc Tiết kiệm điện), rồi tải lại thẻ.
 

@@ -8,7 +8,7 @@ Der Web-Editor ist experimentell und wird nicht für produktive Arbeit empfohlen
 
 ## Im Browser öffnen
 
-Öffne [shrimply.pages.dev/editor](https://shrimply.pages.dev/editor/), um Shrimply ohne Installation zu nutzen.
+Öffne [shrimply.pages.dev/editor](https://shrimply.pages.dev/editor/) (Tumbleweed) oder [dev.shrimply.pages.dev/editor](https://dev.shrimply.pages.dev/editor/) (Dev), um Shrimply ohne Installation direkt im Browser auszuprobieren.
 
 Um auf einem Multi-GPU-System eine dedizierte oder integrierte GPU zu bevorzugen, öffne **Einstellungen → Leistung**, ändere die WebGPU-Energiepräferenz (Hohe Leistung, Browser-Standard oder Niedriger Energieverbrauch) und lade den Tab neu.
 
@@ -22,5 +22,5 @@ Wähle **Speichern unter**, um eine `.shrimp`-Sicherungskopie auf die Festplatte
 
 ## Nur auf dem Desktop verfügbare Funktionen
 
-- Externe Prozesstools ([Blender](integrations/blender.md), [Manim](integrations/manim.md), [Unfreie Codecs](integrations/nonfree-codecs.md), [GitHub Copilot](integrations/copilot.md), [CLI](cli.md) und **Stille entfernen**) erfordern eine Desktop-Installation.
+- Externe Prozesstools ([Blender](integrations/blender.md), [Manim](integrations/manim.md), [Unfreie Codecs](integrations/nonfree-codecs.md), [GitHub Copilot](integrations/copilot.md), [CLI](cli.md) und **Pausen entfernen**) erfordern eine Desktop-Installation.
 - Die WebCodecs-Video-Encoder im Browser exportieren keine transparenten Videospuren (verwende GIF oder APNG für Transparenz oder exportiere auf dem Desktop).

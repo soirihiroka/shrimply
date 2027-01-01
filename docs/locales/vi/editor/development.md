@@ -66,12 +66,16 @@ qua stdin (`wait_for`, `snapshot`, `click`, `move`, `drag`, `scroll`, `press`,
 `type`, `screenshot`, `close`); phản hồi trả về trên stdout khớp theo `id`:
 
 ```json
-{"id":0,"method":"wait_for","selector":"button.project-menu","timeout_ms":15000}
+{"id":0,"method":"wait_for","selector":"preview","timeout_ms":15000}
 {"id":1,"method":"snapshot"}
-{"id":2,"method":"click","target":"button.project-menu"}
-{"id":3,"method":"screenshot","path":"/tmp/nori-editor.png"}
-{"id":4,"method":"close"}
+{"id":2,"method":"screenshot","path":"/tmp/nori-editor.png"}
+{"id":3,"method":"screenshot","crop":"preview","path":"/tmp/nori-preview.png"}
+{"id":4,"method":"screenshot","crop":[16,48,280,120],"path":"/tmp/nori-detail.png"}
+{"id":5,"method":"click","target":"button.project-menu"}
+{"id":6,"method":"close"}
 ```
+
+Chờ phản hồi `wait_for` trước khi gửi các lệnh phụ thuộc vào trạng thái sẵn sàng của trình chỉnh sửa. Bỏ qua `crop` để chụp toàn bộ khung hình. Để chụp một phần khung hình, hãy dùng ID nút từ `snapshot` (như `preview`, `inspector` hoặc `timeline`) hoặc giới hạn `[x, y, width, height]` theo tọa độ cửa sổ logic. Ika chụp các pixel đã tổng hợp, bao gồm cả giao diện chồng lên nhau. Nori tính đến phần lề cửa sổ và tỷ lệ hiển thị, làm tròn ra ngoài thành pixel nguyên và cắt theo khung hình. Phản hồi bao gồm `origin`, `width` và `height` theo pixel vật lý. Vùng cắt trống hoặc nằm hoàn toàn ngoài màn hình sẽ trả về lỗi mà không ghi tệp.
 
 | Biến môi trường | Ví dụ | Tác dụng |
 | --- | --- | --- |

@@ -150,17 +150,40 @@ wait(1s)"#,
     assert_eq!(text, ["first", "middle", "last"]);
 }
 #[test]
-fn unsupported_gradient_interpolation_fails_during_preparation() {
-    let error = prepare(
-        "let shape=Box(fill=LinearGradient(), width=64pt, height=64pt, x_align=Align.Center, y_align=Align.Center)\nshape.fill_to(to=Color(\"blue3\"), duration=1s)",
+fn gradient_fill_to_and_transform_to_interpolate_paints() {
+    let scene = prepare(
+        "let shape=Box(fill=LinearGradient(angle=90deg, from=Color(\"blue3\"), to=Color(\"purple3\")), width=64pt, height=64pt, x_align=Align.Center, y_align=Align.Center)\nshape.fill_to(to=Color(\"orange3\"), duration=1s)",
     )
-    .unwrap_err()
-    .to_string();
-    assert!(
-        error.contains("gradient") || error.contains("LinearGradient"),
-        "{error}"
+    .unwrap();
+    let root = scene.animation.find("shape").unwrap();
+    let mid = scene
+        .animation
+        .sample_element(root, Fraction::new(1u64, 2u64))
+        .unwrap();
+    assert!(matches!(mid.fill, Paint::LinearGradient { .. }));
+    let end = scene
+        .animation
+        .sample_element(root, Fraction::from(1))
+        .unwrap();
+    assert_eq!(
+        end.fill,
+        Paint::Solid(ebi_core::Color::parse("orange3").unwrap())
     );
-    assert!(error.contains("interpolat"), "{error}");
+
+    let morphed = prepare(
+        "let a=Box(fill=LinearGradient(angle=0deg, from=Color(\"blue3\"), to=Color(\"purple3\")), width=64pt, height=64pt, x_align=Align.Center, y_align=Align.Center)\nlet b=Box(fill=LinearGradient(angle=90deg, from=Color(\"green3\"), to=Color(\"orange3\")), width=96pt, height=48pt, x_align=Align.Center, y_align=Align.Center)\na.transform_to(to=b, duration=1s)",
+    )
+    .unwrap();
+    let root = morphed.animation.find("a").unwrap();
+    let mid = morphed
+        .animation
+        .sample_element(root, Fraction::new(1u64, 2u64))
+        .unwrap();
+    let Paint::LinearGradient { angle, stops } = mid.fill else {
+        panic!("expected interpolated LinearGradient");
+    };
+    assert_eq!(angle, Fraction::from(45));
+    assert_eq!(stops.len(), 2);
 }
 #[test]
 fn later_corner_utilities_and_explicit_radius_have_consistent_precedence() {

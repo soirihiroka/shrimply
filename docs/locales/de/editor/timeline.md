@@ -15,6 +15,10 @@ Medien am Abspielkopf zu platzieren. Wenn mehrere Spuren desselben Typs ausgewä
 Datei jeder davon hinzugefügt. Neu erstellte Elemente enden vor dem nächsten Clip auf
 derselben Spur.
 
+Um Untertitel in bearbeitbaren Text umzuwandeln, wähle einen oder mehrere Untertitel aus, klicke mit der rechten Maustaste auf einen davon und wähle **In Textclips umwandeln**. Jeder ausgewählte Untertitel wandert auf eine neue Videospur für seine Quellspur und behält seine Start- und Endzeiten. Nicht ausgewählte Untertitel bleiben an ihrem Platz.
+
+Um eine gesamte Untertitelspur zu ersetzen, klicke mit der rechten Maustaste auf deren Spurkopf und wähle **In Videospur umwandeln**. Umgewandelter Text erscheint im Video und ist nicht mehr in Untertitel-Exporten enthalten. Rückgängig stellt die ursprünglichen Untertitel wieder her.
+
 ## Werkzeugleiste und Kollisionsmodi beim Ziehen
 
 Die vertikale Leiste am linken Rand der Zeitleiste steuert das Einrasten,
@@ -38,12 +42,12 @@ die Zeigerwerkzeuge und was passiert, wenn ein gezogener Clip vorhandene Clips �
 - Wähle Clips aus (oder klicke auf eine leere Lücke auf einer Spur) und drücke <kbd>D</kbd> oder
   <kbd>Delete</kbd> zum Löschen; verwende <kbd>Shift+D</kbd> oder <kbd>Shift+Delete</kbd>
   für Ripple-Löschen, um die Lücke zu schließen. Auf dem Desktop kannst du per Rechtsklick auf einen Audioclip
-  **Stille entfernen** wählen, um stille Abschnitte automatisch herauszuschneiden.
+  **Pausen entfernen** wählen, um stille Abschnitte automatisch herauszuschneiden.
 - Drücke <kbd>Ctrl+G</kbd> / <kbd>⌘G</kbd>, um Clips zu gruppieren, sodass sie gemeinsam verschoben werden
   (<kbd>Ctrl+Shift+G</kbd> / <kbd>⌘⇧G</kbd> hebt die Gruppierung auf).
-- Klicke mit der rechten Maustaste auf ausgewählte Clips und wähle **Sequenz falten**, um sie direkt auf
+- Klicke mit der rechten Maustaste auf ausgewählte Clips und wähle **Sequenz einklappen**, um sie direkt auf
   der Zeitleiste zu verschachteln. In einer aufgeklappten gefalteten Sequenz kannst du per Rechtsklick oben
-  oder unten Spuren hinzufügen, Clips wieder herausbewegen oder **Ordner entkoppeln** wählen, um
+  oder unten Spuren hinzufügen, Clips wieder herausbewegen oder **Ordnerverknüpfung lösen** wählen, um
   eine unabhängige Kopie zu lösen.
 
 ## Beat-Erkennung
@@ -60,7 +64,7 @@ Das Einrasten auf Beats kombiniert die clipweise Analyse mit dem Zeitleisten-Ein
 
 1. Wähle einen dateibasierten Audioclip aus und aktiviere **Beat-Erkennung** im
    Tab „Effekt“ des Inspektors (oder klicke mit der rechten Maustaste auf den Audioclip in der Zeitleiste und
-   wähle **Beat-Erkennung aktivieren**).
+   wähle **Beaterkennung aktivieren**).
 2. Aktiviere den Magneten (<kbd>N</kbd>) in der Werkzeugleiste.
 3. Klicke mit der rechten Maustaste auf den Kopf links neben dem Zeitlineal, um das Zeitleisten-Menü
    zu öffnen. Prüfe, ob **Beats anzeigen** aktiv ist (Standard).
@@ -79,14 +83,10 @@ Das Einrasten auf Beats kombiniert die clipweise Analyse mit dem Zeitleisten-Ein
 
 ## Aufnahme und Live-Erfassung
 
-- Bewege den Abspielkopf zur Startzeit und klicke auf das Aufnahmesymbol in einem Video- oder
-  Audiospurkopf. Die Wiedergabe läuft während der Aufnahme mit und stoppt automatisch
-  vor dem nächsten Clip auf dieser Spur.
-- Klicke mit der rechten Maustaste auf das Aufnahmesymbol einer Spur, um zwischen Mikrofoneingängen,
-  **Bildschirmaufnahme** (Desktop) oder Kameraeingängen (Web) zu wählen.
-- Wähle **Hinzufügen → Clip hinzufügen… → Live-Video** oder **Live-Mikrofon**, um einen
-  wiederverwendbaren Aufnahmeplatz auf der Zeitleiste anzulegen und die Aufnahme über den
-  Inspektor zu steuern.
+- Bewege den Abspielkopf zur Startzeit und klicke auf das Aufnehmen-Symbol im Spurkopf einer Video- oder Audiospur. Die Wiedergabe läuft während der Aufnahme weiter und stoppt automatisch vor dem nächsten Clip auf dieser Spur.
+- Klicke mit der rechten Maustaste auf das Aufnehmen-Symbol einer Spur, um zwischen Mikrofoneingängen, **Bildschirmaufnahme** (Desktop) oder Kameraeingängen (Web) zu wählen.
+- Wähle **Hinzufügen → Clip hinzufügen… → Live-Video** oder **Live-Mikrofon**, um einen wiederverwendbaren Aufnahmeslot auf der Zeitleiste zu platzieren und die Aufnahme über den Inspektor zu steuern.
+- Wähle unter Android einen **Live-Video**-Clip aus und wähle unter **Live-Eingang** eine Kamera. Tippe auf **Kamera aktivieren** für ein lokales Projekt oder **Kamera mit Projekt teilen** für ein geteiltes Projekt. Erlaube den Kamerazugriff und tippe auf **Clip aufnehmen**. Die Aufnahme erfolgt nur mit Video. Beim Verlassen des Editors wird die Kamera gestoppt.
 
 ## Tastenkürzel und Vorlagen
 

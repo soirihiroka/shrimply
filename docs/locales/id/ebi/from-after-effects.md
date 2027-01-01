@@ -97,7 +97,7 @@ value + shake(t * 5) * 20
 
 </div>
 
-For a 2D property, give each axis its own seed:
+Untuk properti 2D, gunakan nilai seed yang berbeda untuk setiap sumbu.
 
 ```ebi
 [

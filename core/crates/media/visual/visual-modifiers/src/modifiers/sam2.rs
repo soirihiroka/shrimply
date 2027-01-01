@@ -13,7 +13,7 @@ use super::ModifierModel;
 #[cfg(feature = "preview")]
 use super::preview;
 #[cfg(feature = "preview")]
-use shrimply_preview_provider_nori::{
+use shrimply_preview_provider::{
     Color, DragProvider, Gesture, PointerButton, PreviewBuilder, PreviewProvider, PreviewTarget,
     Rect, Resizable, math::inverse_point,
 };

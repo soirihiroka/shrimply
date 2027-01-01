@@ -15,6 +15,10 @@ i media alla testina di riproduzione. Quando sono selezionate più tracce dello 
 file viene aggiunto a ciascuna di esse. Gli elementi appena creati si fermano prima della clip successiva su
 quella traccia.
 
+Per trasformare i sottotitoli in testo modificabile, seleziona uno o più sottotitoli, fai clic con il tasto destro su uno di essi e scegli **Converti in clip di testo**. Ogni sottotitolo selezionato si sposta su una nuova traccia video per la sua traccia sorgente e mantiene i suoi tempi di inizio e fine. I sottotitoli non selezionati rimangono al loro posto.
+
+Per sostituire un'intera traccia dei sottotitoli, fai clic con il tasto destro sulla sua intestazione e scegli **Converti in traccia video**. Il testo convertito appare nel video e non viene più incluso nelle esportazioni dei sottotitoli. Annulla ripristina i sottotitoli originali.
+
 ## Barra degli strumenti e modalità di collisione al trascinamento
 
 La barra verticale sul bordo sinistro della timeline controlla l’aggancio magnetico,
@@ -58,12 +62,12 @@ la timeline, consentendo un montaggio sincronizzato con il ritmo.
 
 L’aggancio ai battiti combina l’analisi per singola clip con l’aggancio della timeline:
 
-1. Seleziona una clip audio basata su file e attiva **Rilevamento del battito** nella
+1. Seleziona una clip audio basata su file e attiva **Rilevamento beat** nella
    scheda Effetto dell’ispettore (oppure fai clic destro sulla clip audio nella timeline e
-   scegli **Attiva rilevamento del battito**).
+   scegli **Attiva rilevamento dei beat**).
 2. Attiva la Calamita (<kbd>N</kbd>) sulla barra degli strumenti.
 3. Fai clic destro sull’intestazione a sinistra del righello temporale per aprire il menu Timeline.
-   Verifica che **Mostra battiti** sia attivo (impostazione predefinita).
+   Verifica che **Mostra battute** sia attivo (impostazione predefinita).
 
 ### Leggere ed eliminare i marcatori di battito
 
@@ -74,19 +78,15 @@ L’aggancio ai battiti combina l’analisi per singola clip con l’aggancio de
   (inclusa la riproduzione inversa) e la modalità di ripetizione, agganciandosi alla griglia dei fotogrammi
   del progetto.
 - Le clip senza un ritmo regolare segnalano *Nessun battito affidabile rilevato*. I marcatori di battito
-  sono automatici e non possono essere trascinati manualmente; disattiva **Rilevamento del battito** sulla
+  sono automatici e non possono essere trascinati manualmente; disattiva **Rilevamento beat** sulla
   clip per rimuoverli.
 
 ## Registrazione e acquisizione dal vivo
 
-- Sposta la testina di riproduzione al punto di inizio e fai clic sull’icona Registra nell’intestazione di una traccia
-  video o audio. La riproduzione scorre durante l’acquisizione e si arresta automaticamente
-  prima della clip successiva su quella traccia.
-- Fai clic destro sull’icona Registra di una traccia per scegliere tra gli ingressi microfono,
-  **Registrazione schermo** (desktop) o gli ingressi fotocamera (web).
-- Scegli **Aggiungi → Aggiungi clip… → Video dal vivo** o **Microfono dal vivo** per posizionare uno
-  slot di acquisizione riutilizzabile sulla timeline e controllare la registrazione
-  dall’ispettore.
+- Sposta l'indicatore di riproduzione al tempo di inizio e fai clic sull'icona Registra nell'intestazione di una traccia video o audio. La riproduzione scorre durante la cattura e si arresta automaticamente prima della clip successiva su quella traccia.
+- Fai clic con il tasto destro sull'icona Registra di una traccia per scegliere tra ingressi microfono, **Registrazione schermo** (desktop) o ingressi fotocamera (web).
+- Scegli **Aggiungi → Aggiungi clip… → Video dal vivo** o **Microfono dal vivo** per posizionare uno slot di cattura riutilizzabile nella sequenza e controllare la registrazione dall'Ispettore.
+- Su Android, seleziona una clip **Video dal vivo** e scegli una fotocamera in **Ingresso dal vivo**. Tocca **Abilita fotocamera** per un progetto locale o **Condividi fotocamera con il progetto** per un progetto condiviso. Consenti l'accesso alla fotocamera e tocca **Registra clip**. La cattura è solo video. Uscire dall'editor arresta la fotocamera.
 
 ## Scorciatoie da tastiera e preset
 

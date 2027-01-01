@@ -8,6 +8,8 @@ Tek başına çalışan `ebi` ikili dosyası da bu araçları destekler.
 $ shrimply ebi check scene.ebi
 $ shrimply ebi watch scene.ebi --output preview.png
 $ shrimply ebi render scene.ebi --time 500ms --output frame.png
+$ shrimply ebi render deck.ebi --page 2 --output slide-02.png
+$ shrimply ebi pages deck.ebi --output slides/
 $ shrimply ebi video scene.ebi --output animation.mp4
 ```
 
@@ -57,10 +59,7 @@ oturumun tanımlarını temizler ve Ctrl-D veya `.exit` oturumu kapatır.
   animasyonlar için `forever` (sonlu ön ekle birlikte) raporlar.
 * `inspect`: kaynak bağımlılıklarını, yansıtılan girişleri, çözümlenen türleri
   ve sembolleri, zamansal yerleşimi, doğrulama kanıtlarını ve tanılamaları JSON olarak dışa aktarır.
-* `render` / `video` / `watch`: tek bir kare işler (`--time` veya
-  `--frame`), H.264 MP4 videosu dışa aktarır veya dosya sistemi
-  değişikliklerini izleyip otomatik olarak yeniden işler. Belirsiz süreli sahnelerde
-  video dışa aktarma için sonlu bir `--duration` gerekir.
+* `render` / `pages` / `video` / `watch`: tek bir kare işleyin (`--time`, `--frame` veya 1 tabanlı `--page`), her sunum sayfasını bir çıktı dizinine işleyin (`pages --output DIR`), H.264 MP4 video dışa aktarın veya dosya sistemi değişikliklerini izleyip otomatik olarak yeniden işleyin. Video dışa aktarımı, süresiz sahneler için sonlu bir `--duration` gerektirir.
 * `profile`: PNG rasterleştirmesi veya kodlaması yapmadan hazırlık ve
   soğuk/sıcak kare geçişlerini ölçer.
 

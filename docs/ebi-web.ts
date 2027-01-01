@@ -1,7 +1,7 @@
 import { rm } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
-import type { EbiCodeTools } from "../editor/crates/ebi/web/code-highlight";
+import type { EbiCodeTools } from "../editor/crates/ebi/web/playground";
 import { ebiRuntimeKey } from "./ebi-runtime-key";
 import { ensureWasmTarget, findBindgen, run } from "./wasm-tools";
 

@@ -48,7 +48,7 @@ $ make compute-server-check
 ### Docker 이미지 빌드
 
 ```console
-$ docker build -t shrimply-compute:local compute-server
+$ docker build --build-context shrimply=. -t shrimply-compute:local compute-server
 ```
 
 CUDA 13.0 변형을 빌드하려면 `--build-arg CUDA_VERSION=13.0`을 전달하세요.

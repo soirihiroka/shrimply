@@ -7,6 +7,8 @@ e alla frequenza fotogrammi del progetto, con sfondo trasparente.
 I file Manim richiedono l'approvazione prima di essere eseguiti. Consulta
 [Attendibilità delle sorgenti](../integrations.md#source-trust).
 
+Le scene Manim funzionano solo nei progetti desktop locali e non sono compatibili con i progetti condivisi di [Project Server](../../servers/project-server.md) o con l'[editor web](../web.md). Poiché Manim esegue Python direttamente su file locali e può importare moduli fratelli o risorse esterne, esegui il rendering delle scene Manim in file multimediali prima di aggiungerle a un progetto condiviso.
+
 ## Creare una scena
 
 Shrimply utilizza una versione fissata di ManimGL. Su Windows e Flatpak, la

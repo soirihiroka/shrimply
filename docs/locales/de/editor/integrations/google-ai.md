@@ -18,5 +18,5 @@ verfügbare Google AI-Modelle für Video- und Audiogenerierung automatisch ab.
 Wähle auf einer Video- oder Audiospur **Hinzufügen → Clip hinzufügen… →
 Videogenerierung** oder **Audiogenerierung**. Wähle im Tab „Effekt“ des
 Inspektors ein Google AI-Modell, gib deinen Prompt und eventuelle
-Referenz-Medienclips ein und klicke auf **Generieren** (**Neu generieren**
+Referenz-Medienclips ein und klicke auf **Erzeugen** (**Neu erzeugen**
 ersetzt den erzeugten Clip).

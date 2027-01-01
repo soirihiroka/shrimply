@@ -4,6 +4,8 @@ Shrimply では、[3b1b Manim](https://github.com/3b1b/manim) のシーンをタ
 
 Manim ファイルを実行するには事前の承認が必要です。[ソースの信頼](../integrations.md#source-trust)を参照してください。
 
+Manim シーンはローカルのデスクトッププロジェクトでのみ動作し、共有の [Project Server](../../servers/project-server.md) プロジェクトや [Web エディター](../web.md) には対応していません。Manim はローカルファイルに対して Python を直接実行し、同階層のモジュールや外部アセットをインポートする可能性があるため、共有プロジェクトに追加する前にメディアファイルへレンダリングしてください。
+
 ## シーンの作成
 
 Shrimply は固定バージョンの ManimGL を使用します。Windows および Flatpak 環境では、初めて Manim シーンを開く際に Shrimply が Manim 環境をダウンロードし、オフライン利用のためにキャッシュします。Windows では、`UV` 環境変数または `PATH` に `uv` が含まれている場合はそれを使用します。そうでない場合、Shrimply は `uv.exe` をダウンロードして検証し、`%LOCALAPPDATA%\Shrimply\uv` に保存します。

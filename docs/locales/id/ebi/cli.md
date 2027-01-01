@@ -8,6 +8,8 @@ Biner mandiri `ebi` juga mendukung alat-alat ini.
 $ shrimply ebi check scene.ebi
 $ shrimply ebi watch scene.ebi --output preview.png
 $ shrimply ebi render scene.ebi --time 500ms --output frame.png
+$ shrimply ebi render deck.ebi --page 2 --output slide-02.png
+$ shrimply ebi pages deck.ebi --output slides/
 $ shrimply ebi video scene.ebi --output animation.mp4
 ```
 
@@ -57,10 +59,7 @@ di bawah `shrimply ebi`.
   `forever` (beserta awalan terbatasnya) untuk animasi tak terbatas yang eksplisit.
 * `inspect`: mengekspor dependensi sumber, input yang direfleksikan, tipe dan simbol
   yang diselesaikan, tata letak temporal, bukti verifikasi, dan diagnostik sebagai JSON.
-* `render` / `video` / `watch`: merender satu bingkai (`--time` atau
-  `--frame`), mengekspor video MP4 H.264, atau memantau perubahan sistem berkas
-  dan merender ulang secara otomatis. Ekspor video memerlukan `--duration`
-  terbatas untuk adegan tak terbatas.
+* `render` / `pages` / `video` / `watch`: render satu frame (`--time`, `--frame`, atau `--page` berbasis 1), render setiap halaman presentasi ke direktori output (`pages --output DIR`), ekspor video MP4 H.264, atau pantau perubahan sistem file dan render ulang secara otomatis. Ekspor video memerlukan `--duration` terbatas untuk adegan tak terbatas.
 * `profile`: mengukur tahap persiapan dan pemrosesan bingkai dingin/hangat tanpa
   melakukan rasterisasi atau pengodean PNG.
 

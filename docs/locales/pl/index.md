@@ -9,7 +9,7 @@
 - <span id="build-a-timeline"></span>[Oś czasu](editor/timeline.md): ścieżki, pasek narzędzi, tryby przeciągania, przyciąganie do rytmu, nagrywanie i zestawy skrótów.
 - [Przejścia](editor/transitions.md): górne uchwyty paska, miejsca cięć, rozłączone cięcia ruchu i podglądy źródła A/B.
 - [Modyfikatory](editor/effects.md): etapy wektorowe i rastrowe, maskowanie, wypiekanie pamięci podręcznej, klatki kluczowe i narzędzia malowania.
-- <span id="save-and-export"></span>[Eksport](editor/export.md), [Import](editor/import.md), [Integracje](editor/integrations.md) (w tym [Lokalna AI](editor/integrations/local-ai.md) i [Google AI](editor/integrations/google-ai.md)) oraz [CLI](editor/cli.md).
+- <span id="save-and-export"></span>[Eksport](editor/export.md), [Wymiana osi czasu](editor/interchange.md), [Integracje](editor/integrations.md) (w tym [Lokalna AI](editor/integrations/local-ai.md) i [Google AI](editor/integrations/google-ai.md)) oraz [CLI](editor/cli.md).
 
 ## Ebi
 

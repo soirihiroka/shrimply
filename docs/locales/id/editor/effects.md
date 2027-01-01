@@ -7,19 +7,38 @@ di inspektor untuk menambahkan pengubah dan menyesuaikan pengaturannya.
 
 Setiap pengubah bekerja pada hasil pengubah di atasnya. Untuk membuat latar belakang
 judul, gunakan **Koreksi warna** untuk menonjolkan nuansa hangat matahari terbenam,
-**Potong (Crop)** untuk membingkai matahari, dan **Buram Gaussian** untuk melembutkan detail di belakang
+**Pangkas** untuk membingkai matahari, dan **Buram Gaussian** untuk melembutkan detail di belakang
 teks.
 
 ![Matahari terbenam yang sama di setiap tahap, dari bidikan mentah ke warna yang lebih hangat, potongan persegi, dan buram lembut.](../img/editor-modifier-stages.svg)
 
-Pengubah yang tersedia bergantung pada klip dan efek yang sudah diterapkan.
-**Vektorisasi** mengubah gambar menjadi jalur untuk efek vektor dan
-[transisi](transitions.md#visual-intros-and-outros). **Rasterisasi** mengubah
-konten seperti bentuk atau adegan 3D menjadi piksel untuk efek seperti buram.
+Pengubah yang tersedia bergantung pada klip dan efek yang sudah diterapkan. **Vektorisasi** mengubah gambar menjadi jalur untuk efek vektor dan [transisi](transitions.md#visual-intros-and-outros). Anda dapat menambahkan **Buram Gaussian**, **Balikkan**, dan efek piksel lainnya langsung ke teks dan bentuk. Sumbernya tetap dapat diedit. Tempatkan efek jalur seperti **Shaky Path** sebelum efek piksel pertama. Memindahkan **Transformasi** sebelum atau sesudah blur akan mengubah apakah Anda menskalakan gambar bersih atau hasil yang sudah diburamkan.
 
-Untuk menggunakan kembali efek, pilih **Salin** pada kartunya, lalu **Tempel Pengubah** pada
-klip target. **Ganti Properti** (<kbd>Ctrl+Shift+V</kbd> / <kbd>⌘⇧V</kbd>)
-mengganti semua properti dan pengubah pada klip target.
+Gunakan **Rasterisasi** saat Anda ingin memilih kisi sampel. Ini juga berfungsi pada gambar dan video. Atur kedua nilai **Ukuran** secara terpisah. Misalnya, pada kanvas 1920 × 1080, kisi 320 × 270 dengan upsampling **Terdekat** memberikan setiap sampel persegi panjang 6 × 4. Gunakan **Pikselasi** untuk kontrol ukuran blok langsung.
+
+**Rasio aspek piksel** menunjukkan lebar satu sampel dibagi tingginya pada titik ini dalam tumpukan. Mengubahnya akan mengedit skala horizontal dari **Transformasi** berikutnya, dan menambahkan Transform terpusat jika diperlukan. Mengedit skala tersebut atau kisi sampel akan memperbarui rasio. Tidak ada nilai peregangan terpisah yang disimpan. Untuk transform yang dicondongkan, diberi mask, atau digerakkan ekspresi, edit transform secara langsung.
+
+Untuk menggunakan kembali efek, pilih **Salin** pada kartunya, lalu **Tempel Pengubah** pada klip target. **Ganti Properti** (<kbd>Ctrl+Shift+V</kbd> / <kbd>⌘⇧V</kbd>) mengganti semua properti dan pengubah pada klip target.
+
+**Animasikan boneka Inochi2D dari video**
+
+1. Jalankan server komputasi. Penangkapan wajah menggunakan PyTorch pada perangkat yang dipilih dan memprioritaskan GPU CUDA jika tersedia. Untuk server pengembangan lokal, jalankan `make dev-compute-server`. Penyiapan pertama akan mengunduh dan memverifikasi bobot model. Image server sudah menyertakannya untuk penggunaan offline.
+2. Di editor desktop, pilih video dan tambahkan **Inochi2D** sebagai pengubah aktif pertamanya. Pilih **Server penangkapan** sebelum memilih model. Defaultnya berjalan di localhost. Server jarak jauh menerima frame JPEG video yang diubah ukurannya, termasuk latar belakang. Hanya gunakan server yang Anda percaya.
+3. Pilih file `.inp` atau `.inx` di bawah **Model**. Boneka akan menggantikan gambar video. Nonaktifkan pengubah untuk melihat gambar aslinya kembali.
+
+Wajah terkuat di setiap frame menggerakkan parameter kepala, mata, alis, dan mulut yang sesuai. Nama konvensional seperti `Head:: Yaw-Pitch`, `Eye:: Left:: Blink`, dan `Mouth:: Shape` bekerja secara otomatis. Gunakan **Kekuatan ekspresi** untuk menyesuaikan gerakan dan beri keyframe pada **Fisika** untuk melepaskan atau memulai ulang gerakan sekunder.
+
+Boneka memiliki transformasinya sendiri. Posisi adalah offset dari pusat kanvas. Penskalaan menggambar ulang mesh pada resolusi output. Detail halus tetap bergantung pada tekstur model.
+
+Pratinjau dapat menampilkan pose diam atau frame terpecahkan terbaru saat penangkapan dan simulasi berjalan. Editor menyimpan cache gerakan wajah secara lokal untuk digunakan kembali pada boneka lain. Mengubah pembingkaian boneka membiarkan penangkapan dan simulasi tetap utuh. Ekspor menunggu pose yang diminta. Jika penangkapan pertama gagal, periksa server dan model, lalu nonaktifkan dan aktifkan kembali pengubah untuk mencoba lagi.
+
+Dengan [CLI](cli.md), teruskan model saat menambahkan pengubah. Ganti proyek, ID klip, dan jalur file dengan milik Anda sendiri. Hapus `--dry-run` untuk menerapkannya.
+
+```sh
+shrimply --project shot.shrimplydb clips add-modifier --item-id "$CLIP_ID" --modifier Inochi2D --index 0 --model /path/to/avatar.inx --dry-run
+```
+
+Untuk kontrol langsung atas parameter rig individual dan penggerak fisika, lihat [Inochi2D di Ebi](../ebi/elements/media.md).
 
 ## Kartu klip bawaan
 
@@ -36,7 +55,7 @@ Di atas tumpukan pengubah, klip visual menyediakan kartu tetap:
   sudut rana, fase, dan jumlah sampel.
 
 Klip audio impor dimulai dengan pengubah Penguatan (Gain) pada 0 dB kecuali
-[proyek yang diimpor](import.md) menentukan level lain. Anda dapat mengubah urutan, menonaktifkan,
+[proyek yang diimpor](interchange.md) menentukan level lain. Anda dapat mengubah urutan, menonaktifkan,
 atau menghapusnya seperti pengubah lainnya.
 
 ## Cache render
@@ -45,9 +64,9 @@ Alih-alih menu proxy terpisah, tambahkan pengubah Cache di titik tumpukan visual
 atau audio yang ingin Anda pra-render:
 
 - Pada klip visual raster, tambahkan Cache, pilih preset H.265 (Ringkas, Seimbang,
-  Tinggi, atau Lossless), lalu klik **Panggang (Bake)** (atau **Panggang Ulang** setelah perubahan di atasnya).
+  Tinggi, atau Lossless), lalu klik **Prarender** (atau **Render ulang** setelah perubahan di atasnya).
 - Pada klip audio, tambahkan Cache, pilih Opus (Ringkas, Seimbang, Tinggi) atau FLAC
-  Lossless, lalu klik **Panggang** / **Panggang Ulang**.
+  Lossless, lalu klik **Prarender** / **Render ulang**.
 
 ## Tiga cara membuat masker
 
@@ -59,16 +78,32 @@ atau audio yang ingin Anda pra-render:
 
 ## Katalog pengubah
 
-| Tahap atau trek | Pengubah |
+| Tahap atau track | Pengubah |
 | --- | --- |
-| Adegan 3D (`.obj`) | Tanah, Cahaya Titik, Matahari, Objek 3D, Bentuk 3D, Teks 3D |
-| Vektor | Transformasi, Opasitas, Ulangi, Jalur goyah, Ofset jalur (khusus Paint), HSV, Masker teks (khusus Teks) |
-| Raster: transformasi & batas | Transformasi, Potong (persentase atau piksel), Pin Sudut, Batas tekstur, Sampling, Distorsi lensa |
-| Raster: warna & nada | Koreksi warna, Gradasi warna, Mixer kanal, Duotone, Balikkan, Posterisasi, Ambang batas, Dithering |
-| Raster: buram, pendar & tajamkan | Buram Gaussian, Buram terarah, Buram radial, Buram zoom, Tajamkan, Pendar, Vinyet |
-| Raster: keying, matte & cache | Opasitas, Chroma key, Luma key, Masker, Segment Anything 2, Isi Transparan, Garis tepi alfa, Bayangan jatuh, Cache |
-| Raster: gaya & lengkungan | Kuwahara, Mosaik, Halftone, CRT, Derau, Aberasi kromatik, Deteksi tepi, Emboss, Erosi, Fisheye, Pusaran, Tonjolan, Gelombang, Cermin, Kaleidoskop, Peta perpindahan |
-| Audio | Cache, Penguatan, Pan, Nada (Pitch), Pengurang derau (RNNoise / DeepFilterNet), EQ 3-band, Filter, Noise gate, Lebar stereo, Tremolo, Bitcrusher, Chorus, Kompresor, Limiter, Reverb, Dekat, Mikrofon telepon, Gema, Distorsi, [Ubah Suara](integrations/local-ai.md#speech-and-voice) |
+| Adegan 3D (`.obj`) | Ground, Point Light, Sun, 3D Object, 3D Shape, 3D Text |
+| Vektor | Transform, Opacity, Repeat, Shaky path, Path offset (hanya Paint), HSV, Text mask (hanya Text) |
+| Raster: transform & batas | Transform, Crop (persentase atau piksel), Corner Pin, Texture bounds, Sampling, Lens distortion, Camera shake |
+| Raster: warna & nada | Color correction, Color grading, Color curves, Color space transform, LUT, Channel mixer, Duotone, Invert, Posterize, Threshold, Dithering |
+| Raster: blur, cahaya & pertajam | Gaussian blur, Directional blur, Radial blur, Zoom blur, Bokeh blur, Tilt-shift, Sharpen, Glow, Vignette |
+| Raster: pencahayaan | Lens flare, Anamorphic streaks, Starburst, Halation, Light rays, Light leaks, Light sweep |
+| Raster: waktu & pengurangan noise | Echo, Time displacement, Video denoise |
+| Raster: keying, matte & cache | Opacity, Chroma key, Luma key, Mask, Segment Anything 2, Transparent Fill, Alpha outline, Drop shadow, Cache |
+| Raster: gaya & lengkungan | Kuwahara, Mosaic, Dots, Halftone, CRT, Noise, Chromatic aberration, Edge detection, Emboss, Erode, Fisheye, Twirl, Bulge, Wave, Mirror, Kaleidoscope, Displacement map, Turbulent displacement, Glitch |
+| Audio | Cache, Gain, Pan, Pitch, Denoise (RNNoise / DeepFilterNet), 3-band EQ, Filter, Noise gate, Stereo width, Tremolo, Bitcrusher, Chorus, Compressor, Limiter, Reverb, Close up, Phone mic, Echo, Distortion, [Voice Change](integrations/local-ai.md#speech-and-voice) |
+
+Untuk zoom cepat dengan tepi berwarna, tambahkan **Buram zoom** dan naikkan **Pemisahan warna**. Pindahkan **Tengah** ke titik yang harus tetap tajam. Untuk menambahkan pantulan dari sumber cahaya, posisikan **Suar lensa** di atasnya. **Garis cahaya anamorfik** dan **Pancaran bintang** menangkap area terang dalam klip. Naikkan **Ambang batas** untuk mengisolasi sorotan paling terang.
+
+Di **Kurva warna**, pilih saluran dan seret titik secara vertikal. RGB dan saluran warna individual memiliki lima tingkat input tetap. Tiga kurva rona memiliki enam titik di sekitar roda warna. Setiap saluran menyimpan perubahannya saat Anda beralih ke saluran lain. Animasikan titik individual atau gunakan **Mix** untuk memudarkan seluruh koreksi.
+
+Untuk menggerakkan **Displacement map** dengan klip lain, seret **Source** ke klip tersebut di timeline. Merah mengontrol pergeseran horizontal dan hijau mengontrol pergeseran vertikal. Area abu-abu tengah dan transparan membiarkan gambar tetap di tempatnya. **Fase** memutar arah pergeseran. Kosongkan sumber untuk kembali ke peta prosedural.
+
+Tiga pengubah menggunakan frame sebelumnya dari klip yang sama, termasuk efek di atasnya dalam tumpukan. Di awal klip, pengubah ini hanya menggunakan frame yang tersedia.
+
+- **Gema** memadukan salinan klip sebelumnya. Atur **Jarak bingkai** untuk jarak antar salinan dan **Decay** untuk seberapa cepat jejaknya memudar.
+- **Pergeseran waktu** menyapu frame sebelumnya di seluruh gambar. **Angle** mengontrol arah dan **Frames** membatasi jeda.
+- **Pengurangan derau video** menyelaraskan hingga empat frame sebelumnya dan menghaluskan piksel terdekat dalam setiap frame. Turunkan **Ambang batas** untuk mempertahankan lebih banyak detail. Atur **Kekuatan temporal** ke nol untuk pemfilteran spasial saja. Renderer desktop menggunakan optical flow. Browser mencari gerakan dalam satu piksel.
+
+Setiap frame tambahan membutuhkan memori. Jika tumpukan melebihi anggaran renderer, turunkan **Frames** atau **Copies**, atau lakukan prarender untuk efek sebelumnya dengan **Cache**.
 
 ## Keyframe, kurva, dan ekspresi
 
@@ -84,7 +119,7 @@ Properti yang dapat dianimasikan di inspektor memiliki sakelar Keyframe dan Eksp
 
 ## Klip dan alat Paint
 
-Memilih klip Paint (dibuat dari **Tambah → Tambah klip… → Paint**) menambahkan alat gambar
+Memilih klip Paint (dibuat dari **Tambah → Tambah klip… → Lukis**) menambahkan alat gambar
 vektor ke rel kiri panel Pratinjau:
 
 | Alat | Pintasan | Tindakan |

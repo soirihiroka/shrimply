@@ -1,13 +1,10 @@
 //! Bundled Adwaita and project icons for native hosts.
 
-use base64::{Engine as _, engine::general_purpose::STANDARD};
-use panko::Color;
 use quick_xml::{
     Reader, XmlVersion,
     events::{BytesStart, Event},
 };
 use serde::Serialize;
-use std::borrow::Cow;
 
 mod catalogs;
 pub use catalogs::{fluent_svg, material_svg};
@@ -331,39 +328,4 @@ fn parse_transform_pair(value: &str, prefix: &str) -> Option<(f32, f32)> {
         (Some(first), Some(second), None) => Some((first, second)),
         _ => None,
     }
-}
-
-/// Recolor a bundled icon as SVG while retaining its coverage and layer opacity.
-/// Use a `.png` suffix to select the fixed-size artwork for a shared name.
-pub fn tinted_svg(name: &str, color: Color) -> Option<String> {
-    if !color.is_finite() {
-        return None;
-    }
-    let source = match svg(name) {
-        Some(source) => Cow::Borrowed(source),
-        None => Cow::Owned(format!(
-            r#"<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="16" height="16" viewBox="0 0 16 16"><image width="16" height="16" xlink:href="data:image/png;base64,{}"/></svg>"#,
-            STANDARD.encode(png(name)?)
-        )),
-    };
-    let [r, g, b, a] = color.to_array().map(|channel| channel.clamp(0., 1.));
-    let mut reader = Reader::from_str(&source);
-    let root_end = loop {
-        match reader.read_event().ok()? {
-            Event::Start(tag) if tag.name().as_ref() == "svg" => {
-                break reader.buffer_position() as usize;
-            }
-            Event::Eof => return None,
-            _ => {}
-        }
-    };
-    let root_close = source.rfind("</svg")?;
-    let open = &source[..root_end];
-    let content = &source[root_end..root_close];
-    let close = &source[root_close..];
-    Some(format!(
-        r##"{open}<defs><filter id="ika-icon-tint" color-interpolation-filters="sRGB">
-<feColorMatrix type="matrix" values="0 0 0 0 {r}  0 0 0 0 {g}  0 0 0 0 {b}  0 0 0 {a} 0"/>
-</filter></defs><g filter="url(#ika-icon-tint)">{content}</g>{close}"##
-    ))
 }

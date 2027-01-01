@@ -20,12 +20,12 @@ panko-geometry.workspace = true
 panko.workspace = true
 pollster = "1"
 rayon.workspace = true
-shrimply-3dgs-core.workspace = true
+shrimply-3dgs.workspace = true
 shrimply-3dgs-shaders.workspace = true
 shrimply-asset.workspace = true
 shrimply-profiling.workspace = true
 ika-3d.workspace = true
-shrimply-render-core = { workspace = true, features = ["shaders", "background"] }
+shrimply-render = { workspace = true, features = ["shaders", "background"] }
 shrimply-scene-3d.workspace = true
 shrimply-visual-frame.workspace = true
 tracing.workspace = true

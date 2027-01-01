@@ -1,10 +1,12 @@
+import languages from "../core/crates/i18n/languages.toml";
+import labels from "../core/crates/i18n/locales/shared.toml";
+import ebi from "./locales/ebi.toml";
 import ui from "./locales/ui.toml";
 
-export const defaultLocale = "en" as const;
-
-export type LocaleCode =
-  | "en" | "es" | "fr" | "de" | "ja" | "zh-CN" | "zh-TW"
-  | "ko" | "pt" | "ru" | "tr" | "it" | "id" | "pl" | "ar" | "vi" | "hi" | "he";
+export const defaultLocale: string = languages.default;
+export const systemCode: string = languages.system.code;
+export const systemLabels: Record<string, string> = labels[languages.system.name];
+export type LocaleCode = string;
 
 export type Locale = {
   code: LocaleCode;
@@ -155,11 +157,11 @@ function assertStringRecord(
   return result;
 }
 
-function validateUi(raw: unknown): { locales: readonly Locale[]; messages: Record<LocaleCode, UiMessages> } {
-  if (!isRecord(raw)) throw new Error("docs/locales/ui.toml must be a table");
-  const { locales: rawLocales, messages: rawMessages } = raw;
+function validateUi(): { locales: readonly Locale[]; messages: Record<LocaleCode, UiMessages> } {
+  const rawLocales = languages.locales;
+  const rawMessages: unknown = structuredClone(ui.messages);
   if (!Array.isArray(rawLocales) || !rawLocales.length) {
-    throw new Error("docs/locales/ui.toml must define [[locales]]");
+    throw new Error("languages.toml must define locales");
   }
   const seen = new Set<string>();
   for (const [index, entry] of rawLocales.entries()) {
@@ -171,13 +173,26 @@ function validateUi(raw: unknown): { locales: readonly Locale[]; messages: Recor
     if (typeof name !== "string" || !name.trim()) throw new Error(`locales[${index}].name must be a non-empty string`);
     if (dir !== "ltr" && dir !== "rtl") throw new Error(`locales[${index}].dir must be "ltr" or "rtl"`);
     if (seen.has(code)) throw new Error(`Duplicate locale ${code}`);
+    if (code === systemCode || !systemLabels[code]) throw new Error(`Invalid language choice ${code}`);
     seen.add(code);
   }
   if (!seen.has(defaultLocale)) throw new Error(`Missing default locale ${defaultLocale}`);
   if (!isRecord(rawMessages)) throw new Error("docs/locales/ui.toml must define [messages]");
 
-  const base = rawMessages[defaultLocale];
-  if (!isRecord(base)) throw new Error(`Missing [messages.${defaultLocale}]`);
+  const { sections, landing, ...top } = ui.shared;
+  for (const code of seen) {
+    const entry = rawMessages[code];
+    if (!isRecord(entry)) throw new Error(`Missing [messages.${code}]`);
+    for (const [target, fields] of [[entry, top], [entry.sections, sections], [entry.landing, landing]] as const) {
+      if (!isRecord(target)) throw new Error(`Missing translation group for ${code}`);
+      for (const [field, key] of Object.entries(fields)) {
+        if (field in target) throw new Error(`${field} is already provided by the editor catalog`);
+        target[field] = labels[key][code];
+      }
+    }
+  }
+
+  const base = rawMessages[defaultLocale] as Record<string, unknown>;
   const { sections: baseSectionsRaw, landing: baseLandingRaw, ...baseTopRaw } = base;
   const baseTop = assertStringRecord(baseTopRaw, requiredTopKeys, `messages.${defaultLocale}`);
   const baseSections = assertStringRecord(baseSectionsRaw, requiredSectionKeys, `messages.${defaultLocale}.sections`);
@@ -186,8 +201,7 @@ function validateUi(raw: unknown): { locales: readonly Locale[]; messages: Recor
   for (const code of seen) {
     if (code === defaultLocale) continue;
     const entry = rawMessages[code];
-    if (!isRecord(entry)) throw new Error(`Missing [messages.${code}]`);
-    const { sections, landing, ...top } = entry;
+    const { sections, landing, ...top } = entry as Record<string, unknown>;
     assertStringRecord(top, requiredTopKeys, `messages.${code}`, baseTop);
     assertStringRecord(sections, requiredSectionKeys, `messages.${code}.sections`, baseSections);
     assertStringRecord(landing, requiredLandingKeys, `messages.${code}.landing`, baseLanding);
@@ -201,9 +215,24 @@ function validateUi(raw: unknown): { locales: readonly Locale[]; messages: Recor
   };
 }
 
-const validated = validateUi(ui);
+const validated = validateUi();
 export const locales = validated.locales;
 export const messages = validated.messages;
+
+const { shared, ...ebiLabels } = ebi;
+for (const key of shared) {
+  if (key in ebiLabels) throw new Error(`Duplicate Ebi label: ${key}`);
+  ebiLabels[key] = labels[key];
+}
+const codes = locales.map(({ code }) => code);
+export const ebiMessages: Record<LocaleCode, Record<string, string>> = Object.fromEntries(codes.map(code => [code, {}]));
+for (const [key, translations] of Object.entries(ebiLabels)) {
+  const values = assertStringRecord(translations, codes, `ebi.${key}`);
+  for (const code of codes) {
+    if (placeholders(key) !== placeholders(values[code])) throw new Error(`Invalid placeholders for ${key} in ${code}`);
+    ebiMessages[code][key] = values[code];
+  }
+}
 
 export function localePrefix(locale: LocaleCode): string {
   return locale === defaultLocale ? "" : locale + "/";

@@ -6,18 +6,22 @@
 
 ### 粘贴媒体链接
 
-在桌面版中，将链接粘贴到时间线，选择 **粘贴文本** 或 **粘贴媒体**。导入的媒体会保留来源网址。YouTube 和 X 使用本机安装的 [yt-dlp](https://github.com/yt-dlp/yt-dlp#update)，可通过安装时使用的包管理器更新。
+在桌面端，可将 YouTube 或 X（Twitter）视频链接或 Pixabay 直接文件链接粘贴到时间轴上。**粘贴文本**会在播放头处插入原始文本；**粘贴媒体**会在该位置导入单个文件，并在媒体库的**源 URL** 中记录公开链接。共享项目会通过常规同步上传导入的文件。
+
+- **YouTube 和 X** 使用 PATH 中的 [yt-dlp 可执行文件](https://github.com/yt-dlp/yt-dlp#installation)。如需指定安装路径，请在**设置 → 集成 → yt-dlp** 中输入其绝对路径。Flatpak 版本使用宿主机上的安装。请安装 FFmpeg 以合并音视频。如需完整的 YouTube 支持，请安装 [yt-dlp-ejs 及受支持的运行时](https://github.com/yt-dlp/yt-dlp/wiki/EJS)（如 Deno 或 Node.js）；官方 yt-dlp 可执行文件已内置 yt-dlp-ejs。Shrimply 会忽略个人 yt-dlp 配置文件，并导入单个录制视频。
+- **Pixabay** 支持 `cdn.pixabay.com` 上的直接媒体文件以及 `pixabay.com/get/` 下的下载链接。无法将 Pixabay 详情页作为媒体导入。
+
+每次粘贴 YouTube 或 X 媒体时，Shrimply 都会调用已安装的 yt-dlp。如果网站接口发生变化，请使用安装时所用的包管理器[更新 yt-dlp](https://github.com/yt-dlp/yt-dlp#update)，或对官方独立二进制文件运行 `yt-dlp -U`，无需更换 Shrimply 版本。
 
 ### MKV 与 WebM 重封装
 
-打开 `.mkv` 或 `.webm` 文件时，在将其媒体流无损复制到同一文件夹下的新 `.mp4` 文件之前会提示确认（绝不会覆盖现有 `.mp4` 文件）。插入后，对话框会询问保留还是删除原文件；默认保留，取消或失败绝不会删除原文件。包含不兼容编解码器、附件或 VP9 透明数据包的文件无法重封装。
+你可以直接将 MKV 和 WebM 文件添加到时间轴。从其他编辑器[导入时间轴](interchange.md)时，Shrimply 会将媒体流无损复制到兼容的 MP4 或 MKV 文件中，原文件保持不变。如果复制会导致轨道、Alpha 通道或补充数据包丢失，导入将中止。
 
 ### 支持的格式
 
 | 类别 | 格式 |
 | --- | --- |
-| 时间轴视频容器 | MP4 和 MOV |
-| 重封装视频输入 | MKV 和 WebM（导入时无损复制为 MP4） |
+| 时间轴视频容器 | MP4、MOV、MKV、WebM |
 | 视频编解码器 | H.264/AVC、H.265/HEVC、AV1、VP8、VP9 以及你的 GPU 后端 FFmpeg 硬件解码器支持的编解码器 |
 | 相机 RAW（桌面端附加组件） | 通过[非自由编解码器](integrations/nonfree-codecs.md)支持的 RED R3D（`.r3d`）和 Blackmagic RAW（`.braw`） |
 | 图像与文档 | JPEG、JPEG XL、PNG、WebP、HEIC/HEIF、AVIF、TIFF、BMP、GIF、SVG 和 PDF |
@@ -27,7 +31,7 @@
 | 3D 内容 | OBJ、GLB、PLY 和 3D Gaussian Splatting |
 | 程序化与外部场景 | [Ebi](#ebi-clips)（`.ebi` / `.sanim`）、[Blender](integrations/blender.md)（`.blend`）和 [Manim](integrations/manim.md)（`.py`） |
 
-要转换其他视频剪辑软件的项目，请参阅[导入](import.md)。要了解生成的语音、视频和音频剪辑，请参阅[本地 AI](integrations/local-ai.md) 与 [Google AI](integrations/google-ai.md)。
+要转换其他视频剪辑软件的项目，请参阅[导入](interchange.md)。要了解生成的语音、视频和音频剪辑，请参阅[本地 AI](integrations/local-ai.md) 与 [Google AI](integrations/google-ai.md)。
 
 ## Krita 与分层图像
 
@@ -46,7 +50,11 @@ PSD 和 `.kra` 剪辑会在检查器中提供逐层可见性开关。动画 `.kr
 
 ## 3D 内容
 
-将 `.obj`、`.glb`、`.ply` 或 3D Gaussian Splatting 文件导入视频轨道，或通过**添加 → 添加剪辑… → 3D 场景**创建空白场景。在 `.obj` 场景中，可通过 [3D 场景修改器](effects.md#modifier-catalog)添加灯光、地面平面和 3D 基础几何体。要将 3D 摄像机与另一轨道上的实拍素材匹配，请参阅 [3D 摄像机跟踪](integrations/local-ai.md#segmentation-tracking-and-ocr)。
+将 `.obj`、`.glb`、`.ply` 或 3D 高斯泼溅（3D Gaussian Splatting）文件导入视频轨道，或通过**添加 → 添加片段… → 3D场景**创建空白场景。在 `.obj` 场景中，可通过 [3D 场景修改器](effects.md#modifier-catalog)添加灯光、地面平面和 3D 基础几何体。如需将 3D 摄影机匹配到另一轨道上的实拍素材，请参阅 [3D 摄影机跟踪](integrations/local-ai.md#segmentation-tracking-and-ocr)。
+
+选中 3D 场景片段并打开**渲染风格 → 场景渲染器**，选择 Shrimply 在预览和导出时的场景绘制方式。默认为**光线追踪**，支持所有摄影机类型、环境光、地面平面、阴影、反射以及 PBR、卡通（Toon）和深度（Depth）着色器。
+
+使用透视或正交摄影机时，可选择**光栅化**以渲染带深度测试的网格、3D 形状和 3D 文本。该模式使用漫反射光照、顶点颜色和基础颜色纹理。对于跟踪摄影机，整个片段的投影方式必须保持为透视。切换回**光线追踪**即可恢复之前保存的光线追踪设置。
 
 ## 字幕
 

@@ -57,7 +57,9 @@ impl Codec {
             return None;
         }
         #[cfg(windows)]
-        if !directory.join("shrimply.exe").is_file() {
+        if !directory.join("shrimply.exe").is_file()
+            && !directory.join("shrimply-dev.exe").is_file()
+        {
             return None;
         }
         let worker = match self {

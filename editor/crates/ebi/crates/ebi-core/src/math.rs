@@ -2,6 +2,7 @@ use fraction::{Fraction, Sign};
 use num_traits::{CheckedMul, ToPrimitive, Zero};
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
+pub mod audio;
 pub mod cast;
 pub mod chart;
 pub mod color;

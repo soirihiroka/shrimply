@@ -9,7 +9,7 @@ import subprocess
 import sys
 import tempfile
 
-from native_sources import ffmpeg_revision, ffmpeg_source
+from native_sources import MACOS_HARDWARE, ffmpeg_revision, ffmpeg_source
 
 
 def output(*command):
@@ -19,7 +19,6 @@ def output(*command):
 def main():
     root = Path(sys.argv[1]).resolve()
     prefix = root / "install"
-    patch = Path(__file__).resolve().parent / "macos/ffmpeg-hardware.patch"
     if platform.machine() == "x86_64":
         # Avoid building another FFmpeg and all its tools from source on Intel.
         deps = ["lame", "libogg", "libvorbis", "libvpx", "opus", "x264", "x265"]
@@ -42,7 +41,7 @@ def main():
     }.items():
         separator = os.pathsep if key == "PKG_CONFIG_PATH" else " "
         env[key] = separator.join(filter(None, [*values, env.get(key)]))
-    key = hashlib.sha256(patch.read_bytes() + Path(__file__).read_bytes() +
+    key = hashlib.sha256(MACOS_HARDWARE.read_bytes() + Path(__file__).read_bytes() +
                          repr((ffmpeg_revision(), platform.machine(), str(prefix), flags,
                                env.get("MACOSX_DEPLOYMENT_TARGET"), output("xcrun", "--show-sdk-version"),
                                output("brew", "list", "--versions", *deps))).encode()).hexdigest()
@@ -52,7 +51,7 @@ def main():
         stamp = root / "installed.sha256"
         if stamp.is_file() and stamp.read_text() == key and all((prefix / file).is_file() for file in ("lib/libavcodec.dylib", "bin/ffmpeg")):
             return
-        source = ffmpeg_source(root, patch)
+        source = ffmpeg_source(root, MACOS_HARDWARE)
         with tempfile.TemporaryDirectory(dir=root) as build:
             subprocess.run([source / "configure", *flags, f"--prefix={prefix}", "--enable-videotoolbox", "--enable-libvorbis", "--enable-libvpx",
                             "--enable-shared", "--disable-static", "--enable-ffmpeg", "--disable-ffplay", "--disable-ffprobe", "--disable-doc"],

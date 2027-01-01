@@ -18,7 +18,7 @@ use shrimply_audio_engine::recording::{
     clear_live_audio_peak, live_audio_peak_db, set_live_audio_peak_db,
 };
 use shrimply_editor_state::live_state::{self, ActiveRecording, LiveCommand};
-use shrimply_editor_state::player_state::{self, ProjectChange, SharedPlayerState};
+use shrimply_editor_state::playback_state::{self, ProjectChange, SharedPlaybackState};
 use shrimply_project_document::project::{
     ItemAddress, ItemKind, ItemRef, LiveAutomation, LiveClipPlacement, LiveDeviceRef, Project,
     RecordedFrame, commit_edit_checked,
@@ -337,7 +337,7 @@ impl LiveRecordingCoordinator {
     pub fn poll(
         &mut self,
         project_cell: &RefCell<Project>,
-        player_state: &SharedPlayerState,
+        playback_state: &SharedPlaybackState,
         selection_state: &SharedSelectionState,
     ) {
         let mesh = mesh_live::snapshot();
@@ -345,7 +345,7 @@ impl LiveRecordingCoordinator {
         self.refresh_device_inventory(&mesh);
         if self.device_revision != mesh.device_revision {
             self.device_revision = mesh.device_revision;
-            refresh_inspector(player_state);
+            refresh_inspector(playback_state);
         }
 
         if mesh.connected {
@@ -406,7 +406,7 @@ impl LiveRecordingCoordinator {
             selection_state::selected_item_addresses(selection_state, &project_cell.borrow())
                 .into_iter()
                 .collect();
-        self.sync_live_sessions(&project_cell.borrow(), &selected, player_state, &mesh);
+        self.sync_live_sessions(&project_cell.borrow(), &selected, playback_state, &mesh);
 
         let active: HashMap<_, _> = mesh
             .live_recordings
@@ -432,9 +432,9 @@ impl LiveRecordingCoordinator {
             .collect();
         live_preview::set_recording_items(self.preview_owner, active.keys().copied().collect());
         if live_state::set_recordings(active) {
-            refresh_inspector(player_state);
+            refresh_inspector(playback_state);
         }
-        self.step_recordings(project_cell, player_state);
+        self.step_recordings(project_cell, playback_state);
     }
 
     #[cfg(not(target_os = "android"))]
@@ -530,10 +530,10 @@ impl LiveRecordingCoordinator {
         &mut self,
         project: &Project,
         selected: &HashSet<ItemAddress>,
-        player_state: &SharedPlayerState,
+        playback_state: &SharedPlaybackState,
         mesh: &mesh_live::MeshSnapshot,
     ) {
-        let player = player_state::snapshot(player_state);
+        let player = playback_state::snapshot(playback_state);
         let current_time = player.position;
         self.capture_retry
             .retain(|_, failed_at| failed_at.elapsed() < REMOTE_STREAM_RETRY_DELAY);
@@ -1056,7 +1056,7 @@ impl LiveRecordingCoordinator {
     fn step_recordings(
         &mut self,
         project_cell: &RefCell<Project>,
-        player_state: &SharedPlayerState,
+        playback_state: &SharedPlaybackState,
     ) {
         if self.recordings.is_empty() {
             return;
@@ -1216,8 +1216,8 @@ impl LiveRecordingCoordinator {
                 }
             }
         }
-        player_state::refresh_project(
-            player_state,
+        playback_state::refresh_project(
+            playback_state,
             ProjectChange {
                 video,
                 audio,

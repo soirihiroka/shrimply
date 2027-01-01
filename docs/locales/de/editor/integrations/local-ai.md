@@ -17,8 +17,8 @@ Inferenzserver** hinzu und wähle dann unter **Compute** das aktive Gerät aus.
 | Werkzeug | Verwendung | Backend |
 | --- | --- | --- |
 | Transkribieren | Klicke mit der rechten Maustaste auf einen Audioclip oder eine Audiospur auf der Zeitleiste und wähle **Transkribieren**, um zeitgesteuerte [Untertitel](../media.md#captions) zu erzeugen. | Inferenzserver (CUDA oder CPU) |
-| Text zu Sprache | Wähle auf einer Audiospur **Hinzufügen → Clip hinzufügen… → Text zu Sprache**, wähle unter Effekt ein Modell sowie optional einen Referenzclip aus und klicke auf **Generieren**. | Inferenzserver (CUDA oder CPU) |
-| Sprache generieren | Wähle Untertitel-Clips aus (oder klicke mit der rechten Maustaste auf eine Untertitelspur) und wähle **Sprache generieren**, um Audio passend zur Dauer jedes Untertitels zu synthetisieren. | Inferenzserver (CUDA oder CPU) |
+| Text zu Sprache | Wähle auf einer Audiospur **Hinzufügen → Clip hinzufügen… → Sprachausgabe**, wähle unter Effekt ein Modell sowie optional einen Referenzclip aus und klicke auf **Erzeugen**. | Inferenzserver (CUDA oder CPU) |
+| Sprache generieren | Wähle Untertitel-Clips aus (oder klicke mit der rechten Maustaste auf eine Untertitelspur) und wähle **Sprache erzeugen**, um Audio passend zur Dauer jedes Untertitels zu synthetisieren. | Inferenzserver (CUDA oder CPU) |
 | Stimmänderung | Füge einem Audioclip den Audio-[Modifikator](../effects.md#modifier-catalog) Stimmänderung hinzu und wähle ein Pneuma-Stimmmodell aus. | Inferenzserver (CUDA oder CPU) |
 
 ## Video- und Audiogenerierung
@@ -26,7 +26,7 @@ Inferenzserver** hinzu und wähle dann unter **Compute** das aktive Gerät aus.
 Wähle auf einer Video- oder Audiospur **Hinzufügen → Clip hinzufügen… →
 Videogenerierung** oder **Audiogenerierung**. Wähle im Tab „Effekt“ des
 Inspektors ein Inferenzserver-Modell (CUDA), gib deinen Prompt und eventuelle
-Referenz-Medienclips ein und klicke auf **Generieren** (**Neu generieren**
+Referenz-Medienclips ein und klicke auf **Erzeugen** (**Neu erzeugen**
 ersetzt den erzeugten Clip).
 
 ## Segmentierung, Tracking und OCR

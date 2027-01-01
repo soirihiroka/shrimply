@@ -4,19 +4,19 @@ version = "0.1.0"
 edition = "2024"
 
 [features]
-audio = ["shrimply-player-core/audio"]
+audio = ["shrimply-playback/audio"]
 
 [dependencies]
 hashbrown.workspace = true
 shrimply-profiling = { workspace = true }
 shrimply-manim-state = { workspace = true }
 panko-core = { workspace = true }
-shrimply-player-core.workspace = true
+shrimply-playback.workspace = true
 shrimply-timeline-edit.workspace = true
-shrimply-preferences-core = { workspace = true }
+shrimply-settings = { workspace = true }
 shrimply-project-types.workspace = true
 shrimply-project-document = { workspace = true, features = ["editor", "preview"] }
-shrimply-preview-provider-nori = { workspace = true }
+shrimply-preview-provider = { workspace = true }
 shrimply-process-reporting = { workspace = true }
 tracing.workspace = true
 uuid.workspace = true

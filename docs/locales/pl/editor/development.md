@@ -70,12 +70,16 @@ znakiem nowej linii na stdin (`wait_for`, `snapshot`, `click`, `move`, `drag`,
 stdout powiązane identyfikatorem `id`:
 
 ```json
-{"id":0,"method":"wait_for","selector":"button.project-menu","timeout_ms":15000}
+{"id":0,"method":"wait_for","selector":"preview","timeout_ms":15000}
 {"id":1,"method":"snapshot"}
-{"id":2,"method":"click","target":"button.project-menu"}
-{"id":3,"method":"screenshot","path":"/tmp/nori-editor.png"}
-{"id":4,"method":"close"}
+{"id":2,"method":"screenshot","path":"/tmp/nori-editor.png"}
+{"id":3,"method":"screenshot","crop":"preview","path":"/tmp/nori-preview.png"}
+{"id":4,"method":"screenshot","crop":[16,48,280,120],"path":"/tmp/nori-detail.png"}
+{"id":5,"method":"click","target":"button.project-menu"}
+{"id":6,"method":"close"}
 ```
+
+Poczekaj na odpowiedź `wait_for` przed wydaniem poleceń zależnych od gotowości edytora. Pomiń `crop`, aby przechwycić całą klatkę. Aby przechwycić jej część, użyj ID węzła z `snapshot` (takiego jak `preview`, `inspector` lub `timeline`) albo jego granic `[x, y, width, height]` w logicznych współrzędnych okna. Ika przechwytuje skomponowane piksele, w tym nakładający się interfejs. Nori uwzględnia margines okna i skalę wyświetlania, zaokrągla na zewnątrz do pełnych pikseli i przycina do klatki. Odpowiedź zawiera fizyczne piksele `origin`, `width` oraz `height`. Puste lub całkowicie pozaekranowe przycięcie zwraca błąd bez zapisywania pliku.
 
 | Zmienna środowiskowa | Przykład | Efekt |
 | --- | --- | --- |

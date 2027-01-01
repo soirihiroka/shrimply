@@ -4,9 +4,9 @@ use shrimply_editing_api::{commands, preview};
 
 pub(super) struct Context<'a> {
     pub project: &'a Rc<RefCell<Project>>,
-    pub player: &'a SharedPlayerState,
+    pub player: &'a SharedPlaybackState,
     pub selection: &'a SharedSelectionState,
-    pub preferences: &'a SharedPreferences,
+    pub app_settings: &'a SharedSettings,
     pub remote: Option<&'a Rc<RefCell<remote::Session>>>,
     pub peers: &'a RefCell<peers::Peers>,
 }
@@ -210,8 +210,8 @@ pub(super) async fn call(
             context.project,
             decode!(ReloadManimSourceRequest, call.arguments),
         ),
-        "list_tts_models" => speech::list_tts_models(context.preferences, canceled).await,
-        "list_stt_models" => speech::list_stt_models(context.preferences, canceled).await,
+        "list_tts_models" => speech::list_tts_models(context.app_settings, canceled).await,
+        "list_stt_models" => speech::list_stt_models(context.app_settings, canceled).await,
         "transcribe_audio" => {
             speech::transcribe_audio(
                 &context,
@@ -251,7 +251,7 @@ pub(super) async fn call(
             let position =
                 time_from_frame(frame, fps).ok_or("frame exceeds the supported exact range")?;
             let editor = peers::seek(context.peers, editor_id, position).await?;
-            player_state::seek_time(context.player, position);
+            playback_state::seek_time(context.player, position);
             context.project.borrow_mut().cursor_position = Some(position);
             let mut result = to_json(&shrimply_editing_api::query::frame_time_from_time(
                 position, fps, false,
@@ -327,7 +327,7 @@ pub(super) async fn call(
                 captured
                     .reconcile(&current)
                     .restore(context.selection, &current);
-                player_state::refresh_project(context.player, full_project_change(&current));
+                playback_state::refresh_project(context.player, full_project_change(&current));
             }
             Ok(json!({
                 "changed": changed,

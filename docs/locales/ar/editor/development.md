@@ -66,12 +66,16 @@ $ docker buildx build --target export --output type=local,dest=dist/stage .
 و`close`)؛ تصل الاستجابات على stdout مطابَقةً عبر `id`:
 
 ```json
-{"id":0,"method":"wait_for","selector":"button.project-menu","timeout_ms":15000}
+{"id":0,"method":"wait_for","selector":"preview","timeout_ms":15000}
 {"id":1,"method":"snapshot"}
-{"id":2,"method":"click","target":"button.project-menu"}
-{"id":3,"method":"screenshot","path":"/tmp/nori-editor.png"}
-{"id":4,"method":"close"}
+{"id":2,"method":"screenshot","path":"/tmp/nori-editor.png"}
+{"id":3,"method":"screenshot","crop":"preview","path":"/tmp/nori-preview.png"}
+{"id":4,"method":"screenshot","crop":[16,48,280,120],"path":"/tmp/nori-detail.png"}
+{"id":5,"method":"click","target":"button.project-menu"}
+{"id":6,"method":"close"}
 ```
+
+انتظر رد `wait_for` قبل إصدار أوامر تعتمد على جاهزية المحرر. احذف `crop` لالتقاط الإطار كاملاً، ولاقتطاع جزء منه استخدم معرّف عقدة من `snapshot` (مثل `preview` أو `inspector` أو `timeline`) أو حدوده `[x, y, width, height]` بإحداثيات النافذة المنطقية. يلتقط Ika وحدات البكسل المركّبة بما في ذلك أي واجهة متداخلة، بينما يراعي Nori هوامش النافذة ومقياس العرض ويقرّب للخارج إلى بكسلات صحيحة ويقتطع إلى الإطار. يتضمن الرد `origin` و`width` و`height` بالبكسل الفعلي، ويُرجع الاقتطاع الفارغ أو الخارج عن الشاشة بالكامل خطأً دون كتابة ملف.
 
 | متغير البيئة | المثال | التأثير |
 | --- | --- | --- |

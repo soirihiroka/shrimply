@@ -2,18 +2,8 @@
 
 Clique em **Exportar** (<kbd>Ctrl+E</kbd> / <kbd>⌘E</kbd>) na barra de cabeçalho
 para renderizar a linha do tempo em arquivos de vídeo, animação, áudio ou
-legendas.
-
-## Linhas do tempo editáveis
-
-No computador, escolha um formato de linha do tempo em **Exportar → Tipo de arquivo**. Mantenha os arquivos originais com a linha do tempo e vincule-os novamente se forem movidos.
-
-Exporta cortes e links para mídias locais. Omite efeitos, títulos, legendas e sequências aninhadas.
-
-- **Final Cut Pro 7 XML** (`.xml`) — Adobe Premiere Pro, DaVinci Resolve
-- **Final Cut Pro XML** (`.fcpxml`) — Final Cut Pro
-- **OpenTimelineIO** (`.otio`) — DaVinci Resolve, Kdenlive
-- **CMX 3600 EDL** (`.edl`) — Apenas cortes de vídeo. Ative uma única faixa de vídeo. O áudio e os efeitos são omitidos.
+legendas. Para exportar uma linha do tempo editável para outro editor de vídeo,
+consulte [Intercâmbio de linha do tempo](interchange.md).
 
 <span id="export-types"></span>
 
@@ -24,8 +14,8 @@ FFV1, exigem largura e altura de tela pares (divisíveis por 2).
 
 | Codec de vídeo | Contêineres | Codificadores de hardware | Transparência |
 | --- | --- | --- | --- |
-| H.264, H.265 | MP4, MOV, MKV, AVI | NVIDIA NVENC (Linux e Windows), VA-API (AMD e Intel no Linux), VideoToolbox (macOS), MediaCodec (Android), WebCodecs (Web) | Não |
-| AV1 | MP4, MKV, WebM, AVI | NVIDIA NVENC (Linux e Windows), WebCodecs (Web) | Não |
+| H.264, H.265 | MP4, MOV, MKV, AVI | NVIDIA NVENC (Linux e Windows), Intel Quick Sync e AMD AMF (Windows), VA-API (AMD e Intel no Linux), VideoToolbox (macOS), MediaCodec (Android), WebCodecs (Web) | Não |
+| AV1 | MP4, MKV, WebM, AVI | NVIDIA NVENC (Linux e Windows), Intel Quick Sync e AMD AMF (Windows), WebCodecs (Web) | Não |
 | VP8 | MKV, WebM, AVI | CPU (além de WebCodecs onde houver suporte) | MKV e WebM (desktop) |
 | VP9 | MP4, MKV, WebM, AVI | CPU (além de WebCodecs onde houver suporte) | MKV e WebM (desktop) |
 | ProRes | MOV, MKV, AVI | Somente CPU | Perfis 4444 e 4444 XQ |

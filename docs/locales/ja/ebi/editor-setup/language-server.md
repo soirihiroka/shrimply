@@ -10,7 +10,7 @@ VS Code、Zed、および Neovim の連携機能は、`PATH` 上、`~/.local/bin
 `shrimply ebi lsp` を使用している場合、保存済みの `.ebi` ファイル内で `reflect(...)`
 入力にカーソルを合わせると、実行中の Shrimply プロジェクトセッション内で一致する
 各クリップについて解決された値が表示されます。上位ディレクトリにあるプロジェクトは
-自動的に検出されますが、`--project /path/to/project.shrimp` を明示的に指定することも
+自動的に検出されますが、`--project /path/to/project.shrimplydb` を明示的に指定することも
 できます。最新の値を表示するにはバッファーを保存してください。
 
 ## その他の LSP 対応エディター

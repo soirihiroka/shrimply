@@ -12,8 +12,8 @@ pub use layout::preload_system_fonts;
 #[cfg(feature = "system")]
 pub use layout::system_outlines;
 pub use layout::{
-    LayoutOptions, configure_default_families, configure_locale, epoch, family_available, layout,
-    layout_with, register_font_faces,
+    LayoutOptions, configure_default_families, configure_locale, epoch, family_available,
+    family_list, layout, layout_with, register_font_faces,
 };
 pub use parley::layout::{Affinity, Alignment, Cursor, Selection};
 pub use skrifa::bitmap::{BitmapData, BitmapGlyph, Origin as BitmapOrigin};
@@ -118,7 +118,7 @@ pub fn ui_text_block(
 ) -> Result<Paragraph, String> {
     use parley::{
         StyleProperty,
-        setting::{FontVariation, Tag},
+        setting::{FontFeature, FontVariation, Tag},
     };
     // The SF system face defaults to display outlines at 28 pt. Match
     // Core Text's optical size and its medium and semibold axis positions.
@@ -151,6 +151,12 @@ pub fn ui_text_block(
             if sf {
                 builder.push_default(StyleProperty::FontVariations(parley::FontVariations::List(
                     std::borrow::Cow::Borrowed(&sf_axes),
+                )));
+            }
+            if style.tabular_digits {
+                const TABULAR: [FontFeature; 1] = [FontFeature::new(Tag::new(b"tnum"), 1)];
+                builder.push_default(StyleProperty::FontFeatures(parley::FontFeatures::List(
+                    std::borrow::Cow::Borrowed(&TABULAR),
                 )));
             }
             builder.push_default(StyleProperty::LetterSpacing(style.tracking));
@@ -691,6 +697,20 @@ pub fn visit_clusters(
             glyph,
         )
     })
+}
+
+/// Convert a Windows character-cell height to (em size, baseline from the top).
+/// The OS/2 clipping metrics include internal leading unlike typographic metrics.
+pub fn windows_cell(font: &FontData, height: f32) -> Option<(f32, f32)> {
+    let face = parse_face(font).ok()?;
+    let metrics = face.os2().ok()?;
+    let ascent = f32::from(metrics.us_win_ascent());
+    let total = ascent + f32::from(metrics.us_win_descent());
+    let units = f32::from(face.head().ok()?.units_per_em());
+    if total == 0. || units == 0. {
+        return None;
+    }
+    Some((height * units / total, height * ascent / total))
 }
 
 pub(crate) fn parse_face(font: &FontData) -> Result<FontRef<'_>, String> {

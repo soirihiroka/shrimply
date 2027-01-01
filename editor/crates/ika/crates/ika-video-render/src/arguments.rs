@@ -108,7 +108,7 @@ impl Arguments {
     pub fn set_matrix3(
         &mut self,
         name: &str,
-        matrix: shrimply_render_core::math::Mat3,
+        matrix: shrimply_render::math::Mat3,
     ) -> Result<&mut Self, String> {
         self.set(
             name,

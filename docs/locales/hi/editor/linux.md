@@ -9,27 +9,33 @@
 
 ## Flatpak से इंस्टॉल करें
 
-अपने उपयोगकर्ता खाते के लिए Shrimply Dev इंस्टॉल करें:
+अपने उपयोगकर्ता खाते के लिए Shrimply Tumbleweed (`main` से रोलिंग बिल्ड) इंस्टॉल करें:
 
 ```console
 $ flatpak install --user https://soirihiroka.github.io/shrimply/shrimply-tumbleweed.flatpakref
 ```
 
+Tumbleweed के साथ Shrimply Dev (`dev` से सक्रिय विकास बिल्ड) इंस्टॉल करने के लिए:
+
+```console
+$ flatpak install --user https://soirihiroka.github.io/shrimply/shrimply-dev.flatpakref
+```
+
 नवीनतम बिल्ड पर अपडेट करने के लिए:
 
 ```console
-$ flatpak update dev.shrimply.Shrimply
+$ flatpak update dev.shrimply.Shrimply dev.shrimply.Shrimply.Dev
 ```
 
 ### मैनुअल बंडल
 
-स्टैंडअलोन `shrimply-x86_64.flatpak` बंडल [GitHub Releases](https://github.com/soirihiroka/shrimply/releases) पर भी उपलब्ध हैं।
+स्टैंडअलोन `shrimply-x86_64.flatpak` (Tumbleweed) और `shrimply-dev-x86_64.flatpak` (Dev) बंडल [GitHub Releases](https://github.com/soirihiroka/shrimply/releases) पर भी उपलब्ध हैं।
 
 ## GPU चयन
 
 Shrimply स्वचालित रूप से पहले NVDEC, फिर VA-API, और उसके बाद सॉफ़्टवेयर वीडियो
 डीकोडिंग का प्रयास करता है। किसी विशिष्ट Vulkan अडैप्टर को चुनने के लिए,
-**सेटिंग्स → प्रदर्शन → एक्सेलरेशन डिवाइस** बदलें और रीस्टार्ट करें, या
+**सेटिंग्स → प्रदर्शन → एक्सेलेरेशन डिवाइस** बदलें और रीस्टार्ट करें, या
 `SHRIMPLY_GPU_RENDER_NODE=/dev/dri/renderD128` सेट करें। हार्डवेयर डीकोडिंग
 अनिवार्य करने के लिए `SHRIMPLY_GPU=nvdec` या `SHRIMPLY_GPU=vaapi` सेट करें।
 

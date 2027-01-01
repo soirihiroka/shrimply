@@ -442,11 +442,35 @@ pub fn series_value(
         ("pose_3d", opt("pose_3d")),
         ("dual_quat", flag("dual_quat")),
         ("model", mesh_shader::model_value(&mesh_shader::IDENTITY)?),
+        ("attributes", list("attributes")),
+        ("instance_models", list("instance_models")),
+        ("instance_colors", list("instance_colors")),
         ("kind", Value::String(kind.into())),
         ("points", points),
         ("normals", list("normals")),
         ("uvs", list("uvs")),
         ("texture", opt("texture")),
+        ("ray_triplanar", opt("ray_triplanar")),
+        ("ray_grain", opt("ray_grain")),
+        ("ray_pbr", flag("ray_pbr")),
+        (
+            "ray_subsurface",
+            args.get("ray_subsurface")
+                .cloned()
+                .unwrap_or_else(|| Value::length(Fraction::from(0))),
+        ),
+        (
+            "ray_ior",
+            args.get("ray_ior")
+                .cloned()
+                .unwrap_or_else(|| Value::scalar(0u64)),
+        ),
+        (
+            "ray_transmission",
+            args.get("ray_transmission")
+                .cloned()
+                .unwrap_or_else(|| Value::scalar(0u64)),
+        ),
         ("repeat_x", flag("repeat_x")),
         ("repeat_y", flag("repeat_y")),
         ("lit", flag("lit")),

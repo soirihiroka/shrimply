@@ -9,24 +9,22 @@ kommen auf Video- oder Audiospuren; WebVTT-Dateien kommen auf Untertitelspuren.
 
 ### Medienlinks einfügen
 
-Füge auf dem Desktop einen Link in die Zeitleiste ein und wähle **Text einfügen** oder **Medien einfügen**. Die Quelldatei behält ihre Quell-URL. Für YouTube und X wird das lokal installierte [yt-dlp](https://github.com/yt-dlp/yt-dlp#update) verwendet. Aktualisiere es über deine Paketverwaltung.
+Füge auf dem Desktop einen YouTube- oder X-(Twitter)-Videolink oder einen direkten Pixabay-Dateilink in die Zeitleiste ein. **Text einfügen** fügt den Originaltext am Abspielkopf ein. **Medien einfügen** importiert eine Datei an dieser Position und speichert den öffentlichen Link unter **Quell-URL** in der Medienablage. Geteilte Projekte laden die importierte Datei über die normale Synchronisierung hoch.
+
+- **YouTube und X** verwenden die [yt-dlp-Programmdatei](https://github.com/yt-dlp/yt-dlp#installation) in deinem PATH. Um eine bestimmte Installation zu verwenden, gib ihren absoluten Pfad unter **Einstellungen → Integrationen → yt-dlp** ein. Flatpak nutzt die Host-Installation. Installiere FFmpeg, um Audio und Video zusammenzuführen. Für volle YouTube-Unterstützung installiere [yt-dlp-ejs und eine unterstützte Laufzeitumgebung](https://github.com/yt-dlp/yt-dlp/wiki/EJS) wie Deno oder Node.js. Offizielle yt-dlp-Binärdateien enthalten yt-dlp-ejs bereits. Shrimply ignoriert persönliche yt-dlp-Konfigurationsdateien und importiert ein einzelnes aufgezeichnetes Video.
+- **Pixabay** unterstützt direkte Mediendateien auf `cdn.pixabay.com` sowie Download-Links unter `pixabay.com/get/`. Pixabay-Artikelseiten können nicht als Medien importiert werden.
+
+Shrimply startet das installierte yt-dlp bei jedem Einfügen von YouTube- oder X-Medien. Wenn sich eine Website ändert, [aktualisiere yt-dlp](https://github.com/yt-dlp/yt-dlp#update) über den Paketmanager, mit dem du es installiert hast, oder führe bei einer offiziellen eigenständigen Binärdatei `yt-dlp -U` aus. Du kannst dieselbe Shrimply-Version weiterverwenden.
 
 ### MKV- und WebM-Remuxing
 
-Beim Öffnen einer `.mkv`- oder `.webm`-Datei wirst du vor dem verlustfreien
-Kopieren der Streams in eine neue `.mp4`-Datei im selben Ordner um Bestätigung
-gebeten (vorhandene `.mp4`-Dateien werden niemals überschrieben). Nach dem
-Einfügen bietet ein Dialog an, die Originaldatei zu behalten oder zu löschen;
-Behalten ist die Standardeinstellung, und bei Abbruch oder Fehler wird sie
-niemals gelöscht. Dateien mit inkompatiblen Codecs, Anhängen oder
-VP9-Alpha-Paketen können nicht remuxt werden.
+Du kannst MKV- und WebM-Dateien direkt zur Zeitleiste hinzufügen. Wenn du eine [Zeitleiste aus einem anderen Editor importierst](interchange.md), kopiert Shrimply die Streams in eine kompatible MP4- oder MKV-Datei. Das Original bleibt unverändert. Würde beim Kopieren eine Spur, ein Alphakanal oder ergänzende Paketdaten verloren gehen, bricht der Import ab.
 
 ### Unterstützte Formate
 
 | Kategorie | Formate |
 | --- | --- |
-| Videocontainer für die Zeitleiste | MP4 und MOV |
-| Remuxte Videoeingaben | MKV und WebM (beim Import verlustfrei in MP4 kopiert) |
+| Videocontainer für die Zeitleiste | MP4, MOV, MKV, WebM |
 | Video-Codecs | H.264/AVC, H.265/HEVC, AV1, VP8, VP9 und Codecs, die vom FFmpeg-Hardware-Decoder deines GPU-Backends unterstützt werden |
 | Kamera-RAW (Desktop-Add-on) | RED R3D (`.r3d`) und Blackmagic RAW (`.braw`) über [Unfreie Codecs](integrations/nonfree-codecs.md) |
 | Bilder und Dokumente | JPEG, JPEG XL, PNG, WebP, HEIC/HEIF, AVIF, TIFF, BMP, GIF, SVG und PDF |
@@ -37,7 +35,7 @@ VP9-Alpha-Paketen können nicht remuxt werden.
 | Prozedurale und externe Szenen | [Ebi](#ebi-clips) (`.ebi` / `.sanim`), [Blender](integrations/blender.md) (`.blend`) und [Manim](integrations/manim.md) (`.py`) |
 
 Informationen zum Konvertieren von Projekten aus anderen Videoeditoren findest du
-unter [Importieren](import.md). Für generierte Sprach-, Video- und Audioclips
+unter [Importieren](interchange.md). Für generierte Sprach-, Video- und Audioclips
 siehe [Lokale KI](integrations/local-ai.md) und [Google AI](integrations/google-ai.md).
 
 ## Krita und Bilder mit Ebenen
@@ -78,12 +76,11 @@ Datendatei lädt den Clip automatisch neu:
 
 ## 3D-Inhalte
 
-Importiere `.obj`-, `.glb`-, `.ply`- oder 3D-Gaussian-Splatting-Dateien auf eine
-Videospur, oder erstelle eine leere Szene über **Hinzufügen → Clip hinzufügen… →
-3D-Szene**. Füge in `.obj`-Szenen Lichter, Bodenebenen und 3D-Grundkörper über
-[3D-Szenen-Modifikatoren](effects.md#modifier-catalog) hinzu. Um die 3D-Kamera an
-Realaufnahmen auf einer anderen Spur anzugleichen, siehe
-[3D-Kameratracking](integrations/local-ai.md#segmentation-tracking-and-ocr).
+Importiere `.obj`-, `.glb`-, `.ply`- oder 3D-Gaussian-Splatting-Dateien auf eine Videospur oder erstelle eine leere Szene mit **Hinzufügen → Clip hinzufügen… → 3D-Szene**. Füge bei `.obj`-Szenen Lichter, Bodenebenen und 3D-Grundkörper über [3D-Szenen-Modifikatoren](effects.md#modifier-catalog) hinzu. Wie du die 3D-Kamera an Realfilm auf einer anderen Spur anpasst, erfährst du unter [3D-Kameratracking](integrations/local-ai.md#segmentation-tracking-and-ocr).
+
+Wähle einen 3D-Szenen-Clip aus und öffne **Renderstil → Szenenrenderer**, um festzulegen, wie Shrimply die Szene in Vorschau und Export darstellt. **Raytracing** ist die Standardeinstellung. Es unterstützt alle Kameratypen, Umgebungsbeleuchtung, Bodenebenen, Schatten, Reflexionen sowie die PBR-, Toon- und Tiefen-Shader.
+
+Wähle bei einer perspektivischen oder orthografischen Kamera **Rasterung** für tiefengeprüfte Meshes, 3D-Formen und 3D-Text. Dieser Modus verwendet diffuse Beleuchtung, Vertex-Farben und Basisfarbtexturen. Bei einer getrackten Kamera muss die Projektion über den gesamten Clip hinweg perspektivisch bleiben. Wechsle zurück zu **Raytracing**, um die gespeicherten Raytracing-Einstellungen wiederherzustellen.
 
 ## Untertitel
 

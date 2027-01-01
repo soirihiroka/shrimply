@@ -2,7 +2,7 @@
 use super::*;
 use shrimply_editing_api::protocol::{EbiClipResponse, GetEbiClipRequest, SetEbiClipRequest};
 use shrimply_project_document::project::{ProjectSources, VideoItem};
-use shrimply_visual_core::ebi::reflection;
+use shrimply_visual::ebi::reflection;
 
 async fn inspect_ebi(
     live: &Rc<RefCell<Project>>,
@@ -88,7 +88,7 @@ pub(super) async fn check_project_file(
     canceled: CancelToken,
 ) -> Result<Value, String> {
     let project = context.project.borrow().clone();
-    let default_duration = preferences::snapshot(context.preferences).default_visual_duration;
+    let default_duration = app_settings::snapshot(context.app_settings).default_visual_duration;
     prepare_cancellable("Ebi check", &canceled, move || {
         imports::inspect_project_ebi(&project, &path, default_duration).map(|info| {
             json!({"path": path, "duration": info.duration, "width": project.canvas_size.width, "height": project.canvas_size.height})
@@ -187,6 +187,7 @@ pub(super) async fn set_ebi_clip(
     if !reflection::patch(item, &prepared, &request.parameters, &request.reset_keys)? {
         return Err("requested Ebi values are already set".into());
     }
+    project.sync_ebi_audio(address);
     context
         .commit(project, &original, "Set Ebi inputs", None, &canceled)
         .await?;

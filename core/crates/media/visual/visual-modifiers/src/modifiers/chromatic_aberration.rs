@@ -1,7 +1,5 @@
 #[cfg(feature = "preview")]
-use shrimply_preview_provider_nori::{
-    Color, Cursor, PreviewBuilder, PreviewProvider, PreviewTarget,
-};
+use shrimply_preview_provider::{Color, Cursor, PreviewBuilder, PreviewProvider, PreviewTarget};
 
 #[cfg(feature = "preview")]
 use super::preview::{self, Spoke};

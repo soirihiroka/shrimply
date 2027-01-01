@@ -203,6 +203,12 @@ impl Native {
             return Err(format!("{} has no '{name}' argument", self.name()));
         }
         match self {
+            Self::Plot(plot::Op::Spatial(crate::math::spatial::Op::Enable)) => {
+                Ok(Type::opt(actuals["value"].clone()))
+            }
+            Self::Plot(plot::Op::Spatial(op)) => {
+                crate::math::spatial::checked_result(op, actuals, result)
+            }
             Self::Curve(op) => crate::curve::native::checked_result(op, actuals, result),
             Self::Texture(op) => op.check(actuals, result),
             _ => Ok(result),

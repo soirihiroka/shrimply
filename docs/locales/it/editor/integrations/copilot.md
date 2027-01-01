@@ -23,7 +23,7 @@ Shrimply ripristina automaticamente un accesso salvato agli avvii successivi.
 
 ## Suggerimenti in linea
 
-Usa l'interruttore **Suggerimenti in linea** sotto **GitHub Copilot** per
+Usa l'interruttore **Suggerimenti inline** sotto **GitHub Copilot** per
 attivare o disattivare i suggerimenti rimanendo connesso. Quando è abilitato,
 Shrimply condivide con GitHub Copilot l'espressione attiva e il testo di
 riferimento Ebi pertinente, oppure il codice sorgente del file Ebi attivo.

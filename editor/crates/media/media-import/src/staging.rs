@@ -35,54 +35,29 @@ pub struct StagedSource {
     pub created: bool,
 }
 
-fn canonical_source(source: &Path, source_file: &Option<fs::File>) -> Option<PathBuf> {
-    source_file
-        .is_none()
-        .then(|| source.canonicalize().ok())
-        .flatten()
-}
-
 pub fn stage_source(
     source: &Path,
     source_file: Option<fs::File>,
     name: &str,
     project_directory: &Path,
 ) -> Result<StagedSource, String> {
-    let canonical = canonical_source(source, &source_file);
+    let canonical = source_file
+        .is_none()
+        .then(|| source.canonicalize().ok())
+        .flatten();
     let directory = canonical
         .as_ref()
         .filter(|source| source.starts_with(project_directory))
         .and_then(|source| source.parent())
         .map(Path::to_owned)
         .unwrap_or_else(|| project_directory.join("media"));
-    stage_source_with_canonical(source, source_file, canonical, name, &directory)
-}
-
-/// Copy a document-provider source into a caller-owned media directory.
-pub fn stage_source_in(
-    source: &Path,
-    source_file: Option<fs::File>,
-    name: &str,
-    directory: &Path,
-) -> Result<StagedSource, String> {
-    let canonical = canonical_source(source, &source_file);
-    stage_source_with_canonical(source, source_file, canonical, name, directory)
-}
-
-fn stage_source_with_canonical(
-    source: &Path,
-    source_file: Option<fs::File>,
-    canonical_source: Option<PathBuf>,
-    name: &str,
-    directory: &Path,
-) -> Result<StagedSource, String> {
     if Path::new(name).file_name().and_then(|name| name.to_str()) != Some(name) {
         return Err("imported file name must not contain a directory".into());
     }
-    fs::create_dir_all(directory)
+    fs::create_dir_all(&directory)
         .map_err(|error| format!("could not create project media directory: {error}"))?;
     let destination = directory.join(name);
-    let already_staged = canonical_source
+    let already_staged = canonical
         .as_ref()
         .is_some_and(|source| destination.canonicalize().ok().as_ref() == Some(source));
     if already_staged {

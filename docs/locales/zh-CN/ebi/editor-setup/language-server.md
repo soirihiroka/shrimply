@@ -4,7 +4,7 @@ VS Code、Zed 和 Neovim 集成会依次检查 `PATH`、`~/.local/bin/shrimply` 
 
 ## 悬停显示实时项目值
 
-使用 `shrimply ebi lsp` 时，在已保存的 `.ebi` 文件中将光标悬停在 `reflect(...)` 输入上，会显示当前活跃的 Shrimply 项目会话中每个匹配片段的解析值。系统会自动发现上级目录中的项目，也可以显式传入 `--project /path/to/project.shrimp`。保存缓冲区即可查看实时值。
+使用 `shrimply ebi lsp` 时，在已保存的 `.ebi` 文件中将光标悬停在 `reflect(...)` 输入上，会显示当前活跃的 Shrimply 项目会话中每个匹配片段的解析值。系统会自动发现上级目录中的项目，也可以显式传入 `--project /path/to/project.shrimplydb`。保存缓冲区即可查看实时值。
 
 ## 其他支持 LSP 的编辑器
 

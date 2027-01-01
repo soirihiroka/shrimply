@@ -17,4 +17,4 @@ $ code --install-extension ebi-0.1.0.vsix
 ## 配置与编辑
 
 - 双击推断类型的内联提示（inlay hint）即可插入显式的 `: Type` 类型注解。
-- 设置 `ebi.server.path` 可覆盖可执行文件路径，或设置 `ebi.server.arguments`（例如 `["ebi", "lsp", "--project", "/path/to/project.shrimp"]`）以固定项目上下文，然后重新加载 VS Code 窗口。
+- 设置 `ebi.server.path` 可覆盖可执行文件路径，或设置 `ebi.server.arguments`（例如 `["ebi", "lsp", "--project", "/path/to/project.shrimplydb"]`）以固定项目上下文，然后重新加载 VS Code 窗口。

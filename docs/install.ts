@@ -1,3 +1,4 @@
+import "./language-picker";
 import { addCodeBlockCopy } from "../editor/crates/ebi/web/code-copy";
 import "./header";
 

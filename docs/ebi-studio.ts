@@ -1,4 +1,6 @@
 /// <reference types="vite/client" />
+import { tr } from "../editor/crates/ebi/web/messages";
+import "./language-picker";
 import { initDropdowns } from "./dropdown";
 import { isIgnoredLocalSegment, normalizePath, type LocalWatchMode, type LocalWorkerRequest, type LocalWorkerResponse } from "./ebi-local-protocol";
 import LocalFsWorker from "./ebi-local-worker?worker&inline";
@@ -349,8 +351,8 @@ async function startStudio(root: HTMLElement) {
   function updateLocalHeading(name: string, mode: LocalWatchMode) {
     filesHeading.textContent = name;
     filesHeading.title = mode === "observer"
-      ? `Watching local folder "${name}"`
-      : `Watching local folder "${name}" (background check)`;
+      ? tr("Watching local folder “{name}”", { name })
+      : tr("Watching local folder “{name}” (background check)", { name });
   }
 
   function fallbackActivePath() {
@@ -359,7 +361,7 @@ async function startStudio(root: HTMLElement) {
 
   function detachLocalFolder(notify = false) {
     if (!localWorker && !localFolderTitle) return;
-    const name = localFolderTitle ?? "local folder";
+    const name = localFolderTitle ?? tr("local folder");
     clearTimeout(saveTimer);
     if (localWorker) {
       localWorker.terminate();
@@ -369,13 +371,13 @@ async function startStudio(root: HTMLElement) {
     dirtyLocalPaths.clear();
     inFlightLocalOps.clear();
     pendingOpPaths.clear();
-    filesHeading.textContent = "Files";
+    filesHeading.textContent = tr("Files");
     filesHeading.removeAttribute("title");
     disconnectFolderBtn.hidden = true;
     if (!files.size && !signal.aborted) renderTree();
     if (notify) {
       persistWorkspace();
-      showToast(`Disconnected from "${name}".`);
+      showToast(tr("Disconnected from “{name}”.", { name }));
     }
   }
 
@@ -444,7 +446,7 @@ async function startStudio(root: HTMLElement) {
         root.removeAttribute("data-files-collapsed");
         filesToggle.setAttribute("aria-expanded", "true");
         replaceProject(msg.entries, folderName);
-        showToast(`Watching "${folderName}" (${files.size} file${files.size === 1 ? "" : "s"}).`);
+        showToast(tr("Watching “{name}” · Files: {count}", { name: folderName, count: files.size }));
       } else if (msg.type === "diff") {
         if (isLocalFolderActive()) applyWorkerDiff(msg.changed, msg.deleted);
       } else if (msg.type === "mode") {
@@ -460,7 +462,7 @@ async function startStudio(root: HTMLElement) {
 
     worker.addEventListener("error", (event) => {
       if (signal.aborted || worker !== localWorker) return;
-      showToast(event.message || "Local folder worker failed.");
+      showToast(event.message || tr("Local folder worker failed."));
       detachLocalFolder(false);
     });
 
@@ -563,7 +565,7 @@ async function startStudio(root: HTMLElement) {
     statusBar.append(el("span", undefined, undefined, lastDiagnostic.message));
     if (lastDiagnostic.source && lastDiagnostic.source !== activePath && files.has(lastDiagnostic.source)) {
       const target = lastDiagnostic.source;
-      const jump = el("button", "studio-status-link", { type: "button" }, `Open ${target}`);
+      const jump = el("button", "studio-status-link", { type: "button" }, tr("Open {path}", { path: target }));
       jump.addEventListener("click", () => openFile(target));
       statusBar.append(jump);
     }
@@ -589,7 +591,7 @@ async function startStudio(root: HTMLElement) {
     } else {
       binaryPane.append(
         el("strong", undefined, undefined, path),
-        el("div", "studio-binary-meta", undefined, `Binary file · ${formatBytes(bytes.byteLength)}`),
+        el("div", "studio-binary-meta", undefined, `${tr("Binary file")} · ${formatBytes(bytes.byteLength)}`),
       );
     }
   }
@@ -628,7 +630,7 @@ async function startStudio(root: HTMLElement) {
         title: path,
       });
       btn.append(fileIconFor(path), el("span", "studio-tab-label", undefined, label));
-      if (lastDiagnostic?.source === path) btn.append(el("span", "studio-error-dot", { title: "Error in file" }));
+      if (lastDiagnostic?.source === path) btn.append(el("span", "studio-error-dot", { title: tr("Error in file") }));
       btn.addEventListener("click", () => {
         if (path !== activePath) openFile(path);
       });
@@ -688,8 +690,8 @@ async function startStudio(root: HTMLElement) {
       if (canClose) {
         const close = el("button", "studio-tab-close", {
           type: "button",
-          "aria-label": `Close ${path}`,
-          title: `Close ${path}`,
+          "aria-label": tr("Close {path}", { path }),
+          title: tr("Close {path}", { path }),
         });
         close.append(adwaitaIcon("adw-close", ""));
         close.addEventListener("click", () => closeTab(path));
@@ -825,22 +827,21 @@ async function startStudio(root: HTMLElement) {
 
   function validatePath(raw: string, ignore?: string): { path?: string; error?: string } {
     const path = normalizePath(raw);
-    if (!path) return { error: "Enter a valid relative file path." };
+    if (!path) return { error: tr("Enter a valid relative file path.") };
     if (isLocalFolderActive() && path.split("/").some(isIgnoredLocalSegment)) {
-      return { error: "Hidden or ignored paths are not synced in local folders." };
+      return { error: tr("Hidden or ignored paths are not synced in local folders.") };
     }
     const conflict = hasPathCollision(files, path, ignore);
-    if (conflict === path) return { error: `"${path}" already exists.` };
-    if (conflict) return { error: `Path conflicts with "${conflict}".` };
+    if (conflict) return { error: tr("Path conflicts with “{path}”.", { path: conflict }) };
     return { path };
   }
 
   function renderTree() {
     treeEl.replaceChildren();
     if (creatingFile) {
-      treeEl.append(createInlineForm("", "e.g. slides/intro.ebi", (raw) => {
+      treeEl.append(createInlineForm("", "slides/intro.ebi", (raw) => {
         const { path, error } = validatePath(raw);
-        if (error || !path) return error ?? "Invalid path.";
+        if (error || !path) return error ?? tr("Invalid path.");
         creatingFile = false;
         files.set(path, encoder.encode(isEbiPath(path) ? "\n" : ""));
         filesVersion++;
@@ -860,7 +861,7 @@ async function startStudio(root: HTMLElement) {
     }
 
     if (!files.size && !creatingFile) {
-      treeEl.append(el("div", "studio-tree-empty", undefined, isLocalFolderActive() ? "Empty folder — waiting for files." : "No files."));
+      treeEl.append(el("div", "studio-tree-empty", undefined, isLocalFolderActive() ? tr("Empty folder — waiting for files.") : tr("No files.")));
       return;
     }
 
@@ -893,7 +894,7 @@ async function startStudio(root: HTMLElement) {
         if (renamingPath === path) {
           treeEl.append(createInlineForm(path, path, (raw) => {
             const { path: next, error } = validatePath(raw, path);
-            if (error || !next) return error ?? "Invalid path.";
+            if (error || !next) return error ?? tr("Invalid path.");
             if (next === path) {
               renamingPath = undefined;
               renderTree();
@@ -914,24 +915,24 @@ async function startStudio(root: HTMLElement) {
         const select = el("button", "studio-tree-select", { type: "button", title: path });
         select.style.setProperty("--depth", String(depth));
         select.append(fileIconFor(path), el("span", "studio-tree-name", undefined, name));
-        if (lastDiagnostic?.source === path) select.append(el("span", "studio-error-dot", { title: "Error in file" }));
+        if (lastDiagnostic?.source === path) select.append(el("span", "studio-error-dot", { title: tr("Error in file") }));
         select.addEventListener("click", () => openFile(path));
 
         const actions = el("div", "studio-row-actions");
         if (isEbiPath(path) && path !== entryPath) {
-          const entryBtn = el("button", "studio-row-action", { type: "button", title: "Set as entry file", "aria-label": `Set ${path} as entry` });
+          const entryBtn = el("button", "studio-row-action", { type: "button", title: tr("Set as entry file"), "aria-label": tr("Set {path} as entry", { path }) });
           entryBtn.append(adwaitaIcon("adw-play", ""));
           entryBtn.addEventListener("click", () => setEntry(path));
           actions.append(entryBtn);
         }
-        const renameBtn = el("button", "studio-row-action", { type: "button", title: "Rename", "aria-label": `Rename ${path}` });
+        const renameBtn = el("button", "studio-row-action", { type: "button", title: tr("Rename"), "aria-label": tr("Rename {path}", { path }) });
         renameBtn.append(adwaitaIcon("adw-edit", ""));
         renameBtn.addEventListener("click", () => {
           creatingFile = false;
           renamingPath = path;
           renderTree();
         });
-        const delBtn = el("button", "studio-row-action danger", { type: "button", title: "Delete", "aria-label": `Delete ${path}` });
+        const delBtn = el("button", "studio-row-action danger", { type: "button", title: tr("Delete"), "aria-label": tr("Delete {path}", { path }) });
         delBtn.append(adwaitaIcon("adw-trash", ""));
         delBtn.addEventListener("click", () => deleteFile(path));
         actions.append(renameBtn, delBtn);
@@ -978,7 +979,7 @@ async function startStudio(root: HTMLElement) {
 
   function deleteFile(path: string) {
     if (!isLocalFolderActive() && files.size <= 1) {
-      showToast("Keep at least one file in the workspace.");
+      showToast(tr("Keep at least one file in the workspace."));
       return;
     }
     flushActiveModel();
@@ -1006,12 +1007,12 @@ async function startStudio(root: HTMLElement) {
     let added = 0;
     for (const [path, bytes] of entries) {
       if (isLocalFolderActive() && path.split("/").some(isIgnoredLocalSegment)) {
-        showToast(`Skipped "${path}" (ignored in local folders).`);
+        showToast(tr("Skipped “{path}” (ignored in local folders).", { path }));
         continue;
       }
       const conflict = hasPathCollision(files, path, path);
       if (conflict) {
-        showToast(`Skipped "${path}" (conflicts with "${conflict}").`);
+        showToast(tr("Skipped “{path}” (conflicts with “{other}”).", { path, other: conflict }));
         continue;
       }
       disposeModel(path);
@@ -1026,12 +1027,12 @@ async function startStudio(root: HTMLElement) {
     pickEntryPath();
     if (firstAdded) openFile(firstAdded);
     scheduleEvaluate(true);
-    showToast(`Added ${added} file${added === 1 ? "" : "s"}.`);
+    showToast(tr("Files added: {count}", { count: added }));
   }
 
   async function importZipFile(file: File) {
     if (!ebi) {
-      showToast("Wait for the Ebi runtime to finish loading.");
+      showToast(tr("Wait for the Ebi runtime to finish loading."));
       return;
     }
     try {
@@ -1040,7 +1041,7 @@ async function startStudio(root: HTMLElement) {
       const name = file.name.replace(/\.zip$/i, "") || "ebi-project";
       detachLocalFolder(false);
       replaceProject(unpacked, name);
-      showToast(`Imported ${files.size} file${files.size === 1 ? "" : "s"} from ${file.name}.`);
+      showToast(tr("Files imported from {name}: {count}", { name: file.name, count: files.size }));
     } catch (error) {
       showToast(describe(error));
     }
@@ -1055,7 +1056,7 @@ async function startStudio(root: HTMLElement) {
       const link = el("a", undefined, { href: url, download: `${projectName}.zip` });
       link.click();
       setTimeout(() => URL.revokeObjectURL(url), 1000);
-      showToast(`Exported ${projectName}.zip`);
+      showToast(tr("Exported {name}", { name: projectName + ".zip" }));
     } catch (error) {
       showToast(describe(error));
     }
@@ -1233,7 +1234,7 @@ async function startStudio(root: HTMLElement) {
         chosen.projectName,
         chosen.entry,
       );
-      showToast(`Loaded "${chosen.projectName}" starter.`);
+      showToast(tr("Loaded “{name}” starter.", { name: chosen.projectName }));
     }, { signal });
   }
 
@@ -1350,7 +1351,8 @@ async function startStudio(root: HTMLElement) {
     splitter.setAttribute("data-dragging", "");
     const onMove = (move: PointerEvent) => {
       const bounds = workspaceEl.getBoundingClientRect();
-      const ratio = ((move.clientX - bounds.left) / bounds.width) * 100;
+      const offset = root.matches(":dir(rtl)") ? bounds.right - move.clientX : move.clientX - bounds.left;
+      const ratio = (offset / bounds.width) * 100;
       const clamped = Math.max(25, Math.min(75, ratio));
       root.style.setProperty("--studio-split", `${clamped.toFixed(2)}%`);
     };
@@ -1367,7 +1369,7 @@ async function startStudio(root: HTMLElement) {
 
   // Boot the Ebi WebAssembly runtime.
   try {
-    const runtimeBase = new URL("../docs/_ebi/", location.href);
+    const runtimeBase = new URL("/docs/_ebi/", location.href);
     ebi = await loadEbiRuntime(runtimeBase);
     if (signal.aborted) return;
     createEditorGpu = createEditorGpuFactory(ebi, signal);

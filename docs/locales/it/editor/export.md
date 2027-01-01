@@ -2,18 +2,8 @@
 
 Fai clic su **Esporta** (<kbd>Ctrl+E</kbd> / <kbd>⌘E</kbd>) nella barra
 superiore per renderizzare la sequenza in file video, animazione, audio o
-sottotitoli.
-
-## Timeline modificabili
-
-Sul desktop scegli un formato di timeline in **Esporta → Tipo di file**. Conserva i file sorgente con la timeline e ricollegali se li sposti.
-
-Esporta tagli e collegamenti ai file locali. Effetti, titoli, sottotitoli e sequenze nidificate sono esclusi.
-
-- **Final Cut Pro 7 XML** (`.xml`) — Adobe Premiere Pro, DaVinci Resolve
-- **Final Cut Pro XML** (`.fcpxml`) — Final Cut Pro
-- **OpenTimelineIO** (`.otio`) — DaVinci Resolve, Kdenlive
-- **CMX 3600 EDL** (`.edl`) — Solo tagli video. Attiva una sola traccia video. Audio ed effetti sono esclusi.
+sottotitoli. Per esportare una timeline modificabile per un altro editor video,
+consulta [Interscambio di timeline](interchange.md).
 
 <span id="export-types"></span>
 
@@ -24,8 +14,8 @@ richiedono larghezza e altezza dell'area di disegno pari (divisibili per 2).
 
 | Codec video | Contenitori | Codificatori hardware | Trasparenza |
 | --- | --- | --- | --- |
-| H.264, H.265 | MP4, MOV, MKV, AVI | NVIDIA NVENC (Linux e Windows), VA-API (AMD e Intel su Linux), VideoToolbox (macOS), MediaCodec (Android), WebCodecs (Web) | No |
-| AV1 | MP4, MKV, WebM, AVI | NVIDIA NVENC (Linux e Windows), WebCodecs (Web) | No |
+| H.264, H.265 | MP4, MOV, MKV, AVI | NVIDIA NVENC (Linux e Windows), Intel Quick Sync e AMD AMF (Windows), VA-API (AMD e Intel su Linux), VideoToolbox (macOS), MediaCodec (Android), WebCodecs (Web) | No |
+| AV1 | MP4, MKV, WebM, AVI | NVIDIA NVENC (Linux e Windows), Intel Quick Sync e AMD AMF (Windows), WebCodecs (Web) | No |
 | VP8 | MKV, WebM, AVI | CPU (più WebCodecs ove supportato) | MKV e WebM (desktop) |
 | VP9 | MP4, MKV, WebM, AVI | CPU (più WebCodecs ove supportato) | MKV e WebM (desktop) |
 | ProRes | MOV, MKV, AVI | Solo CPU | Profili 4444 e 4444 XQ |

@@ -1,18 +1,9 @@
 # Ekspor
 
 Klik **Ekspor** (<kbd>Ctrl+E</kbd> / <kbd>⌘E</kbd>) di bilah atas untuk merender
-linimasa menjadi berkas video, animasi, audio, atau subtitel.
-
-## Linimasa yang dapat diedit
-
-Di desktop, pilih format linimasa di **Ekspor → Jenis berkas**. Simpan berkas sumber bersama linimasa dan tautkan kembali jika dipindahkan.
-
-Mengekspor potongan dan tautan ke media lokal. Efek, judul, takarir, dan sekuens bersarang tidak disertakan.
-
-- **Final Cut Pro 7 XML** (`.xml`) — Adobe Premiere Pro, DaVinci Resolve
-- **Final Cut Pro XML** (`.fcpxml`) — Final Cut Pro
-- **OpenTimelineIO** (`.otio`) — DaVinci Resolve, Kdenlive
-- **CMX 3600 EDL** (`.edl`) — Hanya potongan video. Aktifkan satu trek video saja. Audio dan efek tidak disertakan.
+linimasa menjadi berkas video, animasi, audio, atau subtitel. Untuk mengekspor
+linimasa yang dapat diedit untuk editor video lain, lihat
+[Pertukaran Linimasa](interchange.md).
 
 <span id="export-types"></span>
 
@@ -23,8 +14,8 @@ memerlukan lebar dan tinggi kanvas genap (habis dibagi 2).
 
 | Kodek video | Wadah | Enkoder perangkat keras | Transparansi |
 | --- | --- | --- | --- |
-| H.264, H.265 | MP4, MOV, MKV, AVI | NVIDIA NVENC (Linux dan Windows), VA-API (AMD dan Intel di Linux), VideoToolbox (macOS), MediaCodec (Android), WebCodecs (Web) | Tidak |
-| AV1 | MP4, MKV, WebM, AVI | NVIDIA NVENC (Linux dan Windows), WebCodecs (Web) | Tidak |
+| H.264, H.265 | MP4, MOV, MKV, AVI | NVIDIA NVENC (Linux dan Windows), Intel Quick Sync dan AMD AMF (Windows), VA-API (AMD dan Intel di Linux), VideoToolbox (macOS), MediaCodec (Android), WebCodecs (Web) | Tidak |
+| AV1 | MP4, MKV, WebM, AVI | NVIDIA NVENC (Linux dan Windows), Intel Quick Sync dan AMD AMF (Windows), WebCodecs (Web) | Tidak |
 | VP8 | MKV, WebM, AVI | CPU (ditambah WebCodecs jika didukung) | MKV dan WebM (desktop) |
 | VP9 | MP4, MKV, WebM, AVI | CPU (ditambah WebCodecs jika didukung) | MKV dan WebM (desktop) |
 | ProRes | MOV, MKV, AVI | Hanya CPU | Profil 4444 dan 4444 XQ |

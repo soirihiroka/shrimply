@@ -9,21 +9,27 @@
 
 ## Flatpak でインストール
 
-ユーザーアカウント向けに Shrimply Dev をインストールします。
+ユーザーアカウント向けに Shrimply Tumbleweed（`main` からのローリングビルド）をインストールします:
 
 ```console
 $ flatpak install --user https://soirihiroka.github.io/shrimply/shrimply-tumbleweed.flatpakref
 ```
 
-最新のビルドに更新するには、以下を実行します。
+Tumbleweed と並行して Shrimply Dev（`dev` からのアクティブ開発ビルド）をインストールするには:
 
 ```console
-$ flatpak update dev.shrimply.Shrimply
+$ flatpak install --user https://soirihiroka.github.io/shrimply/shrimply-dev.flatpakref
+```
+
+最新ビルドにアップデートするには:
+
+```console
+$ flatpak update dev.shrimply.Shrimply dev.shrimply.Shrimply.Dev
 ```
 
 ### 手動バンドル
 
-スタンドアロンの `shrimply-x86_64.flatpak` バンドルも [GitHub Releases](https://github.com/soirihiroka/shrimply/releases) で公開されています。
+スタンドアロンの `shrimply-x86_64.flatpak`（Tumbleweed）および `shrimply-dev-x86_64.flatpak`（Dev）バンドルも [GitHub Releases](https://github.com/soirihiroka/shrimply/releases) から入手できます。
 
 ## GPU の選択
 

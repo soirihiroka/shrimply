@@ -1,0 +1,22 @@
+# Adjust the eight input channels once, before uploading the trained network.
+# Height, brightness, two color differences, occlusion, roughness, normal X and Y.
+type Decoder = List<Number, 280>
+fn material(weights: Decoder, gain: List<Number, 8>): Decoder {
+  return range(280).map(
+    fn (i: Number): Number {
+      let w = unwrap(weights[i], 0)
+      if i < 128 {
+        return w * unwrap(gain[i % 8], 1)
+      }
+      return w
+    },
+  )
+}
+
+fn soil(weights: Decoder): Decoder {
+  return material(weights, [0.41, 0.58, 0.23, 0.18, 0.64, 0.66, 0.63, 0.63])
+}
+
+fn patina(weights: Decoder): Decoder {
+  return material(weights, [0.68, 0.52, 0.51, 0.27, 0.76, 0.71, 0.56, 0.56])
+}

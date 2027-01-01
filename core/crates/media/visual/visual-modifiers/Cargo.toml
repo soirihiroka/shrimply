@@ -4,7 +4,7 @@ version = "0.1.0"
 edition = "2024"
 
 [features]
-preview = ["dep:shrimply-preview-provider-nori"]
+preview = ["dep:shrimply-preview-provider"]
 text-mesh = ["shrimply-scene-3d-modifiers/text-mesh"]
 
 [dependencies]
@@ -15,7 +15,7 @@ panko.workspace = true
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
 shrimply-property-model = { workspace = true }
-shrimply-preview-provider-nori = { workspace = true, optional = true }
+shrimply-preview-provider = { workspace = true, optional = true }
 shrimply-scene-3d-modifiers.workspace = true
 strum = { workspace = true, features = ["derive"] }
 panko-geometry = { workspace = true }

@@ -5,17 +5,21 @@ mod av;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod interchange;
 #[cfg(not(target_arch = "wasm32"))]
+mod remux;
+#[cfg(not(target_arch = "wasm32"))]
 mod staging;
 #[cfg(not(target_arch = "wasm32"))]
-pub use staging::{StagedSource, stage_source, stage_source_in};
+pub use staging::{StagedSource, stage_source};
 #[cfg(test)]
 mod ebi_tests;
 #[cfg(test)]
 mod portable_tests;
 #[cfg(not(target_arch = "wasm32"))]
-pub use av::{remux_to_mp4, video_dimensions};
+pub use av::video_dimensions;
 #[cfg(not(target_arch = "wasm32"))]
 pub use interchange::{image_kind, image_reference, interchange_path, save_interchange_project};
+#[cfg(not(target_arch = "wasm32"))]
+pub use remux::remux;
 #[cfg(not(target_arch = "wasm32"))]
 use std::fs;
 use std::path::Path;
@@ -26,6 +30,7 @@ use std::sync::{Arc, Mutex, OnceLock, Weak};
 
 use panko::UVec2;
 use panko_core::Fraction;
+use shrimply_asset::{LayeredFormat, media_extension};
 use shrimply_project_document::CanvasSize;
 #[cfg(not(target_arch = "wasm32"))]
 use shrimply_resource_pipeline::process::ProcessTask;
@@ -56,7 +61,6 @@ struct InspectionKey {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum FileKind {
-    RemuxToMp4,
     Visual(VisualMediaKind),
     Audio,
     Vtt,
@@ -156,7 +160,7 @@ pub fn approve_inspection(path: &Path) -> Result<(), String> {
             VisualMediaKind::Manim | VisualMediaKind::Blender
         ))
     ) {
-        shrimply_trust_core::approve_import(vec![path.to_owned()])?;
+        shrimply_trust::approve_import(vec![path.to_owned()])?;
     }
     Ok(())
 }
@@ -237,22 +241,9 @@ pub fn request_inspection(
     job
 }
 
-fn media_extension(path: &Path) -> Option<&str> {
-    let extension = path.extension()?.to_str()?;
-    if extension.eq_ignore_ascii_case("part") {
-        Path::new(path.file_stem()?).extension()?.to_str()
-    } else {
-        Some(extension)
-    }
-}
-
 pub fn bin_file_accepts_source(previous: &Path, source: &Path) -> bool {
-    let kind = |path: &Path| match file_kind(path) {
-        Some(FileKind::RemuxToMp4) => Some(FileKind::Visual(VisualMediaKind::Video)),
-        kind => kind,
-    };
-    match kind(previous) {
-        Some(previous) => Some(previous) == kind(source),
+    match file_kind(previous) {
+        Some(previous) => Some(previous) == file_kind(source),
         None => match (previous.extension(), source.extension()) {
             (Some(previous), Some(source)) => previous.eq_ignore_ascii_case(source),
             (None, None) => true,
@@ -293,14 +284,17 @@ pub fn file_kind(path: &Path) -> Option<FileKind> {
         "pdf" => FileKind::Visual(Pdf),
         "py" => FileKind::Visual(Manim),
         #[cfg(not(target_arch = "wasm32"))]
-        "blend" if shrimply_blender_core::SUPPORTED => FileKind::Visual(Blender),
-        "psd" | "kra" => FileKind::Visual(LayeredImage),
+        "blend" if shrimply_blender::SUPPORTED => FileKind::Visual(Blender),
         "obj" | "glb" | "gltf" | "vrm" | "fbx" | "usd" | "usda" | "usdc" | "usdz" => {
             FileKind::Visual(Obj)
         }
         "ply" => FileKind::Visual(Gaussian),
         "vtt" | "srt" => FileKind::Vtt,
+        // TIFF and EXR start as raster files until inspection finds multiple layers.
         extension if ika::image::RASTER_EXTENSIONS.contains(&extension) => FileKind::Visual(Image),
+        extension if LayeredFormat::from_extension(extension).is_some() => {
+            FileKind::Visual(LayeredImage)
+        }
         "aac" | "aiff" | "aif" | "alac" | "flac" | "m4a" | "mp3" | "ogg" | "opus" | "wav" => {
             FileKind::Audio
         }
@@ -362,7 +356,6 @@ pub fn inspect_project_ebi(
         &sources,
         project.canvas_size,
         default_visual_duration,
-        false,
     )?;
     ebi_info(
         snapshot,
@@ -388,7 +381,7 @@ pub fn inspect_project_ebi_bundle(
     )
 }
 
-fn project_ebi_source(
+pub fn project_ebi_source(
     project: &shrimply_project_document::project::Project,
     entry: &str,
 ) -> Result<(AssetSnapshot, impl ebi_lang::Sources), String> {
@@ -436,7 +429,7 @@ fn ebi_bundle(
     canvas_size: CanvasSize,
     default_duration: Time,
 ) -> Result<(MediaInfo, Vec<String>), String> {
-    let report = ebi_report(entry, sources, canvas_size, default_duration, true)?;
+    let report = ebi_report(entry, sources, canvas_size, default_duration)?;
     let mut paths: Vec<_> = report
         .dependencies
         .keys()
@@ -456,20 +449,14 @@ fn ebi_report(
     sources: &dyn ebi_lang::Sources,
     canvas_size: CanvasSize,
     default_duration: Time,
-    bundle: bool,
 ) -> Result<ebi_lang::DurationReport, String> {
     let mut engine = ebi_lang::Engine::default();
     engine.viewport.width = canvas_size.width.max(1);
     engine.viewport.height = canvas_size.height.max(1);
-    // Duration-only evaluation can omit resources used purely for drawing.
     let evaluate = |engine: &mut ebi_lang::Engine| {
-        if bundle {
-            engine
-                .prepare(entry, sources, &Default::default())
-                .and_then(ebi_lang::DurationReport::from_prepared)
-        } else {
-            engine.duration(entry, sources, &Default::default())
-        }
+        engine
+            .prepare(entry, sources, &Default::default())
+            .and_then(ebi_lang::DurationReport::from_prepared)
     };
     evaluate(&mut engine)
         .or_else(|error| {
@@ -521,6 +508,13 @@ fn ebi_info(
         VisualMediaKind::Ebi,
         clamped_canvas(canvas_size),
     );
+    if report.has_audio {
+        info.audio_streams = 1;
+        if !report.has_layers {
+            info.video_streams = 0;
+            info.video_sizes.clear();
+        }
+    }
     info.project_file = project_file.map(str::to_owned);
     info.video_fps = Some(report.viewport.rate);
     Ok(info)
@@ -559,6 +553,10 @@ pub fn inspect_asset(
             snapshot.open_reader().map_err(|error| error.to_string())?,
         )) {
         FileKind::Visual(VisualMediaKind::Video)
+    } else if file_kind == FileKind::Visual(VisualMediaKind::Image)
+        && shrimply_layered_image_parser::is_layered_raster(&snapshot)?
+    {
+        FileKind::Visual(VisualMediaKind::LayeredImage)
     } else {
         file_kind
     };
@@ -570,7 +568,7 @@ pub fn inspect_asset(
                 .and_then(|v| v.to_str())
                 .ok_or("Ebi filename must be UTF-8")?;
             let sources = ebi_lang::FileSources::new(parent)?;
-            let report = ebi_report(entry, &sources, canvas_size, default_visual_duration, false)?;
+            let report = ebi_report(entry, &sources, canvas_size, default_visual_duration)?;
             ebi_info(snapshot, None, canvas_size, default_visual_duration, report)
         }
         FileKind::Vtt => {
@@ -586,10 +584,10 @@ pub fn inspect_asset(
             Ok(info)
         }
         FileKind::Visual(kind @ (VisualMediaKind::Manim | VisualMediaKind::Blender)) => {
-            shrimply_trust_core::require(path)?;
+            shrimply_trust::require(path)?;
             let duration = match kind {
                 VisualMediaKind::Blender => Time {
-                    seconds: shrimply_blender_core::file_duration(path)?,
+                    seconds: shrimply_blender::file_duration(path)?,
                 },
                 _ => default_visual_duration,
             };
@@ -688,7 +686,7 @@ pub fn inspect_asset(
             ))
         }
         FileKind::Visual(VisualMediaKind::LayeredImage) => {
-            let image = shrimply_layered_image_loader::load(&snapshot)?;
+            let image = shrimply_layered_image_parser::load(&snapshot)?;
             let mut info = MediaInfo::single_visual(
                 source,
                 snapshot,
@@ -698,7 +696,7 @@ pub fn inspect_asset(
             );
             if let Some(animation) = image.animation {
                 info.duration = animation.duration();
-                info.video_fps = Some(animation.fps);
+                info.video_fps = Some(animation.fps());
             }
             info.layered_image_layers = image
                 .entries
@@ -714,7 +712,7 @@ pub fn inspect_asset(
         }
         FileKind::Visual(kind @ (VisualMediaKind::Obj | VisualMediaKind::Gaussian)) => {
             if kind == VisualMediaKind::Gaussian {
-                shrimply_3dgs_core::RenderSession::load(&source)
+                shrimply_3dgs::RenderSession::load(&source)
                     .map_err(|error| format!("could not parse {}: {error}", path.display()))?;
                 snapshot.verify_current()?;
             } else {
@@ -873,7 +871,13 @@ impl MediaInfo {
         range: std::ops::Range<Time>,
         group_id: Option<u64>,
     ) -> AudioItem {
-        AudioItem::builder(range.start, range.end)
+        let mut builder = AudioItem::builder(range.start, range.end);
+        if self.visual_kind == Some(VisualMediaKind::Ebi)
+            && let VideoItemContent::Ebi(settings) = video_content_for_import(self)
+        {
+            builder = builder.source(shrimply_project_document::AudioSource::Ebi(settings));
+        }
+        builder
             .gain_db(0.0)
             .source_duration(self.duration)
             .repeat_strategy(repeat_strategy_for_import(self))

@@ -8,8 +8,8 @@
 - [Medios](editor/media.md): formatos compatibles, remuxing de MKV/WebM, clips de Krita, Ebi y 3D, y subtítulos.
 - <span id="build-a-timeline"></span>[Línea de tiempo](editor/timeline.md): pistas, barra de herramientas, modos de arrastre, ajuste al pulso, grabación y perfiles de atajos.
 - [Transiciones](editor/transitions.md): tiradores superiores, uniones de corte, cortes de movimiento desvinculados y vistas previas de Fuente A/B.
-- [Modificadores](editor/effects.md): etapas vectoriales y rasterizadas, máscaras, horneado de caché, fotogramas clave y herramientas de pintura.
-- <span id="save-and-export"></span>[Exportar](editor/export.md), [Importar](editor/import.md), [Integraciones](editor/integrations.md) (incluidas [IA local](editor/integrations/local-ai.md) y [Google AI](editor/integrations/google-ai.md)) y [CLI](editor/cli.md).
+- [Modificadores](editor/effects.md): etapas vectoriales y rasterizadas, máscaras, precálculo de la caché, fotogramas clave y herramientas de pintura.
+- <span id="save-and-export"></span>[Exportar](editor/export.md), [Intercambio de líneas de tiempo](editor/interchange.md), [Integraciones](editor/integrations.md) (incluidas [IA local](editor/integrations/local-ai.md) y [Google AI](editor/integrations/google-ai.md)) y [CLI](editor/cli.md).
 
 ## Ebi
 

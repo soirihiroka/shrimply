@@ -1,0 +1,12 @@
+[package]
+name = "shrimply-sai-parser"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+ika = { workspace = true, features = ["compositing", "portable-text"] }
+panko.workspace = true
+parley.workspace = true
+libsai.workspace = true
+shrimply-asset.workspace = true
+shrimply-layered-image-common.workspace = true

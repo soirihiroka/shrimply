@@ -60,6 +60,7 @@ define_native_ops! {
              @param mask Optional fixed mask pattern from 0 to 7.\n\
              @param boost_ec Automatically raise error correction when it fits in the selected version (default false)."
         ),
+        PbrAtlas => ("Texture.pbr_atlas", "Pack albedo, OpenGL normals, occlusion/roughness/metallic and height maps into one triplanar ray material."),
     }
 }
 
@@ -84,6 +85,12 @@ impl Op {
                 ("size", p.clone(), true),
                 ("pixels", Type::list(Type::Color), false),
                 ("fill", Type::Color, false),
+            ],
+            Self::PbrAtlas => vec![
+                ("normal", Type::Texture, true),
+                ("arm", Type::Texture, true),
+                ("height", Type::Texture, true),
+                ("normal_srgb", Type::Bool, false),
             ],
             Self::Size | Self::Grayscale | Self::Invert => vec![],
             Self::Pixel => vec![("at", p.clone(), true)],

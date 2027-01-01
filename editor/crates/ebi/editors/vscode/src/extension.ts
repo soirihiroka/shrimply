@@ -16,9 +16,10 @@ export async function activate(context: ExtensionContext): Promise<void> {
     if (process.platform === 'darwin') {
         installed.push('/Applications/Shrimply.app/Contents/MacOS/shrimply', path.join(homedir(), 'Applications/Shrimply.app/Contents/MacOS/shrimply'));
     }
+    const onPath = (name: string) => directories.map(directory => path.join(directory, name + suffix));
     const candidates = configured
         ? path.isAbsolute(configured) || configured.includes('/') || configured.includes('\\') ? [configured] : directories.map(directory => path.join(directory, process.platform === 'win32' && !path.extname(configured) ? `${configured}.exe` : configured))
-        : [...directories.map(directory => path.join(directory, `shrimply${suffix}`)), ...installed, ...directories.map(directory => path.join(directory, `ebi-lsp${suffix}`))];
+        : [...onPath('shrimply'), ...onPath('shrimply-dev'), ...installed, ...onPath('ebi-lsp')];
     let command: string | undefined;
     for (const candidate of candidates) {
         try {
@@ -31,7 +32,7 @@ export async function activate(context: ExtensionContext): Promise<void> {
         }
     }
     if (!command) throw new Error('Ebi language server not found. Install Shrimply and enable its CLI, or set ebi.server.path to Shrimply or a standalone ebi-lsp executable.');
-    const args = configuration.get<string[]>('server.arguments') ?? (/^shrimply(?:\.exe)?$/i.test(path.basename(command)) ? ['ebi', 'lsp'] : []);
+    const args = configuration.get<string[]>('server.arguments') ?? (/^shrimply(?:-dev)?(?:\.exe)?$/i.test(path.basename(command)) ? ['ebi', 'lsp'] : []);
     const serverOptions: ServerOptions = { command, args };
     const watcher = workspace.createFileSystemWatcher('**/*.{ebi,sanim}');
     context.subscriptions.push(watcher);

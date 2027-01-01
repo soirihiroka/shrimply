@@ -12,3 +12,5 @@
 ```ebi-scene
 scenes/presenter.ebi
 ```
+
+מה-CLI, רנדרו תחנה בודדת באמצעות `ebi render deck.ebi --page 1 --output slide.png`, או ייצאו כל עמוד במעבר אחד באמצעות `ebi pages deck.ebi --output slides/`.

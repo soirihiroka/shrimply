@@ -27,7 +27,7 @@ fichier enregistré.
 
 ```lua
 vim.lsp.config('ebi', {
-  cmd = { '/path/to/shrimply', 'ebi', 'lsp', '--project', '/path/to/project.shrimp' },
+  cmd = { '/path/to/shrimply', 'ebi', 'lsp', '--project', '/path/to/project.shrimplydb' },
 })
 ```
 

@@ -48,7 +48,7 @@ $ docker compose up -d
 
 ### GPU と CPU イメージ
 
-- デフォルトイメージ（`dev`）は CUDA 12.6 です。
+- - デフォルトのイメージは CUDA 12.6 です（`tumbleweed`、Dev チャンネルの場合は `dev`）。
 - CUDA 13.0（対応ドライバーを備えた Turing 以降の NVIDIA GPU 向け）：
 
 ```console

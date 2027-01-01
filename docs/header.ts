@@ -1,79 +1,5 @@
 import { closeDropdowns, initDropdowns } from "./dropdown";
 
-const localeStorageKey = "shrimply-docs-locale";
-
-function normalizeLocale(tag: string) {
-  const parts = tag.replaceAll("_", "-").toLowerCase().split(/[-@]/);
-  const language = parts[0];
-  if (language === "zh") {
-    if (parts.includes("hans")) return "zh-CN";
-    return parts.some((part) => part === "hant" || part === "tw" || part === "hk" || part === "mo")
-      ? "zh-TW" : "zh-CN";
-  }
-  if (language === "iw") return "he";
-  return language;
-}
-
-function readStoredLocale() {
-  try {
-    return localStorage.getItem(localeStorageKey);
-  } catch {
-    return null;
-  }
-}
-
-function writeStoredLocale(locale: string) {
-  try {
-    localStorage.setItem(localeStorageKey, locale);
-  } catch {
-    // Storage may be unavailable in restricted contexts.
-  }
-}
-
-function localeDestination(link: HTMLAnchorElement) {
-  const destination = new URL(link.href);
-  if (location.search && !destination.search) destination.search = location.search;
-  if (location.hash && !destination.hash) destination.hash = location.hash;
-  return destination;
-}
-
-function maybeRedirectLocale() {
-  if ((location.protocol !== "http:" && location.protocol !== "https:") || document.documentElement.dataset.locale) return;
-  const navigation = performance.getEntriesByType("navigation")[0] as PerformanceNavigationTiming | undefined;
-  if (navigation?.type === "back_forward") return;
-  const saved = readStoredLocale();
-  if (saved === "en") return;
-  const links = new Map<string, HTMLAnchorElement>();
-  for (const link of document.querySelectorAll<HTMLAnchorElement>(".language-picker a[hreflang]")) {
-    links.set(link.getAttribute("hreflang")!, link);
-  }
-  let target = saved && links.has(saved) ? saved : undefined;
-  if (!saved) {
-    const preferred = navigator.languages?.length ? navigator.languages : navigator.language ? [navigator.language] : [];
-    for (const candidate of preferred) {
-      const normalized = normalizeLocale(candidate);
-      if (links.has(normalized)) {
-        target = normalized;
-        break;
-      }
-    }
-  }
-  if (!target || target === "en") return;
-  if (!saved) {
-    // Only auto-redirect from browser preferences when storage can persist a switch back to English.
-    try {
-      localStorage.setItem(localeStorageKey, "");
-      localStorage.removeItem(localeStorageKey);
-    } catch {
-      return;
-    }
-  }
-  const destination = localeDestination(links.get(target)!);
-  if (destination.href !== location.href) location.replace(destination.href);
-}
-
-maybeRedirectLocale();
-
 const header = document.querySelector<HTMLElement>(".site-header")!;
 const layout = header.parentElement!;
 const menu = header.querySelector<HTMLButtonElement>("#nav-toggle");
@@ -120,19 +46,6 @@ function dismissOutside(event: Event) {
 
 document.addEventListener("focusin", dismissOutside);
 document.addEventListener("pointerdown", dismissOutside);
-document.addEventListener("click", (event) => {
-  if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
-  const link = (event.target as Element | null)?.closest<HTMLAnchorElement>(".language-picker a");
-  if (!link) return;
-  const chosen = link.getAttribute("hreflang");
-  if (chosen) writeStoredLocale(chosen);
-  if (!location.search && !location.hash) return;
-  const destination = localeDestination(link);
-  if (destination.href !== link.href) {
-    event.preventDefault();
-    location.assign(destination.href);
-  }
-});
 document.addEventListener("keydown", (event) => {
   if (event.key !== "Escape" || !expanded) return;
   const toggle = expanded;

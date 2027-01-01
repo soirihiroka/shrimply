@@ -83,6 +83,28 @@ Lapisan `<Video>` mulai diputar saat dipasang pada lini masa:
 wait(4s)
 ```
 
+**Inochi2D**
+
+Letakkan file `.inp` atau `.inx` lokal di sebelah file Ebi. Gunakan nama parameter dan node fisika yang persis dari rig Anda. Contoh berikut memutar kepala, melepaskan semua penggerak fisika, lalu memulainya kembali.
+
+```ebi
+let avatar = <Inochi2D src="Aka.inx" width={480pt} height={480pt}
+    keys={[
+        {at: 0s, name: "Head:: Yaw-Pitch", x: -0.7, y: 0},
+        {at: 1s, name: "Head:: Yaw-Pitch", x: 0.7, y: 0}
+    ]}
+    switches={[
+        {at: 800ms, node: "*", enabled: false},
+        {at: 1500ms, node: "*", enabled: true}
+    ]} />
+Animation(children=[avatar])
+wait(2s)
+```
+
+Waktu mengikuti jam pemutaran elemen. Nilai menggunakan rentang parameter rig. Atur `y` ke nol untuk parameter satu dimensi. Setiap track melakukan interpolasi secara linier dari defaultnya dan menahan key terakhirnya. Fisika dimulai dalam keadaan aktif kecuali Anda mengatur `physics={false}`. Ganti `*` dengan nama penggerak untuk mengontrol penggerak tersebut saja. Sakelar terakhir yang berlaku yang menang. Saat dinonaktifkan, penggerak membiarkan parameter targetnya tersedia untuk animasi langsung.
+
+Renderer mendukung tekstur PNG dan TGA, bagian, komposit, grup mesh, dan fisika pendulum sederhana. Ini menggambar ulang mesh yang berubah bentuk pada ukuran output. Animasi model tersemat dan tekstur BC7 tidak didukung.
+
 ## Kode QR
 
 Gunakan `<QrCode>` untuk menempatkan kode QR ISO/IEC 18004 yang tajam dan dapat dipindai langsung di dalam adegan, atau [`Texture.qr_code`](../graphics/textures.md#creating-and-loading-textures) untuk menghasilkannya sebagai `Texture` guna keperluan komposisi, filter, atau material 3D.

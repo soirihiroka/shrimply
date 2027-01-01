@@ -8,7 +8,7 @@
 
 ## الفتح في المتصفح
 
-افتح [shrimply.pages.dev/editor](https://shrimply.pages.dev/editor/) لاستخدام Shrimply دون تثبيت أي شيء.
+افتح [shrimply.pages.dev/editor](https://shrimply.pages.dev/editor/) (Tumbleweed) أو [dev.shrimply.pages.dev/editor](https://dev.shrimply.pages.dev/editor/) (Dev) لتجربة Shrimply في متصفحك دون تثبيت أي شيء.
 
 لتفضيل وحدة معالجة رسوميات منفصلة أو مدمجة على نظام متعدد وحدات الرسوميات، افتح **الإعدادات ← الأداء**، وغيّر تفضيل طاقة WebGPU (أداء عالٍ، أو افتراضي المتصفح، أو طاقة منخفضة)، ثم أعد تحميل علامة التبويب.
 

@@ -9,21 +9,27 @@
 
 ## 使用 Flatpak 安裝
 
-為您的使用者帳戶安裝 Shrimply Dev：
+為您的使用者帳號安裝 Shrimply Tumbleweed（來自 `main` 的滾動建置版本）：
 
 ```console
 $ flatpak install --user https://soirihiroka.github.io/shrimply/shrimply-tumbleweed.flatpakref
 ```
 
+若要與 Tumbleweed 並存安裝 Shrimply Dev（來自 `dev` 的開發中建置版本）：
+
+```console
+$ flatpak install --user https://soirihiroka.github.io/shrimply/shrimply-dev.flatpakref
+```
+
 若要更新至最新建置版本：
 
 ```console
-$ flatpak update dev.shrimply.Shrimply
+$ flatpak update dev.shrimply.Shrimply dev.shrimply.Shrimply.Dev
 ```
 
 ### 手動封裝檔
 
-[GitHub Releases](https://github.com/soirihiroka/shrimply/releases) 亦提供獨立的 `shrimply-x86_64.flatpak` 封裝檔。
+[GitHub Releases](https://github.com/soirihiroka/shrimply/releases) 也提供獨立的 `shrimply-x86_64.flatpak`（Tumbleweed）與 `shrimply-dev-x86_64.flatpak`（Dev）套件檔。
 
 ## GPU 選取
 

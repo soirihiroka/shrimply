@@ -1,4 +1,4 @@
-# Do After Effects
+# Migrando do After Effects
 
 As expressões do After Effects usam JavaScript ou ExtendScript. As expressões do Shrimply
 usam [Ebi](syntax.md). Os exemplos abaixo traduzem padrões comuns.

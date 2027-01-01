@@ -15,6 +15,10 @@ media di posisi playhead. Jika beberapa trek dengan jenis yang sama dipilih, ber
 akan ditambahkan ke masing-masing trek tersebut. Item yang baru dibuat berhenti sebelum klip berikutnya pada
 trek itu.
 
+Untuk mengubah subtitel menjadi teks yang dapat diedit, pilih satu atau lebih subtitel, klik kanan salah satunya, lalu pilih **Ubah menjadi klip teks**. Setiap subtitel yang dipilih berpindah ke track video baru untuk track sumbernya dan mempertahankan waktu mulai dan selesainya. Subtitel yang tidak dipilih tetap di tempatnya.
+
+Untuk mengganti seluruh track subtitel, klik kanan headernya dan pilih **Ubah menjadi trek video**. Teks yang dikonversi muncul di video dan tidak lagi disertakan dalam ekspor subtitel. Urungkan akan memulihkan subtitel asli.
+
 ## Rel alat dan mode tabrakan seret
 
 Rel vertikal di tepi paling kiri linimasa mengontrol pelekatan (*snapping*),
@@ -38,7 +42,7 @@ alat penunjuk, dan perilaku saat klip yang diseret tumpang tindih dengan klip ya
 - Pilih klip (atau klik celah kosong pada trek) lalu tekan <kbd>D</kbd> atau
   <kbd>Delete</kbd> untuk menghapus; gunakan <kbd>Shift+D</kbd> atau <kbd>Shift+Delete</kbd>
   untuk *ripple-delete* dan menutup celah. Di desktop, klik kanan klip audio lalu
-  pilih **Hapus Keheningan** untuk memotong bagian hening secara otomatis.
+  pilih **Hapus Bagian Hening** untuk memotong bagian hening secara otomatis.
 - Tekan <kbd>Ctrl+G</kbd> / <kbd>⌘G</kbd> untuk mengelompokkan klip agar bergerak bersamaan
   (<kbd>Ctrl+Shift+G</kbd> / <kbd>⌘⇧G</kbd> memisahkan grup).
 - Klik kanan klip yang dipilih lalu pilih **Lipat Sekuens** untuk menyarangkannya secara langsung di
@@ -79,14 +83,10 @@ Pelekatan ketukan menggunakan analisis per klip bersama pelekatan linimasa:
 
 ## Perekaman dan tangkapan langsung
 
-- Pindahkan playhead ke waktu mulai lalu klik ikon Rekam pada header trek video atau
-  audio. Pemutaran berjalan selama perekaman dan berhenti otomatis
-  sebelum klip berikutnya di trek tersebut.
-- Klik kanan ikon Rekam trek untuk memilih antara input mikrofon,
-  **Perekaman Layar** (desktop), atau input kamera (web).
-- Pilih **Tambah → Tambah klip… → Video Langsung** atau **Mikrofon Langsung** untuk menempatkan
-  slot tangkapan yang dapat digunakan kembali di linimasa dan mengontrol perekaman dari
-  inspektor.
+- Pindahkan playhead ke waktu mulai dan klik ikon Rekam di header track video atau audio. Pemutaran berjalan selama perekaman dan berhenti secara otomatis sebelum klip berikutnya di track tersebut.
+- Klik kanan ikon Rekam pada track untuk memilih antara input mikrofon, **Perekaman Layar** (desktop), atau input kamera (web).
+- Pilih **Tambah → Tambah klip… → Video Langsung** atau **Mikrofon Langsung** untuk menempatkan slot perekaman yang dapat digunakan kembali di timeline dan mengontrol perekaman dari Inspektor.
+- Di Android, pilih klip **Video Langsung** dan pilih kamera di **Input Langsung**. Ketuk **Aktifkan Kamera** untuk proyek lokal atau **Bagikan Kamera dengan Proyek** untuk proyek bersama. Izinkan akses kamera dan ketuk **Rekam Klip**. Perekaman hanya berupa video. Meninggalkan editor akan menghentikan kamera.
 
 ## Pintasan papan ketik dan preset
 

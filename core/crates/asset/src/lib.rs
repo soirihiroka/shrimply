@@ -19,6 +19,57 @@ use async_channel::{Receiver, Sender, TrySendError};
 use notify::{Config, Event, PollWatcher, RecursiveMode, Watcher};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
+/// Keep compound media suffixes intact even for partially downloaded files.
+pub fn media_extension(path: &Path) -> Option<&str> {
+    let mut path = path;
+    if path.extension()?.eq_ignore_ascii_case("part") {
+        path = Path::new(path.file_stem()?);
+    }
+    let ext = path.extension()?.to_str()?;
+    if ext.eq_ignore_ascii_case("gz")
+        && Path::new(path.file_stem()?)
+            .extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case("xcf"))
+    {
+        return Some("xcf.gz");
+    }
+    Some(ext)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LayeredFormat {
+    Psd,
+    Krita,
+    Ora,
+    Xcf,
+    Aseprite,
+    Pdn,
+    Clip,
+    Procreate,
+    Sai,
+    Exr,
+    Tiff,
+}
+
+impl LayeredFormat {
+    pub fn from_extension(ext: &str) -> Option<Self> {
+        Some(match ext {
+            "psd" | "psb" => Self::Psd,
+            "kra" => Self::Krita,
+            "ora" => Self::Ora,
+            "xcf" | "xcfgz" | "xcf.gz" => Self::Xcf,
+            "ase" | "aseprite" => Self::Aseprite,
+            "pdn" => Self::Pdn,
+            "clip" => Self::Clip,
+            "procreate" => Self::Procreate,
+            "sai" | "sai2" => Self::Sai,
+            "exr" => Self::Exr,
+            "tif" | "tiff" => Self::Tiff,
+            _ => return None,
+        })
+    }
+}
+
 const WATCH_COALESCE_WINDOW: Duration = Duration::from_millis(50);
 const WATCH_POLL_INTERVAL: Duration = Duration::from_secs(2);
 

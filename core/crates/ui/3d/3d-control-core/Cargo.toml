@@ -1,9 +1,0 @@
-[package]
-name = "shrimply-3d-control-core"
-version = "0.1.0"
-edition = "2024"
-
-[dependencies]
-panko.workspace = true
-panko-geometry = { workspace = true }
-shrimply-transform-3d = { workspace = true }

@@ -129,13 +129,18 @@ pub fn lower_hw_ray_query_wgsl(wgsl: &str, scene: bool) -> String {
             replaced_hit = true;
             let accept_fn = find_callee(&lines[i..end].join("\n"), "scene_hit_accepted_");
             let params = extract_param_names(line);
-            assert_eq!(params.len(), 7, "trace_scene_hit expects 7 parameters");
-            let (ro, rd, t_min, t_max, hit_tri, hit_uv, hit_t) = (
+            assert_eq!(params.len(), 8, "trace_scene_hit expects 8 parameters");
+            let (ro, rd, t_min, t_max, hit_tri, hit_uv, hit_t, hit_instance) = (
                 &params[0], &params[1], &params[2], &params[3], &params[4], &params[5], &params[6],
+                &params[7],
             );
-            let query = lower_closest_hit(&format!("{t_min}, {t_max}, {ro}, {rd}"), &accept_fn, "");
+            let query = lower_closest_hit(
+                &format!("{t_min}, {t_max}, {ro}, {rd}"),
+                &accept_fn,
+                "cand.instance_custom_data, ",
+            );
             out.push_str(&format!(
-                "{line}\n{{\n    (*{hit_tri}) = 0xFFFFFFFFu;\n    (*{hit_uv}) = vec2<f32>(0.0f);\n    (*{hit_t}) = {t_max};\n{query}\n    if (committed.kind != RAY_QUERY_INTERSECTION_TRIANGLE)\n    {{\n        return false;\n    }}\n    (*{hit_tri}) = committed.primitive_index;\n    (*{hit_uv}) = committed.barycentrics;\n    (*{hit_t}) = committed.t;\n    return true;\n}}\n"
+                "{line}\n{{\n    (*{hit_tri}) = 0xFFFFFFFFu;\n    (*{hit_uv}) = vec2<f32>(0.0f);\n    (*{hit_t}) = {t_max};\n{query}\n    if (committed.kind != RAY_QUERY_INTERSECTION_TRIANGLE)\n    {{\n        return false;\n    }}\n    (*{hit_instance}) = committed.instance_custom_data;\n    (*{hit_tri}) = committed.primitive_index;\n    (*{hit_uv}) = committed.barycentrics;\n    (*{hit_t}) = committed.t;\n    return true;\n}}\n"
             ));
             i = end;
             continue;
@@ -177,7 +182,7 @@ pub fn lower_hw_ray_query_wgsl(wgsl: &str, scene: bool) -> String {
 
 fn lower_closest_hit(ray: &str, accept_fn: &str, instance: &str) -> String {
     format!(
-        "    var rq : ray_query;\n    rayQueryInitialize(&rq, scene_acceleration_hw, RayDesc(RAY_FLAG_FORCE_NO_OPAQUE | RAY_FLAG_SKIP_AABBS, 0xFFu, {ray}));\n    while (rayQueryProceed(&rq))\n    {{\n        let cand = rayQueryGetCandidateIntersection(&rq);\n        if (cand.kind == RAY_QUERY_INTERSECTION_TRIANGLE && {accept_fn}({instance}cand.primitive_index, cand.barycentrics))\n        {{\n            rayQueryConfirmIntersection(&rq);\n        }}\n    }}\n    let committed = rayQueryGetCommittedIntersection(&rq);"
+        "    var rq : ray_query;\n    rayQueryInitialize(&rq, scene_acceleration_hw, RayDesc(RAY_FLAG_SKIP_AABBS, 0xFFu, {ray}));\n    while (rayQueryProceed(&rq))\n    {{\n        let cand = rayQueryGetCandidateIntersection(&rq);\n        if (cand.kind == RAY_QUERY_INTERSECTION_TRIANGLE && {accept_fn}({instance}cand.primitive_index, cand.barycentrics))\n        {{\n            rayQueryConfirmIntersection(&rq);\n        }}\n    }}\n    let committed = rayQueryGetCommittedIntersection(&rq);"
     )
 }
 

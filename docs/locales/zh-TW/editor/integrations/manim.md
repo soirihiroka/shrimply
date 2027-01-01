@@ -4,6 +4,8 @@ Shrimply 可以將 [3b1b Manim](https://github.com/3b1b/manim) 場景放上時�
 
 Manim 檔案在執行前需要經過核准。請參閱[來源信任](../integrations.md#source-trust)。
 
+Manim 場景僅適用於本機桌面專案，不相容於共享的 [Project Server](../../servers/project-server.md) 專案或[網頁版編輯器](../web.md)。由於 Manim 會直接針對本機檔案執行 Python，並可能匯入同層模組或外部資產，請先將 Manim 場景算繪為媒體檔案，再加入共享專案。
+
 ## 建立場景
 
 Shrimply 使用固定版本的 ManimGL。在 Windows 與 Flatpak 上，首次開啟 Manim 場景時，Shrimply 會下載 Manim 環境並快取以供離線使用。Windows 在可用時會優先使用來自 `UV` 環境變數或 `PATH` 中的 `uv`；否則 Shrimply 會下載並驗證 `uv.exe`，將其保存在 `%LOCALAPPDATA%\Shrimply\uv`。
@@ -32,7 +34,7 @@ class HelloShrimply(Scene):
 
 透過 **匯入媒體…** 將 `.py` 檔案匯入影片軌道，或直接將其拖曳至時間軸上。選取該項目即可在檢查器中開啟其 Manim 控制項。
 
-如果檔案中定義了多個場景類別，可使用 **場景** 控制項選擇其中一個。切換場景會清除先前所選場景的參數值。**反鋸齒** 可平滑邊緣，但需要較長的算繪時間。
+如果檔案中定義了多個場景類別，可使用 **場景** 控制項選擇其中一個。切換場景會清除先前所選場景的參數值。**抗鋸齒** 可平滑邊緣，但需要較長的算繪時間。
 
 編輯 Python 原始碼後，點擊 Manim 檢查器中的重新載入按鈕，即可重新建置場景並更新其場景清單與參數。Python 錯誤也會顯示在同一個檢查器中。
 

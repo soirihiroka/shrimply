@@ -3,6 +3,20 @@
 version = 4
 
 [[package]]
+name = "OpenVDB-rs"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f93ab417755cebd51da5f45bd4bf21557e26d6a6a0aca53afbe03a5e71f32717"
+dependencies = [
+ "flate2",
+ "half",
+ "lz4_flex",
+ "num-traits",
+ "rayon",
+ "thiserror 1.0.69",
+]
+
+[[package]]
 name = "ab_glyph"
 version = "0.2.32"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1086,6 +1100,7 @@ dependencies = [
  "ebi-lang",
  "ebi-render",
  "ebi-runtime",
+ "hound",
  "panko",
  "png",
  "rustix 1.1.6",
@@ -1104,42 +1119,55 @@ dependencies = [
  "chrono",
  "fraction",
  "half",
+ "hound",
  "ika",
  "image",
  "imbl",
+ "nalgebra",
  "nori",
  "num-traits",
  "panko",
  "panko-core",
  "panko-interpolation",
+ "panko-media",
+ "parry3d",
  "pic-scale",
  "qrcodegen",
  "ratex-layout",
  "ratex-parser",
  "ratex-svg",
  "ratex-types",
+ "rstar",
+ "rustfft",
  "serde",
  "serde_json",
  "shrimply-resource-pipeline",
  "svgtypes",
  "usvg",
+ "wide 1.8.0",
 ]
 
 [[package]]
 name = "ebi-data"
 version = "0.1.0"
 dependencies = [
+ "OpenVDB-rs",
  "branches",
  "ebi-core",
+ "flate2",
+ "half",
  "ika",
  "ika-fonts",
  "image",
  "imbl",
  "num-traits",
+ "panko",
  "parley",
+ "ruzstd",
  "serde",
  "serde_json",
  "serde_yaml_ng",
+ "shrimply-3dgs",
  "toml 1.2.3+spec-1.1.0",
  "tree-sitter",
  "tree-sitter-bash",
@@ -2037,6 +2065,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7f24254aa9a54b5c858eaee2f5bccdb46aaf0e486a595ed5fd8f86ba55232a70"
 
 [[package]]
+name = "hound"
+version = "3.5.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "62adaabb884c94955b19907d60019f4e145d091c75345379e70d1ee696f7854f"
+
+[[package]]
 name = "http"
 version = "1.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2775,9 +2809,7 @@ dependencies = [
 name = "ika-icons"
 version = "0.1.0"
 dependencies = [
- "base64 0.23.1",
  "flate2",
- "panko",
  "quick-xml 0.42.0",
  "serde",
  "serde_json",
@@ -2841,6 +2873,7 @@ name = "ika-wgpu"
 version = "0.1.0"
 dependencies = [
  "bytemuck",
+ "cc",
  "futures-channel",
  "ika-2d",
  "ika-compositing",
@@ -4665,6 +4698,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "panko-media"
+version = "0.1.0"
+dependencies = [
+ "hashbrown 0.17.2",
+ "libm",
+ "num-traits",
+ "panko",
+ "panko-core",
+ "panko-geometry",
+ "panko-interpolation",
+ "serde",
+ "shrimply-project-types",
+]
+
+[[package]]
 name = "parking"
 version = "2.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5029,6 +5077,15 @@ checksum = "2bfe0f4c752e450fc2faf62654f1c134747922825d5b04ca717b8874f41a40c0"
 dependencies = [
  "proc-macro2",
  "syn 3.0.10",
+]
+
+[[package]]
+name = "primal-check"
+version = "0.3.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "dc0d895b311e3af9902528fbb8f928688abbd95872819320517cc24ca6b2bd08"
+dependencies = [
+ "num-integer",
 ]
 
 [[package]]
@@ -5906,6 +5963,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "rustfft"
+version = "6.4.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "21db5f9893e91f41798c88680037dba611ca6674703c1a18601b01a72c8adb89"
+dependencies = [
+ "num-complex",
+ "num-integer",
+ "num-traits",
+ "primal-check",
+ "strength_reduce",
+ "transpose",
+]
+
+[[package]]
 name = "rustix"
 version = "0.38.44"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6011,6 +6082,15 @@ name = "rustversion"
 version = "1.0.23"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cf54715a573b99ac80df0bc206da022bcd442c974952c7b9720069370852e21f"
+
+[[package]]
+name = "ruzstd"
+version = "0.9.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "69e4ce4a039f42bf25920b95667e4d789e98749ab11bbb8d2c2936f788421bb5"
+dependencies = [
+ "twox-hash",
+]
 
 [[package]]
 name = "ryu"
@@ -6237,6 +6317,28 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f8fadd59c855ef2080decdef8ff161eb6661b86933c9d82e5ba29dc602a55aba"
 
 [[package]]
+name = "shrimply-3d-control"
+version = "0.1.0"
+dependencies = [
+ "panko",
+ "panko-geometry",
+ "shrimply-transform-3d",
+]
+
+[[package]]
+name = "shrimply-3dgs"
+version = "0.1.0"
+dependencies = [
+ "panko",
+ "rayon",
+ "serde",
+ "shrimply-3d-control",
+ "shrimply-asset",
+ "shrimply-property-model",
+ "shrimply-transform-3d",
+]
+
+[[package]]
 name = "shrimply-asset"
 version = "0.1.0"
 dependencies = [
@@ -6327,6 +6429,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "shrimply-property-model"
+version = "0.1.0"
+dependencies = [
+ "hashbrown 0.17.2",
+ "ika-fonts",
+ "num-traits",
+ "panko",
+ "serde",
+ "shrimply-project-types",
+ "shrimply-timeline-value",
+ "uuid",
+]
+
+[[package]]
 name = "shrimply-prores"
 version = "0.1.0"
 dependencies = [
@@ -6366,6 +6482,35 @@ dependencies = [
  "serde_json",
  "sha2",
  "windows 0.101.0",
+]
+
+[[package]]
+name = "shrimply-timeline-value"
+version = "0.1.0"
+dependencies = [
+ "hashbrown 0.17.2",
+ "num-traits",
+ "panko",
+ "panko-core",
+ "panko-geometry",
+ "panko-interpolation",
+ "serde",
+ "serde_json",
+ "shrimply-project-types",
+ "shrimply-transform-3d",
+ "unicode-segmentation",
+ "uuid",
+]
+
+[[package]]
+name = "shrimply-transform-3d"
+version = "0.1.0"
+dependencies = [
+ "panko",
+ "serde",
+ "shrimply-model-macros",
+ "strum 0.28.0",
+ "uuid",
 ]
 
 [[package]]
@@ -6583,6 +6728,12 @@ name = "streaming-iterator"
 version = "0.1.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2b2231b7c3057d5e4ad0156fb3dc807d900806020c5ffa3ee6ff2c8c76fb8520"
+
+[[package]]
+name = "strength_reduce"
+version = "0.2.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "fe895eb47f22e2ddd4dabc02bce419d2e643c8e3b585c78158b349195bc24d82"
 
 [[package]]
 name = "strict-num"
@@ -7226,6 +7377,16 @@ dependencies = [
  "tracing",
  "tracing-core",
  "tracing-log",
+]
+
+[[package]]
+name = "transpose"
+version = "0.2.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1ad61aed86bc3faea4300c7aee358b4c6d0c8d6ccc36524c96e4c92ccf26e77e"
+dependencies = [
+ "num-integer",
+ "strength_reduce",
 ]
 
 [[package]]

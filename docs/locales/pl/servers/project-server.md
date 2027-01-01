@@ -55,34 +55,42 @@ ewentualny prefiks ścieżki URL.
 
 ## Projekty współdzielone i historia wersji
 
-Współpracownicy zachowują niezależne głowice odtwarzania i zaznaczenia.
-Nienakładające się zmiany scalają się automatycznie z najnowszą rewizją;
-aktywna edycja wymaga połączenia z serwerem.
+Lokalne bazy danych i projekty współdzielone używają tego samego grafu historii. Otwórz **Ustawienia projektu → Historia** w edytorze lub **Właściwości → Historia** w ekranie startowym. Graf pokazuje wszystkie gałęzie, zaczynając od najnowszej rewizji. Każda kropka to rewizja. Podążaj w dół kolorową linią, aby zobaczyć, gdzie zaczęła się gałąź. **HEAD** oznacza otwartą gałąź, a gwiazdka oznacza gałąź domyślną.
 
-- Użyj opcji **Zapisz jako**, aby wyeksportować samodzielny plik `.shrimp` wraz
-  z sąsiadującym folderem `.media` (przenoś je zawsze razem).
-- Renderuj sceny z [Blender](../editor/integrations/blender.md) i
-  [Manim](../editor/integrations/manim.md) do plików multimedialnych przed
-  dodaniem ich do współdzielonego projektu.
-- **Ustawienia → Pamięć podręczna → Wyczyść** usuwa pobrane lokalnie multimedia
-  oraz przypięte zdalne zasoby Ebi bez wpływu na pamięć serwera.
+Wybierz rewizję, aby zobaczyć pod grafem jej opis oraz zmiany względem rewizji nadrzędnej. Każda edytowana właściwość pokazuje razem starą i nową wartość, na przykład **Szerokość płótna** 1920 → 1080. Wybierz gałąź lub punkt kontrolny na pasku bocznym, aby do niego przejść. Kliknij wiersz prawym przyciskiem myszy lub otwórz menu **⋮**, aby pracować z tą rewizją. **Porównaj od tego miejsca** używa wybranej rewizji jako punktu wyjścia, dopóki nie zakończysz porównywania.
+
+Użyj strzałek, aby rozwinąć lub zwinąć edycje. Punkt rozwidlenia pozostaje widoczny nawet wtedy, gdy jego grupa jest zwinięta. Graf pokazuje odziedziczone edycje raz, na gałęzi, na której zostały wprowadzone.
+
+- **Podgląd** otwiera kopię tylko do odczytu w osobnym oknie aplikacji desktopowej.
+- **Przełącz na wersję** otwiera edytowalną kopię dowolnej rewizji. Pierwsza zapisana zmiana tworzy gałąź w tej rewizji. Zamknięcie bez edycji nie tworzy nowej gałęzi.
+- Wybierz rewizję, aby otworzyć jej gałąź, zmienić jej nazwę lub wybrać **Ustaw jako domyślny**. Zmiana domyślnej gałęzi wpływa na przyszłe otwarcia. Edytorzy już pracujący na danej gałęzi na niej pozostają.
+- **Utwórz punkt kontrolny…** nadaje rewizji tytuł i opcjonalny opis. Punkt kontrolny grupuje wszystkie edycje od poprzedniego punktu kontrolnego, w tym pracę współpracowników. Późniejsze edycje tworzą grupę na końcu gałęzi. Rozwiń dowolną grupę, aby porównać, przełączyć się na rewizję lub utworzyć punkt kontrolny na pojedynczej edycji. Stan rozwinięcia jest lokalny dla Twojego widoku.
+- Punkt kontrolny pojawia się na każdej gałęzi, która zawiera jego rewizję. Na przykład dodanie punktu kontrolnego w rewizji 20 między punktami kontrolnymi w rewizjach 10 i 30 dzieli grupę na 11–20 oraz 21–30 w historii liniowej. Jego usunięcie ponownie łączy grupy. Każda rewizja pozostaje dostępna.
+
+Współpracownicy na jednej gałęzi zachowują niezależne głowice odtwarzania i zaznaczenia. Shrimply automatycznie stosuje zgodne edycje do najnowszej rewizji. Jeśli jednoczesne edycje są w konflikcie, opcja **Zapisz jako nową gałąź** zachowuje Twój szkic na osobnej gałęzi i otwiera ją. **Przeładuj gałąź** prosi o potwierdzenie przed zastąpieniem Twojego szkicu wersją współdzieloną. Aktywna edycja wymaga połączenia z serwerem. Każda rewizja ma co najwyżej jednego rodzica. Nie ma scalania między gałęziami.
+
+- **Zapisz jako…** zapisuje bieżącą współdzieloną rewizję jako nowy lokalny projekt `.shrimplydb` lub migawkę `.shrimp`. Historia serwera pozostaje na serwerze. Zachowaj sąsiadujący folder `.media` razem z zapisanym plikiem.
+- Sceny [Blender](../editor/integrations/blender.md) i [Manim](../editor/integrations/manim.md) są obsługiwane wyłącznie w lokalnych projektach desktopowych — uruchamiają zewnętrzne narzędzia lokalne i polegają na lokalnych importach lub zewnętrznych zasobach, które nie są dołączane na serwerze. Wyrenderuj je do plików multimedialnych przed dodaniem do projektu współdzielonego.
+- **Ustawienia → Cache → Wyczyść** usuwa lokalnie pobrane media i przypięte zdalne zasoby Ebi bez wpływu na pamięć serwera.
 
 ### Historia wersji w CLI
 
-Aktualizuj Shrimply i serwer projektów razem. Wskazuj współdzielony projekt w
-CLI za pomocą `SERVER_URL#PROJECT_UUID`:
+Aktualizuj Shrimply i serwer projektów jednocześnie. Odwołuj się do projektu współdzielonego w CLI za pomocą `SERVER_URL#PROJECT_UUID`, aby podążać za jego bieżącą domyślną gałęzią.
 
 ```sh
 shared_project='https://project-server.example#00000000-0000-4000-8000-000000000001'
-shrimply --project "$shared_project" project history list
+shrimply --project "$shared_project" project history branches
+shrimply --project "$shared_project" project history list --grouped
+shrimply --project "$shared_project" project history checkout --revision 8
 shrimply --project "$shared_project" project history diff --from 8 --to 12
-shrimply --project "$shared_project" project history name --revision 12 --name 'Review cut'
+shrimply --project "$shared_project" project history checkpoint --revision 12 --name 'Review cut' --description 'Trimmed the opening scene'
+shrimply --project "$shared_project" --dry-run project history remove-checkpoint --revision 12
 shrimply --project "$shared_project" --dry-run project history restore --revision 8 --expected-head 12
 ```
 
-Pomiń `--dry-run`, aby opublikować przywróconą rewizję jako nową głowę
-(`--expected-head` przerywa operację, jeśli w międzyczasie pojawiły się nowsze
-zmiany).
+Użyj zwróconej wartości `target` z `checkout` lub `branches` jako kolejnego argumentu `--project`, aby pozostać na tej gałęzi. Polecenie `checkout` za każdym razem tworzy nowy cel. Używaj ponownie tego samego celu, aby kontynuować jego edycję. Użyj `project history rename-branch --branch UUID --name NAME` oraz `project history make-default --branch UUID` z identyfikatorem gałęzi z `branches`. Pomiń `--grouped`, aby wyświetlić każdą edycję.
+
+Pomiń `--dry-run` przy `restore`, aby opublikować przywróconą rewizję jako nowy koniec gałęzi (`--expected-head` przerywa operację, jeśli w międzyczasie pojawiły się nowsze edycje).
 
 ### Osadzone pliki tekstowe projektu
 
@@ -102,12 +110,9 @@ przypinane na serwerze dla wszystkich współpracowników.
 
 ## Przechowywanie danych, konfiguracja i aktualizacje
 
-Kontener przechowuje `/data/projects.sqlite` obok `/data/projects.sqlite.blobs/`.
-Aby użyć montowania bind katalogów hosta zamiast nazwanego woluminu, nadaj im
-uprawnienia do zapisu dla UID/GID `10001` (na przykład
-`sudo install -d -o 10001 -g 10001 /srv/shrimply-projects`) i zamontuj je w
-`/data`. Zatrzymaj serwer przed utworzeniem kopii zapasowej lub przeniesieniem
-obu ścieżek razem.
+Kontener przechowuje `/data/projects.sqlite` obok `/data/projects.sqlite.blobs/`. Aby zamontować katalogi hosta (bind-mount) zamiast nazwanego woluminu, nadaj im uprawnienia zapisu dla UID/GID `10001` (na przykład `sudo install -d -o 10001 -g 10001 /srv/shrimply-projects`) i zamontuj je w `/data`. Zatrzymaj serwer przed utworzeniem kopii zapasowej lub przeniesieniem obu ścieżek razem.
+
+Zaktualizuj jednocześnie edytor i serwer dla protokołu projektów w wersji 7. Przed pierwszym uruchomieniem wykonaj kopię zapasową obu ścieżek. Aktualizacja umieszcza istniejące rewizje na gałęzi **Main**, zachowuje ich identyfikatory i zamienia istniejące nazwy wersji w punkty kontrolne. Aby cofnąć aktualizację, przywróć razem bazę danych i pliki blob sprzed aktualizacji.
 
 ### Zmienne środowiskowe i CLI
 

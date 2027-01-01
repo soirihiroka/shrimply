@@ -57,7 +57,7 @@ impl View {
 
 #[cfg(not(target_arch = "wasm32"))]
 fn path_for(project: &Path) -> PathBuf {
-    shrimply_path_core::config_directory()
+    shrimply_paths::config_directory()
         .join("editor-views")
         .join(format!("{}.json", super::project_config_key(project)))
 }

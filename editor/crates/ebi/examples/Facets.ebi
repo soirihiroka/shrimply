@@ -1,0 +1,37 @@
+let star = StarCurve3D(radius = 88pt, inner_radius = 48pt, segments = 7)
+let panel = FillCurve3D(points = star)
+let slab = Extrude3D(
+  mesh = panel,
+  offset = [0pt, 0pt, 20pt],
+  fill = Color("#994fc6"),
+)
+let beveled = SubdivisionSurface3D(mesh = slab, levels = 2)
+let base = SetMeshNormals3D(mesh = beveled)
+let shell = Icosphere3D(
+  radius = 43pt,
+  subdivisions = 2,
+  fill = Color("#e7a95a"),
+)
+let dual = DualMesh3D(mesh = shell)
+let facets = ScaleFaces3D(mesh = dual, scale = 0.9)
+let mapped = BoxProjectUV3D(mesh = facets)
+let ball = Transform3D(object = mapped, translation = [0pt, 0pt, 56pt])
+let edges = MeshToCurves3D(
+  mesh = panel,
+  selection = MeshTopology3D(mesh = panel).boundary,
+)
+assert(len(edges) == 1)
+assert(len(mapped.uvs) == len(mapped.points))
+<Scene3D
+  w-full
+  h-full
+  camera={Camera3D(
+    azimuth = 18deg,
+    elevation = 38deg,
+    target = [0pt, 0pt, 28pt],
+  )}
+>
+  {base}
+  {ball}
+</Scene3D>
+wait(1s)

@@ -83,6 +83,28 @@ Bir `<Video>` katmanı zaman çizelgesine yerleştirildiğinde oynatmaya başlar
 wait(4s)
 ```
 
+**Inochi2D**
+
+Ebi dosyasının yanına yerel bir `.inp` veya `.inx` dosyası yerleştirin. Donanımınızdaki tam parametre ve fizik düğümü adlarını kullanın. Aşağıdaki örnek başı çevirir, tüm fizik sürücülerini serbest bırakır ve ardından bunları yeniden başlatır.
+
+```ebi
+let avatar = <Inochi2D src="Aka.inx" width={480pt} height={480pt}
+    keys={[
+        {at: 0s, name: "Head:: Yaw-Pitch", x: -0.7, y: 0},
+        {at: 1s, name: "Head:: Yaw-Pitch", x: 0.7, y: 0}
+    ]}
+    switches={[
+        {at: 800ms, node: "*", enabled: false},
+        {at: 1500ms, node: "*", enabled: true}
+    ]} />
+Animation(children=[avatar])
+wait(2s)
+```
+
+Zamanlar öğenin oynatma saatini izler. Değerler donanımın parametre aralıklarını kullanır. Tek boyutlu bir parametre için `y` değerini sıfıra ayarlayın. Her iz varsayılan değerinden doğrusal olarak ara değerleme yapar ve son anahtarını korur. `physics={false}` olarak ayarlamadığınız sürece fizik etkin olarak başlar. Yalnızca o sürücüyü kontrol etmek için `*` yerine bir sürücü adı yazın. Geçerli olan son anahtar kazanır. Devre dışıyken bir sürücü, hedef parametresini doğrudan animasyon için serbest bırakır.
+
+İşleyici PNG ve TGA dokularını, parçaları, bileşikleri, ağ gruplarını ve basit sarkaç fiziğini destekler. Deforme olmuş ağı çıktı boyutunda yeniden çizer. Gömülü model animasyonları ve BC7 dokuları desteklenmez.
+
 ## QR Kodu
 
 Doğrudan bir sahneye keskin ve taranabilir bir ISO/IEC 18004 QR kodu yerleştirmek için `<QrCode>`, birleştirme, filtreler veya 3B materyaller için bunu bir `Texture` olarak üretmek içinse [`Texture.qr_code`](../graphics/textures.md#creating-and-loading-textures) kullanın.

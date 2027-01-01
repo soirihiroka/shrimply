@@ -8,7 +8,7 @@
 
 ## Запуск в браузере
 
-Откройте [shrimply.pages.dev/editor](https://shrimply.pages.dev/editor/), чтобы использовать Shrimply без какой-либо установки.
+Откройте [shrimply.pages.dev/editor](https://shrimply.pages.dev/editor/) (Tumbleweed) или [dev.shrimply.pages.dev/editor](https://dev.shrimply.pages.dev/editor/) (Dev), чтобы попробовать Shrimply в браузере без установки.
 
 Чтобы выбрать дискретный или встроенный GPU на системе с несколькими видеокартами, откройте **Настройки → Производительность**, измените предпочтение энергопотребления WebGPU (Высокая производительность, По умолчанию браузера или Низкое энергопотребление) и перезагрузите вкладку.
 

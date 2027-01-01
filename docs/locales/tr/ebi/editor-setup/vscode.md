@@ -17,4 +17,4 @@ $ code --install-extension ebi-0.1.0.vsix
 ## Yapılandırma ve düzenleme
 
 - Açık `: Type` ek açıklamasını eklemek için çıkarılan tür ipucuna çift tıklayın.
-- Yürütülebilir dosya yolunu geçersiz kılmak için `ebi.server.path` ayarını veya bir proje bağlamını sabitlemek için `ebi.server.arguments` (örneğin `["ebi", "lsp", "--project", "/path/to/project.shrimp"]`) ayarını yapın, ardından VS Code penceresini yeniden yükleyin.
+- Yürütülebilir dosya yolunu geçersiz kılmak için `ebi.server.path` ayarını veya bir proje bağlamını sabitlemek için `ebi.server.arguments` (örneğin `["ebi", "lsp", "--project", "/path/to/project.shrimplydb"]`) ayarını yapın, ardından VS Code penceresini yeniden yükleyin.

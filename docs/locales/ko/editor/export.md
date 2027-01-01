@@ -1,17 +1,6 @@
 # 내보내기
 
-헤더 막대에서 **내보내기**(<kbd>Ctrl+E</kbd> / <kbd>⌘E</kbd>)를 클릭해 타임라인을 비디오, 애니메이션, 오디오 또는 자막 파일로 렌더링하세요.
-
-## 편집 가능한 타임라인
-
-데스크톱에서 **내보내기 → 파일 형식**을 열고 타임라인 형식을 선택하세요. 원본 파일을 타임라인과 함께 보관하고 파일을 이동하면 다시 연결하세요.
-
-컷과 로컬 미디어 링크를 내보냅니다. 효과, 제목, 자막, 중첩 시퀀스는 제외됩니다.
-
-- **Final Cut Pro 7 XML** (`.xml`) — Adobe Premiere Pro, DaVinci Resolve
-- **Final Cut Pro XML** (`.fcpxml`) — Final Cut Pro
-- **OpenTimelineIO** (`.otio`) — DaVinci Resolve, Kdenlive
-- **CMX 3600 EDL** (`.edl`) — 영상 컷만 내보냅니다. 비디오 트랙 하나만 활성화하세요. 오디오와 효과는 제외됩니다.
+헤더 막대에서 **내보내기**(<kbd>Ctrl+E</kbd> / <kbd>⌘E</kbd>)를 클릭해 타임라인을 비디오, 애니메이션, 오디오 또는 자막 파일로 렌더링하세요. 다른 영상 편집기용 편집 가능한 타임라인을 내보내려면 [타임라인 상호 운용](interchange.md)을 참조하세요.
 
 <span id="export-types"></span>
 
@@ -21,8 +10,8 @@ GIF, Animated PNG, PNG, QuickTime Animation 및 FFV1을 제외한 모든 비디�
 
 | 비디오 코덱 | 컨테이너 | 하드웨어 인코더 | 투명도 |
 | --- | --- | --- | --- |
-| H.264, H.265 | MP4, MOV, MKV, AVI | NVIDIA NVENC(Linux 및 Windows), VA-API(Linux의 AMD 및 Intel), VideoToolbox(macOS), MediaCodec(Android), WebCodecs(웹) | 아니요 |
-| AV1 | MP4, MKV, WebM, AVI | NVIDIA NVENC(Linux 및 Windows), WebCodecs(웹) | 아니요 |
+| H.264, H.265 | MP4, MOV, MKV, AVI | NVIDIA NVENC(Linux 및 Windows), Intel Quick Sync 및 AMD AMF(Windows), VA-API(Linux의 AMD 및 Intel), VideoToolbox(macOS), MediaCodec(Android), WebCodecs(웹) | 아니요 |
+| AV1 | MP4, MKV, WebM, AVI | NVIDIA NVENC(Linux 및 Windows), Intel Quick Sync 및 AMD AMF(Windows), WebCodecs(웹) | 아니요 |
 | VP8 | MKV, WebM, AVI | CPU(지원되는 환경에서는 WebCodecs 포함) | MKV 및 WebM(데스크톱) |
 | VP9 | MP4, MKV, WebM, AVI | CPU(지원되는 환경에서는 WebCodecs 포함) | MKV 및 WebM(데스크톱) |
 | ProRes | MOV, MKV, AVI | CPU 전용 | 4444 및 4444 XQ 프로파일 |

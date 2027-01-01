@@ -11,7 +11,7 @@ fi
 # legitimate Rust modules such as ebi-lang/src/cache/parsed.rs.
 source_root="$(git rev-parse --show-toplevel)"
 source_time="$(git -C "$source_root" show -s --format=%ct HEAD)"
-# flatpak-fetch prepares the patched crate while the Git metadata is available.
+# flatpak-fetch prepares the patched crates while the Git metadata is available.
 {
     git -C "$source_root" ls-files --recurse-submodules -z
     find target/winit target/wgpu -print0

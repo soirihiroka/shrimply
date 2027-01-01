@@ -5,9 +5,12 @@ edition = "2024"
 
 [features]
 default = ["devices"]
-devices = ["dep:cpal", "dep:ndk-context"]
+devices = ["dep:cpal", "dep:ndk-context", "dep:midir"]
 
 [dependencies]
+ebi-core.workspace = true
+ebi-lang.workspace = true
+shrimply-media-import.workspace = true
 shrimply-media-info.workspace = true
 hashbrown.workspace = true
 easyfft.workspace = true
@@ -25,7 +28,7 @@ shrimply-profiling = { workspace = true }
 shrimply-property-model = { workspace = true }
 panko-media = { workspace = true }
 panko-core = { workspace = true }
-shrimply-path-core.workspace = true
+shrimply-paths.workspace = true
 shrimply-project-document = { workspace = true, features = ["editor"] }
 shrimply-project-types = { workspace = true }
 shrimply-resource-pipeline = { workspace = true }
@@ -48,3 +51,6 @@ shrimply-audio = { workspace = true }
 shrimply-rpc.workspace = true
 tokio.workspace = true
 shrimply-compute-client = { workspace = true }
+
+[target.'cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))'.dependencies]
+midir = { version = "0.11", optional = true }

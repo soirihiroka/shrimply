@@ -1,5 +1,6 @@
 //! Bounded, typed expressions and exact cell tracks retained by scene properties.
 //! Playback evaluates this DAG, never source-language syntax or user functions.
+use crate::math::spatial::field_context;
 use crate::{Easing, Fraction, Property, Track, Type, Value, math, timeline_diff};
 use imbl::{OrdMap, Vector};
 use serde::{Deserialize, Serialize};
@@ -15,6 +16,14 @@ pub const MAX_REACTIVE_DEPTH: usize = 128;
 pub const MAX_REACTIVE_TRACKS: usize = 65_536;
 pub const MAX_REACTIVE_BINDINGS: usize = 65_536;
 pub const MAX_REACTIVE_BYTES: usize = 64 * 1024 * 1024;
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct FieldLimits {
+    pub iterations: usize,
+    pub values: usize,
+    pub depth: usize,
+    pub work: u64,
+}
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Node {
@@ -67,12 +76,63 @@ pub enum Node {
         expected: Type,
         context: math::cast::CastContext,
     },
+    /// Resolve a field function's typed argument from the live geometry. Its
+    /// body is lowered to ordinary nodes, so playback needs no language runtime.
+    GeometryField {
+        consumer: math::spatial::Op,
+        socket: String,
+        request: Arc<Type>,
+        arguments: BTreeMap<String, NodeId>,
+    },
+    FieldRow {
+        request: Arc<Type>,
+    },
+    MapField {
+        columns: NodeId,
+        input: NodeId,
+        body: NodeId,
+        selection: Option<NodeId>,
+        result: Arc<Type>,
+        record: bool,
+        limits: FieldLimits,
+    },
 }
 
 impl Node {
+    fn evaluate_config(
+        &self,
+        args: &OrdMap<String, Value>,
+        reserve: impl FnMut(crate::code::values::NativeCost) -> Result<(), String>,
+    ) -> Result<Value, String> {
+        match self {
+            Self::NativeConfig { operation, .. } => operation.evaluate(args, reserve),
+            Self::GeometryField {
+                consumer,
+                socket,
+                request,
+                ..
+            } => consumer.field_inputs(socket, crate::args::Args::new(args), request, reserve),
+            _ => unreachable!(),
+        }
+    }
+
     fn visit_children(&self, mut visit: impl FnMut(NodeId)) {
         match self {
-            Self::Constant(_) | Self::Cell(_) | Self::SampleInput(_) => {}
+            Self::Constant(_) | Self::Cell(_) | Self::SampleInput(_) | Self::FieldRow { .. } => {}
+            Self::MapField {
+                columns,
+                input,
+                body,
+                selection,
+                ..
+            } => {
+                visit(*columns);
+                visit(*input);
+                visit(*body);
+                if let Some(mask) = selection {
+                    visit(*mask);
+                }
+            }
             Self::Chart(chart) => chart
                 .arguments
                 .values()
@@ -97,6 +157,9 @@ impl Node {
                 args.iter().copied().for_each(visit)
             }
             Self::Record { fields }
+            | Self::GeometryField {
+                arguments: fields, ..
+            }
             | Self::NativeConfig {
                 arguments: fields, ..
             } => fields.values().copied().for_each(visit),
@@ -117,6 +180,22 @@ impl Node {
         use crate::TemplatePart::{Hole, Text};
         match (self, other) {
             (Self::SampleInput(a), Self::SampleInput(b)) => a == b,
+            (
+                Self::MapField {
+                    result: a,
+                    selection: x,
+                    record: m,
+                    limits: p,
+                    ..
+                },
+                Self::MapField {
+                    result: b,
+                    selection: y,
+                    record: n,
+                    limits: q,
+                    ..
+                },
+            ) => a == b && x.is_some() == y.is_some() && m == n && p == q,
             (Self::Chart(a), Self::Chart(b)) => a == b,
             (Self::Unary { op: a, .. }, Self::Unary { op: b, .. })
             | (Self::Binary { op: a, .. }, Self::Binary { op: b, .. })
@@ -141,6 +220,20 @@ impl Node {
             }
             (Self::List { values: a }, Self::List { values: b }) => a.len() == b.len(),
             (Self::Record { fields: a }, Self::Record { fields: b }) => a.keys().eq(b.keys()),
+            (
+                Self::GeometryField {
+                    consumer: a,
+                    socket: x,
+                    request: p,
+                    arguments: l,
+                },
+                Self::GeometryField {
+                    consumer: b,
+                    socket: y,
+                    request: q,
+                    arguments: r,
+                },
+            ) => a == b && x == y && p == q && l.keys().eq(r.keys()),
             (
                 Self::NativeConfig {
                     operation: a,
@@ -625,15 +718,12 @@ impl ReactiveGraph {
             Node::Field { record, name } => {
                 constant(record).and_then(|v| v.fields().ok()?.get(name).cloned())
             }
-            Node::NativeConfig {
-                operation,
-                arguments,
-            } => {
+            Node::NativeConfig { arguments, .. } | Node::GeometryField { arguments, .. } => {
                 if let Some(arguments) = const_map(arguments) {
                     let mut reservation_error = None;
                     // Folding is optional: a failing pure call must stay lazy when its
                     // parent short-circuits, rather than becoming a preparation error.
-                    let value = operation.evaluate(&arguments, |cost| {
+                    let value = operation.evaluate_config(&arguments, |cost| {
                         if cost.bytes.max(cost.output_bytes) > self.native_byte_limit {
                             let msg = "constant native folding exceeds the host byte budget".to_string();
                             reservation_error = Some(msg.clone());
@@ -751,11 +841,13 @@ impl ReactiveGraph {
             values: vec![None; self.nodes.len().div_ceil(SAMPLE_PAGE_SIZE)],
             evaluated: 0,
             inputs: Vec::new(),
+            field_rows: Vec::new(),
             scratch: Vec::new(),
             history: Vec::new(),
             historical: false,
             history_work: 0,
             native_work: 0,
+            native_work_limit: math::texture::MAX_WORK as u64,
             texture_bytes: self.native_byte_limit,
             texture_items: MAX_REACTIVE_NODES,
             texture_budget: crate::value_budget::Budget::default(),
@@ -789,6 +881,54 @@ impl ReactiveGraph {
         let depth = child_depth + 1;
         let ty = match operation {
             Node::SampleInput(_) => Type::number(),
+            Node::FieldRow { request } => {
+                field_context::row_request(request)?.ok_or("expected a row field context")?;
+                request.as_ref().clone()
+            }
+            Node::MapField {
+                columns,
+                input,
+                body,
+                selection,
+                result,
+                record,
+                ..
+            } => {
+                let Node::FieldRow { request } = &self.nodes[*input].operation else {
+                    return Err("field callback needs a row input".into());
+                };
+                let expected =
+                    field_context::row_request(request)?.ok_or("expected a row field context")?;
+                let projection = &self.nodes[*columns].ty;
+                let Type::Record(mut actual) = projection.clone() else {
+                    return Err("expected projected row columns".into());
+                };
+                if let Some(exterior) = actual.remove("exterior")
+                    && exterior != **request
+                {
+                    return Err("invalid exterior row schema".into());
+                }
+                if let Some(mask) = actual.remove("topology")
+                    && !Type::list(Type::Bool).accepts(&mask)
+                {
+                    return Err("invalid topology mask".into());
+                }
+                if !expected.accepts(&Type::Record(actual)) {
+                    return Err("projected columns do not match the callback's row context".into());
+                }
+                if let Some(mask) = selection
+                    && !math::spatial::selection_type().accepts(&self.nodes[*mask].ty)
+                {
+                    return Err("field selection requires a Boolean or a list of Booleans".into());
+                }
+                if !result.accepts(&self.nodes[*body].ty) {
+                    return Err(format!(
+                        "field callback expected {result}, got {}",
+                        self.nodes[*body].ty
+                    ));
+                }
+                field_context::row_result_type(result, *record, projection)?
+            }
             Node::Chart(chart) => chart.check(self)?,
             Node::Constant(value) => leaf_type(value)?,
             Node::Cell(id) => {
@@ -819,6 +959,21 @@ impl ReactiveGraph {
                     ));
                 }
                 cell.ty.as_ref().clone()
+            }
+            Node::GeometryField {
+                consumer,
+                socket,
+                request,
+                arguments,
+            } => {
+                if !consumer.accepts_field(socket) {
+                    return Err(format!("{} has no field input {socket}", consumer.name()));
+                }
+                let source = arguments
+                    .get(consumer.field_source())
+                    .map(|id| &self.nodes[*id].ty);
+                consumer.check_field(source, request)?;
+                request.as_ref().clone()
             }
             Node::NativeConfig {
                 operation,
@@ -1060,6 +1215,8 @@ impl ReactiveGraph {
         } else {
             match (&left.operation, &right.operation) {
                 (Node::Constant(a), Node::Constant(b)) if a == b => None,
+                // Two equally typed row parameters can belong to different nested maps.
+                (Node::FieldRow { .. }, Node::FieldRow { .. }) if a == b => None,
                 (Node::Cell(a), Node::Cell(b)) => {
                     let (a, b) = (&self.cells[a], &next.cells[b]);
                     if a.ty != b.ty || a.initial != b.initial {
@@ -1103,15 +1260,33 @@ fn node_bytes(node: &Node) -> Result<usize, String> {
             Node::Unary { op, .. } | Node::Binary { op, .. } => op.len(),
             Node::Math { name, args } => name.len() + args.len() * size_of::<NodeId>(),
             Node::Coerce { expected, .. } => state_schema_bytes(expected)?,
+            Node::FieldRow { request: expected }
+            | Node::MapField {
+                result: expected, ..
+            } => state_schema_bytes(expected)?,
             Node::Field { name, .. } => name.len(),
             Node::List { values } => values.len() * size_of::<NodeId>(),
             Node::Record { fields }
+            | Node::GeometryField {
+                arguments: fields, ..
+            }
             | Node::NativeConfig {
                 arguments: fields, ..
-            } => fields
-                .keys()
-                .map(|n| n.len() + size_of::<(String, NodeId)>())
-                .sum(),
+            } => {
+                let schema = if let Node::GeometryField {
+                    request, socket, ..
+                } = node
+                {
+                    socket.len() + state_schema_bytes(request)?
+                } else {
+                    0
+                };
+                schema
+                    + fields
+                        .keys()
+                        .map(|n| n.len() + size_of::<(String, NodeId)>())
+                        .sum::<usize>()
+            }
             Node::Template { parts } => {
                 std::mem::size_of_val(parts.as_ref())
                     + parts
@@ -1133,11 +1308,13 @@ pub struct Sampler<'a> {
     values: Vec<Option<Box<[Option<Value>]>>>,
     evaluated: usize,
     inputs: Vec<Value>,
+    field_rows: Vec<(NodeId, Value)>,
     scratch: Vec<NodeId>,
     history: Vec<Option<Box<[Option<Value>]>>>,
     historical: bool,
     history_work: usize,
     native_work: usize,
+    native_work_limit: u64,
     texture_bytes: usize,
     texture_items: usize,
     texture_budget: crate::value_budget::Budget,
@@ -1166,11 +1343,11 @@ impl Sampler<'_> {
             .native_work
             .checked_add(cost.work)
             .ok_or("retained native work count overflow")?;
-        if self.native_work > crate::math::texture::MAX_WORK {
+        if self.native_work as u64 > self.native_work_limit {
             return Err("retained native sampling exceeds the frame work budget".into());
         }
-        if cost.bytes > self.texture_bytes {
-            return Err("retained texture sampling exceeds the remaining frame byte budget".into());
+        if cost.bytes.max(cost.output_bytes) > self.texture_bytes {
+            return Err("retained native sampling exceeds the remaining frame byte budget".into());
         }
         Ok(())
     }
@@ -1226,13 +1403,71 @@ impl Sampler<'_> {
     }
 
     fn scratch_value(&mut self, root: NodeId) -> Result<Value, String> {
+        // Nested rows may depend on an enclosing row, plot input or historical
+        // sample. Only discard entries computed during this invocation.
+        let start = self.scratch.len();
         let result = self.value(root);
-        for id in self.scratch.drain(..) {
+        for id in self.scratch.drain(start..) {
             if let Some(page) = &mut self.values[id / SAMPLE_PAGE_SIZE] {
                 page[id % SAMPLE_PAGE_SIZE] = None;
             }
         }
         result
+    }
+
+    fn map_field(&mut self, node: &Node) -> Result<Value, String> {
+        let Node::MapField {
+            input,
+            body,
+            columns,
+            selection,
+            ref result,
+            record,
+            limits,
+        } = *node
+        else {
+            unreachable!()
+        };
+        if self.field_rows.iter().any(|(id, _)| *id == input) {
+            return Err("cannot rebind an active row field input".into());
+        }
+        let graph = self.graph;
+        // Apply host limits before evaluating projected columns and nested maps.
+        self.native_work_limit = self.native_work_limit.min(limits.work);
+        self.texture_items = self.texture_items.min(limits.values);
+        let request = &graph.nodes[input].ty;
+        let columns = self.value(columns)?;
+        let (n, cost) = field_context::row_cost(result, record, &columns)?;
+        if cost.work > self.texture_items {
+            return Err("field output exceeds the frame value budget".into());
+        }
+        self.reserve_native(cost)?;
+        let selection = selection.map(|id| self.value(id)).transpose()?;
+        let mut bytes = self.texture_bytes;
+        let mut items = self.texture_items;
+        let depth = limits.depth.min(MAX_REACTIVE_DEPTH);
+        let mut shared = crate::value_budget::Budget::default();
+        let output =
+            field_context::RowResults::new(result, record, n, &columns, selection.as_ref())?;
+        output.map(
+            limits.iterations,
+            |i| {
+                let row = field_context::row_input(&columns, request, i)?;
+                self.field_rows.push((input, row));
+                let sample = self.scratch_value(body);
+                self.field_rows.pop();
+                let value = sample.map_err(|e| format!("field row {i}: {e}"))?;
+                crate::value_budget::charge_with_budget(
+                    &value,
+                    &mut bytes,
+                    &mut items,
+                    depth,
+                    &mut shared,
+                )?;
+                Ok(value)
+            },
+            std::convert::identity,
+        )
     }
 
     pub fn value(&mut self, id: NodeId) -> Result<Value, String> {
@@ -1265,19 +1500,37 @@ impl Sampler<'_> {
                 );
             }
         }
+        if !self.field_rows.is_empty() {
+            // Bound even pure arithmetic in nested callbacks by the same work
+            // counter as all native kernels evaluated during this frame.
+            self.reserve_native(crate::code::values::NativeCost {
+                work: 1,
+                bytes: 0,
+                output_bytes: 0,
+            })?;
+            if matches!(node, Node::Chart(_)) {
+                return Err("a row field cannot evaluate a live plot".into());
+            }
+        }
         let value = match node {
+            Node::FieldRow { .. } => self
+                .field_rows
+                .iter()
+                .rev()
+                .find(|(input, _)| *input == id)
+                .map(|(_, value)| value.clone())
+                .ok_or("field input evaluated outside its row callback")?,
+            Node::MapField { .. } => self.map_field(node)?,
             Node::SampleInput(i) => self
                 .inputs
                 .get(*i)
                 .cloned()
                 .ok_or("missing plot sample coordinate")?,
             Node::Chart(chart) => self.chart(chart)?,
-            Node::NativeConfig {
-                operation,
-                arguments,
-            } => {
+            node @ (Node::NativeConfig { arguments, .. }
+            | Node::GeometryField { arguments, .. }) => {
                 let arguments = self.native_arguments(arguments)?;
-                operation.evaluate(&arguments, |cost| self.reserve_native(cost))?
+                node.evaluate_config(&arguments, |cost| self.reserve_native(cost))?
             }
             Node::Constant(value) => value.clone(),
             Node::List { values } => {
@@ -1359,8 +1612,10 @@ impl Sampler<'_> {
             }
         };
         match node {
-            // Constants and chart results are validated before publication.
-            Node::Constant(_)
+            // Row inputs borrow already-checked columns, potentially the
+            // complete geometry. Never rescan all points for every sample.
+            Node::FieldRow { .. }
+            | Node::Constant(_)
             | Node::Chart(_)
             | Node::Index { .. }
             | Node::Field { .. }
@@ -1377,12 +1632,17 @@ impl Sampler<'_> {
             }
             _ => validate_leaf(&value, false)?,
         }
-        if matches!(value, Value::Texture(_)) {
+        let depth = match node {
+            Node::MapField { limits, .. } => Some(limits.depth.min(MAX_REACTIVE_DEPTH)),
+            _ if matches!(value, Value::Texture(_)) => Some(MAX_REACTIVE_DEPTH),
+            _ => None,
+        };
+        if let Some(depth) = depth {
             crate::value_budget::charge_with_budget(
                 &value,
                 &mut self.texture_bytes,
                 &mut self.texture_items,
-                MAX_REACTIVE_DEPTH,
+                depth,
                 &mut self.texture_budget,
             )?;
         }
@@ -1392,7 +1652,7 @@ impl Sampler<'_> {
                 .into_boxed_slice()
         });
         values[slot] = Some(value.clone());
-        if self.historical || !self.inputs.is_empty() {
+        if self.historical || !self.inputs.is_empty() || !self.field_rows.is_empty() {
             self.scratch.push(id);
         }
         self.evaluated += 1;
@@ -1479,6 +1739,7 @@ fn interpolated_type(ty: &Type) -> bool {
         ty,
         Type::Numeric(_) | Type::RefinedNumeric(_) | Type::Fraction | Type::Color
     ) || matches!(ty, Type::List(inner, _) if math::operations::scalar_unit(inner).is_some())
+        || crate::Paint::ty().accepts(ty)
 }
 
 fn validate_leaf(value: &Value, already_charged: bool) -> Result<(), String> {

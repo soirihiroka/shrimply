@@ -37,4 +37,4 @@ winget upgrade --source shrimply --id Soirihiroka.Shrimply.Dev --exact
 
 Alternatively, download the Windows `.zip` archive (`shrimply-windows-x86_64.zip` for Tumbleweed or `shrimply-dev-windows-x86_64.zip` for Dev) from
 [GitHub Releases](https://github.com/soirihiroka/shrimply/releases), extract it,
-and run `shrimply.exe`.
+and run `shrimply.exe` for Tumbleweed or `shrimply-dev.exe` for Dev.

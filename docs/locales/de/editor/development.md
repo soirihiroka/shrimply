@@ -70,12 +70,16 @@ getrennte JSON-Befehle über stdin (`wait_for`, `snapshot`, `click`, `move`,
 stdout ein und sind über `id` zugeordnet:
 
 ```json
-{"id":0,"method":"wait_for","selector":"button.project-menu","timeout_ms":15000}
+{"id":0,"method":"wait_for","selector":"preview","timeout_ms":15000}
 {"id":1,"method":"snapshot"}
-{"id":2,"method":"click","target":"button.project-menu"}
-{"id":3,"method":"screenshot","path":"/tmp/nori-editor.png"}
-{"id":4,"method":"close"}
+{"id":2,"method":"screenshot","path":"/tmp/nori-editor.png"}
+{"id":3,"method":"screenshot","crop":"preview","path":"/tmp/nori-preview.png"}
+{"id":4,"method":"screenshot","crop":[16,48,280,120],"path":"/tmp/nori-detail.png"}
+{"id":5,"method":"click","target":"button.project-menu"}
+{"id":6,"method":"close"}
 ```
+
+Warte auf die `wait_for`-Antwort, bevor du Befehle sendest, die einen bereiten Editor voraussetzen. Lasse `crop` weg, um den gesamten Frame aufzunehmen. Um einen Ausschnitt aufzunehmen, verwende eine Knoten-ID aus `snapshot` (wie `preview`, `inspector` oder `timeline`) oder deren `[x, y, width, height]`-Grenzen in logischen Fensterkoordinaten. Ika erfasst die zusammengesetzten Pixel einschließlich überlappender UI. Nori berücksichtigt Fenster-Inset und Anzeigeskalierung, rundet nach außen auf ganze Pixel und beschneidet auf den Frame. Die Antwort enthält die physischen Pixelwerte `origin`, `width` und `height`. Ein leerer oder vollständig außerhalb des Bildschirms liegender Ausschnitt gibt einen Fehler zurück, ohne eine Datei zu schreiben.
 
 | Umgebungsvariable | Beispiel | Wirkung |
 | --- | --- | --- |

@@ -1263,7 +1263,9 @@ impl<'a, 's> Runtime<'a, 's> {
         };
         if plan.names.iter().any(|name| {
             env.get(name).is_some_and(|b| {
-                b.is_dynamic() || matches!(b, Binding::Value(v) if pure::contains_animation(v))
+                // Function values hold a lookup key. Their bodies and captures are
+                // tracked by invocation, and are absent from a plain expression key.
+                b.is_dynamic() || matches!(b, Binding::Value(v) if pure::requires_invocation(v))
             })
         }) {
             return Ok(None);

@@ -4,9 +4,9 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
-shrimply-preview-render-vulkan.workspace = true
+shrimply-compositor.workspace = true
 ika = { workspace = true, features = ["image"] }
-shrimply-visual-core.workspace = true
+shrimply-visual.workspace = true
 async-channel.workspace = true
 base64.workspace = true
 ffmpeg-next.workspace = true
@@ -16,11 +16,11 @@ shrimply-editing-api = { workspace = true, features = ["local"] }
 shrimply-local-ipc.workspace = true
 shrimply-rpc.workspace = true
 shrimply-audio-engine.workspace = true
-shrimply-blender-core.workspace = true
-shrimply-browser-core.workspace = true
+shrimply-blender.workspace = true
+shrimply-browser.workspace = true
 shrimply-asset.workspace = true
 shrimply-dependency-queue.workspace = true
-shrimply-path-core.workspace = true
+shrimply-paths.workspace = true
 panko-core.workspace = true
 shrimply-manim-bridge.workspace = true
 shrimply-profiling.workspace = true

@@ -4,7 +4,7 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
-shrimply-trust-core.workspace = true
+shrimply-trust.workspace = true
 shrimply-local-ipc.workspace = true
 cached = { workspace = true, features = ["proc_macro"] }
 hashbrown.workspace = true
@@ -16,7 +16,7 @@ shrimply-project-document = { workspace = true, features = ["editor", "preview"]
 tracing.workspace = true
 
 [target.'cfg(any(target_os = "linux", windows))'.dependencies]
-shrimply-path-core.workspace = true
+shrimply-paths.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 shrimply-dependency-queue.workspace = true

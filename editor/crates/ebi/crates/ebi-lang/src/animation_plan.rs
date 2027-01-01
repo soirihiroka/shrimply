@@ -1,6 +1,7 @@
 //! Pure temporal composition. Only the returned root is lowered into the shared scene IR.
 mod cells;
 pub(crate) mod presentation;
+pub(crate) mod sound;
 use crate::{
     Limits,
     native::{self, Context},
@@ -74,18 +75,23 @@ pub(crate) fn register(out: &mut Vec<Builtin>) {
         "offset",
     ]
     .map(|name| opt(name, duration.clone()));
-    register_builtins! { out;
-        pure "Animation"(
-            ?"children": children_type(),
-            ?"target": crate::animations::target_type(),
+    sound::register(out);
+    for name in ["Animation", "Audio"] {
+        let audio = name == "Audio";
+        let p = params![
+            ?"children": if audio { Type::list(Type::Animation) } else {children_type()},
+            ..(!audio).then(|| opt("target", crate::animations::target_type())),
             ?"duration": duration_type(),
             ?"flow": Type::string_choices(["parallel", "sequence"]),
             ?"justify": Type::union_of([Justify::ty(), Type::string_choices(["start", "end", "center", "between", "around", "evenly"])]),
-            ..timing_params,
+            ..timing_params.clone(),
             ?"position_mode": PositionMode::ty(),
             ?"overflow": Overflow::ty(),
             ?"stagger": duration.clone(),
-        ) -> Type::Animation, construct, "Group actions into a timed plan. Set the flow, spacing, or duration to control how the child actions are scheduled.";
+        ];
+        out.push(Builtin::pure(name, if audio { "Lay out notes, samples and rests in parallel or sequence on the shared animation clock." } else { "Group actions into a timed plan. Set the flow, spacing, or duration to control how the child actions are scheduled." },p,Type::Animation,construct));
+    }
+    register_builtins! { out;
         pure "wait"("duration": Type::union_of([duration.clone(), Type::Forever])) -> Type::Animation, construct, "Insert a pause of the requested duration into the animation timeline.";
         pure "wait_until"("name": Type::String, "at": duration.clone()) -> Type::Animation, construct, "Wait for a named, editable time in the entry sequence. The name must be a unique string literal.";
         pure "page"() -> Type::Animation, construct, "Create a page boundary in the animation timeline.";
@@ -213,7 +219,7 @@ fn construct(
         _ => Node::Container(children(args)?),
     };
     let mut animation = plan::Animation::new(node);
-    if name == "Animation" {
+    if matches!(name, "Animation" | "Audio") {
         let time = |key, default| native::number(args, key, default);
         let padding = time("padding", 0.into())?;
         let margin = time("margin", 0.into())?;
@@ -306,6 +312,7 @@ fn lower_layout(
         ..Default::default()
     };
     collect(&layout.placements, 0, &Arc::from([]), &mut pending)?;
+    animation.audio.append(pending.audio);
     for (id, mount) in pending.fallbacks {
         if !pending.referenced.contains(&id) {
             pending.mounts.entry(id).or_insert(mount);
@@ -435,6 +442,7 @@ struct Action<'a> {
 #[derive(Default)]
 struct Pending<'a> {
     actions: Vec<Action<'a>>,
+    audio: imbl::Vector<audio::Event>,
     mounts: std::collections::BTreeMap<String, Mount>,
     fallbacks: std::collections::BTreeMap<String, Mount>,
     referenced: std::collections::BTreeSet<String>,
@@ -564,6 +572,11 @@ fn collect<'a>(
                 }
             }
         }
+        Node::Sound { voice, .. } if active => {
+            pending
+                .audio
+                .push_back(audio::Event::at(placement, voice.clone())?);
+        }
         Node::Element(element) => pending.reference(element, placement, cycle, index, active)?,
         Node::Effect { effect, .. } => {
             let unbound = crate::animations::definition(&effect.operation).is_some()
@@ -640,6 +653,9 @@ fn lower_action(
     };
     match plan.node.as_ref() {
         Node::Effect { effect, .. } => {
+            if effect.operation.as_ref() == "Arrange" {
+                return sound::arrange(&effect.arguments, context);
+            }
             let mut arguments = effect.arguments.clone();
             if !action.targets.is_empty() {
                 arguments.insert(

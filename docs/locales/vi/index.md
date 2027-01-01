@@ -8,8 +8,8 @@
 - [Phương tiện](editor/media.md): các định dạng được hỗ trợ, remux MKV/WebM, clip Krita, Ebi, 3D và phụ đề.
 - <span id="build-a-timeline"></span>[Dòng thời gian](editor/timeline.md): rãnh, thanh công cụ, chế độ kéo, bắt nhịp, ghi hình/thu âm và bộ phím tắt cài sẵn.
 - [Chuyển cảnh](editor/transitions.md): tay nắm dải trên, đường cắt nối, cắt chuyển động tách liên kết và xem trước Nguồn A/B.
-- [Bộ điều chỉnh](editor/effects.md): giai đoạn vector và raster, tạo mặt nạ, nướng bộ nhớ đệm (Cache baking), khung hình chính và công cụ Vẽ.
-- <span id="save-and-export"></span>[Xuất](editor/export.md), [Nhập dự án](editor/import.md), [Tích hợp](editor/integrations.md) (bao gồm [AI cục bộ](editor/integrations/local-ai.md) và [Google AI](editor/integrations/google-ai.md)) và [CLI](editor/cli.md).
+- [Bộ hiệu chỉnh](editor/effects.md): giai đoạn vector và raster, tạo mặt nạ, kết xuất trước vào bộ nhớ đệm, khung hình chính và công cụ Vẽ.
+- <span id="save-and-export"></span>[Xuất](editor/export.md), [Trao đổi dòng thời gian](editor/interchange.md), [Tích hợp](editor/integrations.md) (bao gồm [AI cục bộ](editor/integrations/local-ai.md) và [Google AI](editor/integrations/google-ai.md)) và [CLI](editor/cli.md).
 
 ## Ebi
 

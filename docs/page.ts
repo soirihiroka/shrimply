@@ -3,17 +3,19 @@ import { posix } from "node:path";
 import { previewMarkup, webglWarningMarkup } from "../editor/crates/ebi/web/playground-markup";
 import type { StudioTemplate } from "./ebi-studio-templates";
 import { highlightCode } from "./highlight";
-import { defaultLocale, localeInfo, localePrefix, locales, messages, type LocaleCode } from "./locales";
+import { defaultLocale, ebiMessages, localeInfo, localePrefix, locales, messages, systemCode, systemLabels, type LocaleCode } from "./locales";
 import { children, pageTree, sections } from "./navigation";
 
 export type Heading = { id: string; title: string; level: number };
+
+export type SearchEntry = { id: string; title: string; text: string };
 
 type Page = {
   locale: LocaleCode;
   id: string;
   title: string;
   html?: string;
-  searchIndex?: string;
+  searchIndex?: SearchEntry[];
   headings: Heading[];
   pages: ReadonlyMap<string, { title: string }>;
   previous?: string;
@@ -43,6 +45,9 @@ const discord = "https://discord.gg/NuTUMUEAwr";
 const hostedDocsUrl = (path: string) => "/docs/" + path;
 const attr = (text: string) => escape(text, true);
 const template = (strings: TemplateStringsArray, ...nodes: unknown[]) => ssr([...strings], ...nodes);
+
+// A literal closing script tag would terminate the HTML element, even inside a JSON string.
+const scriptJson = (data: unknown) => ssr(JSON.stringify(data).replaceAll("<", "\\u003c"));
 
 async function cleanSvg(path: string) {
   let svg = (await Bun.file(new URL(path, import.meta.url)).text())
@@ -244,7 +249,8 @@ function LanguagePicker({ locale, localeUrl, label, showName }: {
     summary: showName
       ? template`${translateIcon}<bdi dir="${current.dir}">${escape(current.name)}</bdi>`
       : translateIcon,
-    children: template`${locales.map((item) => template`<a href="${attr(localeUrl(item.code))}" hreflang="${item.code}" lang="${item.code}"${item.code === locale ? ' aria-current="true"' : ""}><bdi dir="${item.dir}">${escape(item.name)}</bdi>${checkIcon}</a>`)}`,
+    children: template`<button type="button" data-system-language="${attr(systemCode)}" data-default-language="${attr(defaultLocale)}" hidden>${escape(systemLabels[locale])}${checkIcon}</button>
+      ${locales.map((item) => template`<a href="${attr(localeUrl(item.code))}" hreflang="${item.code}" lang="${item.code}"${item.code === locale ? ' aria-current="true"' : ""}><bdi dir="${item.dir}">${escape(item.name)}</bdi>${checkIcon}</a>`)}`,
   });
 }
 
@@ -277,6 +283,7 @@ function SiteHeader({ locale, docsUrl }: {
 }
 
 type DocumentProps = {
+  landing?: boolean;
   locale: LocaleCode;
   title: string;
   assetUrl?: (path: string) => string;
@@ -284,8 +291,12 @@ type DocumentProps = {
   children: ReturnType<typeof template>;
 };
 
-function SiteDocument({ locale, title, assetUrl = hostedDocsUrl, head, children }: DocumentProps) {
+function SiteDocument({ locale, title, assetUrl = hostedDocsUrl, head, children, landing }: DocumentProps) {
   const info = localeInfo(locale);
+  const table = ebiMessages[locale];
+  const clientLabels = landing
+    ? Object.fromEntries(["Copy Code", "Copied", "Couldn’t copy"].map(key => [key, table[key]]))
+    : table;
   return template`<html lang="${locale}" dir="${info.dir}"${locale === defaultLocale ? "" : ` data-locale="${locale}"`}>
 <head>
   <meta charset="utf-8">
@@ -296,6 +307,7 @@ function SiteDocument({ locale, title, assetUrl = hostedDocsUrl, head, children 
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link rel="stylesheet" href="${attr(webfontStylesheet(locale))}">
   <link rel="stylesheet" href="${attr(assetUrl("_static/docs.css"))}">
+  ${locale === defaultLocale ? "" : template`<script type="application/json" id="ebi-messages">${scriptJson(clientLabels)}</script>`}
   ${head}
 </head>
 <body>${children}</body>
@@ -386,7 +398,7 @@ function Landing({ locale, flatpak, homebrew, powershell, obtainium }: Installat
       [t.sections.servers, docs("servers/index.html")],
     ] },
     { title: t.landing.webApps, links: [
-      ["Ebi Studio", "/ebi/"],
+      ["Ebi Studio", "/ebi/" + prefix],
       [t.landing.webEditor, "/editor/"],
     ] },
     { title: t.landing.community, links: [
@@ -418,7 +430,7 @@ function Landing({ locale, flatpak, homebrew, powershell, obtainium }: Installat
       body: t.landing.ebiBody,
       visual: template`<div class="bento-ebi-stage" aria-hidden="true"><span class="bento-ebi-shape"></span></div>`,
       links: [
-        { href: "/ebi/", label: "Ebi Studio" },
+        { href: "/ebi/" + prefix, label: "Ebi Studio" },
         { href: docs("ebi/quickstart.html"), label: t.landing.ebiLink },
       ],
     },
@@ -503,7 +515,7 @@ function Landing({ locale, flatpak, homebrew, powershell, obtainium }: Installat
       visual: template`<ul class="bento-pills">
           ${importFormats.map(({ name, ext }) => template`<li><span>${escape(name)}</span><code dir="ltr">${escape(ext)}</code></li>`)}
         </ul>`,
-      links: [{ href: docs("editor/import.html"), label: t.landing.importLink }],
+      links: [{ href: docs("editor/interchange.html"), label: t.landing.importLink }],
     },
     {
       id: "ai",
@@ -541,6 +553,7 @@ function Landing({ locale, flatpak, homebrew, powershell, obtainium }: Installat
   return createComponent(SiteDocument, {
     locale,
     title: "Shrimply",
+    landing: true,
     head: template`<meta name="description" content="${attr(t.landing.description)}">${alternateLinks(localeUrl)}
       <script defer src="${hostedDocsUrl("_static/install.js")}"></script>`,
     children: template`${createComponent(SiteHeader, { locale })}
@@ -549,7 +562,7 @@ function Landing({ locale, flatpak, homebrew, powershell, obtainium }: Installat
       <div class="hero-intro">
         <div class="hero-heading">
           <img class="hero-icon" src="${hostedDocsUrl("_static/shrimply.svg")}" width="128" height="128" alt="">
-          <h1 id="landing-title">Shrimply <span>${escape(t.landing.tagline)}</span></h1>
+          <h1 id="landing-title"><bdi dir="ltr">Shrimply</bdi> <span>${escape(t.landing.tagline)}</span></h1>
         </div>
         <p>${escape(t.landing.description)}</p>
         <div class="hero-actions">
@@ -687,7 +700,7 @@ function Layout({ locale, id, title, html, headings, pages, searchIndex, previou
           data-empty="${attr(t.searchEmpty)}"
           data-unavailable="${attr(t.searchUnavailable)}"></p>
         <ol id="search-results"></ol>
-        <script type="application/json" id="search-index">${searchIndex}</script>` : ssr(html!)}
+        <script type="application/json" id="search-index">${scriptJson(searchIndex!)}</script>` : ssr(html!)}
       ${previous || next ? template`<nav class="related" aria-label="${attr(t.adjacentPages)}">
         ${previous ? pager("prev", previous, t.previous) : ""}
         ${next ? pager("next", next, t.next) : ""}
@@ -709,34 +722,35 @@ export function renderLanding(installation: Installation & { locale: LocaleCode 
   return render(() => createComponent(Landing, installation));
 }
 
-function EbiStudio({ templatesJson }: { templatesJson: string }) {
-  const studioAsset = (path: string) => "../docs/" + path;
+function EbiStudio({ templates, locale }: { templates: Record<string, StudioTemplate>; locale: LocaleCode }) {
+  const table = ebiMessages[locale];
+  const t = (key: string) => table[key];
+  const localeUrl = (code: LocaleCode) => "/ebi/" + localePrefix(code);
   return createComponent(SiteDocument, {
-    locale: defaultLocale,
+    locale,
     title: "Ebi Studio · Shrimply",
-    assetUrl: studioAsset,
-    head: template`<meta name="description" content="Online Ebi animation and presentation editor with a virtual file system, live WebGPU/WebGL preview, and ZIP export.">
-  <link rel="stylesheet" href="${attr(studioAsset("_ebi/playground.css"))}">
-  <link rel="stylesheet" href="${attr(studioAsset("_static/ebi-studio.css"))}">
-  <script defer src="${attr(studioAsset("_static/ebi-studio.js"))}"></script>`,
+    head: template`<meta name="description" content="${attr(t("Online Ebi animation and presentation editor with a virtual file system, live WebGPU/WebGL preview, and ZIP export."))}">
+  <link rel="stylesheet" href="${attr(hostedDocsUrl("_ebi/playground.css"))}">
+  <link rel="stylesheet" href="${attr(hostedDocsUrl("_static/ebi-studio.css"))}">
+  <script defer src="${attr(hostedDocsUrl("_static/ebi-studio.js"))}"></script>`,
     children: template`${studioIconSprite}<div class="ebi-studio">
     <header class="studio-header">
-      <button class="studio-btn ghost icon-only" type="button" data-toggle-files aria-label="Toggle files sidebar" aria-expanded="true" title="Toggle files">${sidebarIcon}</button>
+      <button class="studio-btn ghost icon-only" type="button" data-toggle-files aria-label="${attr(t("Toggle files sidebar"))}" aria-expanded="true" title="${attr(t("Toggle files sidebar"))}">${sidebarIcon}</button>
       <span class="studio-title">Ebi</span>
       <div class="studio-spacer"></div>
       <div class="studio-controls">
         ${createComponent(AdwDropdown, {
           toggleClassName: "studio-btn ghost",
-          title: "Load starter template",
+          title: t("Load starter template"),
           dataAttr: "data-template-menu",
-          summary: template`<span>Starter</span>${panDownIcon}`,
-          children: template`<button type="button" data-template-option="presentation"><span>Presentation</span></button>
-            <button type="button" data-template-option="animation"><span>Animation</span></button>
-            <button type="button" data-template-option="data"><span>Data &amp; Modules</span></button>`,
+          summary: template`<span>${escape(t("Starter"))}</span>${panDownIcon}`,
+          children: template`<button type="button" data-template-option="presentation"><span>${escape(t("Presentation"))}</span></button>
+            <button type="button" data-template-option="animation"><span>${escape(t("Animation"))}</span></button>
+            <button type="button" data-template-option="data"><span>${escape(t("Data & Modules"))}</span></button>`,
         })}
         ${createComponent(AdwDropdown, {
           toggleClassName: "studio-btn ghost",
-          title: "Aspect ratio",
+          title: t("Aspect ratio"),
           dataAttr: "data-aspect-menu",
           summary: template`<span data-aspect-label>16:9</span>${panDownIcon}`,
           children: template`<button type="button" aria-pressed="true" data-aspect-option="16:9"><span>16:9</span>${checkIcon}</button>
@@ -745,37 +759,38 @@ function EbiStudio({ templatesJson }: { templatesJson: string }) {
             <button type="button" aria-pressed="false" data-aspect-option="3:4"><span>3:4</span>${checkIcon}</button>
             <button type="button" aria-pressed="false" data-aspect-option="9:16"><span>9:16</span>${checkIcon}</button>`,
         })}
-        <button class="studio-btn ghost icon-only" type="button" data-present aria-label="Start presentation" title="Start presentation" disabled>${playIcon}</button>
-        <button class="studio-btn ghost icon-only" type="button" data-open-folder aria-label="Open local folder" title="Open local folder" hidden>${openFileIcon}</button>
-        <button class="studio-btn ghost icon-only" type="button" data-import-zip aria-label="Import ZIP" title="Import ZIP" disabled>${importZipIcon}</button>
-        <button class="studio-btn ghost icon-only" type="button" data-export-zip aria-label="Export ZIP" title="Export ZIP" disabled>${exportIcon}</button>
+        ${createComponent(LanguagePicker, { locale, localeUrl, label: messages[locale].language })}
+        <button class="studio-btn ghost icon-only" type="button" data-present aria-label="${attr(t("Start presentation"))}" title="${attr(t("Start presentation"))}" disabled>${playIcon}</button>
+        <button class="studio-btn ghost icon-only" type="button" data-open-folder aria-label="${attr(t("Open local folder"))}" title="${attr(t("Open local folder"))}" hidden>${openFileIcon}</button>
+        <button class="studio-btn ghost icon-only" type="button" data-import-zip aria-label="${attr(t("Import ZIP"))}" title="${attr(t("Import ZIP"))}" disabled>${importZipIcon}</button>
+        <button class="studio-btn ghost icon-only" type="button" data-export-zip aria-label="${attr(t("Export ZIP"))}" title="${attr(t("Export ZIP"))}" disabled>${exportIcon}</button>
       </div>
       <input type="file" accept=".zip,application/zip" data-import-zip-input hidden>
       <input type="file" multiple data-upload-input hidden>
     </header>
     <div class="studio-workspace">
-      <section class="studio-left" aria-label="Project files and code editor">
-        <aside class="studio-files" aria-label="Files">
+      <section class="studio-left" aria-label="${attr(t("Project files and code editor"))}">
+        <aside class="studio-files" aria-label="${attr(t("Files"))}">
           <div class="studio-pane-head">
-            <h2 data-files-heading>Files</h2>
-            <button class="studio-btn ghost icon-only" type="button" data-disconnect-folder aria-label="Disconnect local folder" title="Disconnect local folder" hidden>${closeIcon}</button>
-            <button class="studio-btn ghost icon-only" type="button" data-new-file aria-label="New file" title="New file">${newFileIcon}</button>
-            <button class="studio-btn ghost icon-only" type="button" data-upload-files aria-label="Upload files" title="Upload files">${uploadIcon}</button>
+            <h2 data-files-heading>${escape(t("Files"))}</h2>
+            <button class="studio-btn ghost icon-only" type="button" data-disconnect-folder aria-label="${attr(t("Disconnect local folder"))}" title="${attr(t("Disconnect local folder"))}" hidden>${closeIcon}</button>
+            <button class="studio-btn ghost icon-only" type="button" data-new-file aria-label="${attr(t("New file"))}" title="${attr(t("New file"))}">${newFileIcon}</button>
+            <button class="studio-btn ghost icon-only" type="button" data-upload-files aria-label="${attr(t("Upload files"))}" title="${attr(t("Upload files"))}">${uploadIcon}</button>
           </div>
-          <div class="studio-tree" data-file-tree role="tree" aria-label="Project files"></div>
-          <a class="studio-btn ghost studio-docs-link" href="${attr(studioAsset("ebi/quickstart.html"))}">${docsIcon}<span>Docs</span></a>
+          <div class="studio-tree" data-file-tree role="tree" aria-label="${attr(t("Project files"))}"></div>
+          <a class="studio-btn ghost studio-docs-link" href="${attr(hostedDocsUrl(localePrefix(locale) + "ebi/quickstart.html"))}">${docsIcon}<span>${escape(messages[locale].docs)}</span></a>
         </aside>
         <div class="studio-editor-col">
           <div class="studio-file-bar">
-            <div class="studio-tabs" data-tab-bar role="tablist" aria-label="Open files"></div>
-            <button class="studio-btn ghost icon-only" type="button" data-set-entry aria-label="Set as entry" title="Set as entry" hidden>${playIcon}</button>
+            <div class="studio-tabs" data-tab-bar role="tablist" aria-label="${attr(t("Open files"))}"></div>
+            <button class="studio-btn ghost icon-only" type="button" data-set-entry aria-label="${attr(t("Set as entry"))}" title="${attr(t("Set as entry"))}" hidden>${playIcon}</button>
           </div>
           <div class="studio-editor-host">
             <div class="ebi-widget">
               <div class="ebi-editor">
-                <canvas tabindex="0" role="textbox" aria-label="Source" aria-multiline="true" inert></canvas>
+                <canvas tabindex="0" role="textbox" aria-label="${attr(t("Source"))}" aria-multiline="true" inert></canvas>
                 <div class="ebi-hover" role="tooltip" hidden></div>
-                <div class="ebi-editor-actions">${ssr(webglWarningMarkup())}</div>
+                <div class="ebi-editor-actions">${ssr(webglWarningMarkup(table))}</div>
               </div>
             </div>
             <div class="studio-binary" data-binary-pane hidden></div>
@@ -783,24 +798,23 @@ function EbiStudio({ templatesJson }: { templatesJson: string }) {
           <output class="studio-status" data-studio-status role="status"></output>
         </div>
       </section>
-      <div class="studio-splitter" role="separator" aria-orientation="vertical" aria-label="Resize editor and preview"></div>
-      <section class="studio-right ebi-widget" aria-label="Live preview">
+      <div class="studio-splitter" role="separator" aria-orientation="vertical" aria-label="${attr(t("Resize editor and preview"))}"></div>
+      <section class="studio-right ebi-widget" aria-label="${attr(t("Live preview"))}">
         <div class="studio-preview-wrap">
-          <div class="ebi-preview-slot" data-loading>${ssr(previewMarkup())}</div>
+          <div class="ebi-preview-slot" data-loading>${ssr(previewMarkup(table))}</div>
         </div>
-        <section class="ebi-reflection" aria-label="Inputs" hidden>
-          <header><h3>Inputs</h3><button type="button" disabled>Reset</button></header>
+        <section class="ebi-reflection" aria-label="${attr(t("Inputs"))}" hidden>
+          <header><h3>${escape(t("Inputs"))}</h3><button type="button" disabled>${escape(t("Reset"))}</button></header>
           <div class="ebi-input-list"></div>
         </section>
       </section>
     </div>
     <div class="studio-toast" data-studio-toast role="status" aria-live="polite" hidden></div>
-    <script type="application/json" id="studio-templates">${ssr(templatesJson)}</script>
+    <script type="application/json" id="studio-templates">${scriptJson(templates)}</script>
   </div>`,
   });
 }
 
-export function renderEbiStudio(templates: Record<string, StudioTemplate>) {
-  const templatesJson = JSON.stringify(templates).replaceAll("<", "\\u003c");
-  return render(() => createComponent(EbiStudio, { templatesJson }));
+export function renderEbiStudio(templates: Record<string, StudioTemplate>, locale: LocaleCode) {
+  return render(() => createComponent(EbiStudio, { templates, locale }));
 }

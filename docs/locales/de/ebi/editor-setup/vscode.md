@@ -17,4 +17,4 @@ Installiere die [Shrimply CLI](../../editor/cli.md) oder lege die eigenständige
 ## Konfiguration und Bearbeitung
 
 - Doppelklicke auf einen abgeleiteten Typ-Inlay-Hinweis, um dessen explizite `: Type`-Annotation einzufügen.
-- Setze `ebi.server.path`, um den Pfad zur ausführbaren Datei zu überschreiben, oder `ebi.server.arguments` (wie `["ebi", "lsp", "--project", "/path/to/project.shrimp"]`), um einen Projektkontext festzulegen, und lade dann das VS Code-Fenster neu.
+- Setze `ebi.server.path`, um den Pfad zur ausführbaren Datei zu überschreiben, oder `ebi.server.arguments` (wie `["ebi", "lsp", "--project", "/path/to/project.shrimplydb"]`), um einen Projektkontext festzulegen, und lade dann das VS Code-Fenster neu.

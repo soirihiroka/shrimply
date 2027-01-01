@@ -8,7 +8,7 @@
 
 ## ब्राउज़र में खोलें
 
-बिना कुछ इंस्टॉल किए Shrimply का उपयोग करने के लिए [shrimply.pages.dev/editor](https://shrimply.pages.dev/editor/) खोलें।
+कुछ भी इंस्टॉल किए बिना अपने ब्राउज़र में Shrimply आज़माने के लिए [shrimply.pages.dev/editor](https://shrimply.pages.dev/editor/) (Tumbleweed) या [dev.shrimply.pages.dev/editor](https://dev.shrimply.pages.dev/editor/) (Dev) खोलें।
 
 मल्टी-GPU सिस्टम पर डिस्क्रीट या इंटीग्रेटेड GPU को प्राथमिकता देने के लिए, **सेटिंग्स → प्रदर्शन** खोलें, WebGPU पावर प्राथमिकता (उच्च प्रदर्शन, ब्राउज़र डिफ़ॉल्ट, या कम पावर) बदलें, और टैब को रीलोड करें।
 
@@ -22,5 +22,5 @@
 
 ## केवल डेस्कटॉप पर उपलब्ध सुविधाएँ
 
-- बाहरी प्रोसेस टूल ([Blender](integrations/blender.md), [Manim](integrations/manim.md), [नॉन-फ़्री कोडेक](integrations/nonfree-codecs.md), [GitHub Copilot](integrations/copilot.md), [CLI](cli.md), और **मौन हटाएँ**) के लिए डेस्कटॉप इंस्टॉलेशन आवश्यक है।
+- बाहरी प्रोसेस टूल ([Blender](integrations/blender.md), [Manim](integrations/manim.md), [नॉन-फ़्री कोडेक](integrations/nonfree-codecs.md), [GitHub Copilot](integrations/copilot.md), [CLI](cli.md), और **मौन भाग हटाएं**) के लिए डेस्कटॉप इंस्टॉलेशन आवश्यक है।
 - ब्राउज़र के WebCodecs वीडियो एन्कोडर पारदर्शी वीडियो ट्रैक निर्यात नहीं करते (पारदर्शिता के लिए GIF या APNG का उपयोग करें, या डेस्कटॉप पर निर्यात करें)।

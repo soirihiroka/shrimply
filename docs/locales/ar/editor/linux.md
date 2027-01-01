@@ -9,21 +9,27 @@
 
 ## التثبيت باستخدام Flatpak
 
-ثبّت Shrimply Dev لحساب المستخدم الخاص بك:
+ثبّت Shrimply Tumbleweed (الإصدارات المتجددة من `main`) لحساب المستخدم الخاص بك:
 
 ```console
 $ flatpak install --user https://soirihiroka.github.io/shrimply/shrimply-tumbleweed.flatpakref
 ```
 
-للتحديث إلى أحدث إصدار:
+لتثبيت Shrimply Dev (إصدارات التطوير النشط من `dev`) إلى جانب Tumbleweed:
 
 ```console
-$ flatpak update dev.shrimply.Shrimply
+$ flatpak install --user https://soirihiroka.github.io/shrimply/shrimply-dev.flatpakref
+```
+
+للتحديث إلى أحدث الإصدارات:
+
+```console
+$ flatpak update dev.shrimply.Shrimply dev.shrimply.Shrimply.Dev
 ```
 
 ### الحزمة اليدوية
 
-تتوفر أيضًا حزم `shrimply-x86_64.flatpak` المستقلة على [إصدارات GitHub](https://github.com/soirihiroka/shrimply/releases).
+تتوفر أيضاً حزم مستقلة `shrimply-x86_64.flatpak` (Tumbleweed) و`shrimply-dev-x86_64.flatpak` (Dev) على [إصدارات GitHub](https://github.com/soirihiroka/shrimply/releases).
 
 ## تحديد وحدة معالجة الرسوميات
 

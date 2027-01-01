@@ -1,0 +1,16 @@
+[package]
+name = "shrimply-kra-parser"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+ika-compositing.workspace = true
+half.workspace = true
+panko.workspace = true
+lzf.workspace = true
+panko-core.workspace = true
+roxmltree.workspace = true
+shrimply-asset.workspace = true
+shrimply-layered-image-common.workspace = true
+ika = { workspace = true, features = ["svg"] }
+zip.workspace = true

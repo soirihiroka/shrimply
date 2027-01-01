@@ -65,6 +65,7 @@ macro_rules! budget_sets {
     };
 }
 budget_sets! {
+    samples: [crate::audio::Stereo],
     media: crate::media::Asset,
     icons: crate::media::Icon,
     text: str,
@@ -333,6 +334,70 @@ impl Cursor<'_> {
                         }
                     }
                     Node::Repeat { animation, .. } => c.plan(animation, depth - 1)?,
+                    Node::Sound { voice, .. } => {
+                        c.sub_bytes(size_of_val(voice.as_ref()))?;
+                        c.sub_bytes(size_of_val(voice.effects.as_ref()))?;
+                        c.sub_bytes(size_of_val(voice.route.as_ref()))?;
+                        for bus in &voice.route {
+                            c.sub_bytes(
+                                bus.name.len()
+                                    + bus.output.len()
+                                    + bus.aux.len()
+                                    + bus.sidechain.len()
+                                    + size_of_val(bus.effects.as_ref()),
+                            )?;
+                        }
+                        for fx in voice
+                            .effects
+                            .iter()
+                            .chain(voice.route.iter().flat_map(|b| b.effects.iter()))
+                        {
+                            if let crate::audio::Effect::Convolution {
+                                revision, impulse, ..
+                            } = fx
+                            {
+                                c.shared_text(revision)?;
+                                c.charge_once(
+                                    |b| &mut b.samples,
+                                    impulse,
+                                    |c, e| c.sub_bytes(e + size_of_val(impulse.as_ref())),
+                                )?;
+                            }
+                            if let crate::audio::Effect::Bank { modes, .. } = fx {
+                                c.sub_bytes(size_of_val(modes.as_ref()))?;
+                            }
+                        }
+                        for lane in voice.controls() {
+                            c.sub_bytes(size_of_val(lane.as_ref()))?;
+                        }
+                        match &voice.source {
+                            crate::audio::Source::Sample {
+                                frames, revision, ..
+                            } => {
+                                c.shared_text(revision)?;
+                                c.charge_once(
+                                    |b| &mut b.samples,
+                                    frames,
+                                    |c, e| c.sub_bytes(e + size_of_val(frames.as_ref())),
+                                )?;
+                            }
+                            crate::audio::Source::Tables { cycles, .. } => {
+                                c.sub_bytes(size_of_val(cycles.as_ref()))?;
+                                for table in cycles.iter() {
+                                    c.sub_bytes(size_of_val(table.as_ref()))?;
+                                }
+                            }
+                            crate::audio::Source::Physical(m) => {
+                                c.sub_bytes(
+                                    size_of_val(m.params.as_ref()) + size_of_val(m.holes.as_ref()),
+                                )?;
+                            }
+                            crate::audio::Source::Harmonics(h) => {
+                                c.sub_bytes(size_of_val(h.as_ref()))?
+                            }
+                            _ => {}
+                        }
+                    }
                     Node::Hold(_) | Node::WaitUntil(_) | Node::Page => {}
                 }
                 Ok(())
@@ -386,7 +451,10 @@ impl Cursor<'_> {
         if let Some(f) = &value.layout.spatial_face {
             self.take(size_of_val(f.positions.as_slice()) + size_of_val(f.normals.as_slice()))?;
         }
-        if let Some(p) = &value.layout.spatial_path {
+        for p in [&value.layout.spatial_path, &value.layout.spatial_pressure]
+            .into_iter()
+            .flatten()
+        {
             self.take(size_of_val(p.as_slice()))?;
         }
         if let Some(p) = &value.layout.plot {

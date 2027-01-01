@@ -6,6 +6,12 @@ centre, les Oscilloscopes (Scopes) à droite et la Timeline en bas.
 
 ![Espace de travail de Shrimply avec le menu de la timeline à gauche de la règle temporelle et le moniteur audio à droite](../img/editor-workspace-scopes.svg)
 
+Sur ordinateur, choisissez un nouveau fichier `.shrimplydb` pour chaque projet. Cette base de données contient la timeline, les fichiers du projet, les références média, les montages, les branches et les points de contrôle. Conservez les médias d'origine. Fermez toutes les sessions avant de copier la base de données afin que les écritures en attente dans son journal soient bien enregistrées dans le fichier du projet.
+
+Ouvrez **Paramètres du projet → Historique** pour consulter le [graphe des branches](../servers/project-server.md#shared-projects-and-version-history). **Passer à cette version** permet de repartir de n'importe quelle révision. La première modification crée une branche. **Définir par défaut** change la branche qui s'ouvrira la prochaine fois. Choisissez **Créer un point de contrôle…** sur n'importe quelle révision pour regrouper les modifications depuis le point de contrôle précédent. L'ajout d'un point de contrôle antérieur scinde automatiquement le groupe. Les **Étiquettes** de projet permettent d'organiser les projets dans le lanceur.
+
+Utilisez **Enregistrer sous…** pour choisir un format. Un nouveau fichier `.shrimplydb` ouvre une copie contenant toutes les branches locales, révisions et points de contrôle. Choisissez un nouveau nom de fichier et gardez les médias d'origine accessibles. Un instantané `.shrimp` ne contient que la révision actuelle et vous laisse sur la branche ouverte. L'ouverture d'un instantané importe une nouvelle base de données sans modifier le fichier d'origine.
+
 ## Contrôles de la barre d’en-tête
 
 - Affichez ou masquez l’Inspecteur à gauche (<kbd>Ctrl+1</kbd> / <kbd>⌘1</kbd>),
@@ -48,16 +54,17 @@ Le long du bord gauche du canevas d’Aperçu :
 
 ## Oscilloscopes et moniteur audio
 
-Oscilloscopes (Scopes) est le panneau d’analyse de droite, distinct de
-l’Inspecteur. Mettre le focus sur un plan bascule automatiquement Oscilloscopes
-vers la vue par défaut pour ce type de plan, et le menu supérieur vous permet de
-choisir un autre mode à tout moment :
+Le panneau **Scopes** se trouve à droite du lecteur. Choisissez un onglet en haut ou ouvrez **…** pour afficher les onglets qui ne tiennent pas dans l'espace disponible. Faites glisser le séparateur du panneau pour faire de la place à davantage d'onglets. La sélection d'un clip ouvre son affichage par défaut, sauf si la Console est active.
 
-| Plan ciblé | Mode par défaut | Modes disponibles dans le menu déroulant |
+| Clip ciblé | Onglet par défaut | Autres onglets d'analyse |
 | --- | --- | --- |
-| Plan vidéo ou aucune sélection | Forme d’onde | Forme d’onde et Parade RVB (oscilloscopes couleur GPU en direct de l’image composée). |
-| Plan audio | Spectrogramme | Spectrogramme, Spectre de fréquences, Forme d’onde stéréo (Gauche et Droite), Forme d’onde et Parade RVB. |
-| Plan Ebi | Arbre d’éléments Ebi | Arbre d’éléments en direct en haut et propriétés de style/mise en page calculées en bas, avec un bouton de sélection d’élément sur le canevas (ainsi que Forme d’onde et Parade RVB). |
+| Clip vidéo ou aucune sélection | Forme d'onde | Parade RVB |
+| Clip audio | Spectrogramme | Spectre de fréquences, Forme d'onde stéréo, Forme d'onde, Parade RVB |
+| Clip Ebi | Éléments | Forme d'onde, Parade RVB |
+
+Pour les clips Ebi, sélectionnez un élément dans l'arborescence ou utilisez le bouton pointeur pour le choisir dans l'aperçu. Le panneau inférieur affiche les propriétés de l'élément sélectionné.
+
+**Console** affiche les messages de journal récents de l'éditeur en cours d'exécution. Faites défiler vers le haut pour mettre en pause le défilement automatique et revenez en bas pour suivre les nouveaux messages. **Copier** copie l'historique affiché. **Effacer** efface cet historique.
 
 ### Vumètre audio en direct
 

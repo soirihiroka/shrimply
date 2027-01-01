@@ -1,18 +1,9 @@
 # Exportieren
 
 Klicke in der Kopfleiste auf **Exportieren** (<kbd>Ctrl+E</kbd> / <kbd>⌘E</kbd>),
-um die Zeitleiste als Video-, Animations-, Audio- oder Untertiteldatei zu rendern.
-
-## Bearbeitbare Zeitleisten
-
-Wähle auf dem Desktop unter **Exportieren → Dateityp** ein Zeitleistenformat. Bewahre die Quelldateien zusammen mit der Zeitleiste auf und verknüpfe sie nach dem Verschieben erneut.
-
-Exportiert Schnitte und Verweise auf lokale Medien. Effekte, Titel, Untertitel und verschachtelte Sequenzen entfallen.
-
-- **Final Cut Pro 7 XML** (`.xml`) — Adobe Premiere Pro, DaVinci Resolve
-- **Final Cut Pro XML** (`.fcpxml`) — Final Cut Pro
-- **OpenTimelineIO** (`.otio`) — DaVinci Resolve, Kdenlive
-- **CMX 3600 EDL** (`.edl`) — Nur Bildschnitte. Aktiviere eine einzelne Videospur. Ton und Effekte entfallen.
+um die Zeitleiste als Video-, Animations-, Audio- oder Untertiteldatei zu
+rendern. Um eine bearbeitbare Zeitleiste für einen anderen Videoeditor zu
+exportieren, siehe [Zeitleisten-Austausch](interchange.md).
 
 <span id="export-types"></span>
 
@@ -23,8 +14,8 @@ erfordern gerade Leinwandbreite und -höhe (durch 2 teilbar).
 
 | Video-Codec | Container | Hardware-Encoder | Transparenz |
 | --- | --- | --- | --- |
-| H.264, H.265 | MP4, MOV, MKV, AVI | NVIDIA NVENC (Linux und Windows), VA-API (AMD und Intel unter Linux), VideoToolbox (macOS), MediaCodec (Android), WebCodecs (Web) | Nein |
-| AV1 | MP4, MKV, WebM, AVI | NVIDIA NVENC (Linux und Windows), WebCodecs (Web) | Nein |
+| H.264, H.265 | MP4, MOV, MKV, AVI | NVIDIA NVENC (Linux und Windows), Intel Quick Sync und AMD AMF (Windows), VA-API (AMD und Intel unter Linux), VideoToolbox (macOS), MediaCodec (Android), WebCodecs (Web) | Nein |
+| AV1 | MP4, MKV, WebM, AVI | NVIDIA NVENC (Linux und Windows), Intel Quick Sync und AMD AMF (Windows), WebCodecs (Web) | Nein |
 | VP8 | MKV, WebM, AVI | CPU (plus WebCodecs, wo unterstützt) | MKV und WebM (Desktop) |
 | VP9 | MP4, MKV, WebM, AVI | CPU (plus WebCodecs, wo unterstützt) | MKV und WebM (Desktop) |
 | ProRes | MOV, MKV, AVI | Nur CPU | Profile 4444 und 4444 XQ |

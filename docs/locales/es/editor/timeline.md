@@ -15,6 +15,10 @@ medios en el cabezal de reproducción. Cuando hay varias pistas del mismo tipo s
 archivo se añade a cada una de ellas. Los elementos recién creados se detienen antes del siguiente clip en
 esa pista.
 
+Para convertir subtítulos en texto editable, selecciona uno o más subtítulos, haz clic derecho en uno de ellos y elige **Convertir en clips de texto**. Cada subtítulo seleccionado se mueve a una nueva pista de vídeo correspondiente a su pista de origen y conserva sus tiempos de inicio y fin. Los subtítulos no seleccionados permanecen en su sitio.
+
+Para reemplazar toda una pista de subtítulos, haz clic derecho en su encabezado y elige **Convertir en pista de vídeo**. El texto convertido aparece en el vídeo y deja de incluirse en las exportaciones de subtítulos. Deshacer restaura los subtítulos originales.
+
 ## Barra de herramientas y modos de colisión al arrastrar
 
 La barra vertical en el borde izquierdo de la línea de tiempo controla el ajuste magnético,
@@ -79,14 +83,10 @@ El ajuste a pulsos combina el análisis por clip con el ajuste magnético de la 
 
 ## Grabación y captura en vivo
 
-- Mueve el cabezal de reproducción al tiempo de inicio y haz clic en el icono de Grabar en la cabecera de una pista
-  de vídeo o audio. La reproducción avanza durante la captura y se detiene automáticamente
-  antes del siguiente clip en esa pista.
-- Haz clic derecho en el icono de Grabar de una pista para elegir entre entradas de micrófono,
-  **Grabación de pantalla** (escritorio) o entradas de cámara (web).
-- Elige **Añadir → Añadir clip… → Vídeo en vivo** o **Micrófono en vivo** para colocar un
-  espacio de captura reutilizable en la línea de tiempo y controlar la grabación desde el
-  inspector.
+- Mueve el cabezal de reproducción al tiempo de inicio y haz clic en el icono Grabar en el encabezado de una pista de vídeo o de audio. La reproducción continúa durante la captura y se detiene automáticamente antes del siguiente clip en esa pista.
+- Haz clic derecho en el icono Grabar de una pista para elegir entre entradas de micrófono, **Grabación de pantalla** (escritorio) o entradas de cámara (web).
+- Elige **Añadir → Añadir clip… → Vídeo en directo** o **Micrófono en directo** para colocar una ranura de captura reutilizable en la línea de tiempo y controlar la grabación desde el Inspector.
+- En Android, selecciona un clip de **Vídeo en directo** y elige una cámara en **Entrada en directo**. Pulsa **Habilitar cámara** para un proyecto local o **Compartir cámara con el proyecto** para un proyecto compartido. Permite el acceso a la cámara y pulsa **Grabar clip**. La captura es solo de vídeo. Salir del editor detiene la cámara.
 
 ## Atajos de teclado y preajustes
 

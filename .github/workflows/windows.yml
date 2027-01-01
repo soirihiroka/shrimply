@@ -12,14 +12,17 @@ on:
       - ".github/scripts/**"
       - "packaging/windows/**"
       - "packaging/windows-ffmpeg.py"
-      - "packaging/native_sources.py"
       - ".cargo/**"
       - ".gitmodules"
       - "assets/**"
       - "core/**"
       - "editor/**"
       - "external/**"
-      - "packaging/winit.py"
+      - "packaging/native_sources.py"
+      - "patch/winit/**"
+      - "patch/wgpu/**"
+      - "patch/ffmpeg/windows/**"
+      - "patch/ffmpeg/nvenc-alpha.patch"
       - "vendor/**"
       - "Cargo.lock"
       - "Cargo.toml"
@@ -88,7 +91,8 @@ jobs:
           if (Test-Path .\uv.exe) {
             throw "Manim should provision uv on demand"
           }
-          $version = & .\shrimply.exe --version
+          $launcher = $env:ARTIFACT_NAME -replace '-windows-x86_64$', '.exe'
+          $version = & ".\$launcher" --version
           $hash = $env:GITHUB_SHA.Substring(0, 7)
           $channel = $env:SHRIMPLY_RELEASE_CHANNEL
           if ($LASTEXITCODE -ne 0 -or $version -notmatch "^shrimply $channel-.+-\($hash\)$") {

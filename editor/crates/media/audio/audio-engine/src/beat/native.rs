@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use rayon::prelude::*;
 use shrimply_asset::Asset;
-use shrimply_path_core::project_cache_directory;
+use shrimply_paths::project_cache_directory;
 use shrimply_resource_pipeline::fingerprint;
 
 const SAMPLE_RATE: u32 = 22_050;

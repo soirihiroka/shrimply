@@ -12,3 +12,5 @@ Coloque `page()` na sequência de animação externa onde quer que a reproduçã
 ```ebi-scene
 scenes/presenter.ebi
 ```
+
+Na CLI, renderize uma única parada com `ebi render deck.ebi --page 1 --output slide.png`, ou exporte todas as páginas em uma única passagem com `ebi pages deck.ebi --output slides/`.

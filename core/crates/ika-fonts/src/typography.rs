@@ -147,6 +147,7 @@ pub struct TextStyle {
     pub weight: FontWeight,
     pub style: FontStyle,
     pub tracking: f32,
+    pub tabular_digits: bool,
 }
 
 impl TextStyle {
@@ -157,6 +158,7 @@ impl TextStyle {
             weight: FontWeight::Normal,
             style: FontStyle::Normal,
             tracking: 0.0,
+            tabular_digits: false,
         }
     }
 

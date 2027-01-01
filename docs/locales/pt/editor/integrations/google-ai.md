@@ -15,7 +15,6 @@ automaticamente os modelos disponíveis de geração de vídeo e áudio do Googl
 
 ## Geração de vídeo e áudio
 
-Em uma faixa de vídeo ou áudio, escolha **Adicionar → Adicionar clipe… → Geração
-de Vídeo** ou **Geração de Áudio**. Escolha um modelo do Google AI na aba Efeito
+Em uma faixa de vídeo ou áudio, escolha **Adicionar → Adicionar clipe… → Geração de vídeo** ou **Geração de Áudio**. Escolha um modelo do Google AI na aba Efeito
 do Inspetor, informe o prompt e os clipes de mídia de referência desejados e
-clique em **Gerar** (**Regerar** substitui o clipe gerado).
+clique em **Gerar** (**Regenerar** substitui o clipe gerado).

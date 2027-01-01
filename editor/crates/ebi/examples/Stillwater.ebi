@@ -1,0 +1,413 @@
+# Stillwater. World coordinates are east, north, elevation in metres.
+type V = List<Number, 3>
+type P = List<Length, 3>
+let unit = 100pt
+fn world(x: Number, y: Number, z: Number): P {
+  return [-y * unit, x * unit, z * unit]
+}
+fn seed(i: Number): Number {
+  return fract(sin(i * 18.217 + 1.43) * 4839.89)
+}
+fn plus(a: V, b: V): V {
+  return [a[0] + b[0], a[1] + b[1], a[2] + b[2]]
+}
+fn delta(a: V, b: V): V {
+  return [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
+}
+fn scale_by(a: V, r: Number): V {
+  return [a[0] * r, a[1] * r, a[2] * r]
+}
+fn pos(p: V): P {
+  return world(p[0], p[1], p[2])
+}
+fn normal_dir(p: V): V {
+  return [-p[1], p[0], p[2]]
+}
+fn grid(ctx: MeshIndex, columns: Number): V {
+  let cell = floor(ctx.index / 2)
+  let a = cell + floor((cell + 0.25) / (columns - 1))
+  let b = a + columns
+  if ctx.index % 2 == 0 {
+    return [a, a + 1, b]
+  }
+  return [a + 1, b + 1, b]
+}
+fn ripple(x: Number, y: Number, t: Number): Number {
+  let drift = perlin_noise([x * 1.67, y * 1.41 + t * 0.31])[0]
+  let wave = simplex_noise([x * 2.1 + drift, y * 9.46 + 0.46 * t])[0]
+  return 0.008 * drift + 0.0023 * wave + 0.0017 * sin(x * 8.45 + y * 34 + t + 3.61 * drift)
+}
+fn water_point(ctx: MeshIndex, t: Number): MeshVertex {
+  let b = floor((ctx.index + 0.25) / 192) / 239
+  let y = 1.72 * exp(3.62 * b)
+  let x = ((ctx.index % 192) / 191 - 0.5) * min(1.87 * y, 21)
+  let h = 0.034 + 0.003 * y
+  let dx = ripple(x + h, y, t) - ripple(x - h, y, t)
+  let dy = ripple(x, y + h, t) - ripple(x, y - h, t)
+  return { position = world(x, y, ripple(x, y, t)), normal = normalize([dy, -dx, 2 * h]) }
+}
+mut elapsed = 0
+sig river = Mesh3D(
+  vertex_count = 192 * 240,
+  triangle_count = 191 * 239 * 2,
+  generate_vertex = water_point(t = elapsed * 3.4),
+  generate_triangle = grid(columns = 192),
+  ray_ior = 1.333,
+  fill = Color("#443934"),
+)
+fn bank(y: Number): Number {
+  return 2.94 + 1.18 * sin(y * 0.316) + 0.46 * sin(y * 0.945) + 0.54 * cos(1.61 * y)
+}
+fn earth(ctx: MeshIndex): MeshVertex {
+  let y = 1 + floor((ctx.index + 0.25) / 128) * 0.352
+  let x = (ctx.index % 128 - 63.5) * 0.37
+  let edge = abs(x - 0.057 * y) - bank(y)
+  let z = min(2.6, edge * 0.22) +
+    0.13 * simplex_noise([x * 0.63, y * 0.47])[0] +
+    0.081 * simplex_noise([x * 2, y * 2])[0]
+  return { position = world(x, y, z), normal = [0, 0, 0] }
+}
+let shore = Mesh3D(
+  vertex_count = 128 * 196,
+  triangle_count = 127 * 195 * 2,
+  generate_vertex = earth,
+  generate_triangle = grid(columns = 128),
+  fill = Color("#392e21"),
+)
+# A curved trunk supporting twenty major limbs, each with twelve secondary branches.
+let limbs = 20
+let twigs = limbs * 12
+let tubes = 1 + limbs + twigs
+fn stem(t: Number): V {
+  return [1.54 * t * t + 0.32 * sin(t * 8.2), 0.42 * sin(t * 5.5) + 0.13 * sin(t * 17), -0.62 + 12.6 * t]
+}
+fn limb(i: Number, t: Number): V {
+  let q = 0.246 + 0.689 * (i + 0.64 * seed(i + 11)) / limbs
+  let root = stem(q)
+  let a = i * 2.39996 + 0.45 * seed(i + 15)
+  let r = (2.47 + 2.57 * seed(i + 34)) * (1.31 - 0.71 * q) * t
+  let bend = 0.19 * t * sin(t * 6.7 + i * 9)
+  let z = t * (0.37 + 2.67 * seed(i + 97)) + 1.34 * t * t + 0.24 * t * sin(i + t * 8.46)
+  return plus(root, [r * cos(a + bend), r * sin(a + bend), z])
+}
+fn twig(i: Number, t: Number): V {
+  let j = floor((i + 0.25) / 12)
+  let q = 0.212 + 0.79 * (i % 12 + 0.91 * seed(i + 936)) / 12
+  let root = limb(j, q)
+  let a = j * 2.39996 + 0.45 * seed(j + 15) + 2.97 * (seed(i + 39) - 0.5)
+  let r = t * (0.57 + 1.78 * seed(i + 87))
+  let z = t * (1.35 * seed(i + 157) - 0.36) + 0.41 * t * t + 0.14 * t * sin(i + t * 8.34)
+  return plus(
+    root,
+    [r * cos(a) + 0.148 * t * sin(5.1 * t + i), r * sin(a) + 0.138 * t * cos(i + t * 7.6), z],
+  )
+}
+fn axis(i: Number, t: Number): V {
+  if i == 0 {
+    return stem(t)
+  }
+  if i <= limbs {
+    return limb(i - 1, t)
+  }
+  return twig(i - 1 - limbs, t)
+}
+fn thickness(i: Number, t: Number): Number {
+  if i == 0 {
+    return 0.334 * pow(1 - t, 0.69) + 0.019 + 0.083 * exp(-t * 17)
+  }
+  if i <= limbs {
+    return (0.043 + 0.079 * seed(i + 392)) * pow(1 - t, 1.29) + 0.006
+  }
+  return (0.012 + 0.019 * seed(i + 168)) * (1 - t) + 0.002
+}
+let sides = 7
+let rings = 13
+fn branch(ctx: MeshIndex): MeshVertex {
+  let i = floor((ctx.index + 0.25) / (rings * sides))
+  let t = floor((ctx.index % (sides * rings) + 0.25) / sides) / (rings - 1)
+  let dir = normalize(delta(axis(i, t + 0.034), axis(i, t - 0.034)))
+  let a = normalize(cross(dir, [0.524, 0.471, -0.81]))
+  let b = cross(dir, a)
+  let w = ctx.index % sides * TAU / sides
+  let n = plus(scale_by(a, cos(w)), scale_by(b, sin(w)))
+  let p = plus(axis(i, t), scale_by(n, thickness(i, t) * (0.93 + 0.15 * seed(ctx.index))))
+  return { position = pos(p), normal = normal_dir(n) }
+}
+fn bark_tri(ctx: MeshIndex): V {
+  let cell = floor(ctx.index / 2)
+  let a = cell + sides * floor((cell + 0.25) / (sides * (rings - 1)))
+  let b = a - a % sides + (a + 1) % sides
+  if ctx.index % 2 == 0 {
+    return [a, b, a + sides]
+  }
+  return [b, b + sides, a + sides]
+}
+fn pigment(x: Number, y: Number): Number {
+  let a = fract(x * 0.1031)
+  let b = fract(y * 0.1030)
+  let c = fract(x * 0.0973)
+  let d = a * (b + 33.33) + b * (c + 33.33) + c * (a + 33.33)
+  return fract((a + b + d * 2) * (c + d)) - 0.5
+}
+fn strata(p: List<Number, 2>): Number {
+  let x = floor(p[0])
+  let y = floor(p[1])
+  let u = smoothstep(0, 1, fract(p[0]))
+  let v = smoothstep(0, 1, fract(p[1]))
+  let a = pigment(x, y) * (1 - u) + pigment(x + 1, y) * u
+  let b = pigment(x, y + 1) * (1 - u) + pigment(x + 1, y + 1) * u
+  return (a * (1 - v) + b * v) * 1.6
+}
+fn cambium(ctx: ShaderContext): Color {
+  let m = strata([ctx.u * 17, ctx.v * 11])
+  let n = strata([ctx.u * 73 + 1.2 * m, ctx.v * 14])
+  let s = strata([ctx.u * 189, ctx.v * 78])
+  let v = 0.28 + 0.078 * m + 0.114 * n + 0.094 * s - 0.076 * smoothstep(0.29, 0.47, abs(n))
+  return Rgb(v, v * 0.83, v * 0.696)
+}
+let bark = ShaderTexture(size = [512, 512], shader = cambium)
+let wood = Mesh3D(
+  vertex_count = tubes * sides * rings,
+  triangle_count = tubes * sides * (rings - 1) * 2,
+  generate_vertex = branch,
+  generate_triangle = bark_tri,
+  texture = bark,
+  ray_triplanar = [189pt, 0.72pt],
+)
+# Clusters of paired lanceolate leaves emerge along the finer branch tips.
+fn foliage(ctx: MeshIndex): MeshVertex {
+  let n = floor(ctx.index / 4)
+  let j = floor((n + 0.25) / 54)
+  let bud = floor((n % 54 + 0.25) / 9)
+  let t = (n % 9 + 0.5) / 8
+  let origin = twig(j, 0.147 + 0.161 * bud)
+  let a = j * 2.4 + bud * 4.76
+  let stalk = [0.53 * cos(a), 0.53 * sin(a), seed(j * 6 + bud + 883) - 0.65]
+  let root = plus(origin, scale_by(stalk, t))
+  let side = ctx.index % 4
+  let tip = floor(side / 2)
+  if n % 9 == 8 {
+    let half = (side % 2 - 0.5) * (0.006 - 0.004 * tip)
+    let pt3 = plus(plus(origin, scale_by(stalk, tip)), [-half * sin(a), half * cos(a), 0])
+    return { position = pos(pt3), normal = [0, 0, 0] }
+  }
+  let w = (side % 2 - 0.5) * (0.044 - 0.024 * tip)
+  let angle = a + n * 2.4
+  let r = (0.084 + 0.106 * seed(n + 57)) * tip
+  let p = plus(
+    root,
+    [
+      r * cos(angle) - w * sin(angle),
+      r * sin(angle) + w * cos(angle),
+      r * (1.24 * seed(n + 872) - 0.53) + w * 0.65,
+    ],
+  )
+  return { position = pos(p), normal = [0, 0, 0] }
+}
+fn leaf_tri(ctx: MeshIndex): V {
+  let a = floor(ctx.index / 2) * 4
+  if ctx.index % 2 == 0 {
+    return [a, a + 1, a + 2]
+  }
+  return [a + 1, a + 3, a + 2]
+}
+let leaves = Mesh3D(
+  vertex_count = twigs * 54 * 4,
+  triangle_count = twigs * 54 * 2,
+  generate_vertex = foliage,
+  generate_triangle = leaf_tri,
+  ray_transmission = 0.33,
+  fill = Color("#73723d"),
+)
+fn thicket(i: Number): P {
+  let y = 5.33 + 37 * seed(i + 86)
+  return world(y * 0.057 + (2 * (i % 2) - 1) * (bank(y) + 0.29 + 2.14 * seed(i + 163)), y, -0.12)
+}
+fn grove(i: Number): P {
+  if i >= 91 {
+    return thicket(i - 91)
+  }
+  if i == 0 {
+    return world(-4.51, 6.89, 0.12)
+  }
+  if i == 1 {
+    return world(5.18, 8.27, 0.06)
+  }
+  if i == 2 {
+    return world(-3.89, 11.8, 0.11)
+  }
+  if i == 3 {
+    return world(7.32, 11.43, 0.1)
+  }
+  if i == 4 {
+    return world(-3.21, 8.16, 0.06)
+  }
+  if i == 5 {
+    return world(5.4, 17, 0.14)
+  }
+  if i == 6 {
+    return world(-3.53, 10.32, 0.4)
+  }
+  if i == 7 {
+    return world(6.02, 24.9, 0.8)
+  }
+  if i == 8 {
+    return world(4.92, 9.39, 0.46)
+  }
+  if i == 9 {
+    return world(-2.94, 14.2, 0.1)
+  }
+  if i == 10 {
+    return world(1.6, 36.8, 0.0)
+  }
+  if i == 11 {
+    return world(-2.62, 5.68, -0.03)
+  }
+  if i >= 60 {
+    return world((seed(i + 238) - 0.5) * 41, 42 + seed(i + 415) * 17, 0.19)
+  }
+  let side = 2 * (i % 2) - 1
+  let y = 7.68 + seed(i + 163) * 47
+  let x = 0.057 * y + side * (bank(y) + 0.28 + seed(i + 12) * 11.23)
+  if x > 0 {
+    return world(max(x, y * 0.354 + 3.81), y, 1.49)
+  }
+  return world(x, y, min(1.7, abs(x) * 0.12) - 0.15)
+}
+fn bearing(i: Number): List<Angle, 3> {
+  return [0deg, (seed(i + 117) - 0.5) * 15deg, seed(i + 23) * 360deg]
+}
+fn stature(i: Number): Number {
+  if i >= 91 {
+    return 0.117 + 0.218 * seed(i - 91 + 468)
+  }
+  if i == 8 {
+    return 0.717
+  }
+  if i == 9 {
+    return 0.837
+  }
+  if i == 10 {
+    return 1.68
+  }
+  if i == 11 {
+    return 0.271
+  }
+  if i == 4 {
+    return 0.59
+  }
+  if i == 1 {
+    return 1.02
+  }
+  if i == 5 {
+    return 0.633
+  }
+  if i == 7 {
+    return 0.517
+  }
+  if i == 0 {
+    return 1.14
+  }
+  return 0.55 + 0.91 * seed(i + 321)
+}
+let forest = range(184)
+let roots = forest.map(grove)
+let angles = forest.map(bearing)
+let sizes = forest.map(stature)
+let trees = InstanceOnPoints3D(object = wood, points = roots, rotations = angles, scales = sizes)
+let canopy = InstanceOnPoints3D(object = leaves, points = roots, rotations = angles, scales = sizes)
+# Flattened, windblown leaves on the waterline.
+fn flotsam(ctx: MeshIndex, t: Number): MeshVertex {
+  let n = floor(ctx.index / 4)
+  let y = 3.7 + 14 * seed(n + 123)
+  let x = (seed(n + 74) - 0.5) * 6.92
+  let turn = seed(n + 868) * TAU
+  let u = (ctx.index % 2 - 0.5) * 0.023
+  let v = (floor(ctx.index % 4 / 2) - 0.5) * 0.048
+  return {
+    position = world(
+      x + u * cos(turn) - v * sin(turn),
+      y + u * sin(turn) + v * cos(turn),
+      ripple(x, y, t) + 0.003 + u * 0.12,
+    ),
+    normal = [0, 0, 1],
+  }
+}
+sig fallen = Mesh3D(
+  vertex_count = 896,
+  triangle_count = 448,
+  generate_vertex = flotsam(t = elapsed * 3.4),
+  generate_triangle = leaf_tri,
+  fill = Color("#bc7b31"),
+)
+let mist = [
+  {
+    center = world(0, 21, 3.15),
+    sigma = [1720pt, 1450pt, 444pt],
+    wave = [0, 0, 0],
+    phase = 0,
+    contrast = 0,
+    extinction = 0.000632,
+  },
+  {
+    center = world(0.7, 15, 0.59),
+    sigma = [740pt, 680pt, 85pt],
+    wave = [3, 2.6, 2.15],
+    phase = 1.6,
+    contrast = 0.69,
+    extinction = 0.000574,
+  },
+  {
+    center = world(-3, 12, 3),
+    sigma = [760pt, 610pt, 293pt],
+    wave = [2, -1.45, 5.73],
+    phase = 0.68,
+    contrast = 0.74,
+    extinction = 0.000195,
+  },
+]
+let canvas = element_bounds(<Box w-full h-full />)
+let fit = 2 * max(canvas.max[0] / 1440pt, canvas.max[1] / 810pt)
+sig camera = Camera3D(
+  azimuth = 0deg,
+  elevation = -4deg,
+  focal_distance = 1000pt,
+  perspective = true,
+  target = [-998pt - elapsed * 63pt, 4pt * elapsed, 194pt],
+  zoom = fit,
+)
+fn sunrise(ctx: ShaderContext): Color {
+  let x = ctx.u - 0.699
+  let y = (ctx.v - 0.269) / ctx.aspect
+  let r = x * x + y * y
+  let hot = exp(-92 * r)
+  let halo = exp(-14 * r)
+  return Rgb(
+    0.447 + 0.38 * halo + 0.39 * hot,
+    0.408 + 0.31 * halo + 0.41 * hot,
+    0.37 + 0.235 * halo + 0.37 * hot,
+  )
+}
+<Image w-full h-full fit="cover" src={ShaderTexture(size = [512, 288], shader = sunrise)} />
+<Scene3D
+  w-full
+  h-full
+  camera={camera}
+  renderer="ray_tracing"
+  ray_volume={mist}
+  ray_scatter={[0.935, 0.837, 0.724, 0.603]}
+  ray_light={[0.297, 0.204, -1, 7.24]}
+  ray_sun={[1, 0.751, 0.439]}
+  ray_sky={[0.113, 0.125, 0.16]}
+  ray_samples={128}
+  ray_sun_radius={0.64deg}
+  ray_bounces={1}
+  ray_exposure={-0.502}
+>
+  {river}
+  {fallen}
+  {shore}
+  {trees}
+  {canopy}
+</Scene3D>
+animate(elapsed, to = 1, duration = 6s, ease = "linear")

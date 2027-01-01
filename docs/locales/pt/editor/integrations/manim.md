@@ -6,6 +6,8 @@ fundo transparente.
 
 Arquivos Manim precisam de aprovação antes de serem executados. Consulte [Confiança da fonte](../integrations.md#source-trust).
 
+Cenas do Manim funcionam apenas em projetos locais de desktop e não são compatíveis com projetos compartilhados do [Project Server](../../servers/project-server.md) nem com o [editor web](../web.md). Como o Manim executa Python diretamente em arquivos locais e pode importar módulos irmãos ou ativos externos, renderize cenas do Manim em arquivos de mídia antes de adicioná-las a um projeto compartilhado.
+
 ## Criar uma cena
 
 O Shrimply usa uma versão fixada do ManimGL. No Windows e no Flatpak, na primeira
@@ -43,7 +45,7 @@ para a linha do tempo. Selecione o item para abrir seus controles do Manim no in
 
 Se o arquivo definir várias classes de cena, escolha uma com o controle **Cena**.
 Alterar a cena limpa os valores dos parâmetros da cena selecionada anteriormente.
-**Antisserrilhamento** suaviza as bordas e leva mais tempo.
+**Anti-aliasing** suaviza as bordas e leva mais tempo.
 
 Após editar o código-fonte Python, clique no botão de recarregar no inspetor do Manim
 para reconstruir a cena e atualizar sua lista de cenas e parâmetros. Erros do Python

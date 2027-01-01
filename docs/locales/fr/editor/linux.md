@@ -9,28 +9,33 @@
 
 ## Installer avec Flatpak
 
-Installez Shrimply Dev pour votre compte utilisateur :
+Installez Shrimply Tumbleweed (versions en continu depuis `main`) pour votre compte utilisateur :
 
 ```console
 $ flatpak install --user https://soirihiroka.github.io/shrimply/shrimply-tumbleweed.flatpakref
 ```
 
-Pour mettre à jour vers la dernière version :
+Pour installer Shrimply Dev (versions de développement actif depuis `dev`) aux côtés de Tumbleweed :
 
 ```console
-$ flatpak update dev.shrimply.Shrimply
+$ flatpak install --user https://soirihiroka.github.io/shrimply/shrimply-dev.flatpakref
+```
+
+Pour mettre à jour vers les dernières versions :
+
+```console
+$ flatpak update dev.shrimply.Shrimply dev.shrimply.Shrimply.Dev
 ```
 
 ### Paquet manuel
 
-Des paquets autonomes `shrimply-x86_64.flatpak` sont également disponibles sur
-[GitHub Releases](https://github.com/soirihiroka/shrimply/releases).
+Des paquets autonomes `shrimply-x86_64.flatpak` (Tumbleweed) et `shrimply-dev-x86_64.flatpak` (Dev) sont également disponibles sur [GitHub Releases](https://github.com/soirihiroka/shrimply/releases).
 
 ## Sélection du GPU
 
 Shrimply essaie automatiquement NVDEC, puis VA-API, puis le décodage vidéo
 logiciel. Pour choisir un adaptateur Vulkan spécifique, modifiez
-**Paramètres → Performances → Périphérique d’accélération** et redémarrez, ou
+**Paramètres → Performances → Périphérique d'accélération** et redémarrez, ou
 définissez `SHRIMPLY_GPU_RENDER_NODE=/dev/dri/renderD128`. Définissez
 `SHRIMPLY_GPU=nvdec` ou `SHRIMPLY_GPU=vaapi` pour exiger le décodage matériel.
 

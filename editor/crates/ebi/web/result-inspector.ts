@@ -1,3 +1,4 @@
+import { tr } from "./messages";
 import { el } from "./dom";
 
 export type ResultValue =
@@ -88,9 +89,9 @@ function resultTable(value: Extract<ResultValue, { kind: "table" }>) {
     }
   }
   if (value.truncated || value.rows.length === 0) {
-    table.createCaption().textContent = value.truncated ? `First ${value.rows.length} rows` : "No rows";
+    table.createCaption().textContent = value.truncated ? tr("First {count} rows", { count: value.rows.length }) : tr("No rows");
   }
-  return el("div", "ebi-result-table column-view", { tabIndex: 0, role: "region", "aria-label": "Result table" }, table);
+  return el("div", "ebi-result-table column-view", { tabIndex: 0, role: "region", "aria-label": tr("Result table") }, table);
 }
 
 export function showResult(section: HTMLElement, value: ResultValue | null) {

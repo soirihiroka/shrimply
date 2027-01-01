@@ -4,7 +4,7 @@ use shrimply_asset::Asset;
 use shrimply_local_ipc::{Listener as WorkerListener, Stream as WorkerStream};
 pub use shrimply_manim_ir::{CompiledAnimation, PacketBody, Progress, ProgressStage};
 use shrimply_project_document::project::{ManimParameter, ManimParameterValue};
-use shrimply_trust_core::Child;
+use shrimply_trust::Child;
 use std::fs;
 use std::io::{ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
@@ -227,7 +227,7 @@ fn installed_environment_path() -> Result<PathBuf, String> {
     {
         match std::env::var_os("UV_PROJECT_ENVIRONMENT") {
             Some(path) => Ok(path.into()),
-            None => Ok(shrimply_path_core::cache_directory()?.join("manim")),
+            None => Ok(shrimply_paths::cache_directory()?.join("manim")),
         }
     }
     #[cfg(target_os = "macos")]
@@ -450,7 +450,7 @@ pub fn compile(
     cancelled: &AtomicBool,
     mut on_progress: impl FnMut(Progress),
 ) -> Result<Arc<CompiledAnimation>, String> {
-    let trusted_source = shrimply_trust_core::require(settings.source.path())?;
+    let trusted_source = shrimply_trust::require(settings.source.path())?;
     if settings.width == 0 || settings.height == 0 {
         return Err("Manim render dimensions must be positive".into());
     }

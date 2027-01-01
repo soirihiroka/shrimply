@@ -1,0 +1,11 @@
+[package]
+name = "libsai"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+publish = false
+
+[workspace]
+
+[dependencies]
+encoding_rs = "0.8"

@@ -1,0 +1,4 @@
+# MIDI kit, natural decays overlap the next stroke.
+Audio(stagger=520ms, children=[36,37,38,39,40,41,43,45,47,48,50,46,42,44,56,53,58,54,51,55,49].map(
+  fn(k: Number): Audio { return Drum(k, seed=k, send=0.21) }
+))

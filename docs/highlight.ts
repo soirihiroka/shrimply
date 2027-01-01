@@ -1,13 +1,12 @@
 import { basename } from "node:path";
 import { createOnigScanner, createOnigString, loadWASM } from "vscode-oniguruma";
 import { INITIAL, Registry, type IGrammar, type IRawGrammar } from "vscode-textmate";
-import { formatEbiTranscript, highlightSource, highlightTranscript, renderToken } from "../editor/crates/ebi/web/code-highlight";
 import { ebiCodeTools } from "./ebi-web";
 
 // Unlisted languages fall back to the ebi-web code highlighter. Add TextMate grammars as grammars/<language>.tmLanguage.json.
 export function highlightCode(code: string, language: string): string {
   language = aliases.get(language) ?? language;
-  return highlighters.get(language)?.(code) ?? highlightSource(ebiCodeTools, code, language);
+  return highlighters.get(language)?.(code) ?? highlightSource(code, language);
 }
 
 const aliases = new Map([["env", "dotenv"], [".env", "dotenv"], ["ps1", "powershell"], ["pwsh", "powershell"]]);
@@ -30,8 +29,8 @@ const highlighters = new Map<string, (code: string) => string>([
     return [language, (code: string) => highlightGrammar(code, grammar)] as const;
   })),
   ["console", (code) => highlightTranscript(code, /^\$ (?:[^\n]*\\\n)*[^\n]*/gm, /^\$ /, (source) => highlightCode(source, "bash"))],
-  ["ebi-repl", (code) => formatEbiTranscript(ebiCodeTools, code)],
-  ["docker-compose", (code) => highlightSource(ebiCodeTools, code, "yaml", renderComposeToken)],
+  ["ebi-repl", (code) => formatEbiTranscript(code)],
+  ["docker-compose", (code) => highlightSource(code, "yaml", renderComposeToken)],
 ]);
 
 function highlightGrammar(code: string, grammar: IGrammar) {
@@ -62,4 +61,39 @@ function renderComposeToken(kind: string | undefined, text: string) {
     offset = end;
   }
   return html + renderToken(value, text.slice(offset));
+}
+
+function renderToken(kind: string | undefined, text: string) {
+  const safe = Bun.escapeHTML(text);
+  return kind && safe ? `<span class="syntax-${Bun.escapeHTML(kind)}">${safe}</span>` : safe;
+}
+
+function highlightSource(source: string, language?: string, render = renderToken) {
+  return ebiCodeTools.highlight_source(source, language).map(([kind, text]) => render(kind, text)).join("");
+}
+
+function highlightTranscript(
+  code: string, inputs: RegExp, prompt: RegExp, highlight: (source: string) => string, continuation = "",
+) {
+  let html = "";
+  let offset = 0;
+  for (const { 0: input, index } of code.matchAll(inputs)) {
+    html += Bun.escapeHTML(code.slice(offset, index));
+    const lines = input.split("\n").map((line) => {
+      const prefix = line.match(prompt)?.[0] ?? "";
+      return { prefix, text: line.slice(prefix.length) };
+    });
+    const source = lines.map(({ text }) => text).join("\n");
+    html += highlight(source).split("\n").map((line, index) => {
+      const prefix = lines[index]?.prefix ?? continuation;
+      return prefix ? `<span class="syntax-prompt" data-prompt="${Bun.escapeHTML(prefix)}" aria-hidden="true"></span>${line}` : line;
+    }).join("\n");
+    offset = index + input.length;
+  }
+  return html + Bun.escapeHTML(code.slice(offset));
+}
+
+function formatEbiTranscript(code: string) {
+  return highlightTranscript(code, /^> [^\n]*(?:\n\.\.\. [^\n]*)*/gm, /^(?:> |\.\.\. )/,
+    (source) => highlightSource(ebiCodeTools.format_source(source).replace(/\n$/, "")), "... ");
 }

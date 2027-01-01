@@ -42,7 +42,7 @@ def main() -> int:
 
     linux_check = (
         "nix develop .#default --accept-flake-config --command make fmt-check nori-check ebi-check "
-        'manim-python-check test "ARGS=-p shrimply-preview-render-core -p ika-video -p ika-compositing -p shrimply-audio-engine --lib playback"'
+        'manim-python-check test "ARGS=-p shrimply-preview-render -p ika-video -p ika-compositing -p shrimply-audio-engine --lib playback"'
     )
     linux_full = (
         "nix develop .#default --accept-flake-config --command bash -euo pipefail -c '"

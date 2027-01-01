@@ -23,8 +23,8 @@ use shrimply_project_service::{ProjectVersion, ServerVersion, SharedWorkspace, l
 use uuid::Uuid;
 
 use super::{
-    SharedPlayerState, SharedSelectionState, WorkerChannel, content_revision, decode, player_state,
-    refresh_inspector, remote::RemoteMedia, replace_live_project, text,
+    SharedPlaybackState, SharedSelectionState, WorkerChannel, content_revision, decode,
+    playback_state, refresh_inspector, remote::RemoteMedia, replace_live_project, text,
 };
 
 mod version;
@@ -450,7 +450,7 @@ type PollReply = (
 
 pub struct Editor {
     project: Rc<RefCell<Project>>,
-    player: SharedPlayerState,
+    player: SharedPlaybackState,
     selection: SharedSelectionState,
     presence_id: Uuid,
     name: String,
@@ -464,7 +464,7 @@ impl Editor {
     pub fn new(
         target: &Path,
         project: Rc<RefCell<Project>>,
-        player: SharedPlayerState,
+        player: SharedPlaybackState,
         selection: SharedSelectionState,
         forced: &[VersionMismatch],
     ) -> Result<Self, String> {
@@ -603,7 +603,7 @@ impl Editor {
                         }
                     }
                     self.publish_live_mesh(false, SessionMesh::default());
-                    player_state::set_collaborators(&self.player, Vec::new());
+                    playback_state::set_collaborators(&self.player, Vec::new());
                 }
                 Ok(mut state) => {
                     let mesh = state.mesh.take().unwrap_or_default();
@@ -648,9 +648,9 @@ impl Editor {
                     }
                     if recovered {
                         project::clear_remote_save_error();
-                        player_state::refresh_project(
+                        playback_state::refresh_project(
                             &self.player,
-                            player_state::ProjectChange {
+                            playback_state::ProjectChange {
                                 audio: true,
                                 audio_beats: true,
                                 audio_waveforms: true,
@@ -763,7 +763,7 @@ impl Editor {
         let collaborators = state
             .participants
             .into_iter()
-            .map(|peer| player_state::Collaborator {
+            .map(|peer| playback_state::Collaborator {
                 id: peer.id.as_u128(),
                 name: peer.name,
                 position: peer.position,
@@ -773,7 +773,7 @@ impl Editor {
                 selected_tracks: peer.tracks,
             })
             .collect();
-        player_state::set_collaborators(&self.player, collaborators);
+        playback_state::set_collaborators(&self.player, collaborators);
         if let Some(candidate) = state.project
             && self.branch_conflict().is_none()
         {
@@ -787,7 +787,7 @@ impl Editor {
         if let Some((id, position)) = state.seek
             && previous != Some(id)
         {
-            player_state::seek_time(&self.player, position);
+            playback_state::seek_time(&self.player, position);
         }
         Ok(())
     }

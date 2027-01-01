@@ -87,6 +87,10 @@ impl Effect {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Node {
+    Sound {
+        voice: Arc<crate::audio::Voice>,
+        duration: Fraction,
+    },
     Hold(Option<Fraction>),
     WaitUntil(Fraction),
     Element(Arc<Element>),
@@ -167,6 +171,7 @@ impl schedule::PlanNode for Animation {
 
     fn kind(&self) -> schedule::Kind<'_, Self> {
         match self.node.as_ref() {
+            Node::Sound { duration, .. } => schedule::Kind::Hold(Some(*duration)),
             Node::Hold(value) => schedule::Kind::Hold(*value),
             Node::WaitUntil(at) => schedule::Kind::WaitUntil(*at),
             Node::Element(element) => schedule::Kind::Element(element),

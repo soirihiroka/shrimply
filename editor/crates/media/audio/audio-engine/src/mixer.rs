@@ -3,9 +3,9 @@ use super::{
     CHANNELS,
     project::{
         AUDIO_TRACK_GAIN_MAX_DB, AUDIO_TRACK_GAIN_MIN_DB, AudioClipTransitionCurve, AudioItem,
-        AudioSource, AudioTrack, Project, RepeatStrategy, SequenceReference, SpeedCurve, Time,
-        audio_source_time_at, playback_speed_const, playback_speed_is_default,
-        playback_speed_is_negative, repeat_source_secs, scaled_time_delta,
+        AudioSource, AudioTrack, Project, RepeatStrategy, SpeedCurve, Time, audio_source_time_at,
+        playback_speed_const, playback_speed_is_default, playback_speed_is_negative,
+        repeat_source_secs, scaled_time_delta,
     },
 };
 use panko_core::time_from_sample_frame;
@@ -16,6 +16,12 @@ use std::hash::Hasher;
 pub fn audio_snapshot(project: &Project) -> Project {
     Project {
         fps: project.fps,
+        canvas_size: project.canvas_size,
+        text_files: project.text_files.clone(),
+        asset_files: project.asset_files.clone(),
+        project_http_assets: project.project_http_assets.clone(),
+        captured_http_assets: project.captured_http_assets.clone(),
+        asset_source_revision: project.asset_source_revision,
         audio_tracks: project.audio_tracks.clone(),
         folded_sequences: project
             .folded_sequences
@@ -43,12 +49,14 @@ pub trait Sources {
     ) -> Result<std::ops::Range<usize>, String>;
 }
 
+/// Decoder and effect state for one immutable project snapshot. Start with
+/// fresh scratch when replacing the project, even if clip IDs are unchanged.
 #[derive(Default)]
 pub struct MixScratch {
     track: Vec<f32>,
     item: Vec<f32>,
     sequence_stack: Vec<uuid::Uuid>,
-    parents: hashbrown::HashMap<uuid::Uuid, ItemProcessor>,
+    parents: hashbrown::HashMap<uuid::Uuid, (ItemProcessor, Option<super::score::Score>)>,
 }
 
 pub fn mix_tracks_into<'a>(
@@ -144,21 +152,19 @@ fn mix_track_range(
         let cached_item = super::modifier_cache::effective_item(render_item)?;
         #[cfg(not(target_arch = "wasm32"))]
         let render_item = cached_item.as_ref().unwrap_or(render_item);
-        if !matches!(
-            render_item.source,
-            AudioSource::FoldedSequence(_) | AudioSource::Generator(_)
-        ) && render_item.file.as_os_str().is_empty()
+        let nested = render_item.needs_project_mix();
+        if !nested
+            && !matches!(render_item.source, AudioSource::Generator(_))
+            && render_item.file.as_os_str().is_empty()
         {
             continue;
         }
-
         let mut item_buf = std::mem::take(&mut scratch.item);
         let rendered = (|| -> Result<std::ops::Range<usize>, String> {
-            if let AudioSource::FoldedSequence(reference) = &render_item.source {
-                return mix_folded_sequence_item(
+            if nested {
+                return mix_project_item(
                     project,
                     render_item,
-                    *reference,
                     sessions,
                     overlap_start,
                     overlap_end,
@@ -282,10 +288,9 @@ fn apply_audio_clip_transition_gain(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn mix_folded_sequence_item(
+fn mix_project_item(
     project: &Project,
     item: &AudioItem,
-    reference: SequenceReference,
     sessions: &mut impl Sources,
     start_frame: u64,
     end_frame: u64,
@@ -293,31 +298,65 @@ fn mix_folded_sequence_item(
     scratch: &mut MixScratch,
     output: &mut Vec<f32>,
 ) -> Result<std::ops::Range<usize>, String> {
-    if scratch.sequence_stack.contains(&reference.sequence_id) {
-        return Err(format!(
-            "cyclic folded sequence reference involving {}",
-            reference.sequence_id
-        ));
-    }
-    let sequence = project
-        .folded_sequence(reference.sequence_id)
-        .ok_or_else(|| format!("missing folded sequence {}", reference.sequence_id))?;
-    let frame_count = end_frame.saturating_sub(start_frame) as usize;
-    let mut processor = match scratch.parents.remove(&item.id) {
-        Some(state) if state.sample_rate == sample_rate => state,
-        _ => ItemProcessor::new(item, sample_rate)?,
+    let mut adjusted;
+    let (mut processor, mut score) = match scratch.parents.remove(&item.id) {
+        Some(state) if state.0.sample_rate == sample_rate => state,
+        _ => (ItemProcessor::new(item, sample_rate)?, None),
     };
-    scratch.sequence_stack.push(reference.sequence_id);
+    let mut changed = false;
+    let mut item = item;
+    let sequence = if let AudioSource::FoldedSequence(reference) = &item.source {
+        if scratch.sequence_stack.contains(&reference.sequence_id) {
+            return Err(format!(
+                "cyclic folded sequence reference involving {}",
+                reference.sequence_id
+            ));
+        }
+        let sequence = project
+            .folded_sequence(reference.sequence_id)
+            .ok_or_else(|| format!("missing folded sequence {}", reference.sequence_id))?;
+        Some(sequence)
+    } else {
+        if item.repeat_strategy == RepeatStrategy::Hold
+            && playback_speed_is_default(&item.playback_speed)
+        {
+            let duration = item
+                .end
+                .saturating_sub(item.start)
+                .saturating_add(item.time_offset);
+            if duration != item.source_duration {
+                adjusted = item.clone();
+                adjusted.source_duration = duration;
+                item = &adjusted;
+            }
+        }
+        // A transition may temporarily expose a different source duration.
+        if score
+            .as_ref()
+            .is_none_or(|s| s.duration != item.source_duration)
+        {
+            score = Some(super::score::Score::new(project, item)?);
+            changed = true;
+        }
+        None
+    };
+    let frame_count = end_frame.saturating_sub(start_frame) as usize;
+    if let Some(seq) = sequence {
+        scratch.sequence_stack.push(seq.id);
+    }
     let result = processor.render(
         item,
         start_frame,
         frame_count,
         output,
-        false,
+        changed,
         |first, count, output, _| {
             output.resize(count * CHANNELS, 0.);
             output.fill(0.);
             let mut mix = |start, samples: &mut [f32]| {
+                let Some(sequence) = sequence else {
+                    return score.as_mut().unwrap().read(start, samples, sample_rate);
+                };
                 mix_tracks_into(
                     project,
                     sequence.audio_tracks.iter(),
@@ -402,9 +441,11 @@ fn mix_folded_sequence_item(
             Ok(())
         },
     );
-    scratch.sequence_stack.pop();
+    if sequence.is_some() {
+        scratch.sequence_stack.pop();
+    }
     if result.is_ok() {
-        scratch.parents.insert(item.id, processor);
+        scratch.parents.insert(item.id, (processor, score));
     }
     result
 }

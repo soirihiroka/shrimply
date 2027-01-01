@@ -29,6 +29,7 @@ pub(super) struct Prepared {
     pipelines: Arc<Pipelines>,
     inputs: Arc<wgpu::BindGroup>,
     pub generated: Option<Arc<Generated>>,
+    pub instances: u32,
 }
 
 #[derive(Default)]
@@ -529,21 +530,21 @@ impl Renderer {
             group
         };
         Ok(Prepared {
+            instances: 1,
             pipelines,
             inputs,
             generated: None,
         })
     }
 
-    pub(super) fn generate(
+    pub(super) fn generation_key(
         &mut self,
-        device: &wgpu::Device,
-        encoder: &mut wgpu::CommandEncoder,
-        generator: MeshGenerator<'_>,
-        draw: u32,
-    ) -> Result<Arc<Generated>, String> {
-        let key = GenerationKey {
+        generator: &MeshGenerator<'_>,
+        instances: u32,
+    ) -> GenerationKey {
+        GenerationKey {
             counts: generator.counts,
+            instances,
             shaders: [
                 (
                     self.hash_source(generator.vertices.source),
@@ -554,7 +555,18 @@ impl Renderer {
                     digest_bytes(bytemuck::cast_slice(generator.triangles.words)),
                 ),
             ],
-        };
+        }
+    }
+
+    pub(super) fn generate(
+        &mut self,
+        device: &wgpu::Device,
+        encoder: &mut wgpu::CommandEncoder,
+        generator: MeshGenerator<'_>,
+        draw: u32,
+        instances: u32,
+    ) -> Result<Arc<Generated>, String> {
+        let key = self.generation_key(&generator, instances);
         // Vertices contain the paint index, so keep the latest geometry for each draw slot.
         if let Some(generated) = self.generated.get(&draw)
             && generated.key == key
@@ -571,19 +583,19 @@ impl Renderer {
                 device,
                 "Ika generated mesh vertices",
                 u64::from(vertices) * Vertex::LAYOUT.array_stride,
-                BufferUsages::VERTEX | BufferUsages::STORAGE,
+                BufferUsages::VERTEX | BufferUsages::STORAGE | BufferUsages::COPY_SRC,
             ),
             indices: gpu::buffer(
                 device,
                 "Ika generated mesh indices",
                 u64::from(index_count) * 4,
-                BufferUsages::INDEX | BufferUsages::STORAGE,
+                BufferUsages::INDEX | BufferUsages::STORAGE | BufferUsages::COPY_SRC,
             ),
             indirect: gpu::buffer_init(
                 device,
                 "Ika generated mesh draw",
-                &[index_count, 1u32, 0, 0, 0],
-                BufferUsages::STORAGE | BufferUsages::INDIRECT,
+                &[index_count, instances, 0, 0, 0],
+                BufferUsages::STORAGE | BufferUsages::INDIRECT | BufferUsages::COPY_SRC,
             ),
         };
         for (shader, count, output) in [
@@ -648,8 +660,9 @@ impl Renderer {
     }
 }
 
-#[derive(PartialEq, Eq)]
-struct GenerationKey {
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub(super) struct GenerationKey {
+    instances: u32,
     counts: [u32; 2],
     shaders: [([u8; 32], [u8; 32]); 2],
 }
@@ -701,13 +714,18 @@ pub(super) fn compile_generator_pipeline(
     layout: &wgpu::PipelineLayout,
     source: &str,
 ) -> Result<(wgpu::ComputePipeline, usize), String> {
+    let noise = if source.contains("_noise(") || source.contains("ika_mesh_remainder(") {
+        include_str!(concat!(env!("OUT_DIR"), "/generator_noise.wgsl"))
+    } else {
+        ""
+    };
     let stride = Vertex::LAYOUT.array_stride / 4;
     let position = std::mem::offset_of!(Vertex, position) / 4;
     let draw = std::mem::offset_of!(Vertex, draw) / 4;
     let normal = std::mem::offset_of!(Vertex, normal) / 4;
     let source = format!(
         "const mesh_stride = {stride}u; const mesh_position = {position}u;
-const mesh_draw = {draw}u; const mesh_normal = {normal}u;\n{source}"
+const mesh_draw = {draw}u; const mesh_normal = {normal}u;\n{noise}\n{source}"
     );
     gpu::validate_wgsl(&source, "mesh")?;
     let module = gpu::wgsl_module(device, "Ika mesh generator", source.as_str());

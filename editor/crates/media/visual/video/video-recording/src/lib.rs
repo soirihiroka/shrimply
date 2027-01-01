@@ -218,7 +218,7 @@ mod capture {
     }
 
     pub(crate) fn new_recording_path(extension: &str) -> Result<PathBuf, String> {
-        Ok(shrimply_path_core::recording_directory()?
+        Ok(shrimply_paths::recording_directory()?
             .join(format!("video-{}.{extension}", Uuid::new_v4())))
     }
 }

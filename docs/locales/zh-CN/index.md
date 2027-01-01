@@ -4,12 +4,12 @@
 
 <span id="run-shrimply"></span><span id="create-a-project"></span><span id="open-a-project"></span>
 - [安装](editor/install.md)：在 [Linux](editor/linux.md) 上使用 Flatpak、在 [macOS](editor/macos.md) 上使用 Homebrew、在 [Windows](editor/windows.md) 上使用 WinGet、在 [Android](editor/android.md) 上使用 Obtainium 安装，或在 [shrimply.pages.dev/editor](https://shrimply.pages.dev/editor/) 试用实验性的 [Web](editor/web.md) 版本（不建议用于实际工作）。
-- [工作区](editor/index.md)：预览、检查器、媒体库、随上下文切换的示波器以及音频电平监测。
+- [工作区](editor/index.md)：预览、检查器、媒体库、根据当前操作自动切换的示波器以及音频电平监测。
 - [媒体](editor/media.md)：支持的格式、MKV/WebM 重封装、Krita、Ebi、3D 片段与字幕。
 - <span id="build-a-timeline"></span>[时间轴](editor/timeline.md)：轨道、工具栏、拖拽模式、节拍吸附、录制与快捷键预设。
 - [转场](editor/transitions.md)：顶部条形手柄、剪辑接缝、取消链接的动态剪辑以及源 A/B 预览。
 - [修改器](editor/effects.md)：矢量与栅格阶段、遮罩、缓存烘焙、关键帧与绘制工具。
-- <span id="save-and-export"></span>[导出](editor/export.md)、[导入](editor/import.md)、[集成](editor/integrations.md)（包括[本地 AI](editor/integrations/local-ai.md) 和 [Google AI](editor/integrations/google-ai.md)）以及 [CLI](editor/cli.md)。
+- <span id="save-and-export"></span>[导出](editor/export.md)、[时间轴交换](editor/interchange.md)、[集成](editor/integrations.md)（包括[本地 AI](editor/integrations/local-ai.md) 和 [Google AI](editor/integrations/google-ai.md)）以及 [CLI](editor/cli.md)。
 
 ## Ebi
 

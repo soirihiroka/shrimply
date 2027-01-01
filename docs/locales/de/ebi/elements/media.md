@@ -83,6 +83,28 @@ Eine `<Video>`-Ebene beginnt mit der Wiedergabe, sobald sie auf der Zeitleiste e
 wait(4s)
 ```
 
+**Inochi2D**
+
+Lege eine lokale `.inp`- oder `.inx`-Datei neben die Ebi-Datei. Verwende die exakten Parameter- und Physik-Knotennamen aus deinem Rig. Das folgende Beispiel dreht den Kopf, gibt alle Physik-Treiber frei und startet sie anschließend neu.
+
+```ebi
+let avatar = <Inochi2D src="Aka.inx" width={480pt} height={480pt}
+    keys={[
+        {at: 0s, name: "Head:: Yaw-Pitch", x: -0.7, y: 0},
+        {at: 1s, name: "Head:: Yaw-Pitch", x: 0.7, y: 0}
+    ]}
+    switches={[
+        {at: 800ms, node: "*", enabled: false},
+        {at: 1500ms, node: "*", enabled: true}
+    ]} />
+Animation(children=[avatar])
+wait(2s)
+```
+
+Zeiten folgen der Wiedergabe-Uhr des Elements. Werte nutzen die Parameterbereiche des Rigs. Setze `y` bei einem eindimensionalen Parameter auf null. Jede Spur interpoliert linear ab ihrem Standardwert und hält ihren letzten Key. Physik ist standardmäßig aktiviert, sofern du nicht `physics={false}` setzt. Ersetze `*` durch einen Treibernamen, um nur diesen Treiber zu steuern. Der letzte zutreffende Umschaltpunkt gewinnt. Solange ein Treiber deaktiviert ist, steht sein Zielparameter für direkte Animation zur Verfügung.
+
+Der Renderer unterstützt PNG- und TGA-Texturen, Parts, Composites, Mesh-Gruppen und einfache Pendelphysik. Er zeichnet das verformte Mesh in Ausgabegröße neu. Eingebettete Modellanimationen und BC7-Texturen werden nicht unterstützt.
+
 ## QR-Code
 
 Verwende `<QrCode>`, um einen gestochen scharfen, scanbaren QR-Code nach ISO/IEC 18004 direkt in einer Szene zu platzieren, oder [`Texture.qr_code`](../graphics/textures.md#creating-and-loading-textures), um einen als `Texture` für Compositing, Filter oder 3D-Materialien zu erzeugen.

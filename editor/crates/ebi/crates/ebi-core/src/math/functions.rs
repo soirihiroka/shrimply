@@ -140,7 +140,10 @@ impl Function {
                     return Err("expected Number (radians), Duration (seconds), or Angle".into());
                 }
                 Domain::Numeric if unit != result => {
-                    if scalar && matches!(result, Unit::Number | Unit::Duration) {
+                    if self.name != "quantize"
+                        && scalar
+                        && matches!(result, Unit::Number | Unit::Duration)
+                    {
                         result = Unit::Number;
                     } else {
                         return Err("math arguments must have matching numeric units".into());
@@ -195,6 +198,7 @@ macro_rules! multi {
     };
 }
 pub const MULTI: &[Function] = multi![
+    "quantize" => Numeric, ["value": true, "step": true], "Round a numeric value to the nearest positive step in the same unit. Ties round away from zero.",
     "min" => Numeric, ["a": true, "b": true], "Return the lesser of two values.",
     "max" => Numeric, ["a": true, "b": true], "Return the greater of two values.",
     "clamp" => Numeric, ["value": true, "low": true, "high": true], "Constrain a value to the inclusive low and high bounds.",
@@ -257,6 +261,30 @@ pub fn power(base: Fraction, exponent: Fraction) -> Result<Fraction, String> {
     approximate(a.powf(b))
 }
 
+// Dividing first can overflow a 64-bit fraction even for a small final
+// value (e.g. rasterized densities sampled at binary precision). Both cross
+// products fit in u128. Reduce the tick count before restoring the step.
+fn quantize(value: Fraction, step: Fraction) -> Result<Fraction, String> {
+    let (Fraction::Rational(sign, x), Fraction::Rational(Sign::Plus, k)) = (value, step) else {
+        return Err("quantize requires a finite value and a positive step".into());
+    };
+    if *k.numer() == 0 {
+        return Err("quantize requires a positive step".into());
+    }
+    let a = u128::from(*x.numer()) * u128::from(*k.denom());
+    let b = u128::from(*x.denom()) * u128::from(*k.numer());
+    let ticks = a / b + u128::from(a % b >= b.div_ceil(2));
+    if ticks == 0 {
+        return Ok(Fraction::zero());
+    }
+    let reduced = fraction::Ratio::new(ticks, u128::from(*k.denom()));
+    let num = u64::try_from(*reduced.numer())
+        .ok()
+        .and_then(|n| n.checked_mul(*k.numer()))
+        .ok_or("quantize result exceeds numeric range")?;
+    Ok(Fraction::new_raw_signed(sign, num, *reduced.denom() as u64))
+}
+
 pub fn evaluate(name: &str, values: &[Number]) -> Result<Number, String> {
     let function = function(name).ok_or_else(|| format!("unknown math function '{name}'"))?;
     let unit = function.result_unit(values.iter().map(|n| Ok(n.unit)))?;
@@ -286,6 +314,7 @@ pub fn evaluate(name: &str, values: &[Number]) -> Result<Number, String> {
         "floor" => Some(first.value.floor()),
         "ceil" => Some(first.value.ceil()),
         "round" => Some(first.value.round()),
+        "quantize" => Some(quantize(first.value, arg(1)?)?),
         "trunc" => Some(first.value.trunc()),
         "fract" => Some(
             first

@@ -18,7 +18,11 @@ You are responsible for understanding, reviewing, and testing everything you sub
 
 ## Translations
 
-Interface translations live in [`core/crates/i18n/locales`](core/crates/i18n/locales). Preserve placeholders such as `%{count}` when translating strings.
+The editor and website use [the same language list](core/crates/i18n/languages.toml). Each entry specifies the language code, native name and text direction.
+
+- Put editor labels in [the editor catalogs](core/crates/i18n/locales). For labels used on multiple surfaces, use [shared.toml](core/crates/i18n/locales/shared.toml) and reference the key in the website catalog’s `shared` section.
+- Translate site navigation and landing page copy in [ui.toml](docs/locales/ui.toml), Ebi Studio and example controls in [ebi.toml](docs/locales/ebi.toml), and Linux desktop metadata in [desktop.toml](packaging/linux/desktop.toml).
+- Keep guide prose in [localized Markdown files](docs/locales). Use the editor’s wording for buttons and menu paths. Preserve commands, filenames and placeholders such as `%{count}` and `{count}`.
 
 Do **not** contribute to languages you are not fluent in. Maintainers can ask Claude or ChatGPT themselves.
 

@@ -8,7 +8,7 @@
 
 ## פתיחה בדפדפן
 
-פתחו את [shrimply.pages.dev/editor](https://shrimply.pages.dev/editor/) כדי להשתמש ב-Shrimply בלי להתקין דבר.
+פתחו את [shrimply.pages.dev/editor](https://shrimply.pages.dev/editor/) (Tumbleweed) או [dev.shrimply.pages.dev/editor](https://dev.shrimply.pages.dev/editor/) (Dev) כדי לנסות את Shrimply בדפדפן שלכם ללא צורך בהתקנה.
 
 כדי להעדיף GPU ייעודי או משולב במערכת מרובת-GPU, פתחו **הגדרות ← ביצועים**, שנו את העדפת צריכת החשמל של WebGPU (ביצועים גבוהים, ברירת מחדל של הדפדפן או צריכת חשמל נמוכה) וטענו מחדש את הלשונית.
 
@@ -18,9 +18,9 @@
 - **קובץ מקומי** קורא וכותב קובץ `.shrimp` בדיסק בדפדפנים התומכים בגישה מקומית לקבצים.
 - **שרת פרויקטים** פותח פרויקטים משותפים בעת חיבור ל-[שרת פרויקטים](../servers/project-server.md) תחת **הגדרות ← שרתים ← שרתי פרויקטים**.
 
-בחרו **שמירה בשם** כדי להוריד עותק גיבוי `.shrimp` לדיסק, ושמרו על קובצי המדיה המקוריים שלכם כדי שתוכלו לקשר אותם מחדש אם תחליפו דפדפן או מחשב.
+בחרו **שמור בשם** כדי להוריד עותק גיבוי `.shrimp` לדיסק, ושמרו על קובצי המדיה המקוריים שלכם כדי שתוכלו לקשר אותם מחדש אם תחליפו דפדפן או מחשב.
 
 ## תכונות לשולחן העבודה בלבד
 
-- כלי תהליכים חיצוניים ([Blender](integrations/blender.md), [Manim](integrations/manim.md), [מקודדים לא-חופשיים](integrations/nonfree-codecs.md), [GitHub Copilot](integrations/copilot.md), [CLI](cli.md) ו-**הסרת שתיקות**) דורשים התקנה שולחנית.
+- כלי תהליכים חיצוניים ([Blender](integrations/blender.md), [Manim](integrations/manim.md), [מקודדים לא-חופשיים](integrations/nonfree-codecs.md), [GitHub Copilot](integrations/copilot.md), [CLI](cli.md) ו-**הסר שקטים**) דורשים התקנה שולחנית.
 - מקודדי הווידאו WebCodecs של הדפדפן אינם מייצאים רצועות וידאו שקופות (השתמשו ב-GIF או ב-APNG לשקיפות, או ייצאו בגרסת שולחן העבודה).

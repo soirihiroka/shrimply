@@ -1,5 +1,5 @@
 use panko::{Mat4, Vec3};
-use shrimply_3dgs_core::{
+use shrimply_3dgs::{
     Gaussian, GaussianCloud, MAX_EXPOSURE_EV, MAX_F_STOP, MIN_EXPOSURE_EV, MIN_F_STOP, Projection,
     RenderParams, camera_world, focal_length_mm,
 };

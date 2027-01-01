@@ -3,29 +3,34 @@
 ## Requisiti
 
 - **Sistema operativo:** macOS 15 o successivo.
-- **Hardware:** Mac con Apple Silicon o Intel.
+- **Hardware:** Mac con Apple Silicon o Intel con Metal e VideoToolbox.
 
 ## Installazione sui Mac Intel
 
-Scarica il file `macos-x86_64.zip` dalla pagina delle [versioni](https://github.com/soirihiroka/shrimply/releases), estrailo e sposta l’app in Applicazioni.
+Scarica l'archivio `macos-x86_64.zip` per il tuo canale da [Releases](https://github.com/soirihiroka/shrimply/releases), decomprimilo e sposta l'app in Applicazioni. Queste build utilizzano una firma ad-hoc. I download opzionali per RED e Blackmagic RAW sono disponibili solo per Apple Silicon su macOS.
 
 ## Installazione con Homebrew (Apple Silicon)
 
-Installa il cask di Shrimply:
+Installa Shrimply Tumbleweed (build rolling da `main`):
 
 ```console
 $ brew install --cask soirihiroka/tap/shrimply
 ```
 
-Per aggiornare all'ultima build:
+Per installare Shrimply Dev (build di sviluppo attivo da `dev`) insieme a Tumbleweed come `Shrimply Dev.app`:
+
+```console
+$ brew install --cask soirihiroka/tap/shrimply-dev
+```
+
+Per aggiornare alle build più recenti:
 
 ```console
 $ brew upgrade --cask soirihiroka/tap/shrimply
+$ brew upgrade --cask soirihiroka/tap/shrimply-dev
 ```
 
 ## Note sulla piattaforma
 
-- Il cask rimuove automaticamente gli attributi di quarantena di macOS durante
-  l'installazione e l'aggiornamento (Shrimply è firmato in modalità ad-hoc).
-- Su macOS Shrimply utilizza per impostazione predefinita lo stile finestra
-  Liquid Glass; cambia stile in **Impostazioni → Aspetto**.
+- Entrambi i cask rimuovono automaticamente gli attributi di quarantena di macOS durante l'installazione e l'aggiornamento (Shrimply utilizza una firma ad-hoc).
+- Per impostazione predefinita Shrimply utilizza lo stile finestra Liquid Glass su macOS; cambia stile in **Impostazioni → Aspetto**.

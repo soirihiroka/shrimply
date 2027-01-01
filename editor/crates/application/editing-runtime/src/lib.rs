@@ -15,6 +15,7 @@ use serde::Serialize;
 use serde_json::{Value, json};
 use shrimply_asset::Asset;
 use shrimply_audio_engine::waveform;
+use shrimply_compositor::analysis::transparent_fill as transparent_fill_analysis;
 use shrimply_editing_api::imports;
 use shrimply_editing_api::preview::revision as content_revision;
 use shrimply_editing_api::protocol::{
@@ -27,10 +28,9 @@ use shrimply_editing_api::protocol::{
     SessionVersion, SetManimClipRequest, TranscribeAudioRequest, TtsInputValue, ViewFrameResponse,
 };
 use shrimply_editor_state::{
-    player_state::{self, ProjectChange, SharedPlayerState},
-    preferences::{self, SharedPreferences},
+    app_settings::{self, SharedSettings},
+    playback_state::{self, ProjectChange, SharedPlaybackState},
 };
-use shrimply_preview_render_vulkan::analysis::transparent_fill as transparent_fill_analysis;
 use shrimply_project_document::project::{
     self as document, AudioSource, ItemAddress, ManimParameter, ManimParameterValue, Project,
     SequenceScopeId, TrackRef, VideoItemContent, caption_languages,
@@ -42,7 +42,7 @@ use shrimply_rpc::editing::{
     editing_service_server::{EditingService, EditingServiceServer},
 };
 use shrimply_timeline_edit::selection_state::{self, EditorSelection, SharedSelectionState};
-use shrimply_visual_core::transparent_fill::analysis::{
+use shrimply_visual::transparent_fill::analysis::{
     self as transparent_fill_jobs, Status as TransparentFillStatus,
 };
 use shrimply_visual_modifiers::{ModifierEffect, RasterModifierEffect};
@@ -140,8 +140,8 @@ pub(crate) fn full_project_change(project: &Project) -> ProjectChange {
     }
 }
 
-pub(crate) fn refresh_inspector(player: &SharedPlayerState) {
-    player_state::refresh_project(
+pub(crate) fn refresh_inspector(player: &SharedPlaybackState) {
+    playback_state::refresh_project(
         player,
         ProjectChange {
             inspector: true,
@@ -197,9 +197,9 @@ impl Drop for Server {
 
 fn start_session(
     project: Rc<RefCell<Project>>,
-    player_state: SharedPlayerState,
+    playback_state: SharedPlaybackState,
     selection_state: SharedSelectionState,
-    preferences: SharedPreferences,
+    app_settings: SharedSettings,
     remote: Option<remote::OpenProject>,
 ) -> Result<Server, String> {
     let context = tokio::task::LocalSet::new();
@@ -211,7 +211,7 @@ fn start_session(
         remote::Session::open(
             opened,
             project.clone(),
-            player_state.clone(),
+            playback_state.clone(),
             selection_state.clone(),
         )
     });
@@ -263,8 +263,9 @@ fn start_session(
     });
 
     let peers = Rc::new(RefCell::new(peers::Peers::default()));
-    let waveform_project = project.clone();
+    let (waveform_project, waveform_shutdown) = (project.clone(), shutdown.clone());
     let waveform_task = context.spawn_local(async move {
+        let _shutdown = waveform_shutdown.drop_guard();
         while let Ok((item_id, reply)) = waveform_receiver.recv().await {
             if !reply.is_closed() {
                 let project = waveform_project.borrow();
@@ -277,11 +278,16 @@ fn start_session(
         }
     });
 
-    let (actor_peers, presence_project, presence_remote) =
-        (peers.clone(), project.clone(), remote.clone());
+    let (actor_peers, presence_project, presence_remote, presence_shutdown) = (
+        peers.clone(),
+        project.clone(),
+        remote.clone(),
+        shutdown.clone(),
+    );
     let local_head = project.borrow().shared_revision.clone();
     let presence_head = local_head.clone();
     let presence_task = context.spawn_local(async move {
+        let _shutdown = presence_shutdown.drop_guard();
         let epoch = Uuid::new_v4();
         while let Ok(work) = presence_receiver.recv().await {
             let BridgeCommand::SessionUpdates(request) = work.command else {
@@ -341,6 +347,7 @@ fn start_session(
     let (executor_shutdown, remote_actor, command_peers) =
         (shutdown.clone(), remote.clone(), peers.clone());
     let task = context.spawn_local(async move {
+        let _shutdown = executor_shutdown.drop_guard();
         let mut receipts = HashMap::<_, Value>::new();
         let mut receipt_order = VecDeque::new();
         while let Ok(work) = receiver.recv().await {
@@ -357,9 +364,9 @@ fn start_session(
                         execute::call(
                             execute::Context {
                                 project: &project,
-                                player: &player_state,
+                                player: &playback_state,
                                 selection: &selection_state,
-                                preferences: &preferences,
+                                app_settings: &app_settings,
                                 remote: remote_actor.as_ref(),
                                 peers: &command_peers,
                             },
@@ -375,7 +382,7 @@ fn start_session(
                         } else {
                             let result = apply_attached_changes(
                                 &project,
-                                &player_state,
+                                &playback_state,
                                 &selection_state,
                                 remote_actor.as_ref(),
                                 request,
@@ -397,8 +404,10 @@ fn start_session(
                     BridgeCommand::SessionUpdates(_) => {
                         unreachable!("presence requests have their own queue")
                     }
-                    BridgeCommand::Snapshot => snapshot(&project, &player_state, &selection_state)
-                        .and_then(|s| to_json(&s)),
+                    BridgeCommand::Snapshot => {
+                        snapshot(&project, &playback_state, &selection_state)
+                            .and_then(|s| to_json(&s))
+                    }
                 }
             };
             let result = if annotate {
@@ -425,7 +434,6 @@ fn start_session(
                 .is_ok_and(|v| v.get("closing").and_then(Value::as_bool) == Some(true));
             let _ = work.response.send(result);
             if closing {
-                executor_shutdown.cancel();
                 break;
             }
         }
@@ -612,11 +620,11 @@ impl EditingService for EditingRpc {
 
 pub(crate) fn snapshot(
     project: &Rc<RefCell<Project>>,
-    player: &SharedPlayerState,
+    player: &SharedPlaybackState,
     selection: &SharedSelectionState,
 ) -> Result<LiveSnapshot, String> {
     let project = project.borrow();
-    let player_snapshot = player_state::snapshot(player);
+    let player_snapshot = playback_state::snapshot(player);
     let active_scope = selection_state::active_scope(selection);
     let scope_paths = |kind| {
         project
@@ -674,7 +682,7 @@ async fn apply_edit(
     use shrimply_project_document::project::ProjectChanges;
 
     let default_visual_duration =
-        preferences::snapshot(context.preferences).default_visual_duration;
+        app_settings::snapshot(context.app_settings).default_visual_duration;
     if canceled.is_cancelled() {
         return Err("editing API client canceled the edit".into());
     }
@@ -691,7 +699,7 @@ async fn apply_edit(
             )
         }))
     .then(|| project.clone());
-    let playhead_frame = player_state::current_time(context.player).as_frame(project.fps);
+    let playhead_frame = playback_state::current_time(context.player).as_frame(project.fps);
     let active_scope = selection_state::active_scope(context.selection);
     let history_label = request.history_label.clone();
     let worker_path = project_path.clone();
@@ -762,13 +770,13 @@ async fn apply_edit(
     to_json(&EditResponse {
         operations,
         duration,
-        revision: player_state::snapshot(context.player).revision,
+        revision: playback_state::snapshot(context.player).revision,
     })
 }
 
 async fn apply_attached_changes(
     live: &Rc<RefCell<Project>>,
-    player: &SharedPlayerState,
+    player: &SharedPlaybackState,
     selection: &SharedSelectionState,
     remote: Option<&Rc<RefCell<remote::Session>>>,
     request: shrimply_editing_api::protocol::ApplyChanges,
@@ -858,7 +866,7 @@ pub(crate) async fn commit_candidate(
 
 pub(crate) fn replace_live_project(
     live: &Rc<RefCell<Project>>,
-    player: &SharedPlayerState,
+    player: &SharedPlaybackState,
     selection: &SharedSelectionState,
     project: Project,
     change: Option<ProjectChange>,
@@ -867,7 +875,7 @@ pub(crate) fn replace_live_project(
     let change = change.unwrap_or_else(|| full_project_change(&project));
     *live.borrow_mut() = project;
     editor_selection.restore(selection, &live.borrow());
-    player_state::refresh_project(player, change);
+    playback_state::refresh_project(player, change);
 }
 
 pub(crate) async fn run_blocking<T: Send + 'static>(
@@ -962,7 +970,7 @@ pub(crate) fn ensure_project_unchanged(
 
 pub(crate) fn single_item_edit_response(
     project: &Project,
-    player: &SharedPlayerState,
+    player: &SharedPlaybackState,
     operation: &str,
     item_id: Uuid,
 ) -> Result<Value, String> {
@@ -979,7 +987,7 @@ pub(crate) fn single_item_edit_response(
 
 pub(crate) fn single_op_edit_response(
     project: &Project,
-    player: &SharedPlayerState,
+    player: &SharedPlaybackState,
     operation: &str,
     mutation: shrimply_editing_api::edit::MutationResult,
 ) -> Result<Value, String> {
@@ -990,7 +998,7 @@ pub(crate) fn single_op_edit_response(
             project.fps,
             true,
         ),
-        revision: player_state::snapshot(player).revision,
+        revision: playback_state::snapshot(player).revision,
     })
 }
 
@@ -1023,18 +1031,18 @@ fn serve_until(path: &Path, stop: &AtomicBool, ready: impl FnOnce()) -> Result<(
         (None, project)
     };
     let result = (|| {
-        let preferences = preferences::open_with_defaults();
-        let preference = preferences::snapshot(&preferences);
-        shrimply_blender_core::set_binary(preference.blender_binary);
-        shrimply_browser_core::set_binary(preference.chrome_binary);
+        let app_settings = app_settings::open_with_defaults();
+        let preference = app_settings::snapshot(&app_settings);
+        shrimply_blender::set_binary(preference.blender_binary);
+        shrimply_browser::set_binary(preference.chrome_binary);
         shrimply_audio_engine::pneuma::set_server_urls(&preference.compute_server_urls);
-        shrimply_visual_core::inochi::set_server_urls(&preference.compute_server_urls);
-        let player = player_state::from_project(&project);
+        shrimply_visual::inochi::set_server_urls(&preference.compute_server_urls);
+        let player = playback_state::from_project(&project);
         let server = start_session(
             Rc::new(RefCell::new(project)),
             player,
             selection_state::new(),
-            preferences,
+            app_settings,
             remote,
         )?;
         ready();

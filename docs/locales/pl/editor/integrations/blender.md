@@ -5,6 +5,8 @@ do inspekcji i renderowania plików `.blend` bezpośrednio na osi czasu. Źród�
 programu Blender wymagają zatwierdzenia przed inspekcją lub renderowaniem;
 zobacz [Zaufanie do źródeł](../integrations.md#source-trust).
 
+Sceny Blender działają tylko w lokalnych projektach desktopowych i nie są kompatybilne ze współdzielonymi projektami [Project Server](../../servers/project-server.md) ani z [edytorem webowym](../web.md). Ponieważ Blender działa lokalnie, a pliki `.blend` mogą zależeć od zewnętrznych tekstur, połączonych bibliotek i innych plików spoza serwera projektów, wyrenderuj sceny Blender do plików multimedialnych przed dodaniem ich do projektu współdzielonego.
+
 ## Konfiguracja
 
 W systemie macOS Shrimply domyślnie sprawdza ścieżkę
