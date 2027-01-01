@@ -2,7 +2,7 @@ use super::*;
 use crate::edit::time_ranges_collide;
 use nori::input::PointerDrag;
 use project::{AudioSource, ItemAddress, Keyboard, KeyboardNote, KeyboardSound};
-use selection_state::PianoRoll;
+use selection_state::{NoteWindow, PianoRoll};
 use std::{collections::BTreeMap, ops::Range};
 use uuid::Uuid;
 
@@ -135,34 +135,22 @@ impl Drag {
 }
 struct Grid {
     drums: bool,
-    rate: Fraction,
+    ticks: NoteWindow,
     scroll_y: f32,
     left: f32,
     scale: f32,
-    first: u32,
-    end: u32,
 }
 impl Grid {
     fn new(view: TimelineViewState, item: &AudioItem, k: &Keyboard) -> Self {
-        let rate = Fraction::new(u64::from(k.bpm.max(1)) * u64::from(BEAT), 60u64);
-        let first = item.time_offset.as_frame(rate).min(u64::from(u32::MAX - 1)) as u32;
-        let end = item
-            .end
-            .saturating_sub(item.start)
-            .saturating_add(item.time_offset)
-            .as_frame_ceil(rate)
-            .clamp(u64::from(first) + 1, u32::MAX.into()) as u32;
         let tick = k.time(1).as_secs_f64();
         let scale = (tick / view.seconds_per_pixel) as f32;
         let left = ((item.time_offset.as_secs_f64() + view.scroll_seconds) / tick) as f32;
         Self {
             drums: k.sound == KeyboardSound::Drums,
-            rate,
+            ticks: NoteWindow::new(item, k),
             scroll_y: view.scroll_y as f32,
             left,
             scale,
-            first,
-            end,
         }
     }
     fn step(&self) -> u32 {
@@ -192,7 +180,7 @@ impl Grid {
             dynamic_time: None,
         });
         magnet.snap(k.time(tick)).map_or(tick, |t| {
-            t.as_frame(self.rate).min(u64::from(u32::MAX)) as u32
+            t.as_frame(self.ticks.rate).min(u64::from(u32::MAX)) as u32
         })
     }
     fn x(&self, tick: u32) -> f32 {
@@ -219,9 +207,12 @@ impl Grid {
         self.left + (x - KEYS) / self.scale
     }
     fn hit<'a>(&self, k: &'a Keyboard, p: Vec2) -> Option<(&'a KeyboardNote, Option<ItemEdge>)> {
+        if p.x < self.x(self.ticks.first) || p.x > self.x(self.ticks.end) {
+            return None;
+        }
         let pitch = self.pitch(p);
         let mut boundary = None;
-        for n in k.notes.iter().rev().filter(|n| n.pitch == pitch) {
+        for n in self.ticks.notes(k).rev().filter(|n| n.pitch == pitch) {
             let start = self.x(n.start);
             let end = self.x(n.start.saturating_add(n.length));
             if p.x == end {
@@ -306,7 +297,10 @@ impl Scene {
         let AudioSource::Keyboard(k) = &item.source else {
             return;
         };
-        let pitch = k.notes.first().map_or(60, |n| n.pitch);
+        let pitch = NoteWindow::new(item, k)
+            .notes(k)
+            .next()
+            .map_or(60, |n| n.pitch);
         self.roll = View {
             parent: Some(self.view),
             ..Default::default()
@@ -411,7 +405,7 @@ impl Scene {
         let AudioSource::Keyboard(k) = &item.source else {
             return;
         };
-        let g = Grid::new(self.presented_view(), item, k);
+        let ticks = NoteWindow::new(item, k);
         let tick = |instant: std::time::Instant| {
             start
                 .saturating_sub(item.start)
@@ -422,14 +416,14 @@ impl Scene {
                 .saturating_sub(Time::from_duration(
                     origin.saturating_duration_since(instant),
                 ))
-                .as_frame(g.rate)
-                .min(u64::from(g.end)) as u32
+                .as_frame(ticks.rate)
+                .clamp(u64::from(ticks.first), u64::from(ticks.end)) as u32
         };
         let notes: Vec<_> = recorded
             .into_iter()
             .filter_map(|n| {
                 let at = tick(n.start);
-                if at >= g.end {
+                if at >= ticks.end {
                     return None;
                 }
                 let length = tick(n.end.unwrap_or(now)).saturating_sub(at).max(1);
@@ -528,11 +522,11 @@ impl Scene {
         let (item, k, _) = self
             .roll_item(&project)
             .ok_or("Keyboard clip unavailable")?;
-        let g = Grid::new(self.presented_view(), item, k);
+        let ticks = NoteWindow::new(item, k);
         let start = if let Some(t) = position {
             t.saturating_sub(item.start)
                 .saturating_add(item.time_offset)
-                .as_frame(g.rate)
+                .as_frame(ticks.rate)
                 .min(u64::from(u32::MAX)) as u32
         } else {
             notes
@@ -543,7 +537,7 @@ impl Scene {
         };
         if notes
             .iter()
-            .any(|n| start.saturating_add(n.start - first) >= g.end)
+            .any(|n| start.saturating_add(n.start - first) >= ticks.end)
         {
             return Err("No room in the keyboard clip at this position".into());
         }
@@ -557,7 +551,7 @@ impl Scene {
                 k.notes.push(KeyboardNote {
                     id,
                     start: at,
-                    length: n.length.min(g.end - at),
+                    length: n.length.min(ticks.end - at),
                     ..n.clone()
                 });
             }
@@ -578,7 +572,8 @@ impl Scene {
         let Some((item, k, mut roll)) = self.roll_item(&project) else {
             return Ok(None);
         };
-        let selected = || k.notes.iter().filter(|n| roll.notes.contains(&n.id));
+        let ticks = NoteWindow::new(item, k);
+        let selected = || ticks.notes(k).filter(|n| roll.notes.contains(&n.id));
         match action {
             Cmd::Context(Clip::Copy | Clip::Cut) | Cmd::Duplicate => {
                 let notes: Box<[_]> = selected().cloned().collect();
@@ -602,8 +597,8 @@ impl Scene {
                     .saturating_sub(item.start)
                     .saturating_add(item.time_offset);
                 roll.notes = Rc::new(
-                    k.notes
-                        .iter()
+                    ticks
+                        .notes(k)
                         .filter(|n| {
                             action == Cmd::SelectAll
                                 || action == Cmd::SelectForward && k.time(n.start) >= now
@@ -624,9 +619,8 @@ impl Scene {
                         .saturating_add(k.time(tick).saturating_sub(item.time_offset))
                         .min(item.end)
                 };
-                let edges = k
-                    .notes
-                    .iter()
+                let edges = ticks
+                    .notes(k)
                     .flat_map(|n| [at(n.start), at(n.start.saturating_add(n.length))]);
                 let next = match action {
                     Cmd::ClipStart => selected().map(|n| at(n.start)).min().unwrap_or(item.start),
@@ -659,14 +653,17 @@ impl Scene {
         mode: DragCollisionMode,
         edit: impl FnOnce(&mut Keyboard, &mut PianoRoll) -> bool,
     ) {
-        let Some(address) =
-            selection_state::focused_item_address(&self.selection, &self.project.borrow())
+        let project = self.project.borrow();
+        let Some(address) = selection_state::focused_item_address(&self.selection, &project) else {
+            return;
+        };
+        // Inspector edits can move selected notes out of the clip between gestures.
+        let Some(roll) = selection_state::piano_roll(&self.selection)
+            .and_then(|roll| roll.reconcile(project.audio_item(&address)?))
         else {
             return;
         };
-        let Some(roll) = selection_state::piano_roll(&self.selection) else {
-            return;
-        };
+        drop(project);
         self.modify_notes(address, roll, mode, edit);
     }
     fn modify_notes(
@@ -838,9 +835,10 @@ impl Scene {
         project: &Project,
         drag: PointerDrag<bool>,
     ) -> DragMode {
-        let Some((item, k, mut roll)) = self.roll_item(project) else {
+        let Some((item, k, roll)) = self.roll_item(project) else {
             return DragMode::None;
         };
+        let mut roll = roll.reconcile(item).expect("validated keyboard clip");
         let p = drag.position;
         let g = Grid::new(self.presented_view(), item, k);
         #[cfg(not(target_arch = "wasm32"))]
@@ -849,7 +847,7 @@ impl Scene {
         }
         if p.y < HEADER {
             if p.x >= KEYS {
-                let tick = (g.tick(p.x).round() as u32).clamp(g.first, g.end);
+                let tick = (g.tick(p.x).round() as u32).clamp(g.ticks.first, g.ticks.end);
                 let t = item
                     .start
                     .saturating_add(k.time(tick).saturating_sub(item.time_offset))
@@ -865,7 +863,7 @@ impl Scene {
             return DragMode::None;
         }
         let Some((n, edge)) = g.hit(k, p) else {
-            if drag.state && g.tick(p.x) < g.end as f32 {
+            if drag.state && g.tick(p.x) < g.ticks.end as f32 {
                 self.roll.audition(Some(g.pitch(p)));
             }
             return pointer::begin_selection(self, p.x.into(), p.y.into());
@@ -919,7 +917,7 @@ impl Scene {
         crate::snapping::keyboard(
             k,
             &roll.notes,
-            g.first..g.end,
+            g.ticks.first..g.ticks.end,
             g.step(),
             now.saturating_sub(item.start)
                 .saturating_add(item.time_offset),
@@ -967,8 +965,8 @@ impl Scene {
         d.semitones = i16::from(g.pitch(p)) - i16::from(d.note.pitch);
         // Apply one bounded delta to the group so intervals survive at all four edges.
         for n in k.notes.iter().filter(|n| roll.notes.contains(&n.id)) {
-            let left = i64::from(g.first) - i64::from(n.start);
-            let right = i64::from(g.end) - i64::from(n.start) - i64::from(n.length);
+            let left = i64::from(g.ticks.first) - i64::from(n.start);
+            let right = i64::from(g.ticks.end) - i64::from(n.start) - i64::from(n.length);
             let shrink = i64::from(n.length) - 1;
             let (min, max) = match d.edge {
                 None => (left, right),
@@ -1031,22 +1029,23 @@ impl Scene {
             let right = area.start.max(area.end).saturating_add(item.time_offset);
             let top = area.start_y.min(area.end_y) as f32;
             let bottom = area.start_y.max(area.end_y) as f32;
+            let clip_end = k.time(g.ticks.end);
             Rc::make_mut(&mut roll.notes).extend(
-                k.notes
-                    .iter()
+                g.ticks
+                    .notes(k)
                     .filter(|n| {
                         let y = HEADER + f32::from(127 - n.pitch) * ROW;
                         y < bottom
                             && y + ROW > top
                             && k.time(n.start) < right
-                            && k.time(n.start.saturating_add(n.length)) > left
+                            && k.time(n.start.saturating_add(n.length)).min(clip_end) > left
                     })
                     .map(|n| n.id),
             );
         } else if drag.state {
             let p = drag.origin;
             let tick = g.tick(p.x).round() as u32;
-            if tick >= g.end {
+            if tick >= g.ticks.end {
                 return;
             }
             roll.notes = Default::default();
@@ -1059,13 +1058,13 @@ impl Scene {
                     self.snap_radius(drag.modifiers.shift),
                     None,
                 )
-                .clamp(g.first, g.end - 1);
+                .clamp(g.ticks.first, g.ticks.end - 1);
             let pitch = g.pitch(p);
             let note = KeyboardNote {
                 id: Uuid::new_v4(),
                 pitch,
                 start,
-                length: BEAT.min(g.end - start),
+                length: BEAT.min(g.ticks.end - start),
                 pan: 0.,
                 velocity: 100,
             };
@@ -1228,7 +1227,7 @@ impl Scene {
             );
         }
         drop(rows);
-        let end = g.x(g.end).max(KEYS);
+        let end = g.x(g.ticks.end).max(KEYS);
         if end < size.x {
             painter.rect_filled(
                 Rect::from_xywh(end, HEADER, size.x - end, grid.height()),
@@ -1252,7 +1251,7 @@ impl Scene {
             label_stride *= 2;
         }
         let first = g.left as u32 / stride;
-        let last = (g.tick(size.x) as u32).min(g.end) / stride;
+        let last = (g.tick(size.x) as u32).min(g.ticks.end) / stride;
         for i in first..=last {
             let tick = i * stride;
             let x = g.x(tick).round();
@@ -1296,7 +1295,7 @@ impl Scene {
             grid.height(),
         ));
         let (fill, accent) = crate::drawing::audio_colors(item);
-        for original in &k.notes {
+        for original in g.ticks.notes(k) {
             let selected = roll.notes.contains(&original.id);
             let mut preview;
             let n = if let Some(d) = &self.roll.drag

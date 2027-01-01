@@ -1,3 +1,4 @@
+use panko_core::Fraction;
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -6,7 +7,8 @@ pub use crate::{
     TrackKind as SelectedItemKind,
 };
 use shrimply_project_document::project::{
-    ItemAddress, ItemRef, Project, SequenceScopeId, Time, TrackAddress, TrackRef, TransitionSide,
+    AudioItem, ItemAddress, ItemRef, Keyboard, KeyboardNote, Project, SequenceScopeId, Time,
+    TrackAddress, TrackRef, TransitionSide,
 };
 
 pub type SharedSelectionState = Rc<RefCell<SelectionState>>;
@@ -72,21 +74,9 @@ impl EditorSelection {
 
     pub fn restore(self, selection: &SharedSelectionState, project: &Project) {
         if !self.items.is_empty() {
-            let roll = self.roll.and_then(|mut roll| {
-                let item = project.audio_item(self.focused_item.as_ref()?)?;
-                let shrimply_project_document::project::AudioSource::Keyboard(k) = &item.source
-                else {
-                    return None;
-                };
-                roll.notes = Rc::new(
-                    k.notes
-                        .iter()
-                        .map(|n| n.id)
-                        .filter(|id| roll.notes.contains(id))
-                        .collect(),
-                );
-                (item.id == roll.clip).then_some(roll)
-            });
+            let roll = self
+                .roll
+                .and_then(|roll| roll.reconcile(project.audio_item(self.focused_item.as_ref()?)?));
             select_addresses(selection, project, self.items, self.focused_item, roll);
         } else if !self.tracks.is_empty() {
             set_selected_track_addresses(selection, project, self.tracks, self.focused_track);
@@ -321,6 +311,60 @@ pub fn selected_item_addresses(
 pub struct PianoRoll {
     pub clip: uuid::Uuid,
     pub notes: Rc<std::collections::BTreeSet<uuid::Uuid>>,
+}
+
+impl PianoRoll {
+    pub fn reconcile(mut self, item: &AudioItem) -> Option<Self> {
+        let shrimply_project_document::project::AudioSource::Keyboard(k) = &item.source else {
+            return None;
+        };
+        if self.clip != item.id {
+            return None;
+        }
+        if !self.notes.is_empty() {
+            self.notes = Rc::new(
+                NoteWindow::new(item, k)
+                    .notes(k)
+                    .map(|n| n.id)
+                    .filter(|id| self.notes.contains(id))
+                    .collect(),
+            );
+        }
+        Some(self)
+    }
+}
+
+/// Trimming a keyboard clip keeps its source notes. Only notes overlapping the
+/// clip can be selected, including notes crossing either trim boundary.
+pub struct NoteWindow {
+    pub rate: Fraction,
+    pub first: u32,
+    pub end: u32,
+}
+
+impl NoteWindow {
+    pub fn new(item: &AudioItem, k: &Keyboard) -> Self {
+        let rate = Fraction::new(u64::from(k.bpm.max(1)) * u64::from(Keyboard::TICKS), 60u64);
+        let first = item.time_offset.as_frame(rate).min(u64::from(u32::MAX - 1)) as u32;
+        let end = item
+            .end
+            .saturating_sub(item.start)
+            .saturating_add(item.time_offset)
+            .as_frame_ceil(rate)
+            .clamp(u64::from(first) + 1, u32::MAX.into()) as u32;
+        Self { rate, first, end }
+    }
+
+    pub fn notes<'a>(&self, k: &'a Keyboard) -> impl DoubleEndedIterator<Item = &'a KeyboardNote> {
+        k.notes.iter().filter(|n| {
+            crate::edit::time_ranges_collide(
+                self.first,
+                self.end,
+                n.start,
+                n.start.saturating_add(n.length),
+            )
+        })
+    }
 }
 
 pub fn piano_roll(state: &SharedSelectionState) -> Option<PianoRoll> {

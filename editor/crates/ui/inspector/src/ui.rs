@@ -687,7 +687,7 @@ impl InspectorController {
                 if let AudioSource::Keyboard(k) = &audio.source
                     && let Some(roll) =
                         shrimply_timeline_edit::selection_state::piano_roll(&self.selection_state)
-                            .filter(|r| r.clip == audio.id)
+                            .and_then(|r| r.reconcile(audio))
                 {
                     let note = (roll.notes.len() == 1)
                         .then(|| k.notes.iter().position(|n| roll.notes.contains(&n.id)))
