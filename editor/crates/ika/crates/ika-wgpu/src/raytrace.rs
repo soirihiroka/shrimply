@@ -247,6 +247,9 @@ impl Plan {
             + size_of_val(self.field_nodes.as_slice())
             + size_of_val(self.strand_instances.as_slice())
             + self.strand_ids.as_deref().map_or(0, size_of_val)
+            + self.density.as_deref().map_or(0, |grid| {
+                size_of_val(grid) + size_of_val(grid.samples.as_ref())
+            })
             + self
                 .batches
                 .iter()

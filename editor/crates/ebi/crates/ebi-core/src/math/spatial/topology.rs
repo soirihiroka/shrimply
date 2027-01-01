@@ -515,15 +515,7 @@ pub(super) fn bool_field(
     n: usize,
     default: bool,
 ) -> Result<Vec<bool>, String> {
-    match a.opt(key) {
-        None => Ok(vec![default; n]),
-        Some(Value::Bool(flag)) => Ok(vec![*flag; n]),
-        Some(_) => guides::column(a, key, n)?
-            .unwrap()
-            .iter()
-            .map(Value::boolean)
-            .collect(),
-    }
+    sockets::read(a, key, n, default, sockets::Shape::Scalar, Value::boolean)
 }
 
 // Angle-weighted vertex normals and geometric face normals. Field reads

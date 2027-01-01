@@ -23,20 +23,18 @@ fn merged_gradient_samples(
     a_stops: &[crate::GradientStop],
     b_stops: &[crate::GradientStop],
 ) -> Result<Vec<(Fraction, bool)>, String> {
-    let mut offsets = Vec::with_capacity(a_stops.len() + b_stops.len());
-    offsets.extend(a_stops.iter().map(|s| s.offset));
-    offsets.extend(b_stops.iter().map(|s| s.offset));
-    offsets.sort();
-    offsets.dedup();
-    let mut samples = Vec::with_capacity(offsets.len());
-    for offset in offsets {
-        let hard = a_stops.iter().filter(|s| s.offset == offset).count() > 1
-            || b_stops.iter().filter(|s| s.offset == offset).count() > 1;
-        samples.push((offset, false));
-        if hard {
-            samples.push((offset, true));
+    // Keep both limits of a hard stop even if only one gradient has it.
+    let mut samples = Vec::with_capacity(a_stops.len() + b_stops.len());
+    for stops in [a_stops, b_stops] {
+        for group in stops.chunk_by(|a, b| a.offset == b.offset) {
+            samples.push((group[0].offset, false));
+            if group.len() > 1 {
+                samples.push((group[0].offset, true));
+            }
         }
     }
+    samples.sort_unstable();
+    samples.dedup();
     if samples.len() > crate::paint::MAX_GRADIENT_STOPS {
         return Err(format!(
             "interpolated LinearGradient exceeds {} stops",
@@ -51,38 +49,26 @@ fn sample_gradient_stops(
     offset: Fraction,
     right_limit: bool,
 ) -> Result<crate::Color, String> {
-    if let Some(exact) = if right_limit {
-        stops.iter().rfind(|s| s.offset == offset)
-    } else {
-        stops.iter().find(|s| s.offset == offset)
-    } {
-        return Ok(exact.color.clone());
-    }
-    if offset <= stops[0].offset {
-        return Ok(stops[0].color.clone());
-    }
-    for pair in stops.windows(2) {
-        let (a, b) = (&pair[0], &pair[1]);
-        if a.offset < offset && offset < b.offset {
-            let local = match super::progress(offset, a.offset, b.offset) {
-                Ok(p) => p,
-                Err(_) => {
-                    let frac = calc(
-                        "/",
-                        calc("-", to_f64(offset)?, to_f64(a.offset)?)?,
-                        calc("-", to_f64(b.offset)?, to_f64(a.offset)?)?,
-                    )?;
-                    super::from_visual_f64(frac.clamp(0., 1.))?
-                }
-            };
-            return color_lerp(&a.color, &b.color, local);
+    // Partition before or after the entire group of equal offsets.
+    let i = stops.partition_point(|s| s.offset < offset || (right_limit && s.offset == offset));
+    let (left, right) = stops.split_at(i);
+    let (a, b) = match (left.last(), right.first()) {
+        (Some(a), Some(b)) => (a, b),
+        (Some(stop), None) | (None, Some(stop)) => return Ok(stop.color.clone()),
+        (None, None) => return Err("empty gradient".into()),
+    };
+    let local = match super::progress(offset, a.offset, b.offset) {
+        Ok(p) => p,
+        Err(_) => {
+            let frac = calc(
+                "/",
+                calc("-", to_f64(offset)?, to_f64(a.offset)?)?,
+                calc("-", to_f64(b.offset)?, to_f64(a.offset)?)?,
+            )?;
+            super::from_visual_f64(frac.clamp(0., 1.))?
         }
-    }
-    Ok(stops
-        .last()
-        .expect("validated gradient stops")
-        .color
-        .clone())
+    };
+    color_lerp(&a.color, &b.color, local)
 }
 
 pub fn validate_paint_lerp(from: &crate::Paint, to: &crate::Paint) -> Result<(), String> {

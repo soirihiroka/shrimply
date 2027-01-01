@@ -457,11 +457,7 @@ fn sample_grid(
         sampler = Stencil::new(layout.dims, "nearest")?;
     }
     let width = if matches!(ty, Type::List(..)) { 3 } else { 1 };
-    let decode = if sampler.width == 1 && ty != NUM {
-        0
-    } else {
-        layout.count
-    };
+    let decode = if sampler.width == 1 { 0 } else { layout.count };
     reserve(NativeCost {
         work: width * (decode + points.len() * (8 + sampler.width.pow(3))),
         bytes: width * (decode + points.len()) * size_of::<f64>(),
@@ -472,22 +468,22 @@ fn sample_grid(
         Ok::<_, String>(layout.voxel(p))
     });
     let mut results = Vec::with_capacity(points.len());
-    if ty == NUM {
+    if sampler.width == 1 {
+        // Nearest sampling is a gather. Preserve exact fractions and avoid
+        // decoding the whole grid for sparse queries.
+        let samples = grid.list("values")?;
+        for p in points {
+            sampler.visit(p?, |index, _| {
+                results.push(index.map_or(bg, |i| &samples[i]).clone())
+            });
+        }
+    } else if ty == NUM {
         let samples = read_values(grid, layout.count)?;
         let background = super::super::to_f64(bg.number()?.value)?;
         for p in points {
             results.push(Value::scalar(super::super::from_visual_f64(
                 sampler.sample(&samples, p?, background),
             )?));
-        }
-    } else if sampler.width == 1 {
-        // Boolean grids are categorical. Direct gathers also preserve exact
-        // vector components and avoid decoding the full grid for sparse queries.
-        let samples = grid.list("values")?;
-        for p in points {
-            sampler.visit(p?, |index, _| {
-                results.push(index.map_or(bg, |i| &samples[i]).clone())
-            });
         }
     } else {
         let Type::List(component, _) = &ty else {
@@ -719,17 +715,7 @@ pub(super) fn evaluate(
         result.insert("active".into(), Value::List(active.into()));
         return Ok(Value::Record(result));
     }
-    let mut active = if let Some(values) = a.opt_list("active")? {
-        if values.len() != n {
-            return Err("expected one active flag per voxel".into());
-        }
-        values
-            .iter()
-            .map(Value::boolean)
-            .collect::<Result<Vec<_>, _>>()?
-    } else {
-        vec![true; n]
-    };
+    let mut active = topology::bool_field(a, "active", n, true)?;
     let mut rhs = None;
     if matches!(op, Op::CombineGrid | Op::GridBoolean) {
         let other = aligned(a, args.req("other")?)?;
