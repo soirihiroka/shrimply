@@ -1268,26 +1268,9 @@ impl crate::InspectorController {
                         VideoItemContent::Obj(o) => **o = Default::default(),
                         VideoItemContent::Gaussian(g) => **g = Default::default(),
                         VideoItemContent::Paint(p) => **p = Default::default(),
-                        VideoItemContent::LayeredImage(l) => {
-                            #[cfg(not(target_arch = "wasm32"))]
-                            let default_transform = self.default_image_layer_transform(item);
-                            #[cfg(target_arch = "wasm32")]
-                            let default_transform =
-                                shrimply_project_document::project::Transform::from_resolved(
-                                    shrimply_project_document::project::ResolvedTransform::IDENTITY,
-                                );
-                            for layer in &mut l.layers {
-                                if layer.visibility.is_some() {
-                                    layer.visibility = Some(
-                                        shrimply_property_model::timeline_value::TimelineValue::new_const(
-                                            true.into(),
-                                        ),
-                                    );
-                                }
-                                if layer.transform.is_some() {
-                                    layer.transform = Some(default_transform.clone());
-                                }
-                            }
+                        #[cfg(not(target_arch = "wasm32"))]
+                        VideoItemContent::LayeredImage(image) => {
+                            self.reset_image_layer_default(item, &mut image.layers, path)?;
                         }
                         _ => {}
                     }

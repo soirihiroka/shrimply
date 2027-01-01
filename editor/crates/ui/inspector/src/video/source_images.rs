@@ -26,17 +26,19 @@ enum Kind {
 
 struct Layer {
     entry: shrimply_visual::layered_image::LayerEntry,
-    default: LayerVisibility,
+    id: uuid::Uuid,
+    visibility: TimelineValue<TimelineBool>,
+    transform: Transform,
 }
 
 pub(super) const KRITA_MODE: &str = "/content/krita_mode";
 
 enum Data {
     Svg(Vec<SvgPaintColor>),
-    Layered(Vec<Layer>, Option<panko_core::Time>, [u32; 2]),
+    Layered(Vec<Layer>, Option<panko_core::Time>),
 }
 
-pub(crate) fn default_layer_transform(size: [u32; 2]) -> Transform {
+fn default_layer_transform(size: [u32; 2]) -> Transform {
     let center = panko::Vec2::new(size[0] as f32 * 0.5, size[1] as f32 * 0.5);
     Transform::from_resolved(ResolvedTransform {
         position: center,
@@ -102,20 +104,14 @@ impl Sources {
                     Data::Layered(
                         entries
                             .into_iter()
-                            .map(|entry| {
-                                let default = LayerVisibility {
-                                    id: uuid::Uuid::new_v4(),
-                                    path: entry.path.clone(),
-                                    visibility: Some(TimelineValue::<TimelineBool>::new_const(
-                                        entry.visible.into(),
-                                    )),
-                                    transform: Some(default_layer_transform(size)),
-                                };
-                                Layer { entry, default }
+                            .map(|entry| Layer {
+                                id: uuid::Uuid::new_v4(),
+                                visibility: TimelineValue::new_const(entry.visible.into()),
+                                transform: default_layer_transform(size),
+                                entry,
                             })
                             .collect(),
                         duration,
-                        size,
                     )
                 }
             };
@@ -165,7 +161,7 @@ impl InspectorController {
             }
             State::Ready(snapshot, data) => match &*data {
                 Data::Svg(colors) => svg::controls(item, &snapshot, colors),
-                Data::Layered(layers, duration, _) => {
+                Data::Layered(layers, duration) => {
                     if duration.is_some()
                         && let VideoItemContent::LayeredImage(image) = &item.content
                     {
@@ -182,7 +178,7 @@ impl InspectorController {
                         cards.push(
                             InspectorItem::new(
                                 "krita",
-                                "Krita",
+                                "Layered Image",
                                 InspectorSection {
                                     controls: vec![mode],
                                 },
@@ -216,10 +212,10 @@ impl InspectorController {
     ) -> Result<(), String> {
         self.edit_video_item(target, commit, true, |item| {
             let data = self.visual_sources.borrow_mut().layered(item)?;
-            let (Data::Layered(_, Some(duration), _), VideoItemContent::LayeredImage(image)) =
+            let (Data::Layered(_, Some(duration)), VideoItemContent::LayeredImage(image)) =
                 (&*data, &mut item.content)
             else {
-                return Err("The source has no Krita animation".into());
+                return Err("The layered image has no animation".into());
             };
             if image.krita_mode == mode && item.source_duration == *duration {
                 return Ok(false);
@@ -228,23 +224,5 @@ impl InspectorController {
             item.source_duration = *duration;
             Ok(true)
         })
-    }
-
-    pub(crate) fn ensure_image_layer_control(
-        &self,
-        target: &InspectorTarget,
-        control: &InspectorControl,
-    ) -> Result<(), String> {
-        layered::ensure(self, target, control)
-    }
-
-    pub(crate) fn default_image_layer_transform(&self, item: &VideoItem) -> Transform {
-        if let Ok(data) = self.visual_sources.borrow_mut().layered(item)
-            && let Data::Layered(_, _, size) = &*data
-        {
-            default_layer_transform(*size)
-        } else {
-            Transform::from_resolved(ResolvedTransform::IDENTITY)
-        }
     }
 }

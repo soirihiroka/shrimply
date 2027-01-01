@@ -197,7 +197,7 @@ impl InspectorController {
         if path == source_images::KRITA_MODE {
             return self.set_krita_mode(
                 target,
-                crate::present::parse_enum(text, "Krita mode")?,
+                crate::present::parse_enum(text, "layered image mode")?,
                 commit_name,
             );
         }
