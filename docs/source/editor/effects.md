@@ -92,6 +92,20 @@ Imported audio clips start with a Gain modifier at 0 dB unless an
 [imported project](interchange.md) specifies another level. You can reorder, disable,
 or delete it like any other modifier.
 
+### Audio ducking
+
+Select an audio clip and choose **Role** in **Playback** (**Output** for
+generators and keyboards). Leave narration on **Primary** and set music to
+**Background**. When Primary audio is audible, Background audio fades down
+by 12 dB. It stays low through short pauses and fades back up during longer
+silences. This works across tracks in playback and export and preserves your
+Gain settings.
+
+Shrimply initially selects Background for music with artist credits and
+either cover art or an album and track number. Recordings, tagged speech,
+and files without enough information start as Primary. You can change the
+role at any time.
+
 ## Render caching
 
 Instead of a separate proxy menu, add a Cache modifier at the point in a visual

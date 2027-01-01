@@ -3,12 +3,13 @@ use super::{
     CHANNELS,
     project::{
         AUDIO_TRACK_GAIN_MAX_DB, AUDIO_TRACK_GAIN_MIN_DB, AudioClipTransitionCurve, AudioItem,
-        AudioSource, AudioTrack, Project, RepeatStrategy, SpeedCurve, Time, audio_source_time_at,
-        playback_speed_const, playback_speed_is_default, playback_speed_is_negative,
-        repeat_source_secs, scaled_time_delta,
+        AudioRole, AudioSource, AudioTrack, Project, RepeatStrategy, SpeedCurve, Time,
+        audio_source_time_at, playback_speed_const, playback_speed_is_default,
+        playback_speed_is_negative, repeat_source_secs, scaled_time_delta,
     },
 };
 use panko_core::time_from_sample_frame;
+use panko_media::audio::Ducking;
 pub use shrimply_audio_modifiers::dsp::db_gain;
 use std::hash::Hasher;
 
@@ -53,7 +54,9 @@ pub trait Sources {
 /// fresh scratch when replacing the project, even if clip IDs are unchanged.
 #[derive(Default)]
 pub struct MixScratch {
-    track: Vec<f32>,
+    has_background: Option<bool>,
+    background: Vec<f32>,
+    envelopes: hashbrown::HashMap<Vec<uuid::Uuid>, (u64, u32, Ducking)>,
     item: Vec<f32>,
     sequence_stack: Vec<uuid::Uuid>,
     parents: hashbrown::HashMap<uuid::Uuid, (ItemProcessor, Option<super::score::Score>)>,
@@ -61,142 +64,232 @@ pub struct MixScratch {
 
 pub fn mix_tracks_into<'a>(
     project: &Project,
-    tracks: impl Iterator<Item = &'a AudioTrack>,
+    tracks: impl Iterator<Item = &'a AudioTrack> + Clone,
     sessions: &mut impl Sources,
     mixed: &mut [f32],
     start_frame: u64,
     sample_rate: u32,
     scratch: &mut MixScratch,
 ) -> Result<(), String> {
-    let end_frame = start_frame.saturating_add((mixed.len() / CHANNELS) as u64);
-    for track in tracks {
-        if !track.enabled {
-            continue;
+    mix_tracks_with(
+        project,
+        tracks,
+        MixOutput::Combined(mixed),
+        start_frame,
+        sample_rate,
+        scratch,
+        |block, _, track| block.add_track(track, sessions),
+    )
+}
+
+pub enum MixOutput<'a> {
+    Combined(&'a mut [f32]),
+    /// Web Audio must also include the signal from streaming elements.
+    Separate(&'a mut [f32], &'a mut [f32]),
+}
+
+pub fn needs_ducking<'a>(tracks: impl Iterator<Item = &'a AudioTrack>) -> bool {
+    let mut roles = tracks
+        .filter(|t| t.enabled)
+        .flat_map(|t| &t.items)
+        .filter(|i| i.enabled)
+        .map(|i| i.role);
+    roles
+        .next()
+        .is_some_and(|first| roles.any(|role| role != first))
+}
+
+/// All tracks contribute to one envelope, including when the caller keeps
+/// independent decoder sessions per track.
+pub fn mix_tracks_with<'a>(
+    project: &Project,
+    tracks: impl Iterator<Item = &'a AudioTrack> + Clone,
+    output: MixOutput<'_>,
+    start: u64,
+    rate: u32,
+    scratch: &mut MixScratch,
+    mut render: impl FnMut(&mut MixBlock<'_>, usize, &'a AudioTrack) -> Result<(), String>,
+) -> Result<(), String> {
+    let mut render_all = |block: &mut MixBlock<'_>| {
+        for (index, track) in tracks.clone().enumerate().filter(|(_, t)| t.enabled) {
+            render(block, index, track)?;
         }
-        let gain_db = track
-            .gain_db
-            .clamp(AUDIO_TRACK_GAIN_MIN_DB, AUDIO_TRACK_GAIN_MAX_DB);
-        let result = if gain_db == 0.0 {
-            mix_track_range(
-                project,
-                track,
-                sessions,
-                mixed,
-                start_frame,
-                end_frame,
-                sample_rate,
-                scratch,
-            )
-        } else {
-            let mut track_buf = std::mem::take(&mut scratch.track);
-            track_buf.resize(mixed.len(), 0.0);
-            track_buf.fill(0.0);
-            let res = mix_track_range(
-                project,
-                track,
-                sessions,
-                &mut track_buf,
-                start_frame,
-                end_frame,
-                sample_rate,
-                scratch,
-            );
-            mix_samples_scaled(mixed, 0, &track_buf, db_gain(gain_db));
-            scratch.track = track_buf;
-            res
-        };
-        result?;
+        Ok(())
+    };
+    let (mixed, separate) = match output {
+        MixOutput::Combined(mixed) => (mixed, None),
+        MixOutput::Separate(primary, background) => (primary, Some(background)),
+    };
+    // Avoid a second timeline scan per buffer for projects without ducking.
+    if separate.is_some()
+        || !*scratch.has_background.get_or_insert_with(|| {
+            project
+                .audio_items()
+                .any(|i| i.enabled && i.role == AudioRole::Background)
+        })
+        || !needs_ducking(tracks.clone())
+    {
+        return render_all(&mut MixBlock {
+            project,
+            primary: mixed,
+            background: separate.unwrap_or_default(),
+            start,
+            rate,
+            scratch,
+        });
     }
+    // Distinguish repeated sequence instances and selected-track analysis.
+    let key = scratch
+        .sequence_stack
+        .iter()
+        .copied()
+        .chain(tracks.clone().map(|t| t.id))
+        .collect::<Vec<_>>();
+    let (mut envelope, history) = match scratch.envelopes.remove(&key) {
+        Some((next, hz, state)) if next == start && hz == rate => (state, 0),
+        _ => {
+            let state = Ducking::new(rate);
+            let history = start.min(state.history());
+            (state, history)
+        }
+    };
+    let mut preroll = Vec::new();
+    let primary = if history == 0 {
+        &mut *mixed
+    } else {
+        preroll.resize(history as usize * CHANNELS + mixed.len(), 0.);
+        &mut preroll[..]
+    };
+    let mut background = std::mem::take(&mut scratch.background);
+    background.resize(primary.len(), 0.);
+    background.fill(0.);
+    render_all(&mut MixBlock {
+        project,
+        primary,
+        background: &mut background,
+        start: start - history,
+        rate,
+        scratch,
+    })?;
+    envelope.mix(primary, &background);
+    scratch.background = background;
+    if history != 0 {
+        mixed.copy_from_slice(&preroll[history as usize * CHANNELS..]);
+    }
+    scratch.envelopes.insert(
+        key,
+        (start + (mixed.len() / CHANNELS) as u64, rate, envelope),
+    );
     Ok(())
 }
 
-#[allow(clippy::too_many_arguments)]
-fn mix_track_range(
-    project: &Project,
-    track: &AudioTrack,
-    sessions: &mut impl Sources,
-    mixed: &mut [f32],
-    start_frame: u64,
-    end_frame: u64,
-    sample_rate: u32,
-    scratch: &mut MixScratch,
-) -> Result<(), String> {
-    for (item_index, item) in track.items.iter().enumerate() {
-        if !item.enabled {
-            continue;
-        }
-        let ClipTiming {
-            start: effective_start,
-            end: effective_end,
-            incoming: incoming_tx,
-            outgoing: outgoing_tx,
-        } = clip_timing(&track.items, item_index);
-        let overlap_start = start_frame.max(effective_start.as_sample_frame(sample_rate));
-        let overlap_end = end_frame.min(effective_end.as_sample_frame(sample_rate));
-        if overlap_start >= overlap_end {
-            continue;
-        }
-        let extended_item = ((incoming_tx.is_some() || outgoing_tx.is_some())
-            && (overlap_start < item.start.as_sample_frame(sample_rate)
-                || overlap_end > item.end.as_sample_frame(sample_rate)))
-        .then(|| {
-            let mut value = item.clone();
-            value.repeat_strategy = RepeatStrategy::Empty;
-            if overlap_end > item.end.as_sample_frame(sample_rate) {
-                value.end = effective_end;
+pub struct MixBlock<'a> {
+    project: &'a Project,
+    primary: &'a mut [f32],
+    background: &'a mut [f32],
+    start: u64,
+    rate: u32,
+    scratch: &'a mut MixScratch,
+}
+
+impl MixBlock<'_> {
+    pub fn add_track(
+        &mut self,
+        track: &AudioTrack,
+        sessions: &mut impl Sources,
+    ) -> Result<(), String> {
+        let project = self.project;
+        let scratch = &mut *self.scratch;
+        let start_frame = self.start;
+        let sample_rate = self.rate;
+        let end_frame = start_frame.saturating_add((self.primary.len() / CHANNELS) as u64);
+        let gain = db_gain(
+            track
+                .gain_db
+                .clamp(AUDIO_TRACK_GAIN_MIN_DB, AUDIO_TRACK_GAIN_MAX_DB),
+        );
+        for (item_index, item) in track.items.iter().enumerate() {
+            if !item.enabled {
+                continue;
             }
-            value
-        });
-        let render_item = extended_item.as_ref().unwrap_or(item);
-        #[cfg(not(target_arch = "wasm32"))]
-        let cached_item = super::modifier_cache::effective_item(render_item)?;
-        #[cfg(not(target_arch = "wasm32"))]
-        let render_item = cached_item.as_ref().unwrap_or(render_item);
-        let nested = render_item.needs_project_mix();
-        if !nested
-            && !matches!(render_item.source, AudioSource::Generator(_))
-            && render_item.file.as_os_str().is_empty()
-        {
-            continue;
-        }
-        let mut item_buf = std::mem::take(&mut scratch.item);
-        let rendered = (|| -> Result<std::ops::Range<usize>, String> {
-            if nested {
-                return mix_project_item(
-                    project,
+            let ClipTiming {
+                start: effective_start,
+                end: effective_end,
+                incoming: incoming_tx,
+                outgoing: outgoing_tx,
+            } = clip_timing(&track.items, item_index);
+            let overlap_start = start_frame.max(effective_start.as_sample_frame(sample_rate));
+            let overlap_end = end_frame.min(effective_end.as_sample_frame(sample_rate));
+            if overlap_start >= overlap_end {
+                continue;
+            }
+            let extended_item = ((incoming_tx.is_some() || outgoing_tx.is_some())
+                && (overlap_start < item.start.as_sample_frame(sample_rate)
+                    || overlap_end > item.end.as_sample_frame(sample_rate)))
+            .then(|| {
+                let mut value = item.clone();
+                value.repeat_strategy = RepeatStrategy::Empty;
+                if overlap_end > item.end.as_sample_frame(sample_rate) {
+                    value.end = effective_end;
+                }
+                value
+            });
+            let render_item = extended_item.as_ref().unwrap_or(item);
+            #[cfg(not(target_arch = "wasm32"))]
+            let cached_item = super::modifier_cache::effective_item(render_item)?;
+            #[cfg(not(target_arch = "wasm32"))]
+            let render_item = cached_item.as_ref().unwrap_or(render_item);
+            let nested = render_item.needs_project_mix();
+            if !nested
+                && !matches!(render_item.source, AudioSource::Generator(_))
+                && render_item.file.as_os_str().is_empty()
+            {
+                continue;
+            }
+            let mut item_buf = std::mem::take(&mut scratch.item);
+            let rendered = (|| -> Result<std::ops::Range<usize>, String> {
+                if nested {
+                    return mix_project_item(
+                        project,
+                        render_item,
+                        sessions,
+                        overlap_start,
+                        overlap_end,
+                        sample_rate,
+                        scratch,
+                        &mut item_buf,
+                    );
+                }
+                sessions.render(
                     render_item,
-                    sessions,
                     overlap_start,
-                    overlap_end,
+                    (overlap_end - overlap_start) as usize,
                     sample_rate,
-                    scratch,
                     &mut item_buf,
+                )
+            })();
+            if let Ok(range) = &rendered {
+                let slice = &mut item_buf[range.clone()];
+                for transition in [incoming_tx, outgoing_tx].into_iter().flatten() {
+                    apply_audio_clip_transition_gain(slice, transition, overlap_start, sample_rate);
+                }
+                let mixed = if item.role == AudioRole::Background && !self.background.is_empty() {
+                    &mut *self.background
+                } else {
+                    &mut *self.primary
+                };
+                mix_samples_scaled(
+                    mixed,
+                    overlap_start.saturating_sub(start_frame) as usize,
+                    slice,
+                    gain,
                 );
             }
-            sessions.render(
-                render_item,
-                overlap_start,
-                (overlap_end - overlap_start) as usize,
-                sample_rate,
-                &mut item_buf,
-            )
-        })();
-        if let Ok(range) = &rendered {
-            let slice = &mut item_buf[range.clone()];
-            for transition in [incoming_tx, outgoing_tx].into_iter().flatten() {
-                apply_audio_clip_transition_gain(slice, transition, overlap_start, sample_rate);
-            }
-            mix_samples_scaled(
-                mixed,
-                overlap_start.saturating_sub(start_frame) as usize,
-                slice,
-                1.0,
-            );
+            scratch.item = item_buf;
+            rendered?;
         }
-        scratch.item = item_buf;
-        rendered?;
+        Ok(())
     }
-    Ok(())
 }
 
 #[derive(Clone, Copy)]
@@ -306,7 +399,7 @@ fn mix_project_item(
     let mut changed = false;
     let mut item = item;
     let sequence = if let AudioSource::FoldedSequence(reference) = &item.source {
-        if scratch.sequence_stack.contains(&reference.sequence_id) {
+        if scratch.sequence_stack.contains(&item.id) {
             return Err(format!(
                 "cyclic folded sequence reference involving {}",
                 reference.sequence_id
@@ -341,8 +434,8 @@ fn mix_project_item(
         None
     };
     let frame_count = end_frame.saturating_sub(start_frame) as usize;
-    if let Some(seq) = sequence {
-        scratch.sequence_stack.push(seq.id);
+    if sequence.is_some() {
+        scratch.sequence_stack.push(item.id);
     }
     let result = processor.render(
         item,

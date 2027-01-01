@@ -87,7 +87,7 @@ pub(crate) fn audio_path_change(
         ..Default::default()
     };
     Some(match path {
-        "/enabled" | "/speed_method" => ProjectChange {
+        "/enabled" | "/role" | "/speed_method" => ProjectChange {
             audio: true,
             ..base
         },

@@ -10,6 +10,69 @@ pub fn decibels_to_amplitude(decibels: f32) -> f32 {
     libm::expf((decibels / 20.0) * LN_10)
 }
 
+/// A linked stereo gain envelope driven by the audible Primary mix.
+pub struct Ducking {
+    threshold: f32,
+    reduction: f32,
+    attack: f32,
+    release: f32,
+    hold: u64,
+    remaining: u64,
+    amount: f32,
+}
+
+impl Ducking {
+    pub fn new(rate: u32) -> Self {
+        let frames = |ms| {
+            panko_core::Time::from_fraction(ms, 1000)
+                .as_sample_frame(rate)
+                .max(1)
+        };
+        Self {
+            threshold: decibels_to_amplitude(-40.0),
+            reduction: 1.0 - decibels_to_amplitude(-12.0),
+            attack: 1.0 / frames(50) as f32,
+            hold: frames(150),
+            release: 1.0 / frames(400) as f32,
+            remaining: 0,
+            amount: 0.0,
+        }
+    }
+
+    /// After this much history either the last trigger has released or a
+    /// later trigger has taken over, independent of the previous gain.
+    pub fn history(&self) -> u64 {
+        self.hold + self.attack.recip().ceil() as u64 + self.release.recip().ceil() as u64
+    }
+
+    pub fn advance(&mut self, peak: f32, frames: u64) -> f32 {
+        let active = if peak >= self.threshold {
+            self.remaining = self.hold;
+            frames
+        } else {
+            let active = frames.min(self.remaining);
+            self.remaining -= active;
+            active
+        };
+        self.amount = (self.amount + self.attack * active as f32).min(1.0);
+        self.amount = (self.amount - self.release * (frames - active) as f32).max(0.0);
+        1.0 - self.reduction * self.amount
+    }
+
+    pub fn mix(&mut self, primary: &mut [f32], background: &[f32]) {
+        for (out, bg) in primary
+            .as_chunks_mut::<2>()
+            .0
+            .iter_mut()
+            .zip(background.as_chunks::<2>().0)
+        {
+            let gain = self.advance(out[0].abs().max(out[1].abs()), 1);
+            out[0] += bg[0] * gain;
+            out[1] += bg[1] * gain;
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 pub enum FilterResponse {
     LowPass,

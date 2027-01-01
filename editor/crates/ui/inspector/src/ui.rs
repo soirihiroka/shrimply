@@ -5,8 +5,9 @@ use shrimply_editing_api::bin_drag::BinFiles;
 use shrimply_editor_state::app_settings;
 use shrimply_preview_provider::PreviewFacetKey;
 use shrimply_project_document::project::{
-    AudioGenerator, AudioItem, AudioSource, AudioSpeedMethod, CaptionItem, ItemAddress, ItemKind,
-    ItemRef, Project, RepeatStrategy, TrackAddress, VideoItemContent, default_playback_speed,
+    AudioGenerator, AudioItem, AudioRole, AudioSource, AudioSpeedMethod, CaptionItem, ItemAddress,
+    ItemKind, ItemRef, Project, RepeatStrategy, TrackAddress, VideoItemContent,
+    default_playback_speed,
 };
 use shrimply_property_model::modifier_model::ModifierModel;
 
@@ -1425,7 +1426,23 @@ fn audio_playback_item(audio: &AudioItem, runtime: InspectorRuntime) -> Inspecto
         audio.enabled,
         "",
     ));
-    let mut values = vec![("/enabled".into(), Value::Bool(true))];
+    section.add(
+        crate::present::enum_choice(
+            "/role",
+            "Role",
+            audio.role,
+            &[
+                (AudioRole::Primary, "Primary"),
+                (AudioRole::Background, "Background"),
+            ],
+            "audio-role",
+        )
+        .tooltip("Background audio gets quieter when Primary audio plays."),
+    );
+    let mut values = vec![
+        ("/enabled".into(), Value::Bool(true)),
+        ("/role".into(), json!(AudioRole::default())),
+    ];
     if matches!(
         audio.source,
         AudioSource::Generator(_) | AudioSource::Keyboard(_)

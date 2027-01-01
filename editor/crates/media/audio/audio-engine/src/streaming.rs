@@ -8,10 +8,10 @@ use libc::EAGAIN;
 use panko_core::{Fraction, time_from_sample_frame};
 use shrimply_asset::AssetSnapshot;
 use shrimply_project_document::project::{
-    AudioItem, AudioSource, AudioSpeedMethod, AudioTrack, Project, SpeedCurve, Time,
-    audio_source_time_at, default_playback_speed, fraction_denominator, fraction_numerator,
-    playback_speed_const, playback_speed_is_negative, playback_speed_is_zero,
-    playback_speed_or_default, repeat_source_secs,
+    AudioItem, AudioSource, AudioSpeedMethod, Project, SpeedCurve, Time, audio_source_time_at,
+    default_playback_speed, fraction_denominator, fraction_numerator, playback_speed_const,
+    playback_speed_is_negative, playback_speed_is_zero, playback_speed_or_default,
+    repeat_source_secs,
 };
 
 use super::{CHANNELS, codec};
@@ -385,7 +385,7 @@ pub fn mix_project_offline(
 
 pub struct OfflineProjectMix<'a> {
     project: &'a Project,
-    tracks: Vec<(&'a AudioTrack, HashMap<AudioSourceKey, AudioRenderSession>)>,
+    tracks: Vec<HashMap<AudioSourceKey, AudioRenderSession>>,
     scratch: MixScratch,
     sample_rate: u32,
     timeline_start: u64,
@@ -401,12 +401,12 @@ impl<'a> OfflineProjectMix<'a> {
         let tracks: Vec<_> = project
             .audio_tracks
             .iter()
-            .filter(|track| track.enabled)
-            .map(|track| (track, HashMap::new()))
+            .map(|_| HashMap::new())
             .collect();
         Self {
             project,
-            total_work: total_frames.saturating_mul(tracks.len() as u64),
+            total_work: total_frames
+                .saturating_mul(project.audio_tracks.iter().filter(|t| t.enabled).count() as u64),
             tracks,
             scratch: MixScratch::default(),
             sample_rate,
@@ -430,21 +430,22 @@ impl<'a> OfflineProjectMix<'a> {
         let frames = (self.total_frames - self.timeline_start).min(OFFLINE_MIX_CHUNK_FRAMES);
         let end = self.timeline_start + frames;
         let mut mixed = vec![0.0; frames as usize * CHANNELS];
-        for (track, sessions) in &mut self.tracks {
-            mix_tracks_into(
-                self.project,
-                std::iter::once(*track),
-                sessions,
-                &mut mixed,
-                self.timeline_start,
-                self.sample_rate,
-                &mut self.scratch,
-            )?;
-            self.completed = self.completed.saturating_add(frames);
-            if !progress(self.completed, self.total_work) {
-                return Err("Export cancelled".to_string());
-            }
-        }
+        super::mixer::mix_tracks_with(
+            self.project,
+            self.project.audio_tracks.iter(),
+            super::mixer::MixOutput::Combined(&mut mixed),
+            self.timeline_start,
+            self.sample_rate,
+            &mut self.scratch,
+            |block, index, track| {
+                block.add_track(track, &mut self.tracks[index])?;
+                self.completed = self.completed.saturating_add(frames);
+                if !progress(self.completed, self.total_work) {
+                    return Err("Export cancelled".to_string());
+                }
+                Ok(())
+            },
+        )?;
         self.timeline_start = end;
         Ok(Some(mixed))
     }

@@ -10,10 +10,12 @@ pub(super) fn inspect(
     snapshot: AssetSnapshot,
     file_kind: FileKind,
 ) -> Result<MediaInfo, String> {
-    if source.has_bound_metadata()
-        && let Some(info) = inspect_project_media(&source, &snapshot, file_kind)?
-    {
-        return Ok(info);
+    if source.has_bound_metadata() || file_kind == FileKind::Audio {
+        match inspect_tagged_media(&source, &snapshot, file_kind) {
+            Ok(Some(info)) => return Ok(info),
+            Err(error) if source.has_bound_metadata() => return Err(error),
+            _ => {}
+        }
     }
     let path = snapshot.path();
     let vendor = VideoDecoderSession::open_vendor(&snapshot, 0, None, None)?;
@@ -131,7 +133,7 @@ fn av_media_info(
     info
 }
 
-fn inspect_project_media(
+fn inspect_tagged_media(
     source: &Asset,
     snapshot: &AssetSnapshot,
     file_kind: FileKind,
@@ -173,7 +175,7 @@ fn inspect_project_media(
     if video_streams == 0 && audio_streams == 0 {
         return Ok(None);
     }
-    Ok(Some(av_media_info(
+    let mut media = av_media_info(
         source.clone(),
         snapshot.clone(),
         info.playback_duration().unwrap_or(Time::ZERO),
@@ -181,7 +183,11 @@ fn inspect_project_media(
         video_sizes,
         video_fps,
         audio_streams,
-    )))
+    );
+    if video_streams == 0 {
+        media.audio_role = audio_role(&info);
+    }
+    Ok(Some(media))
 }
 
 pub fn video_dimensions(path: &Path, track_id: u32) -> Option<UVec2> {

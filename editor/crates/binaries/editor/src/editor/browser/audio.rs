@@ -4,6 +4,7 @@ use futures_util::{
     FutureExt,
     future::{LocalBoxFuture, Shared},
 };
+use project::AudioRole;
 use shrimply_timeline::audio::{self as engine, beat, spectrogram};
 
 #[wasm_bindgen::prelude::wasm_bindgen(raw_module = "./media.js")]
@@ -294,7 +295,10 @@ pub(super) struct Output {
 }
 
 impl Output {
-    fn new(context: &web_sys::AudioContext) -> Result<Self, JsValue> {
+    fn new(
+        context: &web_sys::AudioContext,
+        destination: &web_sys::AudioNode,
+    ) -> Result<Self, JsValue> {
         let mix = context.create_gain()?;
         // Upmix mono speech before splitting into discrete left/right meters.
         js_sys::Reflect::set(&mix, &"channelCountMode".into(), &"explicit".into())?;
@@ -304,13 +308,53 @@ impl Output {
             splitter.connect_with_audio_node_and_output(meter, index as u32)?;
         }
         mix.connect_with_audio_node(&splitter)?;
-        mix.connect_with_audio_node(&context.destination())?;
+        mix.connect_with_audio_node(destination)?;
         let samples = vec![0.; meters[0].fft_size() as usize];
         Ok(Self {
             mix,
             meters,
             samples,
         })
+    }
+
+    fn peaks(&mut self) -> [f32; 2] {
+        self.meters.each_ref().map(|meter| {
+            meter.get_float_time_domain_data(&mut self.samples);
+            self.samples
+                .iter()
+                .fold(0.0_f32, |peak, s| peak.max(s.abs()))
+        })
+    }
+}
+
+/// A streaming media element has no decoded samples in Rust. Tap the combined
+/// Primary signal before the output meter, including any scheduled PCM.
+struct StreamDucking {
+    primary: Output,
+    background: web_sys::GainNode,
+    envelope: panko_media::audio::Ducking,
+    last_frame: Option<u64>,
+}
+
+impl StreamDucking {
+    fn update(&mut self, context: &web_sys::AudioContext) -> Result<(), String> {
+        let now = context.current_time();
+        let frame = (now * f64::from(context.sample_rate())).round() as u64;
+        let frames = match self.last_frame.replace(frame) {
+            Some(last) => frame.saturating_sub(last),
+            None => 0,
+        };
+        let [left, right] = self.primary.peaks();
+        let gain = self.envelope.advance(left.max(right), frames);
+        let param = self.background.gain();
+        // Smooth meter updates on the audio clock, independently of UI frame rate.
+        let current = param.value();
+        param.cancel_scheduled_values(now).map_err(error)?;
+        param.set_value_at_time(current, now).map_err(error)?;
+        param
+            .linear_ramp_to_value_at_time(gain, now + 0.01)
+            .map_err(error)?;
+        Ok(())
     }
 }
 
@@ -823,13 +867,7 @@ impl Media {
         else {
             return [0.; 2];
         };
-        output.meters.each_ref().map(|meter| {
-            meter.get_float_time_domain_data(&mut output.samples);
-            output
-                .samples
-                .iter()
-                .fold(0.0_f32, |peak, s| peak.max(s.abs()))
-        })
+        output.peaks()
     }
 
     pub fn pause_audio(&mut self) {
@@ -965,9 +1003,10 @@ impl Media {
             old.revision != state.revision || old.playback_speed != state.playback_speed
         });
         if changed {
+            self.playing.clear();
             self.mixed = None;
             let mut sources = self.sources.borrow_mut();
-            self.mixed = Playback::new(project, &sources, state.playback_speed)?;
+            self.mixed = Playback::new(project, &sources, state.playback_speed, &mut self.output)?;
             if publish_analysis {
                 sources.prepared = self
                     .mixed
@@ -983,7 +1022,7 @@ impl Media {
             self.audio_state = Some(state);
             return Ok(());
         } else if let Some(mixed) = &mut self.mixed {
-            if changed || self.audio_state.is_none_or(|old| !old.playing) {
+            if self.audio_state.is_none_or(|old| !old.playing) {
                 self.playing.clear();
             }
             self.audio_state = Some(state);
@@ -1111,7 +1150,17 @@ impl Media {
             }
             let gain = context.create_gain().map_err(error)?;
             gain.gain().set_value(volume);
-            connect(&context, &mut self.output, &gain)?;
+            let role = audio
+                .parents
+                .first()
+                .map_or(item.role, |(_, parent)| parent.role);
+            connect(
+                &context,
+                &mut self.output,
+                &gain,
+                self.mixed.as_ref().and_then(|m| m.ducking.as_ref()),
+                role,
+            )?;
             let input = if let Some(buffer) = buffer {
                 let node = context.create_buffer_source().map_err(error)?;
                 node.set_buffer(Some(buffer));
@@ -1151,16 +1200,29 @@ impl Media {
     }
 }
 
+fn master<'a>(
+    context: &web_sys::AudioContext,
+    output: &'a mut Option<Output>,
+) -> Result<&'a web_sys::GainNode, String> {
+    if output.is_none() {
+        *output = Some(Output::new(context, &context.destination()).map_err(error)?);
+    }
+    Ok(&output.as_ref().unwrap().mix)
+}
+
 fn connect(
     context: &web_sys::AudioContext,
     output: &mut Option<Output>,
     node: &web_sys::AudioNode,
+    ducking: Option<&StreamDucking>,
+    role: AudioRole,
 ) -> Result<(), String> {
-    if output.is_none() {
-        *output = Some(Output::new(context).map_err(error)?);
-    }
-    node.connect_with_audio_node(&output.as_ref().unwrap().mix)
-        .map_err(error)?;
+    let destination = match (ducking, role) {
+        (Some(d), AudioRole::Primary) => &d.primary.mix,
+        (Some(d), AudioRole::Background) => &d.background,
+        (None, _) => master(context, output)?,
+    };
+    node.connect_with_audio_node(destination).map_err(error)?;
     Ok(())
 }
 
@@ -1168,6 +1230,7 @@ fn connect(
 // files. When PCM is resident, schedule only short blocks of the desktop mix.
 pub(super) struct Playback {
     streamed: std::collections::HashSet<uuid::Uuid>,
+    ducking: Option<StreamDucking>,
     loading: Option<AudioLoad>,
     cancel: Option<web_sys::AbortController>,
     mix: AudioMix,
@@ -1192,12 +1255,16 @@ impl Playback {
         project: &Project,
         sources: &SourceMap,
         speed: panko_core::Fraction,
+        output: &mut Option<Output>,
     ) -> Result<Option<Self>, String> {
         let reverse = project::playback_speed_is_negative(speed);
         let scores_only = !reverse && speed != project::default_playback_speed();
         if !project.audio_items().any(|item| {
             if !item.enabled {
                 return false;
+            }
+            if item.role == AudioRole::Background {
+                return true;
             }
             if scores_only {
                 return matches!(
@@ -1215,12 +1282,28 @@ impl Playback {
         }) {
             return Ok(None);
         }
-        Self::prepare(
+        let mut playback = Self::prepare(
             AudioMix::new(project, spectrogram::SAMPLE_RATE),
             sources,
             scores_only,
-        )
-        .map(Some)
+        )?;
+        if !playback.streamed.is_empty()
+            && engine::mixer::needs_ducking(project.audio_tracks.iter())
+        {
+            let context = AUDIO.with(Clone::clone)?;
+            let destination = master(&context, output)?;
+            let background = context.create_gain().map_err(error)?;
+            background
+                .connect_with_audio_node(destination)
+                .map_err(error)?;
+            playback.ducking = Some(StreamDucking {
+                primary: Output::new(&context, destination).map_err(error)?,
+                background,
+                envelope: panko_media::audio::Ducking::new(context.sample_rate() as u32),
+                last_frame: None,
+            });
+        }
+        Ok(Some(playback))
     }
 
     fn prepare(mut mix: AudioMix, sources: &SourceMap, scores_only: bool) -> Result<Self, String> {
@@ -1235,19 +1318,41 @@ impl Playback {
             if item.needs_project_mix() {
                 continue;
             }
-            if scores_only {
+            // A folded mix must duck its own children before its outer role applies.
+            let nested_ducking = clip.parents.iter().any(|(_, parent)| {
+                let project::AudioSource::FoldedSequence(reference) = &parent.source else {
+                    return false;
+                };
+                mix.project
+                    .folded_sequence(reference.sequence_id)
+                    .is_some_and(|seq| engine::mixer::needs_ducking(seq.audio_tracks.iter()))
+            });
+            if scores_only && !nested_ducking {
                 streamed.insert(item.id);
                 continue;
             }
             if !item.uses_file_asset() || item.file.as_os_str().is_empty() {
                 continue;
             }
-            let Some(buffer) = sources
-                .sound(item)
+            let sound = sources.sound(item);
+            let Some(buffer) = sound
                 .and_then(|s| s.audio.as_ref())
                 .filter(|b| b.number_of_channels() <= 2 && item.track_id == 0)
             else {
-                streamed.insert(item.id);
+                let bytes = item
+                    .source_duration
+                    .as_sample_frame(mix.rate)
+                    .saturating_mul(8);
+                if nested_ducking
+                    && item.track_id == 0
+                    && bytes <= available
+                    && let Some(url) = sound.and_then(|s| s.stream.as_deref())
+                {
+                    available -= bytes;
+                    tracks.push(&clip.prepare(&JsValue::from_str(url), &mut mix.tempo));
+                } else {
+                    streamed.insert(item.id);
+                }
                 continue;
             };
             if tempo_key(item).is_some() {
@@ -1301,6 +1406,7 @@ impl Playback {
             cancel,
             mix,
             streamed,
+            ducking: None,
             decoded,
             queued: Vec::new(),
             next_frame: 0,
@@ -1352,11 +1458,19 @@ impl Playback {
         };
         if self.queued.is_empty() || self.next_frame.abs_diff(expected) > 2 * block {
             self.stop();
+            if let Some(d) = &mut self.ducking
+                && d.last_frame.take().is_some()
+            {
+                d.envelope = panko_media::audio::Ducking::new(context.sample_rate() as u32);
+            }
             self.next_frame = current;
             self.until = now;
             if context.state() == web_sys::AudioContextState::Suspended {
                 watch_playback(context.resume().map_err(error)?, &self.failure);
             }
+        }
+        if let Some(ducking) = &mut self.ducking {
+            ducking.update(context)?;
         }
         while (if reverse {
             self.next_frame > 0
@@ -1374,44 +1488,57 @@ impl Playback {
             } else {
                 self.next_frame
             };
-            let mut samples = self.mix.render(&self.decoded, render_start, count)?;
-            if reverse {
-                samples.as_chunks_mut::<2>().0.reverse();
-            }
-            let buffer = context
-                .create_buffer(2, count as u32, rate as f32)
-                .map_err(error)?;
-            let mut channel = vec![0.; count];
-            for side in 0..2 {
-                for (dst, src) in channel.iter_mut().zip(samples.as_chunks::<2>().0) {
-                    *dst = src[side];
-                }
-                buffer
-                    .copy_to_channel(&channel, side as i32)
-                    .map_err(error)?;
-            }
-            let node = context.create_buffer_source().map_err(error)?;
-            node.set_buffer(Some(&buffer));
-            if (speed_abs - 1.0).abs() > f64::EPSILON {
-                node.playback_rate().set_value(speed_abs as f32);
-            }
-            connect(context, output, &node)?;
+            let mut background = self.ducking.as_ref().map(|_| vec![0.; count * 2]);
+            let primary = self.mix.render_block(
+                &self.decoded,
+                render_start,
+                count,
+                background.as_deref_mut(),
+            )?;
             let scheduled = self.until;
             self.next_frame = if reverse {
                 render_start
             } else {
                 self.next_frame + count as u64
             };
-            self.until += buffer.duration() / speed_abs;
-            // A slow effect can miss the start of its block. Never replay
-            // expired samples on top of the following scheduled block.
-            let when = context.current_time().max(scheduled);
-            if when >= self.until {
-                continue;
+            self.until += count as f64 / f64::from(rate) / speed_abs;
+            for (role, mut samples) in std::iter::once((AudioRole::Primary, primary))
+                .chain(background.map(|samples| (AudioRole::Background, samples)))
+            {
+                if role == AudioRole::Background && samples.iter().all(|s| *s == 0.) {
+                    continue;
+                }
+                if reverse {
+                    samples.as_chunks_mut::<2>().0.reverse();
+                }
+                let buffer = context
+                    .create_buffer(2, count as u32, rate as f32)
+                    .map_err(error)?;
+                let mut channel = vec![0.; count];
+                for side in 0..2 {
+                    for (dst, src) in channel.iter_mut().zip(samples.as_chunks::<2>().0) {
+                        *dst = src[side];
+                    }
+                    buffer
+                        .copy_to_channel(&channel, side as i32)
+                        .map_err(error)?;
+                }
+                let node = context.create_buffer_source().map_err(error)?;
+                node.set_buffer(Some(&buffer));
+                if (speed_abs - 1.0).abs() > f64::EPSILON {
+                    node.playback_rate().set_value(speed_abs as f32);
+                }
+                connect(context, output, &node, self.ducking.as_ref(), role)?;
+                // A slow effect can miss the start of its block. Never replay
+                // expired samples on top of the following scheduled block.
+                let when = context.current_time().max(scheduled);
+                if when >= self.until {
+                    continue;
+                }
+                node.start_with_when_and_grain_offset(when, (when - scheduled) * speed_abs)
+                    .map_err(error)?;
+                self.queued.push((self.until, node));
             }
-            node.start_with_when_and_grain_offset(when, (when - scheduled) * speed_abs)
-                .map_err(error)?;
-            self.queued.push((self.until, node));
         }
         Ok(())
     }
@@ -1506,18 +1633,39 @@ impl AudioMix {
         start: u64,
         frames: usize,
     ) -> Result<Vec<f32>, String> {
+        self.render_block(decoded, start, frames, None)
+    }
+
+    fn render_block(
+        &mut self,
+        decoded: &js_sys::Map,
+        start: u64,
+        frames: usize,
+        background: Option<&mut [f32]>,
+    ) -> Result<Vec<f32>, String> {
         let mut mixed = vec![0.; frames * 2];
-        for (track, inputs) in self.project.audio_tracks.iter().zip(&mut self.tracks) {
-            engine::mixer::mix_tracks_into(
-                &self.project,
-                std::iter::once(track),
-                &mut Decoder(inputs, Buffers::Decoded(decoded, &self.tempo)),
-                &mut mixed,
-                start,
-                self.rate,
-                &mut self.scratch,
-            )?;
-        }
+        use engine::mixer::MixOutput;
+        let output = match background {
+            Some(bg) => MixOutput::Separate(&mut mixed, bg),
+            None => MixOutput::Combined(&mut mixed),
+        };
+        engine::mixer::mix_tracks_with(
+            &self.project,
+            self.project.audio_tracks.iter(),
+            output,
+            start,
+            self.rate,
+            &mut self.scratch,
+            |block, index, track| {
+                block.add_track(
+                    track,
+                    &mut Decoder(
+                        &mut self.tracks[index],
+                        Buffers::Decoded(decoded, &self.tempo),
+                    ),
+                )
+            },
+        )?;
         Ok(mixed)
     }
 }

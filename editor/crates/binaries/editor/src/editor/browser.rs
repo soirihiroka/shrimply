@@ -105,6 +105,7 @@ impl Source {
             file: file.clone(),
         };
         let mut duration = still;
+        let mut audio_role = project::AudioRole::Primary;
         let mut size = None;
         let mut caption_cues = Vec::new();
         let mut asset = project::Asset::browser_file(&path, file.size() as u64);
@@ -146,6 +147,7 @@ impl Source {
                 let data = JsFuture::from(file.array_buffer()).await.map_err(error)?;
                 asset = project::Asset::from_bytes(&path, js_sys::Uint8Array::new(&data).to_vec());
                 asset.browser_mime = Some(file.type_().into());
+                audio_role = import::inspect_audio_role(&asset);
                 let audio = audio::decode(data).await?;
                 duration = Time::from_fraction(audio.length().into(), audio.sample_rate() as i64);
                 source.sound.audio = Some(audio);
@@ -176,6 +178,7 @@ impl Source {
             duration,
             video_streams: usize::from(size.is_some()),
             audio_streams: usize::from(source.sound.stream.is_some()),
+            audio_role,
             visual_kind,
             video_sizes: size.into_iter().map(panko::UVec2::from_array).collect(),
             video_fps: None,

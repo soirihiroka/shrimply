@@ -368,6 +368,7 @@ fn clip_field(root: &Value, id: &str, value: &Value) -> bool {
         "/color",
         "/enabled",
         "/beat_detection",
+        "/role",
         "/speed_method",
         "/styling_enabled",
         "/layout_enabled",

@@ -1427,6 +1427,7 @@ fn structural_path(path: &str) -> bool {
                 | "enabled"
                 | "beat_detection"
                 | "track_id"
+                | "role"
                 | "speed_method"
                 | "repeat_strategy"
                 | "waveform"

@@ -36,8 +36,9 @@ use shrimply_project_document::CanvasSize;
 use shrimply_resource_pipeline::process::ProcessTask;
 
 use shrimply_project_document::project::{
-    Asset, AssetSnapshot, AudioItem, CaptionItem, KritaMode, LayerVisibility, LayeredImageItem,
-    Project, RepeatStrategy, ResolvedTransform, Time, VideoItem, VideoItemContent, VisualModifier,
+    Asset, AssetSnapshot, AudioItem, AudioRole, CaptionItem, KritaMode, LayerVisibility,
+    LayeredImageItem, Project, RepeatStrategy, ResolvedTransform, Time, VideoItem,
+    VideoItemContent, VisualModifier,
 };
 use shrimply_project_document::timeline_search;
 use shrimply_property_model::timeline_value::*;
@@ -91,11 +92,64 @@ pub struct MediaInfo {
     pub duration: Time,
     pub video_streams: usize,
     pub audio_streams: usize,
+    pub audio_role: AudioRole,
     pub visual_kind: Option<VisualMediaKind>,
     pub video_sizes: Vec<UVec2>,
     pub video_fps: Option<Fraction>,
     pub layered_image_layers: Vec<LayerVisibility>,
     pub caption_cues: Vec<VttCue>,
+}
+
+#[cfg(target_arch = "wasm32")]
+pub fn inspect_audio_role(source: &Asset) -> AudioRole {
+    shrimply_media_info::inspect(source)
+        .map(|info| audio_role(&info))
+        .unwrap_or_default()
+}
+
+/// Infer a starting role once per import. Tagged speech often has cover art too.
+fn audio_role(info: &shrimply_media_info::FileInfo) -> AudioRole {
+    let tags = &info.common_tags;
+    let spoken = tags.genre.as_deref().is_some_and(|genre| {
+        let genre = genre.to_ascii_lowercase();
+        [
+            "podcast",
+            "audiobook",
+            "audio book",
+            "speech",
+            "spoken word",
+        ]
+        .iter()
+        .any(|kind| genre.contains(kind))
+    }) || info.tags.iter().any(|tag| match tag.key.as_str() {
+        "FlagPodcast" => matches!(tag.value.as_str(), "1" | "true"),
+        "PodcastUrl" | "PodcastGlobalUniqueId" => !tag.value.trim().is_empty(),
+        _ => false,
+    });
+    let credited = [tags.artist.as_deref(), tags.album_artist.as_deref()]
+        .into_iter()
+        .flatten()
+        .map(str::trim)
+        .any(|name| {
+            !name.is_empty()
+                && !name.eq_ignore_ascii_case("unknown")
+                && !name.eq_ignore_ascii_case("unknown artist")
+        });
+    let artwork = !info.artwork.is_empty()
+        || info
+            .streams
+            .iter()
+            .any(|s| s.disposition.contains("ATTACHED_PIC"));
+    let album_track = tags
+        .album
+        .as_deref()
+        .is_some_and(|name| !name.trim().is_empty())
+        && tags.track.is_some_and(|n| n > 0);
+    if credited && (artwork || album_track) && !spoken {
+        AudioRole::Background
+    } else {
+        AudioRole::Primary
+    }
 }
 
 impl MediaInfo {
@@ -107,6 +161,7 @@ impl MediaInfo {
             duration,
             video_streams: 0,
             audio_streams: 0,
+            audio_role: AudioRole::Primary,
             visual_kind: None,
             video_sizes: Vec::new(),
             video_fps: None,
@@ -878,6 +933,7 @@ impl MediaInfo {
             builder = builder.source(shrimply_project_document::AudioSource::Ebi(settings));
         }
         builder
+            .role(self.audio_role)
             .gain_db(0.0)
             .source_duration(self.duration)
             .repeat_strategy(repeat_strategy_for_import(self))

@@ -634,6 +634,14 @@ impl VisualItem {
 }
 
 snake_enum! {
+    pub enum AudioRole {
+        #[default]
+        Primary,
+        Background,
+    }
+}
+
+snake_enum! {
     pub enum AudioSpeedMethod {
         Naive,
         #[default]
@@ -666,6 +674,7 @@ default_struct! {
         pub playback_speed: PlaybackSpeed = default_playback_speed_timeline(),
         pub repeat_strategy: RepeatStrategy,
         pub speed_method: AudioSpeedMethod,
+        pub role: AudioRole,
         pub enabled: bool = true,
         pub beat_detection: bool,
         pub group_id: Option<u64>,
@@ -789,7 +798,7 @@ macro_rules! audio_builder_setters {
 impl AudioItemBuilder {
     audio_builder_setters!(
         id: Uuid, time_offset: Time, source_duration: Time,
-        repeat_strategy: RepeatStrategy, speed_method: AudioSpeedMethod,
+        repeat_strategy: RepeatStrategy, speed_method: AudioSpeedMethod, role: AudioRole,
         group_id: Option<u64>, source: AudioSource, track_id: u32,
     );
 
