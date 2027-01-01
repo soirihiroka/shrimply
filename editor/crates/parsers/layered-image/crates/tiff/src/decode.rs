@@ -38,6 +38,19 @@ struct SampleSpec {
     linear_float_to_srgb: bool,
 }
 
+impl SampleSpec {
+    fn output_buffer(self) -> Result<Vec<u8>, String> {
+        let total = self
+            .width
+            .checked_mul(self.height)
+            .and_then(|n| n.checked_mul(self.samples))
+            .ok_or_else(|| "TIFF pixel buffer overflow".to_string())?;
+        let mut out = Vec::new();
+        out.try_reserve_exact(total).map_err(|e| e.to_string())?;
+        Ok(out)
+    }
+}
+
 pub(crate) fn build_color_map(
     color_type: ColorType,
     icc: Option<&[u8]>,
@@ -207,12 +220,6 @@ fn decode_to_u8_interleaved(
     spec: SampleSpec,
 ) -> Result<Vec<u8>, String> {
     if spec.bit_depth < 8 {
-        if !matches!(spec.bit_depth, 1 | 2 | 4) {
-            return Err(format!(
-                "unsupported sub-byte TIFF bit depth {}",
-                spec.bit_depth
-            ));
-        }
         return match result {
             DecodingResult::U8(buf) => unpack_sub_byte(buf, layout, spec),
             _ => Err("unsupported signed sub-byte TIFF samples".into()),
@@ -220,35 +227,23 @@ fn decode_to_u8_interleaved(
     }
 
     match result {
-        DecodingResult::U8(buf) => {
-            extract_int(buf, 1, u64::from(u8::MAX), 0, layout, spec, u64::from)
+        DecodingResult::U8(buf) => extract_int(buf, layout, spec, u64::from),
+        DecodingResult::U16(buf) => extract_int(buf, layout, spec, u64::from),
+        DecodingResult::U32(buf) => extract_int(buf, layout, spec, u64::from),
+        DecodingResult::U64(buf) => extract_int(buf, layout, spec, |v| v),
+        DecodingResult::F16(buf) => extract_float(buf, layout, spec, |v| v.to_f32()),
+        DecodingResult::F32(buf) => extract_float(buf, layout, spec, |v| v),
+        DecodingResult::F64(buf) => extract_float(buf, layout, spec, |v| v as f32),
+        DecodingResult::I8(buf) => {
+            extract_int(buf, layout, spec, |v| u64::from(v.abs_diff(i8::MIN)))
         }
-        DecodingResult::U16(buf) => {
-            extract_int(buf, 2, u64::from(u16::MAX), 8, layout, spec, u64::from)
-        }
-        DecodingResult::U32(buf) => {
-            extract_int(buf, 4, u64::from(u32::MAX), 24, layout, spec, u64::from)
-        }
-        DecodingResult::U64(buf) => extract_int(buf, 8, u64::MAX, 56, layout, spec, |v| v),
-        DecodingResult::F16(buf) => extract_float(buf, 2, layout, spec, |v| v.to_f32()),
-        DecodingResult::F32(buf) => extract_float(buf, 4, layout, spec, |v| v),
-        DecodingResult::F64(buf) => extract_float(buf, 8, layout, spec, |v| v as f32),
-        DecodingResult::I8(buf) => extract_int(buf, 1, u64::from(u8::MAX), 0, layout, spec, |v| {
-            u64::from((v as u8) ^ 0x80)
-        }),
         DecodingResult::I16(buf) => {
-            extract_int(buf, 2, u64::from(u16::MAX), 8, layout, spec, |v| {
-                u64::from((v as u16) ^ 0x8000)
-            })
+            extract_int(buf, layout, spec, |v| u64::from(v.abs_diff(i16::MIN)))
         }
         DecodingResult::I32(buf) => {
-            extract_int(buf, 4, u64::from(u32::MAX), 24, layout, spec, |v| {
-                u64::from((v as u32) ^ 0x8000_0000)
-            })
+            extract_int(buf, layout, spec, |v| u64::from(v.abs_diff(i32::MIN)))
         }
-        DecodingResult::I64(buf) => extract_int(buf, 8, u64::MAX, 56, layout, spec, |v| {
-            (v as u64) ^ (1u64 << 63)
-        }),
+        DecodingResult::I64(buf) => extract_int(buf, layout, spec, |v| v.abs_diff(i64::MIN)),
     }
 }
 
@@ -257,13 +252,6 @@ fn unpack_sub_byte(
     layout: &BufferLayoutPreference,
     spec: SampleSpec,
 ) -> Result<Vec<u8>, String> {
-    let total = spec
-        .width
-        .checked_mul(spec.height)
-        .and_then(|n| n.checked_mul(spec.samples))
-        .ok_or_else(|| "TIFF pixel buffer overflow".to_string())?;
-    let mut out = Vec::new();
-    out.try_reserve_exact(total).map_err(|e| e.to_string())?;
     let scale = match spec.bit_depth {
         1 => 255u8,
         2 => 85u8,
@@ -275,6 +263,7 @@ fn unpack_sub_byte(
             ));
         }
     };
+    let mut out = spec.output_buffer()?;
     let mask = (1u8 << spec.bit_depth) - 1;
     let bps = usize::from(spec.bit_depth);
 
@@ -392,103 +381,81 @@ impl SampleLayout {
     }
 }
 
-fn extract_int<T: Copy>(
+// Row/plane addressing and alpha selection are independent of sample precision.
+fn extract_samples<T: Copy>(
     buf: &[T],
-    elem_bytes: usize,
-    max_val: u64,
-    shift: u32,
     layout: &BufferLayoutPreference,
     spec: SampleSpec,
-    mut to_norm: impl FnMut(T) -> u64,
+    color: impl Fn(T, Option<T>) -> u8,
+    alpha: impl Fn(T) -> u8,
 ) -> Result<Vec<u8>, String> {
-    let total = spec
-        .width
-        .checked_mul(spec.height)
-        .and_then(|n| n.checked_mul(spec.samples))
-        .ok_or_else(|| "TIFF pixel buffer overflow".to_string())?;
-    let mut out = Vec::new();
-    out.try_reserve_exact(total).map_err(|e| e.to_string())?;
-
-    let sample = SampleLayout::from_buffer(buf.len(), elem_bytes, layout, spec);
-    let unpremul_alpha = if spec.associated_alpha {
-        spec.alpha_channel
-    } else {
-        None
-    };
-
+    let mut out = spec.output_buffer()?;
+    let sample = SampleLayout::from_buffer(buf.len(), size_of::<T>(), layout, spec);
+    let associated_alpha = spec.alpha_channel.filter(|_| spec.associated_alpha);
     for y in 0..spec.height {
         for x in 0..spec.width {
-            let alpha = match unpremul_alpha {
-                Some(a_idx) => Some(to_norm(sample.get(buf, x, y, a_idx)?)),
-                None => None,
-            };
+            let get = |channel| sample.get(buf, x, y, channel);
+            let associated = associated_alpha.map(get).transpose()?;
             for c in 0..spec.samples {
-                let v = to_norm(sample.get(buf, x, y, c)?);
-                let straight = if unpremul_alpha == Some(c) {
-                    v
-                } else if let Some(a) = alpha {
-                    if a == 0 {
-                        0
-                    } else if a < max_val {
-                        let num = u128::from(v) * u128::from(max_val) + u128::from(a) / 2;
-                        (num / u128::from(a)).min(u128::from(max_val)) as u64
-                    } else {
-                        v
-                    }
+                let v = get(c)?;
+                out.push(if Some(c) == spec.alpha_channel {
+                    alpha(v)
                 } else {
-                    v
-                };
-                out.push((straight >> shift) as u8);
+                    color(v, associated)
+                });
             }
         }
     }
-
     Ok(out)
+}
+
+fn extract_int<T: Copy>(
+    buf: &[T],
+    layout: &BufferLayoutPreference,
+    spec: SampleSpec,
+    normalize: impl Fn(T) -> u64,
+) -> Result<Vec<u8>, String> {
+    let bits = size_of::<T>() as u32 * u8::BITS;
+    let max = u64::MAX >> (u64::BITS - bits);
+    let byte = |v: u64| (v >> (bits - u8::BITS)) as u8;
+    extract_samples(
+        buf,
+        layout,
+        spec,
+        |v, alpha| {
+            let v = normalize(v);
+            byte(match alpha.map(&normalize) {
+                Some(0) => 0,
+                Some(a) if a < max => {
+                    let a = u128::from(a);
+                    let max = u128::from(max);
+                    ((u128::from(v) * max + a / 2) / a).min(max) as u64
+                }
+                _ => v,
+            })
+        },
+        |a| byte(normalize(a)),
+    )
 }
 
 fn extract_float<T: Copy>(
     buf: &[T],
-    elem_bytes: usize,
     layout: &BufferLayoutPreference,
     spec: SampleSpec,
-    mut to_f32: impl FnMut(T) -> f32,
+    to_f32: impl Fn(T) -> f32,
 ) -> Result<Vec<u8>, String> {
-    let total = spec
-        .width
-        .checked_mul(spec.height)
-        .and_then(|n| n.checked_mul(spec.samples))
-        .ok_or_else(|| "TIFF pixel buffer overflow".to_string())?;
-    let mut out = Vec::new();
-    out.try_reserve_exact(total).map_err(|e| e.to_string())?;
-
-    let sample = SampleLayout::from_buffer(buf.len(), elem_bytes, layout, spec);
-    let unpremul_alpha = if spec.associated_alpha {
-        spec.alpha_channel
-    } else {
-        None
-    };
-
-    for y in 0..spec.height {
-        for x in 0..spec.width {
-            let alpha_val = match unpremul_alpha {
-                Some(a_idx) => Some(to_f32(sample.get(buf, x, y, a_idx)?)),
-                None => None,
+    extract_samples(
+        buf,
+        layout,
+        spec,
+        |v, alpha| {
+            let straight = match alpha.map(&to_f32) {
+                Some(a) if a > f32::EPSILON && a.is_finite() => to_f32(v) / a,
+                Some(_) => 0.0,
+                None => to_f32(v),
             };
-            for c in 0..spec.samples {
-                let v = to_f32(sample.get(buf, x, y, c)?);
-                if spec.alpha_channel == Some(c) {
-                    out.push(unit_float_to_u8(v));
-                } else {
-                    let straight = match alpha_val {
-                        Some(a) if a > f32::EPSILON && a.is_finite() => v / a,
-                        Some(_) => 0.0,
-                        None => v,
-                    };
-                    out.push(srgb_u8_from_f32(straight, spec.linear_float_to_srgb));
-                }
-            }
-        }
-    }
-
-    Ok(out)
+            srgb_u8_from_f32(straight, spec.linear_float_to_srgb)
+        },
+        |a| unit_float_to_u8(to_f32(a)),
+    )
 }
