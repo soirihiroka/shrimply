@@ -32,6 +32,25 @@ impl Evaluation {
     }
 }
 
+// The editor sends JSON source per field so even nested numbers remain exact.
+// Direct callers can pass a JSON object of already typed values.
+#[derive(serde::Deserialize)]
+#[serde(untagged)]
+enum Overrides {
+    Values(BTreeMap<String, Json>),
+    Fields(Vec<(String, String)>),
+}
+
+fn parse_overrides(source: &str) -> serde_json::Result<BTreeMap<String, Json>> {
+    match serde_json::from_str(source)? {
+        Overrides::Values(values) => Ok(values),
+        Overrides::Fields(fields) => fields
+            .into_iter()
+            .map(|(key, text)| Ok((key, serde_json::from_str(&text)?)))
+            .collect(),
+    }
+}
+
 #[wasm_bindgen]
 pub struct Evaluator {
     sources: fonts::WebSources,
@@ -104,7 +123,7 @@ impl Evaluator {
         overrides: &str,
     ) -> Result<Evaluation, JsValue> {
         let entry = normalize_local_path(entry)?;
-        let overrides: BTreeMap<String, Json> = serde_json::from_str(overrides)
+        let overrides = parse_overrides(overrides)
             .map_err(|e| JsError::new(&format!("Invalid reflected input JSON: {e}")))?;
         let prepared = self.prepare_async(&entry, &overrides).await?;
         let result = (!matches!(prepared.result, Value::Unit | Value::Animation(_)))

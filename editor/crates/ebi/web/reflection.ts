@@ -181,25 +181,22 @@ export function reflectionFields(section: HTMLElement, signal: AbortSignal, chan
   }
 
   function encode(edits: Map<string, string>) {
-    return "{" + [...edits].map(([key, text]) => {
+    // Keep each value as JSON source so Rust sees the original decimal tokens.
+    return JSON.stringify([...edits].map(([key, text]) => {
       const { editor, label } = fields.get(key)!.schema;
-      let value = text;
-      if (editor === "text" || editor === "color") {
-        value = JSON.stringify(text);
-      } else if (editor === "number") {
-        // Pass decimal literals through intact so Ebi can parse them exactly.
-        const decimal = /^-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?$/;
-        const literal = text.trim();
-        value = decimal.test(literal) ? literal : JSON.stringify(literal);
-      } else if (editor === "json") {
-        try {
-          JSON.parse(text);
-        } catch {
+      if (editor === "text" || editor === "color") return [key, JSON.stringify(text)];
+      const literal = text.trim();
+      try {
+        const value = JSON.parse(literal);
+        if (editor !== "number" || typeof value === "number") return [key, literal];
+      } catch {
+        if (editor !== "number") {
           throw Object.assign(new Error(tr("Check the value for {label}.", { label })), { code: "InvalidOverride" });
         }
       }
-      return JSON.stringify(key) + ":" + value;
-    }).join(",") + "}";
+      // Fractions and quantities with units are Ebi strings.
+      return [key, JSON.stringify(literal)];
+    }));
   }
 
   reset.addEventListener("click", () => {
