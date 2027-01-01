@@ -232,6 +232,7 @@ pub fn push_tracks(
     kind: MediaTrackKind,
     enabled: bool,
     clips: Vec<MediaClip>,
+    transitions: &[(Range<Time>, String)],
     warnings: &mut BTreeSet<String>,
 ) {
     // An interchange track can contain overlapping source intervals even without
@@ -245,25 +246,27 @@ pub fn push_tracks(
     if overflowed {
         warnings.insert("Overlapping clips were placed on adjacent tracks.".into());
     }
-    match kind {
-        MediaTrackKind::Video => project.video_tracks.extend(lanes.into_iter().map(|clips| {
-            VisualTrack {
-                enabled,
-                items: clips
-                    .into_iter()
-                    .map(|clip| clip.video(project.canvas_size))
-                    .collect(),
-                ..VisualTrack::default()
-            }
-        })),
-        MediaTrackKind::Audio => {
-            project
-                .audio_tracks
-                .extend(lanes.into_iter().map(|clips| AudioTrack {
+    let step = project.frame_step();
+    for lane in lanes {
+        match kind {
+            MediaTrackKind::Video => {
+                let mut items: Vec<_> = lane.iter().map(|c| c.video(project.canvas_size)).collect();
+                apply_range_video_transitions(&mut items, transitions, project.canvas_size, step);
+                project.video_tracks.push(VisualTrack {
                     enabled,
-                    items: clips.into_iter().map(|clip| clip.audio()).collect(),
+                    items: items.into(),
+                    ..VisualTrack::default()
+                });
+            }
+            MediaTrackKind::Audio => {
+                let mut items: Vec<_> = lane.iter().map(MediaClip::audio).collect();
+                apply_range_audio_transitions(&mut items, transitions, step);
+                project.audio_tracks.push(AudioTrack {
+                    enabled,
+                    items: items.into(),
                     ..AudioTrack::default()
-                }))
+                });
+            }
         }
     }
 }
@@ -369,27 +372,54 @@ pub fn apply_audio_cut_transition(
     }));
 }
 
+// Importers pack clips into sorted, non-overlapping lanes before matching
+// transitions. A fade can touch a cut without spanning both clips.
+fn apply_range_transitions<T: timeline_search::TimeSlice>(
+    items: &mut [T],
+    transitions: &[(Range<Time>, String)],
+    tolerance: Time,
+    cut: impl Fn(&mut T, &T, Time, &str),
+    fade: impl Fn(&mut T, TransitionSide, Time),
+) {
+    for (range, name) in transitions {
+        let first = items.partition_point(|item| item.end() <= range.start);
+        let Some((item, rest)) = items[first..].split_first_mut() else {
+            continue;
+        };
+        if item.start() >= range.end {
+            continue;
+        }
+        let duration = range_duration(range);
+        if let Some(next) = rest.first()
+            && item.end() == next.start()
+            && next.start() < range.end
+        {
+            cut(item, next, duration, name);
+            continue;
+        }
+        let intro = item.start().abs_diff(range.start);
+        let outro = item.end().abs_diff(range.end);
+        if intro <= tolerance && intro <= outro {
+            fade(item, TransitionSide::Intro, duration);
+        } else if outro <= tolerance {
+            fade(item, TransitionSide::Outro, duration);
+        }
+    }
+}
+
 pub fn apply_range_video_transitions(
     items: &mut [VideoItem],
     transitions: &[(Range<Time>, String)],
     canvas: CanvasSize,
     tolerance: Time,
 ) {
-    let near = |a: Time, b: Time| a.abs_diff(b) <= tolerance;
-    for (tr, name) in transitions {
-        let duration = range_duration(tr);
-        if let Some(i) = items
-            .windows(2)
-            .position(|w| w[0].end >= tr.start && w[0].end <= tr.end && near(w[0].end, w[1].start))
-        {
-            let right_id = items[i + 1].id;
-            apply_video_cut_transition(&mut items[i], right_id, duration, name);
-        } else if let Some(item) = items.iter_mut().find(|c| near(c.start, tr.start)) {
-            apply_video_fade(item, TransitionSide::Intro, duration, canvas);
-        } else if let Some(item) = items.iter_mut().find(|c| near(c.end, tr.end)) {
-            apply_video_fade(item, TransitionSide::Outro, duration, canvas);
-        }
-    }
+    apply_range_transitions(
+        items,
+        transitions,
+        tolerance,
+        |left, right, duration, name| apply_video_cut_transition(left, right.id, duration, name),
+        |item, side, duration| apply_video_fade(item, side, duration, canvas),
+    );
 }
 
 pub fn apply_range_audio_transitions(
@@ -397,21 +427,13 @@ pub fn apply_range_audio_transitions(
     transitions: &[(Range<Time>, String)],
     tolerance: Time,
 ) {
-    let near = |a: Time, b: Time| a.abs_diff(b) <= tolerance;
-    for (tr, name) in transitions {
-        let duration = range_duration(tr);
-        if let Some(i) = items
-            .windows(2)
-            .position(|w| w[0].end >= tr.start && w[0].end <= tr.end && near(w[0].end, w[1].start))
-        {
-            let right_id = items[i + 1].id;
-            apply_audio_cut_transition(&mut items[i], right_id, duration, name);
-        } else if let Some(item) = items.iter_mut().find(|c| near(c.start, tr.start)) {
-            apply_audio_fade(item, TransitionSide::Intro, duration);
-        } else if let Some(item) = items.iter_mut().find(|c| near(c.end, tr.end)) {
-            apply_audio_fade(item, TransitionSide::Outro, duration);
-        }
-    }
+    apply_range_transitions(
+        items,
+        transitions,
+        tolerance,
+        |left, right, duration, name| apply_audio_cut_transition(left, right.id, duration, name),
+        apply_audio_fade,
+    );
 }
 
 pub fn push_raster_modifier(item: &mut VideoItem, effect: RasterModifierEffect) {

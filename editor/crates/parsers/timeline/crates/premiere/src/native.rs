@@ -2,10 +2,7 @@ use std::collections::HashMap;
 
 use std::ops::Range;
 
-use shrimply_media_import::interchange::{
-    apply_range_audio_transitions, apply_range_video_transitions, pack_lanes,
-};
-use shrimply_project_document::{AudioTrack, VisualTrack};
+use shrimply_media_import::interchange::push_tracks;
 
 use super::*;
 use math::{tick_frame_rate, tick_time};
@@ -92,48 +89,14 @@ pub(super) fn parse(path: &Path, root: Node<'_, '_>) -> Result<ImportResult, Str
                     graph.clip(path, item, kind, &mut warnings)
                 })
                 .collect();
-            let (lanes, overflowed) = pack_lanes(
-                clips
-                    .into_iter()
-                    .map(|clip| (clip.range.clone(), clip))
-                    .collect(),
+            push_tracks(
+                &mut project,
+                kind,
+                enabled,
+                clips,
+                &transitions,
+                &mut warnings,
             );
-            if overflowed {
-                warnings.insert("Overlapping clips were placed on adjacent tracks.".into());
-            }
-            let step = project.frame_step();
-            match kind {
-                MediaTrackKind::Video => {
-                    for lane in lanes {
-                        let mut items: Vec<_> = lane
-                            .into_iter()
-                            .map(|clip| clip.video(project.canvas_size))
-                            .collect();
-                        apply_range_video_transitions(
-                            &mut items,
-                            &transitions,
-                            project.canvas_size,
-                            step,
-                        );
-                        project.video_tracks.push(VisualTrack {
-                            enabled,
-                            items: items.into(),
-                            ..VisualTrack::default()
-                        });
-                    }
-                }
-                MediaTrackKind::Audio => {
-                    for lane in lanes {
-                        let mut items: Vec<_> = lane.into_iter().map(|clip| clip.audio()).collect();
-                        apply_range_audio_transitions(&mut items, &transitions, step);
-                        project.audio_tracks.push(AudioTrack {
-                            enabled,
-                            items: items.into(),
-                            ..AudioTrack::default()
-                        });
-                    }
-                }
-            }
         }
     }
     if project.video_tracks.is_empty() && project.audio_tracks.is_empty() {

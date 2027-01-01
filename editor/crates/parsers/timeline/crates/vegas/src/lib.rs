@@ -89,7 +89,14 @@ pub fn from_file(path: &Path) -> Result<InterchangeDocument, String> {
                 }
             }
         }
-        push_tracks(&mut project, kind, enabled, clips, &mut importer.warnings);
+        push_tracks(
+            &mut project,
+            kind,
+            enabled,
+            clips,
+            &[],
+            &mut importer.warnings,
+        );
     }
     if !project.has_timeline_items() {
         return Err(
