@@ -48,12 +48,9 @@ fn normalize_locale(locale: &str) -> String {
     let mut parts = locale.split(['-', '@']);
     let language = parts.next().unwrap_or(DEFAULT_LOCALE);
     if language == "zh" {
-        return if parts.any(|part| matches!(part, "hant" | "tw" | "hk" | "mo")) {
-            "zh-TW"
-        } else {
-            "zh-CN"
-        }
-        .to_string();
+        let traditional = !parts.clone().any(|part| part == "hans")
+            && parts.any(|part| matches!(part, "hant" | "tw" | "hk" | "mo"));
+        return if traditional { "zh-TW" } else { "zh-CN" }.to_string();
     }
     if language == "iw" {
         return "he".to_string();

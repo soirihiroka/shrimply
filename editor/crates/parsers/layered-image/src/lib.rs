@@ -271,7 +271,7 @@ fn finalize(
     let mut retained_bytes = retained_bytes
         .saturating_add(groups.len() * size_of::<LayerGroup>())
         .saturating_add(nodes.len() * (size_of::<Node>() + size_of::<LayerEntry>()));
-    let mut duplicates = HashMap::<(bool, String), u32>::new();
+    let mut paths = HashMap::<String, (bool, bool, usize)>::new();
     let mut entries = Vec::with_capacity(nodes.len());
     let mut ancestors = Vec::new();
     let mut prefix = String::new();
@@ -298,13 +298,19 @@ fn finalize(
         let group = matches!(node, Node::Group(_));
         let suffix = if group { "#group" } else { "" };
         let base = format!("{prefix}{name}{suffix}");
-        let duplicate = duplicates.entry((group, base.clone())).or_default();
-        *path = if group && *duplicate == 0 {
+        // A layer named "A#group" and a group named "A" share a base. Keep
+        // their original first paths and number duplicates in one namespace.
+        let (seen_group, seen_layer, duplicate) = paths.entry(base.clone()).or_default();
+        let seen = if group { seen_group } else { seen_layer };
+        *path = if *seen {
+            *duplicate += 1;
+            format!("{base}#{duplicate}")
+        } else if group {
             base
         } else {
-            format!("{base}#{duplicate}")
+            format!("{base}#0")
         };
-        *duplicate += 1;
+        *seen = true;
         // The inspector and the renderer each own a copy of the name and path.
         retained_bytes = retained_bytes.saturating_add(2 * (name.len() + path.len()));
         entries.push(LayerEntry {
