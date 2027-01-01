@@ -2,8 +2,9 @@
 
 import sys
 import tomllib
-from html import escape
+from configparser import ConfigParser
 from pathlib import Path
+from xml.etree import ElementTree as ET
 
 i18n = Path("core/crates/i18n")
 languages = tomllib.loads((i18n / "languages.toml").read_text())
@@ -14,18 +15,27 @@ out = Path(sys.argv[1])
 out.mkdir(parents=True, exist_ok=True)
 
 desktop = Path("assets/dev.shrimply.Shrimply.desktop")
-lines = []
-for line in desktop.read_text().splitlines():
-    lines.append(line)
-    field, _, key = line.partition("=")
-    if field in ("GenericName", "Comment", "Keywords"):
-        for code in codes:
-            lines.append(f"{field}[{code.replace('-', '_')}]={labels[key][code]}")
-(out / desktop.name).write_text("\n".join(lines) + "\n")
+config = ConfigParser(interpolation=None)
+config.optionxform = str
+config.read(desktop, encoding="utf-8")
+entry = config["Desktop Entry"]
+for field in ("GenericName", "Comment", "Keywords"):
+    for code in codes:
+        entry[f"{field}[{code.replace('-', '_')}]"] = labels[entry[field]][code]
+with (out / desktop.name).open("w", encoding="utf-8") as target:
+    config.write(target, space_around_delimiters=False)
 
 mime = Path("assets/dev.shrimply.Shrimply-mime.xml")
-comments = "".join(
-    f'\n    <comment xml:lang="{code}">{escape(labels["Shrimply Project"][code])}</comment>'
-    for code in codes
-)
-(out / mime.name).write_text(mime.read_text().replace("</comment>", "</comment>" + comments))
+namespace = "http://www.freedesktop.org/standards/shared-mime-info"
+ET.register_namespace("", namespace)
+tree = ET.parse(mime)
+mime_type = tree.find("mime-type", {"": namespace})
+if mime_type is None:
+    raise ValueError(f"Missing MIME type in {mime}")
+translations = labels[mime_type.findtext("comment", namespaces={"": namespace})]
+for index, code in enumerate(codes, start=1):
+    comment = ET.Element(f"{{{namespace}}}comment", {"xml:lang": code})
+    comment.text = translations[code]
+    mime_type.insert(index, comment)
+ET.indent(tree)
+tree.write(out / mime.name, encoding="utf-8", xml_declaration=True)

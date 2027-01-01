@@ -23,6 +23,7 @@
 - Borrow `&str` or `&[T]`. Use `String` or `Vec<T>` to grow, `Box<str>` or `Box<[T]>` for fixed-size owned data.
 - Share immutable data with `Rc` locally or `Arc` across threads. Prefer sharing the parent.
 - Share history snapshots via `imbl` or copy-on-write. Find items before borrowing them mutably.
+- Always use a format-aware library or shared parser/serializer. Never hand-build structured data with strings.
 
 ## UI & Platform Guidelines
 

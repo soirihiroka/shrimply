@@ -9,8 +9,11 @@ use crate::{
     },
 };
 use panko::{DAffine2, DVec2};
-use quick_xml::escape::escape;
-use std::{fmt::Write, sync::Arc};
+use quick_xml::{
+    Writer,
+    events::{BytesEnd, BytesStart, Event as XmlEvent},
+};
+use std::sync::Arc;
 use svgtypes::{Length, LengthListParser, NumberListParser};
 use usvg::roxmltree::{Document, Node};
 
@@ -23,18 +26,21 @@ pub(super) fn outline(source: &str, document: &Document<'_>) -> Result<String, S
     {
         return Err("Ika SVG text does not yet resolve stylesheet rules".into());
     }
-    let (mut out, mut offset) = (String::with_capacity(source.len()), 0);
+    let source = source.as_bytes();
+    let mut out = Writer::new(Vec::with_capacity(source.len()));
+    let mut offset = 0;
     for node in document
         .descendants()
         .filter(|n| n.has_tag_name((NAMESPACE, "text")))
     {
         let range = node.range();
-        out.push_str(&source[offset..range.start]);
+        out.get_mut()
+            .extend_from_slice(&source[offset..range.start]);
         Layout::default().outline(node, &mut out)?;
         offset = range.end;
     }
-    out.push_str(&source[offset..]);
-    Ok(out)
+    out.get_mut().extend_from_slice(&source[offset..]);
+    String::from_utf8(out.into_inner()).map_err(|e| e.to_string())
 }
 
 struct TextPath {
@@ -61,9 +67,8 @@ impl TextPath {
         {
             return Err("SVG textPath requires a basic shape or path".into());
         }
-        let mut svg = format!(
-            "<svg xmlns=\"{NAMESPACE}\" width=\"1\" height=\"1\"><{name} id=\"text-path\" stroke=\"black\""
-        );
+        let mut shape =
+            BytesStart::new(name).with_attributes([("id", "text-path"), ("stroke", "black")]);
         for prop in [
             "d",
             "points",
@@ -86,11 +91,15 @@ impl TextPath {
                 if value.contains('%') {
                     return Err("SVG textPath source percentage geometry is unsupported".into());
                 }
-                write!(svg, " {prop}=\"{}\"", escape(value)).expect("write path geometry");
+                shape.push_attribute((prop, value));
             }
         }
-        svg.push_str("/></svg>");
-        let tree = usvg::Tree::from_str(&svg, &usvg::Options::default())
+        let mut svg = Writer::new(Vec::new());
+        svg.create_element("svg")
+            .with_attributes([("xmlns", NAMESPACE), ("width", "1"), ("height", "1")])
+            .write_inner_content(|xml| xml.write_event(XmlEvent::Empty(shape)))
+            .expect("write SVG geometry to Vec");
+        let tree = usvg::Tree::from_data(svg.get_ref(), &usvg::Options::default())
             .map_err(|e| format!("SVG textPath: {e}"))?;
         let Some(usvg::Node::Path(path)) = tree.node_by_id("text-path") else {
             return Err("SVG textPath has no measurable geometry".into());
@@ -200,27 +209,38 @@ impl PositionLists {
 }
 
 impl<'a, 'input: 'a> Layout<'a, 'input> {
-    fn outline(mut self, node: Node<'a, 'input>, out: &mut String) -> Result<(), String> {
+    fn outline(mut self, node: Node<'a, 'input>, out: &mut Writer<Vec<u8>>) -> Result<(), String> {
         self.group(node, true, node.children().any(|c| c.is_element()))?;
         self.align_chunk();
+        let mut path = BytesStart::new("path");
+        let mut data = String::new();
         for event in self.events {
-            match event {
+            let event = match event {
                 Event::Open(node) => {
-                    write!(out, "<g xmlns=\"{NAMESPACE}\"").expect("write SVG text group");
+                    let mut group = BytesStart::new("g");
+                    group.push_attribute(("xmlns", NAMESPACE));
                     for attr in node.attributes().filter(|a| a.namespace().is_none()) {
                         if !matches!(
                             attr.name(),
                             "x" | "y" | "dx" | "dy" | "rotate" | "href" | "startOffset"
                         ) {
-                            write!(out, " {}=\"{}\"", attr.name(), escape(attr.value()))
-                                .expect("write SVG attribute");
+                            group.push_attribute((attr.name(), attr.value()));
                         }
                     }
-                    out.push('>');
+                    XmlEvent::Start(group)
                 }
-                Event::Path(o) => o.write(out),
-                Event::Close => out.push_str("</g>"),
-            }
+                Event::Path(o) => {
+                    data.clear();
+                    o.write_geometry(&mut data);
+                    if data.is_empty() {
+                        continue;
+                    }
+                    path.clear_attributes().push_attribute(("d", data.as_str()));
+                    XmlEvent::Empty(path.borrow())
+                }
+                Event::Close => XmlEvent::End(BytesEnd::new("g")),
+            };
+            out.write_event(event).expect("write SVG outlines to Vec");
         }
         Ok(())
     }
@@ -507,7 +527,7 @@ impl<'a, 'input: 'a> Layout<'a, 'input> {
 }
 
 impl PlacedOutline {
-    fn write(self, out: &mut String) {
+    fn write_geometry(self, out: &mut String) {
         let (pos, path_angle) = match self.text_path {
             Some(path) => match path.sample(self.position, self.advance) {
                 Some(sample) => sample,
@@ -522,9 +542,7 @@ impl PlacedOutline {
             Some(xform) => xform.transform_point2(DVec2::from_array(pt)).to_array(),
             None => [pt[0] + pos.x, pt[1] + pos.y],
         };
-        out.push_str("<path d=\"");
         crate::fonts::write_svg_path(out, &self.segments, at);
-        out.push_str("\"/>");
     }
 }
 

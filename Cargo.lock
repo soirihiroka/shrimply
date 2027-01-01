@@ -4130,9 +4130,7 @@ dependencies = [
 name = "ika-icons"
 version = "0.1.0"
 dependencies = [
- "base64 0.23.1",
  "flate2",
- "panko",
  "quick-xml 0.42.0",
  "serde",
  "serde_json",
@@ -8806,6 +8804,7 @@ dependencies = [
  "panko",
  "panko-core",
  "parley",
+ "quick-xml 0.42.0",
  "schemars",
  "serde",
  "serde_json",

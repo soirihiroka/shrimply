@@ -11,6 +11,7 @@ serde.workspace = true
 ika-fonts = { workspace = true, features = ["system"] }
 parley.workspace = true
 panko.workspace = true
+quick-xml.workspace = true
 serde_json.workspace = true
 uuid.workspace = true
 schemars.workspace = true

@@ -23,7 +23,7 @@
   <!-- Optical centering balances the heavier upper body. -->
   <g transform="translate(.5 4)">
   <!-- One solid sidewall with reflected light at its rounded edges. -->
-  <g fill="url(#depth)">
+  <g id="sidewall" fill="url(#depth)">
     <use href="#shrimp" transform="translate(0 7)"/>
     <path d="M12 18C12 42 28 61 48 61H80C91 61 99 69 99 81V88C99 76 91 68 80 68H48C28 68 12 49 12 25Z M116 60C116 83 100 102 80 102V109C100 109 116 90 116 67Z M12 77C12 92 21 102 34 102H80V109H34C21 109 12 99 12 84Z M48 77L80 102V109L48 84Z"/>
   </g>
