@@ -619,17 +619,19 @@ impl Scene {
                         .saturating_add(k.time(tick).saturating_sub(item.time_offset))
                         .min(item.end)
                 };
-                let edges = ticks
-                    .notes(k)
-                    .flat_map(|n| [at(n.start), at(n.start.saturating_add(n.length))]);
+                let edges = || {
+                    ticks
+                        .notes(k)
+                        .flat_map(|n| [at(n.start), at(n.start.saturating_add(n.length))])
+                };
                 let next = match action {
                     Cmd::ClipStart => selected().map(|n| at(n.start)).min().unwrap_or(item.start),
                     Cmd::ClipEnd => selected()
                         .map(|n| at(n.start.saturating_add(n.length)))
                         .max()
                         .unwrap_or(item.end),
-                    Cmd::NextEdit => edges.filter(|&t| t > current).min().unwrap_or(item.end),
-                    _ => edges.filter(|&t| t < current).max().unwrap_or(item.start),
+                    Cmd::NextEdit => edges().filter(|&t| t > current).min().unwrap_or(item.end),
+                    _ => edges().filter(|&t| t < current).max().unwrap_or(item.start),
                 };
                 drop(project);
                 playback_state::seek_time(&self.player, next);
