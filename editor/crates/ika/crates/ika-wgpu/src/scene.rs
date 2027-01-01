@@ -688,8 +688,7 @@ impl GpuRenderer {
             retained_layers,
             textures,
         ));
-        self.materials.discard_bindings();
-        self.meshes.discard_generated();
+        self.discard_pipeline_resources();
     }
 
     /// Encode and submit a scene to the caller’s render attachment.
@@ -796,19 +795,23 @@ impl GpuRenderer {
         result
     }
 
+    fn discard_pipeline_resources(&mut self) {
+        #[cfg(not(target_arch = "wasm32"))]
+        self.raytrace.discard_history();
+        self.materials.discard_bindings();
+        self.meshes.discard_generated();
+    }
+
     fn discard_encoded_resources(&mut self) {
         #[cfg(target_arch = "wasm32")]
         self.scratch.release_retired();
         self.shader_targets.clear();
         // A failed encoder may contain unsubmitted scene textures or ray traces.
-        #[cfg(not(target_arch = "wasm32"))]
-        self.raytrace.discard_history();
         self.images.clear();
         self.sampled_tiles.clear();
         self.retained_layers.clear();
         self.cache.textures.clear();
-        self.materials.discard_bindings();
-        self.meshes.discard_generated();
+        self.discard_pipeline_resources();
     }
 
     fn encode(
