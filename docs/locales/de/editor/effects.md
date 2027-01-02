@@ -58,6 +58,12 @@ Importierte Audioclips starten mit einem Gain-Modifikator bei 0 dB, sofern ein
 [importiertes Projekt](interchange.md) keinen anderen Pegel vorgibt. Du kannst ihn wie jeden anderen Modifikator
 neu anordnen, deaktivieren oder löschen.
 
+### Audio-Ducking
+
+Wähle für den Audioclip unter **Wiedergabe** die **Rolle** (bei Generatoren und Keyboards unter **Ausgabe**). Setze Sprache auf **Vordergrund** und Musik auf **Hintergrund**. Sobald der Vordergrund hörbar ist, wird der Hintergrund bei Wiedergabe und Export um 12 dB leiser. In kurzen Pausen bleibt er leise, in längeren wird er allmählich wieder lauter.
+
+Musik mit Künstlerangabe und entweder Cover oder Album und Titelnummer wird als Hintergrund importiert. Aufnahmen, als Sprache gekennzeichnete Dateien und Dateien mit unvollständigen Angaben starten im Vordergrund. Die Rolle ist jederzeit änderbar.
+
 ## Render-Caching
 
 Statt eines separaten Proxy-Menüs fügst du an der gewünschten Stelle eines Video-

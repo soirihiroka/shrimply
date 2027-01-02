@@ -58,6 +58,12 @@ Le clip audio importate partono con un modificatore Guadagno a 0 dB a meno che u
 [progetto importato](interchange.md) non specifichi un altro livello. Puoi riordinarlo, disattivarlo
 o eliminarlo come qualsiasi altro modificatore.
 
+### Attenuazione automatica dell’audio
+
+Seleziona la clip audio e scegli **Ruolo** in **Riproduzione** o, per generatori e tastiere, in **Uscita**. Imposta la voce su **Principale** e la musica su **Sfondo**. In riproduzione e in esportazione, lo sfondo si abbassa di 12 dB quando si sente l’audio principale. Resta basso nelle pause brevi e risale gradualmente nei silenzi più lunghi.
+
+La musica con artista e copertina oppure con artista, album e numero di traccia viene importata come sfondo. Registrazioni, file contrassegnati come parlato e file con dati insufficienti sono inizialmente audio principale. Puoi cambiare ruolo in qualsiasi momento.
+
 ## Cache di rendering
 
 Invece di un menu proxy separato, aggiungi un modificatore Cache nel punto dello stack visivo

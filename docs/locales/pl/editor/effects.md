@@ -58,6 +58,12 @@ Importowane klipy audio startują z modyfikatorem Wzmocnienie ustawionym na 0 dB
 [zaimportowany projekt](interchange.md) określa inny poziom. Możesz go przestawiać, wyłączać
 lub usuwać tak jak każdy inny modyfikator.
 
+### Automatyczne ściszanie tła
+
+Wybierz klip audio i ustaw pole **Rola** w sekcji **Odtwarzanie** (dla generatorów i klawiatur w sekcji **Wyjście**). Dla narracji wybierz **Główny**, a dla muzyki **Tło**. Podczas odtwarzania i eksportu tło cichnie o 12 dB, gdy słychać główny dźwięk. W krótkich przerwach pozostaje ściszone, a w dłuższych stopniowo wraca do poprzedniej głośności.
+
+Muzyka z nazwą wykonawcy oraz okładką lub nazwą albumu i numerem utworu jest importowana jako tło. Nagrania, pliki oznaczone jako mowa i pliki z niewystarczającymi danymi otrzymują rolę główną. Rolę można zmienić w każdej chwili.
+
 ## Buforowanie renderu
 
 Zamiast osobnego menu plików proxy dodaj modyfikator Pamięć podręczna (Cache) w tym miejscu stosu wizualnego

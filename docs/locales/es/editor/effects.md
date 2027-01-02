@@ -58,6 +58,12 @@ Los clips de audio importados comienzan con un modificador de Ganancia a 0 dB a 
 [proyecto importado](interchange.md) especifique otro nivel. Puedes reordenarlo, desactivarlo
 o eliminarlo como cualquier otro modificador.
 
+### Atenuación automática de audio
+
+Selecciona el clip y elige **Función** en **Reproducción** o, para generadores y teclados, en **Salida**. Asigna **Principal** a la voz y **Fondo** a la música. Al reproducir o exportar, el fondo baja 12 dB cuando se oye el audio principal. Se mantiene bajo durante pausas breves y recupera el volumen gradualmente en silencios más largos.
+
+La música con artista y con portada o con álbum y número de pista se importa como fondo. Las grabaciones, los archivos etiquetados como voz y los que no tienen suficientes datos se importan como audio principal. Puedes cambiar la función en cualquier momento.
+
 ## Caché de renderizado
 
 En lugar de un menú de proxies independiente, añade un modificador de Caché en el punto de una pila visual

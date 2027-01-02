@@ -58,6 +58,12 @@ Các clip âm thanh được nhập bắt đầu với một bộ hiệu chỉnh
 [dự án được nhập](interchange.md) chỉ định mức khác. Bạn có thể sắp xếp lại, tắt
 hoặc xóa nó giống như mọi bộ hiệu chỉnh khác.
 
+### Tự động giảm âm nền
+
+Chọn đoạn âm thanh và đặt **Vai trò** trong **Phát lại** hoặc **Đầu ra** đối với bộ tạo âm và bàn phím. Chọn **Chính** cho lời dẫn và **Nền** cho nhạc. Khi phát hoặc xuất, âm nền giảm 12 dB khi có âm thanh chính. Âm lượng giữ ở mức thấp trong khoảng nghỉ ngắn và tăng dần về mức cũ trong khoảng lặng dài hơn.
+
+Nhạc có tên nghệ sĩ kèm ảnh bìa hoặc cả tên album và số thứ tự bài hát được nhập làm nhạc nền. Bản ghi, tệp được gắn thẻ lời nói và tệp thiếu thông tin mặc định là âm thanh chính. Bạn có thể đổi vai trò bất cứ lúc nào.
+
 ## Bộ nhớ đệm kết xuất
 
 Thay vì một menu proxy riêng biệt, hãy thêm bộ hiệu chỉnh Bộ nhớ đệm (Cache) tại đúng vị trí trong chồng hình ảnh

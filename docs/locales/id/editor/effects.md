@@ -58,6 +58,12 @@ Klip audio impor dimulai dengan pengubah Penguatan (Gain) pada 0 dB kecuali
 [proyek yang diimpor](interchange.md) menentukan level lain. Anda dapat mengubah urutan, menonaktifkan,
 atau menghapusnya seperti pengubah lainnya.
 
+### Peredaman audio otomatis
+
+Pilih klip audio dan atur **Peran** di **Pemutaran** atau di **Output** untuk generator dan keyboard. Gunakan **Utama** untuk narasi dan **Latar Belakang** untuk musik. Saat pemutaran dan ekspor, volume latar turun 12 dB ketika audio utama terdengar. Volume tetap rendah selama jeda singkat dan kembali perlahan saat jeda lebih panjang.
+
+Musik dengan nama artis dan gambar sampul atau dengan nama artis, album, dan nomor trek diimpor sebagai latar belakang. Rekaman, berkas bertanda ucapan, dan berkas dengan informasi terbatas menjadi audio utama. Peran dapat diubah kapan saja.
+
 ## Cache render
 
 Alih-alih menu proxy terpisah, tambahkan pengubah Cache di titik tumpukan visual

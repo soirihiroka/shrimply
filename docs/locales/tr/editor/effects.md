@@ -58,6 +58,12 @@ Değiştirici yığınının üstünde görsel klipler sabit kartlar sunar:
 Kazanç değiştiricisiyle başlar. Bunu diğer herhangi bir değiştirici gibi yeniden sıralayabilir, devre dışı
 bırakabilir veya silebilirsiniz.
 
+### Otomatik ses kısma
+
+Ses klibini seçin ve **Oynatma** bölümünde **Rol** ayarını yapın. Üreteçler ve klavyeler için bu ayar **Çıktı** bölümündedir. Anlatım için **Birincil**, müzik için **Arka Plan** seçin. Oynatma ve dışa aktarma sırasında birincil ses duyulduğunda arka plan sesi 12 dB kısılır. Kısa duraklamalarda kısık kalır, uzun sessizliklerde yavaşça eski düzeyine döner.
+
+Sanatçı adıyla birlikte kapak resmi veya albüm adı ve parça numarası bulunan müzikler arka plan olarak içe aktarılır. Kayıtlar, konuşma olarak etiketlenmiş dosyalar ve bilgileri yetersiz dosyalar birincil ses olarak başlar. Rolü istediğiniz zaman değiştirebilirsiniz.
+
 ## İşleme önbelleği
 
 Ayrı bir proxy menüsü yerine, görsel veya ses yığınında önceden işlemek istediğiniz noktaya bir

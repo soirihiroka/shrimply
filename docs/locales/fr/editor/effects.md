@@ -58,6 +58,12 @@ Les plans audio importés démarrent avec un modificateur Gain à 0 dB, sauf si 
 [projet importé](interchange.md) spécifie un autre niveau. Vous pouvez le réordonner, le désactiver
 ou le supprimer comme n’importe quel autre modificateur.
 
+### Atténuation automatique du son
+
+Sélectionnez le clip et réglez son **Rôle** dans **Lecture** ou, pour les générateurs et claviers, dans **Sortie**. Choisissez **Principal** pour la narration et **Arrière-plan** pour la musique. À la lecture et à l’exportation, le volume de fond baisse de 12 dB quand le son principal est audible. Il reste bas pendant les courtes pauses et remonte progressivement si le silence se prolonge.
+
+La musique avec un nom d’artiste et une pochette ou un album avec numéro de piste passe en arrière-plan à l’importation. Les enregistrements, les fichiers identifiés comme parole et ceux dont les données sont insuffisantes restent au premier plan. Vous pouvez changer ce rôle à tout moment.
+
 ## Mise en cache du rendu
 
 Plutôt qu’un menu proxy séparé, ajoutez un modificateur Cache à l’endroit de la pile visuelle
